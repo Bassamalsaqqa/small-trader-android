@@ -26,7 +26,7 @@ internal object AuthenticationFailure {
             result.error?.code in setOf("MOBILE_API_DISABLED", "MOBILE_MERCHANT_DISABLED") -> SERVICE_DISABLED
             result.statusCode == 429 -> RATE_LIMIT
             result.statusCode >= 500 -> SERVER
-            result.statusCode == 404 -> SERVICE_DISABLED
+            result.statusCode == 404 -> CONTRACT
             else -> UNKNOWN
         }
         else -> UNKNOWN
