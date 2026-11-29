@@ -27,6 +27,8 @@ import com.example.data.mobile.contract.StrictJsonString
 import com.example.data.mobile.contract.StrictJsonNumber
 import com.example.data.mobile.contract.StrictJsonBoolean
 import com.example.data.mobile.contract.StrictJsonParser
+import com.example.data.mobile.merchantread.MerchantReadClient
+import com.example.data.mobile.merchantread.MerchantReadTokenProvider
 import com.example.data.mobile.merchantread.LiveShiftSummary
 import com.example.data.mobile.merchantread.ShiftCloseResponse
 import com.example.data.mobile.merchantread.ShiftSummaryReportResponse
@@ -1302,7 +1304,11 @@ class ShiftCloseRealOkHttpSecurityTest {
                 commandStore = store,
                 authScopeProvider = { validScope },
                 baseCurrency = "ILS",
-                currencyMinorUnits = 2
+                currencyMinorUnits = 2,
+                merchantReadClient = MerchantReadClient(
+                    transport, baseOrigin, allowHttpLoopback = true,
+                    tokenProvider = MerchantReadTokenProvider { _, _ -> validToken }
+                )
             )
 
             val viewModel = TraderViewModel(repository = repo)
