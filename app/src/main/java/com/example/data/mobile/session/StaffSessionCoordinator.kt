@@ -235,7 +235,7 @@ class DefaultStaffSessionCoordinator(
             }
             if (clock.nowEpochMs() >= expiresEpoch) {
                 _authState = StaffAuthState.LoggedOut
-                return CoordinatorResult.Error("Session token expired during bootstrap")
+                return CoordinatorResult.Error("Session token expired during bootstrap", AuthenticationFailure.EXPIRED)
             }
 
             try {
@@ -246,7 +246,7 @@ class DefaultStaffSessionCoordinator(
                 throw e
             } catch (_: Exception) {
                 _authState = StaffAuthState.StorageFailed("Failed to persist session to secure storage")
-                return CoordinatorResult.Error("Storage save failure")
+                return CoordinatorResult.Error("Storage save failure", AuthenticationFailure.STORAGE)
             }
 
             pendingLoginSuccess = null
@@ -291,7 +291,7 @@ class DefaultStaffSessionCoordinator(
                             )
                         }
                     }
-                    return CoordinatorResult.Error("Bootstrap consistency check failed")
+                    return CoordinatorResult.Error("Bootstrap consistency check failed", AuthenticationFailure.CONTRACT)
                 }
 
                 val devId = synchronized(stateLock) {
@@ -304,7 +304,7 @@ class DefaultStaffSessionCoordinator(
                         throw e
                     } catch (_: Exception) {
                         _authState = StaffAuthState.StorageFailed("Installation identity unreadable")
-                        return CoordinatorResult.Error("Installation identity unreadable: fail closed")
+                        return CoordinatorResult.Error("Installation identity unreadable: fail closed", AuthenticationFailure.STORAGE)
                     }
                 }
 
@@ -346,19 +346,18 @@ class DefaultStaffSessionCoordinator(
                         LockReason.ScopeMismatch("Bootstrap response parse or scope validation failure")
                     )
                 }
-                CoordinatorResult.Error("Bootstrap validation failed: PARSE_ERROR")
+                CoordinatorResult.Error("Bootstrap validation failed: PARSE_ERROR", AuthenticationFailure.CONTRACT)
             }
 
             else -> {
-                val cat = (bootstrapResult as? ReadClientResult.NetworkUnknown)?.category
-                    ?: "BOOTSTRAP_ERROR"
+                val cat = AuthenticationFailure.classify(bootstrapResult)
                 synchronized(stateLock) {
                     if (opGen != generation.get()) {
                         return CoordinatorResult.StaleOperation()
                     }
                     _authState = StaffAuthState.TransientError(cat)
                 }
-                CoordinatorResult.Error("Bootstrap failed")
+                CoordinatorResult.Error("Bootstrap failed", cat)
             }
         }
     }
@@ -375,7 +374,7 @@ class DefaultStaffSessionCoordinator(
                 throw e
             } catch (_: Exception) {
                 _authState = StaffAuthState.StorageFailed("Installation identity unreadable")
-                return CoordinatorResult.Error("Installation identity unreadable")
+                return CoordinatorResult.Error("Installation identity unreadable", AuthenticationFailure.STORAGE)
             }
             AuthDenialScope(companyId, actorId, deviceId, clock.nowIsoUtc())
         }
@@ -412,7 +411,7 @@ class DefaultStaffSessionCoordinator(
                 if (e is CancellationException) throw e
                 if (e is VirtualMachineError) throw e
                 _authState = StaffAuthState.StorageFailed("Installation identity unreadable")
-                return CoordinatorResult.Error("Installation identity unreadable: fail closed")
+                return CoordinatorResult.Error("Installation identity unreadable: fail closed", AuthenticationFailure.STORAGE)
             }
         }
 
@@ -596,7 +595,7 @@ class DefaultStaffSessionCoordinator(
                     throw e
                 } catch (_: Exception) {
                     _authState = StaffAuthState.Locked(LockReason.StorageClearFailed("Could not remove remembered session"))
-                    return CoordinatorResult.Error("Session clear failed")
+                    return CoordinatorResult.Error("Session clear failed", AuthenticationFailure.STORAGE)
                 }
             }
 
@@ -606,7 +605,7 @@ class DefaultStaffSessionCoordinator(
                 if (e is CancellationException) throw e
                 if (e is VirtualMachineError) throw e
                 _authState = StaffAuthState.StorageFailed("Installation identity unreadable")
-                return CoordinatorResult.Error("Installation identity unreadable: fail closed")
+                return CoordinatorResult.Error("Installation identity unreadable: fail closed", AuthenticationFailure.STORAGE)
             }
         }
 
@@ -645,9 +644,9 @@ class DefaultStaffSessionCoordinator(
                 }
 
                 else -> {
-                    val cat = (result as? ReadClientResult.NetworkUnknown)?.category ?: "CHALLENGE_ERROR"
+                    val cat = AuthenticationFailure.classify(result)
                     _authState = StaffAuthState.TransientError(cat)
-                    CoordinatorResult.Error("Failed to acquire authentication challenge")
+                    CoordinatorResult.Error("Failed to acquire authentication challenge", cat)
                 }
             }
         }
@@ -687,7 +686,7 @@ class DefaultStaffSessionCoordinator(
             }
             if (clock.nowEpochMs() >= challengeExpiresEpoch) {
                 _authState = StaffAuthState.LoggedOut
-                return CoordinatorResult.Error("Authentication challenge expired")
+                return CoordinatorResult.Error("Authentication challenge expired", AuthenticationFailure.EXPIRED)
             }
 
             opGen = generation.incrementAndGet()
@@ -697,7 +696,7 @@ class DefaultStaffSessionCoordinator(
                 if (e is CancellationException) throw e
                 if (e is VirtualMachineError) throw e
                 _authState = StaffAuthState.StorageFailed("Installation identity unreadable")
-                return CoordinatorResult.Error("Installation identity unreadable: fail closed")
+                return CoordinatorResult.Error("Installation identity unreadable: fail closed", AuthenticationFailure.STORAGE)
             }
         }
 
@@ -758,7 +757,7 @@ class DefaultStaffSessionCoordinator(
                                     _authState = StaffAuthState.LoggedOut
                                 }
                             }
-                            return CoordinatorResult.Error("Received expired token on login")
+                            return CoordinatorResult.Error("Received expired token on login", AuthenticationFailure.EXPIRED)
                         }
 
                         synchronized(stateLock) {
@@ -807,13 +806,13 @@ class DefaultStaffSessionCoordinator(
             }
 
             else -> {
-                val cat = (result as? ReadClientResult.NetworkUnknown)?.category ?: "LOGIN_ERROR"
+                val cat = AuthenticationFailure.classify(result)
                 synchronized(stateLock) {
                     if (opGen == generation.get()) {
                         _authState = StaffAuthState.TransientError(cat)
                     }
                 }
-                CoordinatorResult.Error("Login failed")
+                CoordinatorResult.Error("Login failed", cat)
             }
         }
     }
@@ -831,7 +830,8 @@ class DefaultStaffSessionCoordinator(
 
         val freshChallengeResult = acquireChallenge("1.0", rememberSession = null)
         if (freshChallengeResult !is CoordinatorResult.Success) {
-            return CoordinatorResult.Error("Failed to acquire fresh challenge for MFA retry")
+            return if (freshChallengeResult is CoordinatorResult.Error) freshChallengeResult
+            else CoordinatorResult.Error("Failed to acquire fresh challenge for MFA retry")
         }
 
         return login(

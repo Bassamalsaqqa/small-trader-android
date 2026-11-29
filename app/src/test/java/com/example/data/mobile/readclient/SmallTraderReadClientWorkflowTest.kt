@@ -459,6 +459,8 @@ class SmallTraderReadClientWorkflowTest {
         val pf = result as ReadClientResult.ParseFailure
         assertEquals("PARSE_ERROR", pf.category)
         assertFalse("Must not leak secret in toString", pf.toString().contains("SuperSecretSecret123!"))
+        assertFalse("The login request must redact its one-time nonce", request.toString().contains(request.nonce))
+        assertFalse("The login request must redact its password", request.toString().contains(request.password))
     }
 
     @Test

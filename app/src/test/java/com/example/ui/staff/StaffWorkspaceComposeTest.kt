@@ -24,6 +24,7 @@ import com.example.data.mobile.readclient.CustomerDirectoryItem
 import com.example.data.mobile.readclient.ProductBaseUnit
 import com.example.data.mobile.readclient.ProductCatalogItem
 import com.example.data.mobile.readclient.ProductDefaultUnit
+import com.example.BuildConfig
 import com.example.model.AppLanguage
 import com.example.ui.theme.SmallTraderTheme
 import org.junit.Assert.assertEquals
@@ -65,6 +66,10 @@ class StaffWorkspaceComposeTest {
             }
         }
 
+        composeTestRule.onNodeWithText("تسجيل الدخول إلى حسابك").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("staff_signin_version")
+            .performScrollTo().assertTextContains("${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
+
         // Enter email and password
         composeTestRule.onNodeWithTag("staff_signin_email_input").performTextInput("staff@al-zaytouna.ps")
         composeTestRule.onNodeWithTag("staff_signin_password_input").performTextInput("Pass1234!")
@@ -77,6 +82,21 @@ class StaffWorkspaceComposeTest {
         assertEquals(true, remembered)
         assertEquals("staff@al-zaytouna.ps", submittedEmail)
         assertEquals("Pass1234!", submittedPassword)
+    }
+
+    @Test
+    fun englishSignInShowsAccountTitleAndActualBuildVersion() {
+        composeTestRule.setContent {
+            SmallTraderTheme(darkTheme = false, isRtl = false) {
+                StaffSignInScreen(
+                    uiState = StaffWorkspaceUiState(language = AppLanguage.EN),
+                    onSignIn = { _, _, _ -> }, onToggleLanguage = {}, onToggleTheme = {}
+                )
+            }
+        }
+        composeTestRule.onNodeWithText("Sign in to your account").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("staff_signin_version").performScrollTo()
+            .assertTextContains("Version \u2066${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})\u2069")
     }
 
     @Test
