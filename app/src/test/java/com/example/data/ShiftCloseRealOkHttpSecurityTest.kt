@@ -62,11 +62,15 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.RecordedRequest
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
@@ -80,6 +84,8 @@ import org.robolectric.annotation.Config
 import java.io.File
 import java.math.BigDecimal
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ConcurrentLinkedQueue
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
@@ -1256,40 +1262,80 @@ class ShiftCloseRealOkHttpSecurityTest {
                 "closed_at": "${today}T04:10:00Z"
             }
         """.trimIndent()
-        server!!.enqueue(
-            MockResponse()
-                .setResponseCode(200)
-                .setHeader("Content-Type", "application/json")
-                .setBody(successJson)
-        )
+        val summaryJson = """{
+            "company_id":"${companyId.value}","shift_date":"$today",
+            "currency":"ILS","currency_minor_units":2,"opening_float":"0.00",
+            "cash_sales":"300.00","cash_collections":"0.00","cash_disbursements":"0.00",
+            "operating_expenses":"0.00","expected_cash":"300.00","sales_count":1
+        }""".trimIndent()
+        val postPath = "/api/mobile/v1/companies/${companyId.value}/reports/shift-close"
+        val summaryPath = "/api/mobile/v1/companies/${companyId.value}/reports/shift-summary"
+        val postEntered = CountDownLatch(1)
+        val releasePost = CountDownLatch(1)
+        val requests = ConcurrentLinkedQueue<RecordedRequest>()
+        server!!.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                requests.add(request)
+                return when (request.method to request.path) {
+                    "POST" to postPath -> {
+                        postEntered.countDown()
+                        if (!releasePost.await(20, TimeUnit.SECONDS)) MockResponse().setResponseCode(504)
+                        else MockResponse().setResponseCode(200)
+                            .setHeader("Content-Type", "application/json").setBody(successJson)
+                    }
+                    "GET" to summaryPath -> MockResponse().setResponseCode(200)
+                        .setHeader("Content-Type", "application/json").setBody(summaryJson)
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+        try {
 
-        val transport = OkHttpTransport(baseOrigin, allowHttpLoopback = true)
-        val apiClient = MobileMerchantApiClient(transport, baseOrigin) { validToken }
+            val transport = OkHttpTransport(baseOrigin, allowHttpLoopback = true)
+            val apiClient = MobileMerchantApiClient(transport, baseOrigin) { validToken }
 
-        val repo = ProductionTraderRepository.forTesting(
-            apiClient = apiClient,
-            companyId = companyId,
-            actorId = actorId,
-            deviceId = deviceId,
-            commandStore = store,
-            authScopeProvider = { validScope },
-            baseCurrency = "ILS",
-            currencyMinorUnits = 2
-        )
+            val repo = ProductionTraderRepository.forTesting(
+                apiClient = apiClient,
+                companyId = companyId,
+                actorId = actorId,
+                deviceId = deviceId,
+                commandStore = store,
+                authScopeProvider = { validScope },
+                baseCurrency = "ILS",
+                currencyMinorUnits = 2
+            )
 
-        val viewModel = TraderViewModel(repository = repo)
-        viewModel.openShiftCloseDialog(true)
-        viewModel.updateShiftCloseCountedCash("300.00")
+            val viewModel = TraderViewModel(repository = repo)
+            viewModel.openShiftCloseDialog(true)
+            viewModel.updateShiftCloseCountedCash("300.00")
 
-        // Concurrently invoke closeShift twice
-        viewModel.closeShift("300.00")
-        viewModel.closeShift("300.00")
+            val originalId = viewModel.uiState.value.draftShiftCloseOperationId
+            val completion = CompletableDeferred<Result<ShiftCloseResponse>>()
+            viewModel.closeShift("300.00") { completion.complete(it) }
+            assertTrue("First POST must reach the server", postEntered.await(10, TimeUnit.SECONDS))
+            assertTrue(viewModel.uiState.value.isShiftCloseSubmitting)
+            // The first ACK is still held when the second tap arrives.
+            viewModel.closeShift("300.00")
+            releasePost.countDown()
+            assertTrue(withTimeout(10_000) { completion.await() }.isSuccess)
 
-        delay(300)
-
-        assertEquals("Concurrent tap must result in exactly one outbound POST", 1, server!!.requestCount)
-
-        db.close()
+            val posts = requests.filter { it.method == "POST" }
+            val gets = requests.filter { it.method == "GET" }
+            assertEquals("Concurrent taps must send one POST, independently of refresh GETs", 1, posts.size)
+            assertEquals(postPath, posts.single().path)
+            assertEquals("shiftclose-$originalId", posts.single().getHeader("Idempotency-Key"))
+            assertEquals("Authoritative ACK must refresh the summary once", listOf(summaryPath), gets.map { it.path })
+            assertEquals(2, requests.size)
+            val record = store.findCommand(companyId.value, actorId.value, deviceId.value, "shiftclose-$originalId")
+            assertNotNull(record)
+            assertEquals(CommandStatus.COMPLETED, record!!.status)
+            assertNotNull(record.responseSnapshot)
+            assertTrue(viewModel.uiState.value.isShiftClosed)
+            assertNotEquals(originalId, viewModel.uiState.value.draftShiftCloseOperationId)
+        } finally {
+            releasePost.countDown()
+            db.close()
+        }
     }
 
     @Test
