@@ -4267,7 +4267,8 @@ class TraderViewModel(
             discountPreset = state.discountPreset,
             customDiscountText = state.customDiscountText,
             subtotalIls = state.basketSubtotalIls,
-            netTotalIls = state.basketNetTotalIls
+            netTotalIls = state.basketNetTotalIls,
+            hasExplicitDiscountIntent = true
         )
         _uiState.update { current ->
             current.copy(
@@ -4312,8 +4313,11 @@ class TraderViewModel(
             )
             return false
         }
-        // Preserve original draft discount intent without mutating persisted record
-        val implicitDiscount = BigDecimal(draft.subtotalIls.toString()).subtract(BigDecimal(draft.netTotalIls.toString()))
+        // Display projections are never production economic intent. Only legacy demo
+        // drafts may encode an implicit discount in these historical totals.
+        val implicitDiscount = if (state.currentSession.isDemoSession && !draft.hasExplicitDiscountIntent) {
+            BigDecimal(draft.subtotalIls.toString()).subtract(BigDecimal(draft.netTotalIls.toString()))
+        } else BigDecimal.ZERO
         val (effectivePreset, effectiveCustomText) = if (draft.discountPreset == DiscountPreset.NONE &&
             draft.customDiscountText.isBlank() &&
             implicitDiscount > BigDecimal.ZERO
