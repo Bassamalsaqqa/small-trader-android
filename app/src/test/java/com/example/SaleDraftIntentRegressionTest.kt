@@ -126,4 +126,48 @@ class SaleDraftIntentRegressionTest {
             assertEquals(before, flow.value)
         }
     }
+    @Test fun productionResumeDoesNotSilentlyReduceOrDropSavedStockLines() {
+        for (available in listOf("1", "0")) {
+            val vm = vm()
+            seed(vm, "2")
+            val flow = state(vm)
+            val product = flow.value.products.single().copy(
+                isStockTracked = true, stockCountExact = BigDecimal("10")
+            )
+            flow.value = flow.value.copy(products = listOf(product),
+                basket = listOf(BasketItem(product, BigDecimal("2"))))
+            assertTrue(vm.saveCurrentBasketAsDraft())
+            val draft = vm.uiState.value.savedDrafts.first()
+            flow.value = flow.value.copy(products = listOf(product.copy(
+                stockCountExact = BigDecimal(available))))
+            val savedDrafts = flow.value.savedDrafts
+            assertFalse("Changed stock must not silently rewrite saved intent", vm.resumeSaleDraft(draft.id))
+            assertEquals(savedDrafts, flow.value.savedDrafts)
+            assertTrue(flow.value.basket.isEmpty())
+        }
+    }
+
+    @Test fun productionResumeWithSufficientStockPreservesSavedPriceTaxAndQuantity() {
+        val vm = vm()
+        seed(vm, "2")
+        val flow = state(vm)
+        val product = flow.value.products.single().copy(
+            isStockTracked = true, stockCountExact = BigDecimal("10")
+        )
+        flow.value = flow.value.copy(products = listOf(product),
+            basket = listOf(BasketItem(product, BigDecimal("2"))))
+        val original = flow.value.basket.single()
+        assertTrue(vm.saveCurrentBasketAsDraft())
+        val draft = flow.value.savedDrafts.first()
+        flow.value = flow.value.copy(products = listOf(product.copy(
+            priceExact = BigDecimal("99.99"), taxRateExact = BigDecimal("15"),
+            stockCountExact = BigDecimal("3"))))
+        assertTrue(vm.resumeSaleDraft(draft.id))
+        val restored = flow.value.basket.single()
+        assertEquals(original.quantity, restored.quantity)
+        assertEquals(original.unitPriceExact, restored.unitPriceExact)
+        assertEquals(original.taxRateExact, restored.taxRateExact)
+        assertEquals(original.taxRateId, restored.taxRateId)
+    }
+
 }

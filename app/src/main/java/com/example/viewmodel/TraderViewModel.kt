@@ -4296,6 +4296,19 @@ class TraderViewModel(
         val state = _uiState.value
         if (state.isPaymentUnverifiedHold || state.isSubmittingSale) return false
         val draft = state.savedDrafts.firstOrNull { it.id == draftId } ?: return false
+        // Stock changes must not silently rewrite or remove the merchant's saved lines.
+        // Keep the entire production draft available rather than partially restoring it.
+        if (!state.currentSession.isDemoSession && draft.items.any { item ->
+                val currentProduct = state.products.firstOrNull { it.id == item.product.id } ?: item.product
+                currentProduct.isStockTracked && item.quantity > currentProduct.stockCountExact
+            }) {
+            showBanner(
+                ar = "تغير المخزون المتاح. احتفظنا بالمسودة دون تغيير الكميات.",
+                en = "Available stock changed. Your draft was kept without changing quantities.",
+                isError = true
+            )
+            return false
+        }
         val restoredItems = draft.items.mapNotNull { item ->
             val freshProd = state.products.firstOrNull { it.id == item.product.id } ?: item.product
             if (freshProd.isStockTracked) {
