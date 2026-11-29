@@ -68,7 +68,7 @@ class StaffWorkspaceComposeTest {
 
         composeTestRule.onNodeWithText("تسجيل الدخول إلى حسابك").assertIsDisplayed()
         composeTestRule.onNodeWithTag("staff_signin_version")
-            .performScrollTo().assertTextContains("${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})")
+            .performScrollTo().assertTextContains("الإصدار \u2066${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})\u2069")
 
         // Enter email and password
         composeTestRule.onNodeWithTag("staff_signin_email_input").performTextInput("staff@al-zaytouna.ps")
