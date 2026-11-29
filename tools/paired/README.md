@@ -4,8 +4,9 @@ Synthetic-only paired verification connecting the Android client (`ProductionTra
 
 ## Current Verification Status
 
-- Verified **12 real sale vectors** across 3 companies (ILS exclusive/inclusive/no-tax, JOD inclusive/exclusive/no-tax), **6 backend domain reconciliations**, and foreign-tenant zero-leakage against Account's `d096` post-qualification runtime baseline (Account runtime business source unchanged since).
-- Because `tools/paired/backend.php` defaults `PAIRED_BACKEND_SHA` to `220f5c78fcedcbd2b045d0e9100317a11da07504` and checks a clean tracked backend checkout, pass `PAIRED_BACKEND_SHA=<40-hex-sha>` explicitly for newer clean backend commits (e.g., `d096`).
+- Historical code-9 source `5b8cbb5` passed **12 real sale vectors**, six reconciliations and foreign-tenant isolation against Account `90bf9bd`. This does not qualify a later Android or backend revision.
+- `tools/paired/backend.php` requires an explicit 40-character `PAIRED_BACKEND_SHA` and a clean tracked backend checkout. There is no implicit current-source fallback. Pin both repositories in every result.
+- Code-10 release qualification and live read-only bootstrap/parser checks are distinct from this synthetic financial harness. Exact combined performance-backend/code-10 pairing remains pending.
 
 ## Invariants
 
