@@ -4,6 +4,7 @@ import com.example.data.mobile.contract.CanonicalSerializationException
 import com.example.data.mobile.contract.ServerUlid
 import com.example.data.mobile.contract.StrictJsonObject
 import com.example.data.mobile.contract.StrictJsonParser
+import com.example.data.mobile.readclient.http.HttpTransportException
 
 /**
  * Bounded query parameters for catalog and customer directory pagination.
@@ -305,7 +306,16 @@ class SmallTraderReadClient(
             }
         } catch (e: Exception) {
             if (e is java.util.concurrent.CancellationException) throw e
-            ReadClientResult.NetworkUnknown(category = "NETWORK_ERROR")
+            if (e is HttpTransportException && e.category in setOf(
+                    HttpTransportException.CATEGORY_SECURITY_VIOLATION,
+                    HttpTransportException.CATEGORY_PAYLOAD_TOO_LARGE,
+                    HttpTransportException.CATEGORY_MALFORMED_UTF8,
+                    HttpTransportException.CATEGORY_UNSUPPORTED_PROTOCOL
+                )) {
+                ReadClientResult.ParseFailure(category = "TRANSPORT_CONTRACT_ERROR")
+            } else {
+                ReadClientResult.NetworkUnknown(category = "NETWORK_ERROR")
+            }
         }
     }
 

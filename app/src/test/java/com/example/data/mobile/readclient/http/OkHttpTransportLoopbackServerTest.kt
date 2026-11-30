@@ -55,6 +55,49 @@ class OkHttpTransportLoopbackServerTest {
     }
 
     @Test
+    fun bootstrapCurrencyMetadataReachesRealTransportAndStrictParser() {
+        val fixture = generateSequence(java.io.File(System.getProperty("user.dir"))) { it.parentFile }
+            .map { java.io.File(it, "docs/integration/mobile-v1/fixtures/golden-bootstrap.json") }
+            .first { it.isFile }.readText()
+            .replace("01JCV8X9M2NQW3TYZ4R5S6789A", validCompanyUlid.value)
+            .replace("\"base_currency\": \"ILS\"", "\"base_currency\": \"ILS\", \"currency_minor_units\": 2")
+        val requests = java.util.concurrent.atomic.AtomicInteger()
+        server!!.createContext("/api/mobile/v1/companies/${validCompanyUlid.value}/bootstrap") { exchange ->
+            requests.incrementAndGet()
+            assertEquals("GET", exchange.requestMethod)
+            assertEquals("include=currency_minor_units", exchange.requestURI.rawQuery)
+            assertEquals("Bearer $validToken", exchange.requestHeaders.getFirst("Authorization"))
+            val bytes = fixture.toByteArray(StandardCharsets.UTF_8)
+            exchange.responseHeaders.set("Content-Type", "application/json")
+            exchange.sendResponseHeaders(200, bytes.size.toLong())
+            exchange.responseBody.use { it.write(bytes) }
+            exchange.close()
+        }
+        val client = SmallTraderReadClient(OkHttpTransport(baseOrigin, allowHttpLoopback = true), baseOrigin, allowHttpLoopback = true)
+        val result = client.getBootstrap(validToken, validCompanyUlid, includeCurrencyMinorUnits = true)
+        assertTrue("Actual transport and parser must accept startup metadata: $result", result is ReadClientResult.Success)
+        assertEquals(1, requests.get())
+    }
+
+    @Test
+    fun bootstrapIncludeRemainsBoundedAndUnavailableOnOtherEndpoints() {
+        val transport = OkHttpTransport(baseOrigin, allowHttpLoopback = true)
+        for ((suffix, value) in listOf(
+            "bootstrap" to "currency_minor_units,private",
+            "bootstrap" to "",
+            "bootstrap" to "CURRENCY_MINOR_UNITS",
+            "products" to "currency_minor_units",
+            "auth/challenge" to "currency_minor_units"
+        )) {
+            val path = if (suffix.startsWith("auth/")) "/api/mobile/v1/$suffix" else "/api/mobile/v1/companies/${validCompanyUlid.value}/$suffix"
+            val error = assertThrows(HttpTransportException::class.java) {
+                transport.execute(TransportRequest(HttpMethod.GET, path, baseOrigin, mapOf("include" to value)))
+            }
+            assertEquals(HttpTransportException.CATEGORY_SECURITY_VIOLATION, error.category)
+        }
+    }
+
+    @Test
     fun testRealLoopbackGetRoundTrip() {
         server!!.createContext("/api/mobile/v1/companies/${validCompanyUlid.value}/products", HttpHandler { exchange ->
             assertEquals("GET", exchange.requestMethod)
