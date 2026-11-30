@@ -608,6 +608,8 @@ class StaffWorkspaceViewModelTest {
             // Verify sequential requests over wire
             assertTrue("Expected at least 5 requests on wire", env.transport.requestsReceived.size >= 5)
             assertEquals("/api/mobile/v1/auth/challenge", env.transport.requestsReceived[0].path)
+            assertTrue(env.transport.requestsReceived[0].body?.contains(
+                "\"app_version\":\"${com.example.BuildConfig.VERSION_NAME}\"") == true)
             assertEquals("/api/mobile/v1/auth/login", env.transport.requestsReceived[1].path)
             assertTrue(
                 "Login request body must contain challenge nonce",
@@ -1443,6 +1445,33 @@ class StaffWorkspaceViewModelTest {
         assertTrue(vm.productSelectorState.candidates.isEmpty())
     }
 
+    @Test
+    fun signInShowsBilingualInitializationCategoriesWithoutLeakingServerDetails() = runTest(testDispatcher) {
+        val cases = listOf(
+            Triple(com.example.data.mobile.session.AuthenticationFailure.CONTRACT, "complete setup", "إعداد التطبيق"),
+            Triple(com.example.data.mobile.session.AuthenticationFailure.COMPANY_CONFIGURATION, "mobile setup", "منشأتك"),
+            Triple(com.example.data.mobile.session.AuthenticationFailure.NETWORK, "connection", "اتصالك"),
+            Triple(com.example.data.mobile.session.AuthenticationFailure.SERVICE_DISABLED, "not enabled", "غير مفعّل")
+        )
+        for ((category, english, arabic) in cases) {
+            for (language in listOf(com.example.model.AppLanguage.EN, com.example.model.AppLanguage.AR)) {
+                fakeCoordinator.loginResultProvider = { _, _, _, _ ->
+                    CoordinatorResult.Error("private-password-token-nonce-details", category)
+                }
+                val vm = StaffWorkspaceViewModel(fakeCoordinator, "https://small-trader.example.com", ioDispatcher = testDispatcher)
+                advanceUntilIdle()
+                if (vm.uiState.value.language != language) vm.toggleLanguage()
+                vm.signIn("staff@example.com", passwordOverride = "password")
+                advanceUntilIdle()
+                val message = vm.uiState.value.errorMessage.orEmpty()
+                assertTrue(message.contains(if (language == com.example.model.AppLanguage.EN) english else arabic))
+                assertFalse(message.contains("private-password"))
+                assertFalse(vm.uiState.value.isSubmitting)
+                assertEquals(StaffWorkspacePhase.SIGN_IN, vm.uiState.value.phase)
+            }
+        }
+    }
+
 }
 
 private class RoutingMockTransport : ReadClientTransport {
@@ -1463,6 +1492,7 @@ private class TestCoordinatorClock(
 ) : CoordinatorClock {
     override fun nowEpochMs(): Long = epochMs
     override fun nowIsoUtc(): String = isoUtc
+
 }
 
 /**

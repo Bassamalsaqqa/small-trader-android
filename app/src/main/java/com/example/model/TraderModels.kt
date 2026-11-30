@@ -323,7 +323,9 @@ data class SaleDraft(
     val discountPreset: DiscountPreset = DiscountPreset.NONE,
     val customDiscountText: String = "",
     val subtotalIls: Double = items.sumOf { it.lineTotal },
-    val netTotalIls: Double = items.sumOf { it.lineTotal }
+    val netTotalIls: Double = items.sumOf { it.lineTotal },
+    // In-memory drafts created by the current save path carry explicit discount intent.
+    val hasExplicitDiscountIntent: Boolean = false
 ) {
     fun title(lang: AppLanguage): String = lang.tr(titleAr, titleEn)
     val totalQuantityDecimal: BigDecimal

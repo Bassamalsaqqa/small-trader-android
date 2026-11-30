@@ -565,7 +565,7 @@ class StaffWorkspaceViewModel(
             // Step 1: Real challenge request
             val challengeResult = try {
                 withContext(ioDispatcher) {
-                    coord.requestChallenge(rememberSession = rememberSession)
+                    coord.requestChallenge(appVersion = BuildConfig.VERSION_NAME, rememberSession = rememberSession)
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -590,10 +590,7 @@ class StaffWorkspaceViewModel(
                 _uiState.update {
                     it.copy(
                         isSubmitting = false,
-                        errorMessage = if (it.language == AppLanguage.AR)
-                            "تعذر الحصول على رمز التحدي للمصادقة"
-                        else
-                            "Failed to acquire authentication challenge"
+                        errorMessage = authenticationErrorMessage((challengeResult as? CoordinatorResult.Error)?.category.orEmpty(), it.language)
                     )
                 }
                 return@launch
@@ -715,7 +712,7 @@ class StaffWorkspaceViewModel(
                     _uiState.update {
                         it.copy(
                             isSubmitting = false,
-                            errorMessage = if (it.language == AppLanguage.AR) "فشل تسجيل الدخول" else "Could not complete the request. Try again"
+                            errorMessage = authenticationErrorMessage(result.category, it.language)
                         )
                     }
                 }
@@ -875,7 +872,7 @@ class StaffWorkspaceViewModel(
                     _uiState.update {
                         it.copy(
                             isSubmitting = false,
-                            errorMessage = if (it.language == AppLanguage.AR) "فشل التحقق من الرمز" else "Could not complete the request. Try again"
+                            errorMessage = authenticationErrorMessage(result.category, it.language)
                         )
                     }
                 }
