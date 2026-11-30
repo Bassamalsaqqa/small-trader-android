@@ -4,7 +4,7 @@ Lean pilot release playbook for `com.aistudio.smalltrader.psdukx`. Defines proce
 
 ## 1. Current Identity & Outbox Upgrade Rules
 
-- **Current Version (`app/build.gradle.kts`):** `versionName = "1.4.2"`, `versionCode = 8` (staged candidate in **private userdata (NOT published on GitHub)**; not yet distributed, pending hardware acceptance). `applicationId = "com.aistudio.smalltrader.psdukx"`, default origin `https://account.palsync.net`. Prior `v1.4.1` (`versionCode = 7`, SHA-256 `52fc432722bb356bef67089c62841413cc0035bace8d357514ecde11ee4b5383`) remains the current physical-testing APK until upgrade distribution is approved; `v1.4` (`versionCode = 6`, SHA-256 `4694e5fb4eec8d9623e00b1519a744224f8496397f020e61f6394814528471fe`) remains **superseded** and must not be distributed.
+- **Current source identity:** `versionName = "1.4.5"`, `versionCode = 11`, prepared as a private manual-test follow-up to code10. A version bump alone does not establish a built/verified artifact; use the external release manifest for APK checksum, signer, source and qualification. `applicationId = "com.aistudio.smalltrader.psdukx"`, origin `https://account.palsync.net` remain unchanged. Preserve all prior signed code7/8/9/10 artifacts. Physical upgrade/local-data/Keystore/outbox acceptance remains unverified.
 - **Signing Incompatibility & Pending Outbox Rule:** The release signing certificate is **incompatible** with debug installs (`INSTALL_FAILED_UPDATE_INCOMPATIBLE`). **Preserve pending offline outbox records; NEVER uninstall, clear app data, or downgrade an installation holding pending outbox sales.** Always bump `versionCode` for every distributed build.
 - **Independent Versioning:** Android, mobile API contract revision, and Laravel backend version independently; record tested compatibility externally in release notes rather than pinning self-referential HEAD SHAs inside source docs.
 
@@ -40,5 +40,5 @@ Approval & Distribution: <Owner decision and private channel>
 ## 4. Current Release Limits
 
 - The Account web release is live from `main`; a current off-host snapshot restored and migrated successfully in isolation. Historical and independent key-loss recovery remain unverified.
-- Mobile API & offline capture remain **OFF** by default; **mobile document discounts are NOT implemented** (future proposal only; nonzero discounts rejected in production); shift-close submission remains **blocked**; physical device/KVM acceptance remains **unverified**.
+- Template defaults remain conservative. Deployed backend96c3544 enables authorized Mobile V1/merchant/V2 online-core globally; offline capture/company policies remain **OFF**; **mobile document discounts are NOT implemented** (future proposal only; nonzero discounts rejected in production); shift-close submission remains **blocked**; physical device/KVM acceptance remains **unverified**.
 - References: [Android versioning](https://developer.android.com/studio/publish/versioning), [App signing](https://developer.android.com/studio/publish/app-signing), [apksigner](https://developer.android.com/tools/apksigner).
