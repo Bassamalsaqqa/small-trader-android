@@ -58,6 +58,8 @@ import com.example.data.mobile.readclient.BootstrapUnit
 import com.example.data.mobile.readclient.CustomerDirectoryItem
 import com.example.data.mobile.readclient.DefaultWarehouse
 import com.example.data.mobile.readclient.ProductCatalogItem
+import com.example.data.mobile.readclient.ProductLookupBatchResult
+import com.example.data.mobile.readclient.ProductLookupQuery
 import com.example.data.mobile.readclient.ReadClientTransport
 import com.example.data.mobile.session.StaffAuthState
 import com.example.data.mobile.session.StaffSessionCoordinator
@@ -876,6 +878,102 @@ class ProductionTraderRepository(
             } else {
                 Result.failure(res.exceptionOrNull() ?: RuntimeException("Failed to search products"))
             }
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Exact-ID warehouse-scoped product lookup for draft/intent verification.
+     *
+     * - Enforces active auth scope and cancellation checks before and after every chunk.
+     * - Requires a canonical Crockford ULID [warehouseId] matching [defaultWarehouse.id] (never fabricates).
+     * - Deduplicates [productIds], bounds total distinct IDs to [ContractConstants.MAX_LINE_ITEMS],
+     *   and chunks sequentially by `<= 30` ([ProductLookupQuery.MAX_LOOKUP_IDS]).
+     * - Preserves full [ProductCatalogItem] units/conversions without mapping through [mapProductFromCatalog]
+     *   and without touching `_productsFlow`, `_productsHasMoreFlow`, or `offlineLeaseStore`.
+     */
+    override suspend fun lookupProductsByIds(
+        productIds: List<String>,
+        warehouseId: String?
+    ): Result<ProductLookupBatchResult> = withContext(ioDispatcher) {
+        if (authScopeProvider != null && !isScopeActive()) {
+            return@withContext Result.failure(SecurityException("Scope validation failed: current session is superseded or revoked."))
+        }
+        if (warehouseId.isNullOrBlank() || !ServerUlid.isValid(warehouseId)) {
+            return@withContext Result.failure(IllegalArgumentException("A canonical Crockford ULID warehouse_id is required for exact-ID lookup."))
+        }
+        val requestedWarehouse = ServerUlid.parse(warehouseId)
+        if (requestedWarehouse != defaultWarehouse.id) {
+            return@withContext Result.failure(IllegalStateException("Lookup warehouse_id ($requestedWarehouse) does not match active session warehouse (${defaultWarehouse.id})."))
+        }
+        if (productIds.isEmpty()) {
+            return@withContext Result.failure(IllegalArgumentException("At least one product ID is required for exact-ID lookup."))
+        }
+        val distinctIds = LinkedHashSet<ServerUlid>(productIds.size)
+        for (rawId in productIds) {
+            if (!ServerUlid.isValid(rawId)) {
+                return@withContext Result.failure(IllegalArgumentException("Invalid product ULID for exact-ID lookup: '$rawId'"))
+            }
+            distinctIds.add(ServerUlid.parse(rawId))
+        }
+        val orderedDistinct = distinctIds.toList()
+        if (orderedDistinct.size > ContractConstants.MAX_LINE_ITEMS) {
+            return@withContext Result.failure(
+                IllegalArgumentException("Exact-ID lookup exceeds maximum bounded ${ContractConstants.MAX_LINE_ITEMS} distinct products (got ${orderedDistinct.size}).")
+            )
+        }
+
+        try {
+            val before = requireActiveScope()
+            val aggregated = LinkedHashMap<String, ProductCatalogItem>(orderedDistinct.size)
+            val chunks = orderedDistinct.chunked(ProductLookupQuery.MAX_LOOKUP_IDS)
+            for (chunk in chunks) {
+                kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.let {
+                    if (!it.isActive) throw kotlinx.coroutines.CancellationException()
+                }
+                if (authScopeProvider != null && !isScopeActive()) {
+                    throw SecurityException("Scope validation failed: current session is superseded or revoked.")
+                }
+                check(requireActiveScope() == before) { "Session changed during exact-ID product lookup" }
+
+                val query = ProductLookupQuery(ids = chunk, warehouseId = requestedWarehouse)
+                val res = apiClient.lookupProducts(companyId, query)
+                if (res.isFailure) {
+                    val err = res.exceptionOrNull() ?: RuntimeException("Exact-ID product lookup failed")
+                    if (err is kotlinx.coroutines.CancellationException) throw err
+                    return@withContext Result.failure(err)
+                }
+
+                kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.let {
+                    if (!it.isActive) throw kotlinx.coroutines.CancellationException()
+                }
+                if (authScopeProvider != null && !isScopeActive()) {
+                    throw SecurityException("Scope validation failed: current session is superseded or revoked.")
+                }
+                check(requireActiveScope() == before) { "Session changed during exact-ID product lookup" }
+
+                val page = res.getOrThrow()
+                check(page.companyId == companyId) { "Tenant mismatch in exact-ID product lookup" }
+                check(page.lookupContext.warehouseId == requestedWarehouse) { "Warehouse mismatch in exact-ID product lookup" }
+                check(page.lookupContext.requestedIds == chunk) { "Requested IDs mismatch in exact-ID product lookup" }
+
+                for (item in page.products) {
+                    if (aggregated.put(item.id.value, item) != null) {
+                        throw IllegalStateException("Duplicate product ID returned across lookup chunks: ${item.id.value}")
+                    }
+                }
+            }
+
+            Result.success(
+                ProductLookupBatchResult(
+                    companyId = companyId,
+                    warehouseId = requestedWarehouse,
+                    requestedIds = orderedDistinct,
+                    productsById = aggregated
+                )
+            )
         } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) throw e
             Result.failure(e)

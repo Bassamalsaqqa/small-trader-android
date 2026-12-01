@@ -20,6 +20,8 @@ import com.example.data.mobile.readclient.CustomerDirectoryResponse
 import com.example.data.mobile.readclient.HttpMethod
 import com.example.data.mobile.readclient.ProductCatalogItem
 import com.example.data.mobile.readclient.ProductCatalogResponse
+import com.example.data.mobile.readclient.ProductLookupQuery
+import com.example.data.mobile.readclient.ProductLookupResponse
 import com.example.data.mobile.readclient.ReadClientErrorResponse
 import com.example.data.mobile.readclient.ReadClientTransport
 import com.example.data.mobile.readclient.TransportRequest
@@ -250,6 +252,51 @@ class MobileMerchantApiClient(
                 Result.failure(HttpTransportException(HttpTransportException.CATEGORY_SERVER_ERROR, parseErrorMessage(response.body, response.statusCode)))
             }
         } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Opt-in exact-ID warehouse-scoped product lookup (`1..30` distinct ULIDs).
+     * Fails closed on legacy 6-key envelopes, hybrid envelopes, non-200 status codes,
+     * or mismatched company/warehouse/requested_ids context.
+     */
+    fun lookupProducts(
+        companyId: ServerUlid,
+        query: ProductLookupQuery
+    ): Result<ProductLookupResponse> {
+        return try {
+            val path = "/api/mobile/v1/companies/${companyId.value}/products"
+            val request = TransportRequest(
+                method = HttpMethod.GET,
+                path = path,
+                baseOrigin = baseOrigin,
+                queryParams = query.toQueryParams(),
+                headers = authHeaders()
+            )
+            val response = transport.execute(request)
+            if (response.statusCode == 200) {
+                val obj = StrictJsonParser.parseObject(response.body)
+                Result.success(ProductLookupResponse.parseVerified(obj, companyId, query))
+            } else {
+                val rejection = parseAuthoritativeRejection(
+                    response = response,
+                    requestCompanyId = companyId.value,
+                    requestIdempotencyKey = null
+                )
+                val errorMsg = rejection?.message ?: parseErrorMessage(response.body, response.statusCode)
+                Result.failure(
+                    HttpTransportException(
+                        category = HttpTransportException.CATEGORY_SERVER_ERROR,
+                        message = errorMsg,
+                        httpStatusCode = response.statusCode,
+                        authoritativeErrorCode = rejection?.code,
+                        companyId = rejection?.companyId ?: companyId.value
+                    )
+                )
+            }
+        } catch (e: Exception) {
+            if (e is java.util.concurrent.CancellationException) throw e
             Result.failure(e)
         }
     }

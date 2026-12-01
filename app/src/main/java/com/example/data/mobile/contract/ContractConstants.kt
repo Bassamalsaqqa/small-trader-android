@@ -8,7 +8,9 @@ package com.example.data.mobile.contract
 object ContractConstants {
     const val CONTRACT_VERSION: String = "mobile-v1"
     const val CONTRACT_REVISION: Int = 3
-    const val MANIFEST_SHA256: String = "648abd7360ebe9ccc87c98c80d177f1e1918a5115ba3ada0fdfcd26687f5e631"
+    // Current-document drift pin (no runtime consumers outside ContractManifestDriftTest);
+    // frozen Revision 3 witness constants in ReadPilotHandoffConfig and CONTRACT_REVISION remain untouched.
+    const val MANIFEST_SHA256: String = "46496a1213ae66d8e10b48ca921ae787cd2d889bc33ed9e130d08766ab85ce97"
 
     // Server entity public ID: strict 26-character Crockford Base32 ULID starting with [0-7]
     val CROCKFORD_ULID_REGEX: Regex = Regex("^[0-7][0-9A-HJKMNP-TV-Z]{25}\$")

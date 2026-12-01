@@ -248,6 +248,12 @@ class OkHttpTransport(
 
         // 4. Query Parameter Validation & Bounding
         val basePath = if (request.path.contains('?')) request.path.substringBefore('?') else request.path
+        if (request.path.contains('?') && request.queryParams.isNotEmpty()) {
+            throw HttpTransportException(
+                HttpTransportException.CATEGORY_SECURITY_VIOLATION,
+                "Request must not mix inline path query parameters with queryParams"
+            )
+        }
         try {
             EndpointSecurity.validateEndpointQueryParams(basePath, request.queryParams)
         } catch (e: Exception) {
@@ -353,6 +359,19 @@ class OkHttpTransport(
         }
 
         val targetUrl = buildTargetUrl(this.validatedOrigin, request.path, request.queryParams)
+        if (request.queryParams.containsKey("ids") || request.queryParams.containsKey("warehouse_id")) {
+            val rawWireQuery = targetUrl.query ?: ""
+            try {
+                EndpointSecurity.validateRawQueryString(basePath, rawWireQuery)
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                if (e is VirtualMachineError) throw e
+                throw HttpTransportException(
+                    HttpTransportException.CATEGORY_SECURITY_VIOLATION,
+                    e.message ?: "Encoded lookup query string exceeds endpoint bounds"
+                )
+            }
+        }
 
         // 6. Build OkHttp Request
         val requestBuilder = Request.Builder()
