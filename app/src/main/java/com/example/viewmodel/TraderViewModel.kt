@@ -5,11 +5,18 @@ import com.example.ui.navigation.MerchantAction
 import com.example.ui.navigation.allowed
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.data.CurrentAuthScope
 import com.example.data.OfflineDemoTraderRepository
 import com.example.data.SampleCatalog
 import com.example.data.TraderRepository
 import com.example.data.ProductionTraderRepository
+import com.example.data.mobile.contract.ContractConstants
+import com.example.data.mobile.contract.ServerUlid
 import com.example.data.mobile.contract.v2.PaymentDecimalConsistency
+import com.example.data.mobile.readclient.ProductCatalogItem
+import com.example.data.mobile.readclient.ProductLookupBatchResult
+import com.example.data.mobile.readclient.ProductPackagingUnit
+import com.example.data.mobile.readclient.http.HttpTransportException
 import com.example.model.AppLanguage
 import com.example.model.BasketItem
 import com.example.model.BluetoothPrinterDevice
@@ -26,6 +33,7 @@ import com.example.model.ProductCategory
 import com.example.model.PurchaseBill
 import com.example.model.PurchaseLineItem
 import com.example.model.SaleDraft
+import com.example.model.withStableLineIds
 import com.example.model.PaymentAllocationInput
 import com.example.model.SettlementTarget
 import com.example.model.SettlementTargetsResponse
@@ -41,6 +49,7 @@ import java.math.BigDecimal
 import java.math.RoundingMode
 import kotlin.math.floor
 import kotlin.math.max
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -66,10 +75,12 @@ class TraderViewModel(
 
     private val productionRepository = repository as? ProductionTraderRepository
     private val recoverSales = productionRepository?.takeIf { it.supportsSaleRecovery }
+    private val initialSession = repository.getCurrentSession()
+    private val initialProducts = repository.getProducts()
 
     private val _uiState = MutableStateFlow(
         TraderUiState(
-            products = repository.getProducts(),
+            products = initialProducts,
             stockMovements = repository.getStockMovements(),
             invoices = repository.getInvoices(),
             customers = repository.getCustomers(),
@@ -78,8 +89,10 @@ class TraderViewModel(
             purchaseBills = repository.getPurchaseBills(),
             supplierPayments = repository.getSupplierPayments(),
             expenses = repository.getExpenses(),
-            currentSession = repository.getCurrentSession(),
+            currentSession = initialSession,
+            availableUsers = if (initialSession.isDemoSession) SampleCatalog.demoStaff else listOf(initialSession),
             businessInfo = repository.getBusinessInfo(),
+            savedDrafts = if (initialSession.isDemoSession) SampleCatalog.initialSaleDrafts(initialProducts) else emptyList(),
             saleTaxOptions = productionRepository?.bootstrapTaxes.orEmpty(),
             draftExpenseOperationId = repository.getDraftOperationId("expense"),
             draftStockAdjustOperationId = repository.getDraftOperationId("inventory.adjustment"),
@@ -241,6 +254,8 @@ class TraderViewModel(
     private var customerStatementGeneration = 0L
     private var productHistoryJob: Job? = null
     private var productHistoryGeneration = 0L
+    private var resumeDraftJob: Job? = null
+    private var resumeDraftGeneration = 0L
     private var customItemCounter = 1
 
     private fun ensureActiveScope(): Boolean {
@@ -266,6 +281,9 @@ class TraderViewModel(
         customerSettlementGeneration++
         supplierSettlementJob?.cancel()
         supplierSettlementGeneration++
+        resumeDraftJob?.cancel()
+        resumeDraftJob = null
+        resumeDraftGeneration++
         _uiState.update { state ->
             state.copy(
                 isScopeInvalidated = true,
@@ -292,6 +310,24 @@ class TraderViewModel(
                 expenses = emptyList(),
                 invoices = emptyList(),
                 basket = emptyList(),
+                savedDrafts = emptyList(),
+                isResumingDraft = false,
+                resumingDraftId = null,
+                saleSessionId = state.saleSessionId + 1,
+                discountPreset = DiscountPreset.NONE,
+                customDiscountText = "",
+                customerNote = "",
+                cashInputText = "",
+                isSubmittingSale = false,
+                isActionBusy = false,
+                isPaymentUnverifiedHold = false,
+                checkoutErrorAr = null,
+                checkoutErrorEn = null,
+                saleTaxOptions = emptyList(),
+                activeOfflineSaleLease = null,
+                pendingOfflineSalesCount = 0,
+                pendingOfflineSalesTotalExact = BigDecimal.ZERO,
+                rejectedCashSales = emptyList(),
                 selectedCustomerId = null,
                 selectedProductForDetail = null,
                 selectedProductHistory = null,
@@ -468,6 +504,9 @@ class TraderViewModel(
         customerSettlementGeneration++
         supplierSettlementJob?.cancel()
         supplierSettlementGeneration++
+        resumeDraftJob?.cancel()
+        resumeDraftJob = null
+        resumeDraftGeneration++
 
         _uiState.update { state ->
             val safe = TraderNavigationPolicy.allows(user, state.currentScreen)
@@ -475,8 +514,12 @@ class TraderViewModel(
             val allowCustomerDetail = TraderNavigationPolicy.allows(user, TraderScreen.CUSTOMER_DETAIL) &&
                 (user.permissions == null || "customers.view" in user.permissions)
             val allowProductDetail = TraderNavigationPolicy.allows(user, TraderScreen.PRODUCT_DETAIL)
+            val clearDemoDraftsForProd = state.currentSession.isDemoSession && !user.isDemoSession
             state.copy(
                 currentSession = user,
+                savedDrafts = if (clearDemoDraftsForProd) emptyList() else state.savedDrafts,
+                isResumingDraft = false,
+                resumingDraftId = null,
                 currentScreen = nextScreen,
                 selectedRoot = if (safe) state.selectedRoot else TraderScreen.HOME,
                 screenHistory = state.screenHistory.filter { TraderNavigationPolicy.allows(user, it) },
@@ -634,6 +677,7 @@ class TraderViewModel(
         if (!ensureActiveScope()) return
         if (!TraderNavigationPolicy.allows(_uiState.value.currentSession, target)) return
         val currentNavState = _uiState.value
+        if (currentNavState.isResumingDraft && target == TraderScreen.CASH_PAYMENT) return
         if (currentNavState.isPaymentUnverifiedHold && (target == TraderScreen.INVOICE_REVIEW || target == TraderScreen.NEW_SALE)) {
             _uiState.update { it.copy(currentScreen = TraderScreen.CASH_PAYMENT) }
             syncProductSearchForScreen(TraderScreen.CASH_PAYMENT)
@@ -1454,6 +1498,21 @@ class TraderViewModel(
         adjustProductStock(productId, amount, "إعادة تزويد سريع للرفوف (+${amount})")
     }
 
+    private fun matchesCatalogLineEconomics(line: BasketItem, catalogProduct: Product): Boolean {
+        val catalogPrice = catalogProduct.priceExact ?: BigDecimal.ZERO
+        val taxMatches = (line.taxRateExact == null && catalogProduct.taxRateExact == null) ||
+            (line.taxRateExact != null && catalogProduct.taxRateExact != null &&
+                line.taxRateExact.compareTo(catalogProduct.taxRateExact) == 0)
+        return line.product.id == catalogProduct.id &&
+            line.product.productUnitId == catalogProduct.productUnitId &&
+            line.product.conversionToBaseExact.compareTo(catalogProduct.conversionToBaseExact) == 0 &&
+            line.unitPriceExact.compareTo(catalogPrice) == 0 &&
+            line.taxRateId == catalogProduct.taxRateId &&
+            taxMatches &&
+            line.isTaxInclusive == catalogProduct.isTaxInclusive &&
+            line.precomputedLineTotalExact == null
+    }
+
     // POS Basket with Overselling Prevention Safeguard
     fun addProductToBasket(product: Product, count: Int = 1) {
         if (!ensureActiveScope()) return
@@ -1467,10 +1526,10 @@ class TraderViewModel(
         if (count <= BigDecimal.ZERO) return
         _uiState.update { state ->
             val productInCatalog = state.products.firstOrNull { it.id == product.id } ?: product
-            val existingIndex = state.basket.indexOfFirst { it.product.id == product.id }
-            val currentQty = if (existingIndex >= 0) state.basket[existingIndex].quantity else BigDecimal.ZERO
+            val existingIndex = state.basket.indexOfFirst { matchesCatalogLineEconomics(it, productInCatalog) }
+            val currentBaseDemand = state.basketBaseDemandExact(productInCatalog.id)
 
-            // If product is stock-tracked, enforce physical inventory cap
+            // If product is stock-tracked, enforce physical inventory cap in base units
             if (productInCatalog.isStockTracked) {
                 if (productInCatalog.stockCountExact <= BigDecimal.ZERO) {
                     return@update state.copy(
@@ -1479,19 +1538,26 @@ class TraderViewModel(
                         isBannerError = true
                     )
                 }
-                if (currentQty >= productInCatalog.stockCountExact) {
+                val unitConv = productInCatalog.conversionToBaseExact.takeIf { it > BigDecimal.ZERO } ?: BigDecimal.ONE
+                val remainingBase = productInCatalog.stockCountExact.subtract(currentBaseDemand)
+                if (remainingBase <= BigDecimal.ZERO || (unitConv.compareTo(BigDecimal.ONE) != 0 && remainingBase < unitConv)) {
                     return@update state.copy(
                         lastScannedBannerAr = "تم الوصول للحد الأقصى لمخزون: ${productInCatalog.nameAr} (${WesternFormatters.formatQuantity(productInCatalog.stockCountExact)})",
                         lastScannedBannerEn = "Maximum available stock reached for ${productInCatalog.nameEn} (${WesternFormatters.formatQuantity(productInCatalog.stockCountExact)})",
                         isBannerError = true
                     )
                 }
-                val allowedCount = (productInCatalog.stockCountExact - currentQty).coerceAtMost(count)
+                val maxAddableByStock = if (unitConv.compareTo(BigDecimal.ONE) == 0) {
+                    remainingBase
+                } else {
+                    remainingBase.divideToIntegralValue(unitConv)
+                }
+                val allowedCount = maxAddableByStock.coerceAtMost(count)
                 if (allowedCount <= BigDecimal.ZERO) return@update state
 
                 val updatedBasket = if (existingIndex >= 0) {
                     state.basket.mapIndexed { idx, item ->
-                        if (idx == existingIndex) item.copy(quantity = item.quantity + allowedCount) else item
+                        if (idx == existingIndex) item.copy(quantity = item.quantity + allowedCount, precomputedLineTotalExact = null) else item
                     }
                 } else {
                     state.basket + BasketItem(product = productInCatalog, quantity = allowedCount)
@@ -1501,7 +1567,7 @@ class TraderViewModel(
                 // Non-stock line (custom item): permissible addition without stock caps
                 val updatedBasket = if (existingIndex >= 0) {
                     state.basket.mapIndexed { idx, item ->
-                        if (idx == existingIndex) item.copy(quantity = item.quantity + count) else item
+                        if (idx == existingIndex) item.copy(quantity = item.quantity + count, precomputedLineTotalExact = null) else item
                     }
                 } else {
                     state.basket + BasketItem(product = productInCatalog, quantity = count)
@@ -1511,13 +1577,84 @@ class TraderViewModel(
         }
     }
 
-    fun decrementProductInBasket(productId: String) {
+    fun incrementBasketLine(lineId: String) {
+        if (!ensureActiveScope()) return
+        if (_uiState.value.isPaymentUnverifiedHold || _uiState.value.isSubmittingSale) return
+        _uiState.update { state ->
+            val targetIndex = state.basket.indexOfFirst { it.lineId == lineId }
+            if (targetIndex < 0) return@update state
+            val targetItem = state.basket[targetIndex]
+            val catalogProduct = state.products.firstOrNull { it.id == targetItem.product.id }
+            val isTracked = catalogProduct?.isStockTracked ?: targetItem.product.isStockTracked
+            if (isTracked) {
+                val stockBase = catalogProduct?.stockCountExact ?: targetItem.product.stockCountExact
+                if (stockBase <= BigDecimal.ZERO) {
+                    return@update state.copy(
+                        lastScannedBannerAr = "غير متوفر (نفد المخزون): ${targetItem.product.nameAr}",
+                        lastScannedBannerEn = "Out of stock: ${targetItem.product.nameEn}",
+                        isBannerError = true
+                    )
+                }
+                val unitConv = targetItem.product.conversionToBaseExact.takeIf { it > BigDecimal.ZERO } ?: BigDecimal.ONE
+                val currentBaseDemand = state.basketBaseDemandExact(targetItem.product.id)
+                val remainingBase = stockBase.subtract(currentBaseDemand)
+                if (remainingBase <= BigDecimal.ZERO || (unitConv.compareTo(BigDecimal.ONE) != 0 && remainingBase < unitConv)) {
+                    return@update state.copy(
+                        lastScannedBannerAr = "تم الوصول للحد الأقصى لمخزون: ${targetItem.product.nameAr} (${WesternFormatters.formatQuantity(stockBase)})",
+                        lastScannedBannerEn = "Maximum available stock reached for ${targetItem.product.nameEn} (${WesternFormatters.formatQuantity(stockBase)})",
+                        isBannerError = true
+                    )
+                }
+                val allowed = if (unitConv.compareTo(BigDecimal.ONE) == 0) remainingBase.coerceAtMost(BigDecimal.ONE) else BigDecimal.ONE
+                if (allowed <= BigDecimal.ZERO) return@update state
+                val updated = state.basket.mapIndexed { idx, item ->
+                    if (idx == targetIndex) item.copy(quantity = item.quantity + allowed, precomputedLineTotalExact = null) else item
+                }
+                state.copy(basket = updated)
+            } else {
+                val updated = state.basket.mapIndexed { idx, item ->
+                    if (idx == targetIndex) item.copy(quantity = item.quantity + BigDecimal.ONE, precomputedLineTotalExact = null) else item
+                }
+                state.copy(basket = updated)
+            }
+        }
+    }
+
+    fun decrementBasketLine(lineId: String) {
         if (!ensureActiveScope()) return
         if (_uiState.value.isPaymentUnverifiedHold || _uiState.value.isSubmittingSale) return
         _uiState.update { state ->
             val updatedBasket = state.basket.mapNotNull { item ->
-                if (item.product.id == productId) {
-                    if (item.quantity > BigDecimal.ONE) item.copy(quantity = item.quantity - BigDecimal.ONE) else null
+                if (item.lineId == lineId) {
+                    if (item.quantity > BigDecimal.ONE) item.copy(quantity = item.quantity - BigDecimal.ONE, precomputedLineTotalExact = null) else null
+                } else {
+                    item
+                }
+            }
+            state.copy(basket = updatedBasket)
+        }
+    }
+
+    fun removeBasketLine(lineId: String) {
+        if (!ensureActiveScope()) return
+        if (_uiState.value.isPaymentUnverifiedHold || _uiState.value.isSubmittingSale) return
+        _uiState.update { state ->
+            state.copy(basket = state.basket.filterNot { it.lineId == lineId })
+        }
+    }
+
+    fun decrementProductInBasket(productId: String) {
+        if (!ensureActiveScope()) return
+        if (_uiState.value.isPaymentUnverifiedHold || _uiState.value.isSubmittingSale) return
+        _uiState.update { state ->
+            val catalogProduct = state.products.firstOrNull { it.id == productId }
+            val targetIdx = (catalogProduct?.let { prod ->
+                state.basket.indexOfLast { matchesCatalogLineEconomics(it, prod) }
+            } ?: -1).takeIf { it >= 0 } ?: state.basket.indexOfLast { it.product.id == productId }
+            if (targetIdx < 0) return@update state
+            val updatedBasket = state.basket.mapIndexedNotNull { idx, item ->
+                if (idx == targetIdx) {
+                    if (item.quantity > BigDecimal.ONE) item.copy(quantity = item.quantity - BigDecimal.ONE, precomputedLineTotalExact = null) else null
                 } else {
                     item
                 }
@@ -1611,7 +1748,9 @@ class TraderViewModel(
     fun simulateBarcodeScan(product: Product) {
         val currentState = _uiState.value
         val productInCatalog = currentState.products.firstOrNull { it.id == product.id } ?: product
-        val currentQty = currentState.quantityInBasketExact(productInCatalog.id)
+        val currentBaseDemand = currentState.basketBaseDemandExact(productInCatalog.id)
+        val unitConv = productInCatalog.conversionToBaseExact.takeIf { it > BigDecimal.ZERO } ?: BigDecimal.ONE
+        val remainingBase = productInCatalog.stockCountExact.subtract(currentBaseDemand)
 
         if (productInCatalog.isStockTracked && productInCatalog.stockCountExact <= BigDecimal.ZERO) {
             showBanner(
@@ -1622,7 +1761,7 @@ class TraderViewModel(
             return
         }
 
-        if (productInCatalog.isStockTracked && currentQty >= productInCatalog.stockCountExact) {
+        if (productInCatalog.isStockTracked && (remainingBase <= BigDecimal.ZERO || (unitConv.compareTo(BigDecimal.ONE) != 0 && remainingBase < unitConv))) {
             showBanner(
                 ar = "تم الوصول للحد الأقصى لمخزون: ${productInCatalog.nameAr} (${WesternFormatters.formatQuantity(productInCatalog.stockCountExact)})",
                 en = "Maximum available stock reached for ${productInCatalog.nameEn} (${WesternFormatters.formatQuantity(productInCatalog.stockCountExact)})",
@@ -1654,7 +1793,7 @@ class TraderViewModel(
         val state = _uiState.value
         val catalog = state.products
         if (catalog.isEmpty()) return
-        val available = catalog.filter { !it.isStockTracked || state.quantityInBasketExact(it.id) < it.stockCountExact }
+        val available = catalog.filter { !it.isStockTracked || state.basketBaseDemandExact(it.id) < it.stockCountExact }
         val chosen = (available.ifEmpty { catalog }).random()
         simulateBarcodeScan(chosen)
     }
@@ -1679,7 +1818,28 @@ class TraderViewModel(
         }
     }
 
+    fun selectBasketLineTax(lineId: String, taxId: String?) {
+        if (!ensureActiveScope()) return
+        val production = productionRepository ?: return
+        val tax = taxId?.let { id -> production.bootstrapTaxes.singleOrNull { it.id.value == id } ?: return }
+        _uiState.update { state ->
+            if (state.isPaymentUnverifiedHold || state.isSubmittingSale) return@update state
+            state.copy(
+                basket = state.basket.map { item ->
+                    if (item.lineId != lineId) item else item.copy(
+                        taxRateId = tax?.id?.value,
+                        taxRateExact = tax?.rate?.value ?: BigDecimal.ZERO,
+                        isTaxInclusive = tax?.calculation == "inclusive",
+                        precomputedLineTotalExact = null
+                    )
+                },
+                cashInputText = ""
+            )
+        }
+    }
+
     fun selectSaleLineTax(productId: String, taxId: String?) {
+        if (!ensureActiveScope()) return
         val production = productionRepository ?: return
         val tax = taxId?.let { id -> production.bootstrapTaxes.singleOrNull { it.id.value == id } ?: return }
         _uiState.update { state ->
@@ -1689,7 +1849,8 @@ class TraderViewModel(
                     if (item.product.id != productId) item else item.copy(
                         taxRateId = tax?.id?.value,
                         taxRateExact = tax?.rate?.value ?: BigDecimal.ZERO,
-                        isTaxInclusive = tax?.calculation == "inclusive"
+                        isTaxInclusive = tax?.calculation == "inclusive",
+                        precomputedLineTotalExact = null
                     )
                 },
                 cashInputText = ""
@@ -1899,7 +2060,7 @@ class TraderViewModel(
     fun completeCashSale(asCreditDebt: Boolean = false) {
         if (!ensureActiveScope()) return
         val state = _uiState.value
-        if (state.basket.isEmpty() || state.isSubmittingSale || state.isActionBusy) return
+        if (state.basket.isEmpty() || state.isSubmittingSale || state.isActionBusy || state.isResumingDraft) return
         val currency = state.businessInfo.defaultCurrency
         if (state.isPaymentUnverifiedHold) {
             val ar = "العملية قيد التحقق — يرجى الانتظار لتأكيد الدفع"
@@ -4245,9 +4406,50 @@ class TraderViewModel(
         return false
     }
 
+    private var draftIdCounter = 0L
+
+    private class DraftValidationException(
+        val ar: String,
+        val en: String
+    ) : IllegalStateException(en)
+
+    private data class ProductionResumeCapture(
+        val draftId: String,
+        val draft: SaleDraft,
+        val warehouseId: String,
+        val distinctProductIds: List<String>,
+        val session: UserSession,
+        val authScope: CurrentAuthScope?,
+        val saleSessionId: Long,
+        val basket: List<BasketItem>,
+        val selectedCustomerId: String?,
+        val customerNote: String,
+        val discountPreset: DiscountPreset,
+        val customDiscountText: String,
+        val clientEventId: String,
+        val resumeGeneration: Long
+    )
+
     fun saveCurrentBasketAsDraft(customTitle: String = ""): Boolean {
+        if (!ensureActiveScope()) return false
         val state = _uiState.value
-        if (state.basket.isEmpty() || state.isPaymentUnverifiedHold || state.isSubmittingSale) return false
+        if (state.basket.isEmpty() || state.isPaymentUnverifiedHold || state.isSubmittingSale || state.isResumingDraft) return false
+        val isDemo = state.currentSession.isDemoSession
+        val authoritativeWarehouseId = if (isDemo) {
+            null
+        } else {
+            val wh = repository.activeWarehouseId()?.takeIf { ServerUlid.isValid(it) }
+            if (wh == null) {
+                showBanner(
+                    ar = "تعذر حفظ المسودة: المستودع النشط غير متاح",
+                    en = "Cannot save draft: active warehouse context is unavailable",
+                    isError = true
+                )
+                return false
+            }
+            wh
+        }
+        val normalizedItems = state.basket.withStableLineIds()
         val linkedCust = state.selectedCustomer
         val fallbackAr = linkedCust?.let { "مسودة: ${it.nameAr}" }
             ?: state.customerNote.trim().takeIf { it.isNotEmpty() }?.let { "مسودة: $it" }
@@ -4257,18 +4459,19 @@ class TraderViewModel(
             ?: "Sale Draft (${WesternFormatters.formatInt(state.basketItemCount)} units)"
         val cleanTitle = customTitle.trim()
         val draft = SaleDraft(
-            id = "draft_${System.currentTimeMillis()}",
+            id = "draft_${System.currentTimeMillis()}_${++draftIdCounter}",
             titleAr = cleanTitle.ifEmpty { fallbackAr },
             titleEn = cleanTitle.ifEmpty { fallbackEn },
             timestamp = WesternFormatters.currentTimestamp(),
-            items = state.basket,
+            items = normalizedItems,
             customerId = state.selectedCustomerId,
             customerNote = state.customerNote,
             discountPreset = state.discountPreset,
             customDiscountText = state.customDiscountText,
             subtotalIls = state.basketSubtotalIls,
             netTotalIls = state.basketNetTotalIls,
-            hasExplicitDiscountIntent = true
+            hasExplicitDiscountIntent = true,
+            warehouseId = authoritativeWarehouseId
         )
         _uiState.update { current ->
             current.copy(
@@ -4292,28 +4495,69 @@ class TraderViewModel(
         return true
     }
 
-    fun resumeSaleDraft(draftId: String): Boolean {
-        val state = _uiState.value
-        if (state.isPaymentUnverifiedHold || state.isSubmittingSale) return false
-        val draft = state.savedDrafts.firstOrNull { it.id == draftId } ?: return false
-        // Stock changes must not silently rewrite or remove the merchant's saved lines.
-        // Keep the entire production draft available rather than partially restoring it.
-        if (!state.currentSession.isDemoSession && draft.items.any { item ->
-                val currentProduct = state.products.firstOrNull { it.id == item.product.id } ?: item.product
-                currentProduct.isStockTracked && item.quantity > currentProduct.stockCountExact
-            }) {
-            showBanner(
-                ar = "تغير المخزون المتاح. احتفظنا بالمسودة دون تغيير الكميات.",
-                en = "Available stock changed. Your draft was kept without changing quantities.",
-                isError = true
-            )
+    fun resumeSaleDraft(draftId: String): Boolean = resumeSaleDraft(draftId) {}
+
+    fun resumeSaleDraft(draftId: String, onComplete: (Boolean) -> Unit): Boolean {
+        if (!ensureActiveScope()) {
+            onComplete(false)
             return false
         }
-        val restoredItems = draft.items.mapNotNull { item ->
+        val state = _uiState.value
+        if (state.currentSession.isDemoSession) {
+            val ok = resumeDemoSaleDraft(draftId)
+            onComplete(ok)
+            return ok
+        }
+        val capture = tryAcquireProductionResumeLock(draftId)
+        if (capture == null) {
+            onComplete(false)
+            return false
+        }
+        resumeDraftJob = viewModelScope.launch {
+            val res = try {
+                executeProductionDraftResume(capture)
+            } catch (ce: CancellationException) {
+                onComplete(false)
+                throw ce
+            }
+            onComplete(res.isSuccess)
+        }
+        return false
+    }
+
+    suspend fun resumeSaleDraftAsync(draftId: String): Result<Unit> {
+        if (!ensureActiveScope()) {
+            return Result.failure(SecurityException("Authenticated scope is not active"))
+        }
+        val state = _uiState.value
+        if (state.currentSession.isDemoSession) {
+            return if (resumeDemoSaleDraft(draftId)) {
+                Result.success(Unit)
+            } else {
+                Result.failure(IllegalStateException("Demo draft resume refused"))
+            }
+        }
+        val capture = tryAcquireProductionResumeLock(draftId)
+            ?: return Result.failure(IllegalStateException("Production draft resume refused"))
+        return executeProductionDraftResume(capture)
+    }
+
+    private fun resumeDemoSaleDraft(draftId: String): Boolean {
+        val state = _uiState.value
+        if (state.isPaymentUnverifiedHold || state.isSubmittingSale || state.isResumingDraft) return false
+        val draft = state.savedDrafts.firstOrNull { it.id == draftId } ?: return false
+        val draftItems = draft.items.withStableLineIds()
+        val restoredItems = draftItems.mapNotNull { item ->
             val freshProd = state.products.firstOrNull { it.id == item.product.id } ?: item.product
             if (freshProd.isStockTracked) {
                 val allowedQty = item.quantity.coerceAtMost(freshProd.stockCountExact)
-                if (allowedQty > BigDecimal.ZERO) item.copy(product = freshProd, quantity = allowedQty) else null
+                if (allowedQty > BigDecimal.ZERO) {
+                    item.copy(
+                        product = freshProd,
+                        quantity = allowedQty,
+                        precomputedLineTotalExact = if (allowedQty.compareTo(item.quantity) == 0) item.precomputedLineTotalExact else null
+                    )
+                } else null
             } else {
                 item.copy(product = freshProd)
             }
@@ -4326,9 +4570,8 @@ class TraderViewModel(
             )
             return false
         }
-        // Display projections are never production economic intent. Only legacy demo
-        // drafts may encode an implicit discount in these historical totals.
-        val implicitDiscount = if (state.currentSession.isDemoSession && !draft.hasExplicitDiscountIntent) {
+        // Only explicit demo drafts without explicit intent may encode an implicit legacy discount.
+        val implicitDiscount = if (!draft.hasExplicitDiscountIntent) {
             BigDecimal(draft.subtotalIls.toString()).subtract(BigDecimal(draft.netTotalIls.toString()))
         } else BigDecimal.ZERO
         val (effectivePreset, effectiveCustomText) = if (draft.discountPreset == DiscountPreset.NONE &&
@@ -4360,6 +4603,362 @@ class TraderViewModel(
             isError = false
         )
         return true
+    }
+
+    private fun tryAcquireProductionResumeLock(draftId: String): ProductionResumeCapture? {
+        while (true) {
+            if (!ensureActiveScope()) return null
+            val current = _uiState.value
+            if (current.isScopeInvalidated || current.isResumingDraft || current.isPaymentUnverifiedHold || current.isSubmittingSale) {
+                return null
+            }
+            val draft = current.savedDrafts.firstOrNull { it.id == draftId } ?: return null
+
+            val currentWarehouseId = repository.activeWarehouseId()?.takeIf { ServerUlid.isValid(it) }
+            if (currentWarehouseId == null) {
+                showBanner(
+                    ar = "المستودع النشط غير متاح؛ تم الاحتفاظ بالمسودة دون تغيير",
+                    en = "Active warehouse is unavailable; draft retained unchanged",
+                    isError = true
+                )
+                return null
+            }
+            val draftWarehouseId = draft.warehouseId
+            if (draftWarehouseId.isNullOrBlank() || !ServerUlid.isValid(draftWarehouseId)) {
+                showBanner(
+                    ar = "المسودة لا تحتوي على بيانات المستودع؛ تم الاحتفاظ بها دون تغيير",
+                    en = "Draft is missing warehouse context; draft retained unchanged",
+                    isError = true
+                )
+                return null
+            }
+            if (draftWarehouseId != currentWarehouseId) {
+                showBanner(
+                    ar = "المسودة مرتبطة بمستودع مختلف؛ تم الاحتفاظ بها دون تغيير",
+                    en = "Draft belongs to a different warehouse; draft retained unchanged",
+                    isError = true
+                )
+                return null
+            }
+            if (draft.items.isEmpty()) {
+                showBanner(
+                    ar = "المسودة فارغة ولا يمكن استئنافها",
+                    en = "Draft has no items and cannot be resumed",
+                    isError = true
+                )
+                return null
+            }
+            val distinctIds = LinkedHashSet<String>(draft.items.size)
+            for (item in draft.items) {
+                if (item.quantity <= BigDecimal.ZERO ||
+                    !ServerUlid.isValid(item.product.id) ||
+                    item.product.productUnitId.isNullOrBlank() ||
+                    !ServerUlid.isValid(item.product.productUnitId) ||
+                    item.product.conversionToBaseExact <= BigDecimal.ZERO
+                ) {
+                    showBanner(
+                        ar = "بيانات الصنف أو الوحدة في المسودة غير صالحة؛ تم الاحتفاظ بالمسودة دون تغيير",
+                        en = "Draft contains invalid product or unit metadata; draft retained unchanged",
+                        isError = true
+                    )
+                    return null
+                }
+                distinctIds.add(item.product.id)
+            }
+            if (distinctIds.size > ContractConstants.MAX_LINE_ITEMS) {
+                showBanner(
+                    ar = "تجاوزت المسودة الحد الأقصى للأصناف المميزة (${ContractConstants.MAX_LINE_ITEMS})",
+                    en = "Draft exceeds maximum ${ContractConstants.MAX_LINE_ITEMS} distinct products",
+                    isError = true
+                )
+                return null
+            }
+
+            val next = current.copy(isResumingDraft = true, resumingDraftId = draftId)
+            if (_uiState.compareAndSet(current, next)) {
+                val gen = ++resumeDraftGeneration
+                return ProductionResumeCapture(
+                    draftId = draftId,
+                    draft = draft,
+                    warehouseId = currentWarehouseId,
+                    distinctProductIds = distinctIds.toList(),
+                    session = current.currentSession,
+                    authScope = repository.currentAuthScopeSnapshot(),
+                    saleSessionId = current.saleSessionId,
+                    basket = current.basket,
+                    selectedCustomerId = current.selectedCustomerId,
+                    customerNote = current.customerNote,
+                    discountPreset = current.discountPreset,
+                    customDiscountText = current.customDiscountText,
+                    clientEventId = current.currentSaleClientEventId,
+                    resumeGeneration = gen
+                )
+            }
+        }
+    }
+
+    private fun isResumeCaptureStillValid(current: TraderUiState, capture: ProductionResumeCapture): Boolean {
+        if (resumeDraftGeneration != capture.resumeGeneration) return false
+        if (current.isScopeInvalidated || !repository.isScopeActive()) return false
+        if (repository.currentAuthScopeSnapshot() != capture.authScope) return false
+        if (repository.activeWarehouseId() != capture.warehouseId) return false
+        if (current.currentSession != capture.session) return false
+        if (current.isPaymentUnverifiedHold || current.isSubmittingSale) return false
+        if (!current.isResumingDraft || current.resumingDraftId != capture.draftId) return false
+        if (current.saleSessionId != capture.saleSessionId) return false
+        if (current.basket != capture.basket) return false
+        if (current.selectedCustomerId != capture.selectedCustomerId ||
+            current.customerNote != capture.customerNote ||
+            current.discountPreset != capture.discountPreset ||
+            current.customDiscountText != capture.customDiscountText ||
+            current.currentSaleClientEventId != capture.clientEventId
+        ) return false
+        return current.savedDrafts.any { it.id == capture.draftId && it == capture.draft }
+    }
+
+    private fun releaseStaleResumeFlag(capture: ProductionResumeCapture) {
+        _uiState.update { current ->
+            if (current.resumingDraftId == capture.draftId) {
+                current.copy(isResumingDraft = false, resumingDraftId = null)
+            } else {
+                current
+            }
+        }
+    }
+
+    private fun failProductionDraftResume(
+        capture: ProductionResumeCapture,
+        ex: Throwable,
+        bannerAr: String,
+        bannerEn: String
+    ): Result<Unit> {
+        var wasActiveAndCurrent = false
+        while (true) {
+            val current = _uiState.value
+            val stillValid = isResumeCaptureStillValid(current, capture)
+            val next = if (current.resumingDraftId == capture.draftId) {
+                current.copy(isResumingDraft = false, resumingDraftId = null)
+            } else {
+                current
+            }
+            if (next === current || _uiState.compareAndSet(current, next)) {
+                wasActiveAndCurrent = stillValid
+                break
+            }
+        }
+        if (!repository.isScopeActive()) {
+            invalidateForInactiveScope()
+        } else if (wasActiveAndCurrent) {
+            showBanner(ar = bannerAr, en = bannerEn, isError = true)
+        }
+        return Result.failure(ex)
+    }
+
+    private fun mapDraftLookupFailureBanner(ex: Throwable): Pair<String, String> {
+        val httpEx = ex as? HttpTransportException
+        val isAuthFailure = ex is SecurityException ||
+            httpEx?.httpStatusCode == 401 ||
+            httpEx?.httpStatusCode == 403
+        return when {
+            isAuthFailure ->
+                "انتهت صلاحية الجلسة أو تعذر التحقق من الصلاحية؛ تم الاحتفاظ بالمسودة دون تغيير" to
+                    "Session or permission verification failed; draft retained unchanged"
+            ex is java.io.IOException ->
+                "تعذر الاتصال بالخادم للتحقق من الأصناف؛ تم الاحتفاظ بالمسودة دون تغيير" to
+                    "Network error while verifying draft items; draft retained unchanged"
+            else ->
+                "تعذر التحقق من أصناف المسودة؛ تم الاحتفاظ بالمسودة دون تغيير" to
+                    "Unable to verify draft items; draft retained unchanged"
+        }
+    }
+
+    private fun validateAndRehydrateProductionDraft(
+        draft: SaleDraft,
+        batch: ProductLookupBatchResult
+    ): Result<List<BasketItem>> {
+        val itemsWithStableIds = draft.items.withStableLineIds()
+        val demandByProduct = LinkedHashMap<String, BigDecimal>()
+        val matchedPairs = ArrayList<Pair<ProductCatalogItem, ProductPackagingUnit>>(itemsWithStableIds.size)
+
+        for (item in itemsWithStableIds) {
+            val freshItem = batch.productsById[item.product.id]
+                ?: return Result.failure(
+                    DraftValidationException(
+                        ar = "الصنف «${item.product.nameAr}» غير متاح أو غير نشط؛ تم الاحتفاظ بالمسودة دون تغيير",
+                        en = "Product \"${item.product.nameEn}\" is missing or inactive; draft retained unchanged"
+                    )
+                )
+            val savedUnitId = item.product.productUnitId
+            val matchedUnit = freshItem.units.firstOrNull { it.productUnitId.value == savedUnitId }
+                ?: return Result.failure(
+                    DraftValidationException(
+                        ar = "وحدة الصنف «${item.product.nameAr}» غير نشطة أو غير متاحة؛ تم الاحتفاظ بالمسودة دون تغيير",
+                        en = "Saved unit for \"${item.product.nameEn}\" is inactive or missing; draft retained unchanged"
+                    )
+                )
+            if (matchedUnit.conversionToBase.value.compareTo(item.product.conversionToBaseExact) != 0) {
+                return Result.failure(
+                    DraftValidationException(
+                        ar = "تغير معامل تحويل وحدة «${item.product.nameAr}»؛ تم الاحتفاظ بالمسودة دون تغيير",
+                        en = "Unit conversion changed for \"${item.product.nameEn}\"; draft retained unchanged"
+                    )
+                )
+            }
+            if (freshItem.isTracked) {
+                val lineBaseDemand = item.quantity.multiply(item.product.conversionToBaseExact)
+                demandByProduct[freshItem.id.value] = (demandByProduct[freshItem.id.value] ?: BigDecimal.ZERO).add(lineBaseDemand)
+            }
+            matchedPairs.add(freshItem to matchedUnit)
+        }
+
+        for ((productId, totalBaseDemand) in demandByProduct) {
+            val freshItem = batch.productsById.getValue(productId)
+            if (totalBaseDemand > freshItem.availableQuantity.value) {
+                return Result.failure(
+                    DraftValidationException(
+                        ar = "المخزون غير كافٍ للصنف «${freshItem.name}» في المستودع؛ تم الاحتفاظ بالمسودة دون تغيير",
+                        en = "Insufficient warehouse stock for \"${freshItem.name}\"; draft retained unchanged"
+                    )
+                )
+            }
+        }
+
+        val warehouseName = repository.activeWarehouseName()
+        val minorUnits = repository.activeCurrencyMinorUnits()
+        val restored = itemsWithStableIds.mapIndexed { idx, item ->
+            val (freshItem, matchedUnit) = matchedPairs[idx]
+            val refreshedProduct = item.product.copy(
+                nameAr = freshItem.name,
+                nameEn = freshItem.name,
+                sku = freshItem.sku,
+                barcode = freshItem.barcode ?: freshItem.sku,
+                isStockTracked = freshItem.isTracked,
+                stockCountExact = freshItem.availableQuantity.value,
+                stockCount = freshItem.availableQuantity.value.toInt(),
+                warehouseName = warehouseName ?: item.product.warehouseName,
+                unitAr = matchedUnit.name,
+                unitEn = matchedUnit.code,
+                productUnitId = matchedUnit.productUnitId.value,
+                conversionToBaseExact = item.product.conversionToBaseExact,
+                priceExact = item.unitPriceExact,
+                taxRateId = item.taxRateId,
+                taxRateExact = item.taxRateExact,
+                isTaxInclusive = item.isTaxInclusive,
+                saleCurrencyMinorUnits = item.product.saleCurrencyMinorUnits ?: minorUnits
+            )
+            item.copy(
+                product = refreshedProduct,
+                quantity = item.quantity,
+                unitPriceExact = item.unitPriceExact,
+                taxRateId = item.taxRateId,
+                taxRateExact = item.taxRateExact,
+                isTaxInclusive = item.isTaxInclusive,
+                precomputedLineTotalExact = item.precomputedLineTotalExact,
+                lineId = item.lineId
+            )
+        }
+        return Result.success(restored)
+    }
+
+    private suspend fun executeProductionDraftResume(capture: ProductionResumeCapture): Result<Unit> {
+        try {
+            val lookupResult = repository.lookupProductsByIds(
+                productIds = capture.distinctProductIds,
+                warehouseId = capture.warehouseId
+            )
+            if (!repository.isScopeActive()) {
+                invalidateForInactiveScope()
+                return Result.failure(SecurityException("Authenticated scope is no longer active"))
+            }
+            val preCheck = _uiState.value
+            if (!isResumeCaptureStillValid(preCheck, capture)) {
+                releaseStaleResumeFlag(capture)
+                return Result.failure(IllegalStateException("Draft resume discarded due to concurrent state change"))
+            }
+            if (lookupResult.isFailure) {
+                val ex = lookupResult.exceptionOrNull() ?: RuntimeException("Draft product lookup failed")
+                if (ex is CancellationException) throw ex
+                val (ar, en) = mapDraftLookupFailureBanner(ex)
+                return failProductionDraftResume(capture, ex, ar, en)
+            }
+
+            val batch = lookupResult.getOrThrow()
+            val returnedRequested = batch.requestedIds.mapTo(HashSet(batch.requestedIds.size)) { it.value }
+            if (batch.warehouseId.value != capture.warehouseId ||
+                capture.distinctProductIds.any { it !in returnedRequested }
+            ) {
+                val err = IllegalStateException("Lookup response context mismatch")
+                return failProductionDraftResume(
+                    capture,
+                    err,
+                    "تعارض في بيانات التحقق من المستودع؛ تم الاحتفاظ بالمسودة دون تغيير",
+                    "Warehouse verification mismatch; draft retained unchanged"
+                )
+            }
+
+            val validationResult = validateAndRehydrateProductionDraft(capture.draft, batch)
+            if (validationResult.isFailure) {
+                val err = validationResult.exceptionOrNull() as? DraftValidationException
+                    ?: DraftValidationException(
+                        ar = "تعذر التحقق من أصناف المسودة؛ تم الاحتفاظ بالمسودة دون تغيير",
+                        en = "Unable to verify draft items; draft retained unchanged"
+                    )
+                return failProductionDraftResume(capture, err, err.ar, err.en)
+            }
+
+            val restoredItems = validationResult.getOrThrow()
+
+            // Production drafts never infer implicit discount from historical display totals.
+            while (true) {
+                val current = _uiState.value
+                if (!isResumeCaptureStillValid(current, capture)) {
+                    val cleared = if (current.resumingDraftId == capture.draftId) {
+                        current.copy(isResumingDraft = false, resumingDraftId = null)
+                    } else {
+                        current
+                    }
+                    if (cleared === current || _uiState.compareAndSet(current, cleared)) {
+                        if (!repository.isScopeActive()) invalidateForInactiveScope()
+                        return Result.failure(IllegalStateException("Draft resume discarded due to concurrent state change"))
+                    }
+                } else {
+                    val committedState = current.copy(
+                        basket = restoredItems,
+                        saleSessionId = current.saleSessionId + 1,
+                        savedDrafts = current.savedDrafts.filterNot { it.id == capture.draftId },
+                        selectedCustomerId = capture.draft.customerId,
+                        customerNote = capture.draft.customerNote,
+                        discountPreset = capture.draft.discountPreset,
+                        customDiscountText = capture.draft.customDiscountText,
+                        cashInputText = "",
+                        checkoutErrorAr = null,
+                        checkoutErrorEn = null,
+                        isResumingDraft = false,
+                        resumingDraftId = null
+                    )
+                    if (_uiState.compareAndSet(current, committedState)) {
+                        break
+                    }
+                }
+            }
+
+            showBanner(
+                ar = "تم استئناف المسودة: ${capture.draft.titleAr}",
+                en = "Resumed sale draft: ${capture.draft.titleEn}",
+                isError = false
+            )
+            return Result.success(Unit)
+        } catch (ce: CancellationException) {
+            releaseStaleResumeFlag(capture)
+            throw ce
+        } catch (e: Exception) {
+            if (!repository.isScopeActive()) {
+                invalidateForInactiveScope()
+                return Result.failure(e)
+            }
+            val (ar, en) = mapDraftLookupFailureBanner(e)
+            return failProductionDraftResume(capture, e, ar, en)
+        }
     }
 
     fun deleteSaleDraft(draftId: String) {

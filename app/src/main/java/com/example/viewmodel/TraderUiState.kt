@@ -106,7 +106,9 @@ data class TraderUiState(
 
     // Active Basket, Saved Drafts & POS
     val basket: List<BasketItem> = emptyList(),
-    val savedDrafts: List<SaleDraft> = SampleCatalog.initialSaleDrafts(SampleCatalog.initialProducts),
+    val savedDrafts: List<SaleDraft> = emptyList(),
+    val isResumingDraft: Boolean = false,
+    val resumingDraftId: String? = null,
     val discountPreset: DiscountPreset = DiscountPreset.NONE,
     val customDiscountText: String = "",
     val customerNote: String = "",
@@ -732,10 +734,17 @@ data class TraderUiState(
         get() = currentScreen in CHECKOUT_FLOW_DESTINATIONS
 
     fun quantityInBasket(productId: String): Int =
-        basket.firstOrNull { it.product.id == productId }?.quantity?.toInt() ?: 0
+        quantityInBasketExact(productId).toInt()
 
     fun quantityInBasketExact(productId: String): BigDecimal =
-        basket.firstOrNull { it.product.id == productId }?.quantity ?: BigDecimal.ZERO
+        basket.filter { it.product.id == productId }
+            .fold(BigDecimal.ZERO) { acc, item -> acc.add(item.quantity) }
+
+    fun basketBaseDemandExact(productId: String): BigDecimal =
+        basket.filter { it.product.id == productId }
+            .fold(BigDecimal.ZERO) { acc, item ->
+                acc.add(item.quantity.multiply(item.product.conversionToBaseExact))
+            }
 
     fun supplierActionMessage(lang: AppLanguage): String =
         if (lang == AppLanguage.AR) lastSupplierActionMessageAr.orEmpty() else lastSupplierActionMessageEn.orEmpty()

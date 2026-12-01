@@ -1186,6 +1186,14 @@ class ProductionTraderRepository(
 
     override fun getBusinessInfo(): BusinessInfo = businessInfo
 
+    override fun activeWarehouseId(): String? = defaultWarehouse.id.value
+
+    override fun activeWarehouseName(): String? = defaultWarehouse.name
+
+    override fun currentAuthScopeSnapshot(): CurrentAuthScope? = authScopeProvider?.invoke()
+
+    override fun activeCurrencyMinorUnits(): Int = currencyMinorUnits
+
     // -------------------------------------------------------------------------
     // Product & Inventory
     // -------------------------------------------------------------------------

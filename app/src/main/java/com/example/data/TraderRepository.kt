@@ -53,6 +53,10 @@ interface TraderRepository {
     fun getCurrentSession(): UserSession
     fun getBusinessInfo(): BusinessInfo
     fun isScopeActive(): Boolean = true
+    fun activeWarehouseId(): String? = null
+    fun activeWarehouseName(): String? = null
+    fun currentAuthScopeSnapshot(): CurrentAuthScope? = null
+    fun activeCurrencyMinorUnits(): Int? = null
 
     // Reactive StateFlow domain streams
     val productsFlow: StateFlow<List<Product>>
