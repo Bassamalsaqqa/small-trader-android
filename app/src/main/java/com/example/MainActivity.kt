@@ -254,7 +254,10 @@ fun SmallTraderApp(
                                 onProceedToInvoiceReview = {
                                     traderViewModel.navigateTo(TraderScreen.INVOICE_REVIEW)
                                 },
-                                onOpenSaleOptions = { traderViewModel.navigateTo(TraderScreen.INVOICE_REVIEW) }
+                                onOpenSaleOptions = { traderViewModel.navigateTo(TraderScreen.INVOICE_REVIEW) },
+                                onIncrementLine = traderViewModel::incrementBasketLine,
+                                onDecrementLine = traderViewModel::decrementBasketLine,
+                                onRemoveLine = traderViewModel::removeBasketLine
                             )
                         }
 
@@ -273,11 +276,21 @@ fun SmallTraderApp(
                                     traderViewModel.navigateTo(TraderScreen.CASH_PAYMENT)
                                 },
                                 onSaveDraft = { traderViewModel.saveCurrentBasketAsDraft() },
-                                onResumeDraft = traderViewModel::resumeSaleDraft,
+                                onResumeDraft = { draftId ->
+                                    traderViewModel.resumeSaleDraft(draftId) { success ->
+                                        if (success && traderViewModel.uiState.value.currentScreen != TraderScreen.INVOICE_REVIEW) {
+                                            traderViewModel.navigateTo(TraderScreen.INVOICE_REVIEW)
+                                        }
+                                    }
+                                },
                                 onDeleteDraft = traderViewModel::deleteSaleDraft,
                                 onFormatQuotation = traderViewModel::formatQuotationShareText,
                                 onSearchCustomers = traderViewModel::searchCustomers,
-                                onSelectLineTax = traderViewModel::selectSaleLineTax
+                                onSelectLineTax = traderViewModel::selectSaleLineTax,
+                                onIncrementLine = traderViewModel::incrementBasketLine,
+                                onDecrementLine = traderViewModel::decrementBasketLine,
+                                onRemoveLine = traderViewModel::removeBasketLine,
+                                onSelectBasketLineTax = traderViewModel::selectBasketLineTax
                             )
                         }
 

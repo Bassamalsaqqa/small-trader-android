@@ -267,7 +267,8 @@ data class BasketItem(
     val taxRateId: String? = product.taxRateId,
     val taxRateExact: BigDecimal? = product.taxRateExact,
     val isTaxInclusive: Boolean = product.isTaxInclusive,
-    val precomputedLineTotalExact: BigDecimal? = null
+    val precomputedLineTotalExact: BigDecimal? = null,
+    val lineId: String = UUID.randomUUID().toString()
 ) {
     constructor(product: Product, quantity: Int) : this(
         product = product,
@@ -276,7 +277,8 @@ data class BasketItem(
         taxRateId = product.taxRateId,
         taxRateExact = product.taxRateExact,
         isTaxInclusive = product.isTaxInclusive,
-        precomputedLineTotalExact = null
+        precomputedLineTotalExact = null,
+        lineId = UUID.randomUUID().toString()
     )
 
     val hasResolvedTax: Boolean
@@ -325,13 +327,30 @@ data class SaleDraft(
     val subtotalIls: Double = items.sumOf { it.lineTotal },
     val netTotalIls: Double = items.sumOf { it.lineTotal },
     // In-memory drafts created by the current save path carry explicit discount intent.
-    val hasExplicitDiscountIntent: Boolean = false
+    val hasExplicitDiscountIntent: Boolean = false,
+    val warehouseId: String? = null
 ) {
     fun title(lang: AppLanguage): String = lang.tr(titleAr, titleEn)
     val totalQuantityDecimal: BigDecimal
         get() = items.fold(BigDecimal.ZERO) { acc, it -> acc.add(it.quantity) }
     val totalQuantity: Int
         get() = totalQuantityDecimal.toInt()
+}
+
+fun List<BasketItem>.withStableLineIds(): List<BasketItem> {
+    val seen = HashSet<String>(size)
+    return map { item ->
+        val candidate = item.lineId.trim()
+        if (candidate.isNotEmpty() && seen.add(candidate)) {
+            item
+        } else {
+            var next = UUID.randomUUID().toString()
+            while (!seen.add(next)) {
+                next = UUID.randomUUID().toString()
+            }
+            item.copy(lineId = next)
+        }
+    }
 }
 
 enum class DiscountPreset(val labelAr: String, val labelEn: String) {

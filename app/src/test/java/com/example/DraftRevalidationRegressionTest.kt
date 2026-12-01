@@ -1,0 +1,922 @@
+package com.example
+
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import com.example.data.CurrentAuthScope
+import com.example.data.OfflineDemoTraderRepository
+import com.example.data.ProductionTraderRepository
+import com.example.data.TraderRepository
+import com.example.data.mobile.client.MobileMerchantApiClient
+import com.example.data.mobile.contract.ClientUuid
+import com.example.data.mobile.contract.ServerUlid
+import com.example.data.mobile.contract.TaxPercentage
+import com.example.data.mobile.readclient.BootstrapTax
+import com.example.data.mobile.readclient.http.OkHttpTransport
+import com.example.model.BasketItem
+import com.example.model.DiscountPreset
+import com.example.model.Product
+import com.example.model.ProductCategory
+import com.example.model.SaleDraft
+import com.example.model.TraderScreen
+import com.example.model.UserRole
+import com.example.model.UserSession
+import com.example.ui.screens.InvoiceReviewScreen
+import com.example.ui.screens.NewSaleScreen
+import com.example.ui.theme.SmallTraderTheme
+import com.example.viewmodel.TraderUiState
+import com.example.viewmodel.TraderViewModel
+import java.math.BigDecimal
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.runBlocking
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import android.os.Looper
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+class DraftRevalidationRegressionTest {
+
+    @get:Rule
+    val composeTestRule = createComposeRule()
+
+    private var server: MockWebServer? = null
+    private var baseOrigin: String = ""
+
+    private val companyId = ServerUlid.parse("01JCV8X9M2NQW3TYZ4R5S6789A")
+    private val actorId = ServerUlid.parse("01JCV8X9M8T1V2W3X4Y5Z67890")
+    private val deviceId = ClientUuid.parse("550e8400-e29b-41d4-a716-446655440000")
+    private val warehouseId = ServerUlid.parse("01JCV8X9M9A2B3C4D5E6F7G8H9")
+    private val otherWarehouseId = ServerUlid.parse("01JCV8X9M9A2B3C4D5E6F7G8H0")
+    private val baseUnitId = ServerUlid.parse("01JCV8X9MBV4W5X6Y7Z8012345")
+    private val boxUnitId = ServerUlid.parse("01JCV8X9MC6789ABCDEFGHJKMN")
+    private val validToken = "1|sanctum_valid_token_draft_revalidation_123456"
+
+    @Before
+    fun setUp() {
+        val s = MockWebServer()
+        s.start()
+        baseOrigin = "http://127.0.0.1:${s.port}"
+        server = s
+    }
+
+    @After
+    fun tearDown() {
+        server?.shutdown()
+        server = null
+    }
+
+    private fun validUlidList(count: Int): List<String> {
+        val alphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+        return (0 until count).map { idx ->
+            val c1 = alphabet[idx / alphabet.length]
+            val c2 = alphabet[idx % alphabet.length]
+            "01JCV8X9M6A1B2C3D4E5F6${c1}${c2}00"
+        }
+    }
+
+    private fun createProdRepo(
+        generationProvider: () -> Long? = { 1L },
+        bootstrapTaxes: List<BootstrapTax> = emptyList()
+    ): ProductionTraderRepository {
+        val transport = OkHttpTransport(baseOrigin, allowHttpLoopback = true)
+        val apiClient = MobileMerchantApiClient(transport, baseOrigin) { validToken }
+        return ProductionTraderRepository.forTesting(
+            apiClient = apiClient,
+            companyId = companyId,
+            actorId = actorId,
+            deviceId = deviceId,
+            warehouseId = warehouseId,
+            bootstrapTaxes = bootstrapTaxes,
+            authScopeProvider = {
+                val gen = generationProvider() ?: return@forTesting null
+                CurrentAuthScope(
+                    companyId = companyId,
+                    actorId = actorId,
+                    deviceId = deviceId,
+                    token = validToken,
+                    generation = gen
+                )
+            }
+        )
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun stateFlow(vm: TraderViewModel): MutableStateFlow<TraderUiState> =
+        TraderViewModel::class.java.getDeclaredField("_uiState").apply { isAccessible = true }
+            .get(vm) as MutableStateFlow<TraderUiState>
+
+    private fun sampleProdProduct(
+        id: String,
+        unitId: String = baseUnitId.value,
+        conversion: BigDecimal = BigDecimal.ONE,
+        price: BigDecimal = BigDecimal("10.00"),
+        stock: BigDecimal = BigDecimal("25"),
+        isTracked: Boolean = true,
+        taxRateId: String? = null,
+        taxRateExact: BigDecimal? = BigDecimal.ZERO
+    ): Product = Product(
+        id = id,
+        nameAr = "صنف $id",
+        nameEn = "Product $id",
+        category = ProductCategory.PANTRY,
+        barcode = "625$id",
+        priceExact = price,
+        costExact = null,
+        unitAr = if (conversion.compareTo(BigDecimal.ONE) == 0) "قطعة" else "صندوق",
+        unitEn = if (conversion.compareTo(BigDecimal.ONE) == 0) "PCS" else "BOX",
+        stockCountExact = stock,
+        accentHex = 0xFF1D4E89,
+        isStockTracked = isTracked,
+        warehouseName = "Main Warehouse",
+        productUnitId = unitId,
+        taxRateId = taxRateId,
+        taxRateExact = taxRateExact,
+        isTaxInclusive = false,
+        conversionToBaseExact = conversion,
+        sku = "SKU-${id.takeLast(4)}"
+    ).copy(saleCurrencyMinorUnits = 2)
+
+    private fun productJson(
+        id: String,
+        sku: String = "SKU-${id.takeLast(4)}",
+        availableQuantity: String = "25.000000",
+        isTracked: Boolean = true,
+        boxConversion: String = "6.000000",
+        includeBoxUnit: Boolean = true,
+        defaultIsPiece: Boolean = true,
+        piecePrice: String = "10.000000",
+        boxPrice: String = "58.000000"
+    ): String {
+        val units = buildList {
+            add(
+                """
+                {
+                  "product_unit_id": "${baseUnitId.value}",
+                  "unit_id": "${baseUnitId.value}",
+                  "code": "PCS",
+                  "name": "Piece",
+                  "conversion_to_base": "1.000000",
+                  "is_base": true,
+                  "is_default_sale": $defaultIsPiece,
+                  "sale_price": "$piecePrice"
+                }
+                """.trimIndent()
+            )
+            if (includeBoxUnit) {
+                add(
+                    """
+                    {
+                      "product_unit_id": "${boxUnitId.value}",
+                      "unit_id": "${boxUnitId.value}",
+                      "code": "BOX",
+                      "name": "Box",
+                      "conversion_to_base": "$boxConversion",
+                      "is_base": false,
+                      "is_default_sale": ${!defaultIsPiece},
+                      "sale_price": "$boxPrice"
+                    }
+                    """.trimIndent()
+                )
+            }
+        }.joinToString(",")
+        val defaultJson = if (defaultIsPiece || !includeBoxUnit) {
+            """
+            {
+              "unit_id": "${baseUnitId.value}",
+              "product_unit_id": "${baseUnitId.value}",
+              "conversion_to_base": "1.000000",
+              "sale_price": "$piecePrice"
+            }
+            """.trimIndent()
+        } else {
+            """
+            {
+              "unit_id": "${boxUnitId.value}",
+              "product_unit_id": "${boxUnitId.value}",
+              "conversion_to_base": "$boxConversion",
+              "sale_price": "$boxPrice"
+            }
+            """.trimIndent()
+        }
+        return """
+        {
+          "id": "$id",
+          "sku": "$sku",
+          "barcode": null,
+          "name": "Fresh $sku",
+          "unit_price": "$piecePrice",
+          "tax_rate": null,
+          "tax_rate_id": null,
+          "is_tracked": $isTracked,
+          "available_quantity": "$availableQuantity",
+          "base_unit": {
+            "id": "${baseUnitId.value}",
+            "code": "PCS",
+            "name": "Piece"
+          },
+          "default_unit": $defaultJson,
+          "units": [$units]
+        }
+        """.trimIndent()
+    }
+
+    private fun lookupEnvelopeJson(requestedIds: List<String>, productsJson: List<String>): String = """
+        {
+          "company_id": "${companyId.value}",
+          "generated_at": "2026-12-01T10:00:00Z",
+          "lookup_context": {
+            "mode": "exact_ids",
+            "schema_version": "1",
+            "warehouse_id": "${warehouseId.value}",
+            "requested_ids": [${requestedIds.joinToString(",") { "\"$it\"" }}]
+          },
+          "products": [${productsJson.joinToString(",")}]
+        }
+    """.trimIndent()
+
+    @Test
+    fun resumedLineIncrementUsesItsWarehouseStockInsteadOfTheCatalogPage() {
+        val id = validUlidList(1).single()
+        for ((catalogStock, lineStock, quantity, expected) in listOf(
+            listOf("5", "12", "5", "6"),
+            listOf("50", "4", "4", "4")
+        )) {
+            val vm = TraderViewModel(createProdRepo())
+            val line = BasketItem(sampleProdProduct(id, stock = BigDecimal(lineStock)), BigDecimal(quantity))
+            val flow = stateFlow(vm)
+            flow.value = flow.value.copy(
+                products = listOf(sampleProdProduct(id, stock = BigDecimal(catalogStock))),
+                basket = listOf(line)
+            )
+            vm.incrementBasketLine(line.lineId)
+            assertEquals(BigDecimal(expected), vm.uiState.value.basket.single().quantity)
+        }
+    }
+
+    @Test
+    fun cancelledResumeCannotUnlockANewResumeOfTheSameDraft() {
+        val id = validUlidList(1).single()
+        val firstGate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val secondGate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        var calls = 0
+        val response = com.example.data.mobile.readclient.ProductLookupResponse.fromStrictJson(
+            com.example.data.mobile.contract.StrictJsonParser.parseObject(
+                lookupEnvelopeJson(listOf(id), listOf(productJson(id)))
+            )
+        )
+        val repo = object : TraderRepository by createProdRepo() {
+            override suspend fun lookupProductsByIds(productIds: List<String>, warehouseId: String?): Result<com.example.data.mobile.readclient.ProductLookupBatchResult> {
+                val gate = if (++calls == 1) firstGate else secondGate
+                kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { gate.await() }
+                return Result.success(com.example.data.mobile.readclient.ProductLookupBatchResult(
+                    companyId = response.companyId,
+                    warehouseId = response.lookupContext.warehouseId,
+                    requestedIds = response.lookupContext.requestedIds,
+                    productsById = response.products.associateBy { it.id.value }
+                ))
+            }
+        }
+        val vm = TraderViewModel(repo)
+        val draft = SaleDraft(
+            id = "same_draft", titleAr = "مسودة", titleEn = "Draft", timestamp = "12:30",
+            items = listOf(BasketItem(sampleProdProduct(id), BigDecimal.ONE)),
+            warehouseId = warehouseId.value, hasExplicitDiscountIntent = true
+        )
+        val flow = stateFlow(vm)
+        flow.value = flow.value.copy(savedDrafts = listOf(draft), basket = emptyList())
+        fun drainUntil(done: () -> Boolean) {
+            val deadline = System.currentTimeMillis() + 5000
+            while (!done() && System.currentTimeMillis() < deadline) {
+                shadowOf(Looper.getMainLooper()).idle()
+                Thread.sleep(10)
+            }
+            assertTrue(done())
+        }
+        var firstCompletion: Boolean? = null
+        var secondCompletion: Boolean? = null
+        try {
+            vm.resumeSaleDraft(draft.id) { firstCompletion = it }
+            drainUntil { calls == 1 }
+            vm.switchUserSession(vm.uiState.value.currentSession)
+            vm.resumeSaleDraft(draft.id) { secondCompletion = it }
+            drainUntil { calls == 2 }
+            val generation = vm.uiState.value.resumingGeneration
+            firstGate.complete(Unit)
+            drainUntil { firstCompletion != null }
+            assertEquals(false, firstCompletion)
+            assertTrue(vm.uiState.value.isResumingDraft)
+            assertEquals(generation, vm.uiState.value.resumingGeneration)
+            var thirdCompletion: Boolean? = null
+            vm.resumeSaleDraft(draft.id) { thirdCompletion = it }
+            assertEquals(false, thirdCompletion)
+            assertEquals(2, calls)
+            secondGate.complete(Unit)
+            drainUntil { secondCompletion != null }
+            assertEquals(true, secondCompletion)
+            assertFalse(vm.uiState.value.isResumingDraft)
+            assertNull(vm.uiState.value.resumingGeneration)
+            assertEquals(1, vm.uiState.value.basket.size)
+        } finally {
+            firstGate.complete(Unit)
+            secondGate.complete(Unit)
+        }
+    }
+
+    @Test
+    fun productionInit_startsWithEmptyDraftsAndNoDemoUsers_andDemoInitSeedsOnlyWhenDemo() {
+        val prodVm = TraderViewModel(createProdRepo())
+        assertFalse(prodVm.uiState.value.currentSession.isDemoSession)
+        assertTrue("Production init must start with empty savedDrafts", prodVm.uiState.value.savedDrafts.isEmpty())
+        assertEquals(1, prodVm.uiState.value.availableUsers.size)
+
+        val demoVm = TraderViewModel(OfflineDemoTraderRepository())
+        assertTrue(demoVm.uiState.value.currentSession.isDemoSession)
+        assertTrue("Explicit demo session seeds demo drafts", demoVm.uiState.value.savedDrafts.isNotEmpty())
+        assertTrue(demoVm.uiState.value.availableUsers.size > 1)
+    }
+
+    @Test
+    fun invalidateForInactiveScope_andDemoToProdSwitch_clearSavedDraftsAndScopeState() {
+        var activeGen: Long? = 1L
+        val repo = createProdRepo(generationProvider = { activeGen })
+        val vm = TraderViewModel(repo)
+        val prodId = validUlidList(1).single()
+        val flow = stateFlow(vm)
+        val p = sampleProdProduct(prodId)
+        flow.value = flow.value.copy(
+            basket = listOf(BasketItem(p, BigDecimal("2"))),
+            customerNote = "VIP note",
+            discountPreset = DiscountPreset.PERCENT_5,
+            customDiscountText = "2"
+        )
+        assertTrue(vm.saveCurrentBasketAsDraft("To Clear"))
+        assertEquals(1, vm.uiState.value.savedDrafts.size)
+
+        activeGen = null
+        vm.navigateTo(TraderScreen.NEW_SALE)
+        val cleared = vm.uiState.value
+        assertTrue(cleared.isScopeInvalidated)
+        assertTrue(cleared.savedDrafts.isEmpty())
+        assertTrue(cleared.basket.isEmpty())
+        assertFalse(cleared.isResumingDraft)
+        assertNull(cleared.resumingDraftId)
+        assertEquals("", cleared.customerNote)
+        assertEquals(DiscountPreset.NONE, cleared.discountPreset)
+        assertTrue(cleared.saleTaxOptions.isEmpty())
+
+        val demoVm = TraderViewModel(OfflineDemoTraderRepository())
+        assertTrue(demoVm.uiState.value.savedDrafts.isNotEmpty())
+        demoVm.switchUserSession(
+            UserSession(
+                id = actorId.value,
+                name = "Prod",
+                username = "prod",
+                role = UserRole.OWNER,
+                branchNameAr = "الفرع",
+                branchNameEn = "Branch",
+                isDemoSession = false,
+                permissions = setOf("pos.sale")
+            )
+        )
+        assertTrue("Switching demo -> production must clear demo drafts", demoVm.uiState.value.savedDrafts.isEmpty())
+    }
+
+    @Test
+    fun saveAndResume_requireExplicitAuthoritativeWarehouse_andRefuseMissingOrMismatched() = runBlocking {
+        // Missing warehouse fails closed on save
+        val demo = OfflineDemoTraderRepository()
+        val noWhRepo = object : TraderRepository by demo {
+            override fun getCurrentSession() = demo.getCurrentSession().copy(isDemoSession = false)
+            override fun activeWarehouseId(): String? = null
+        }
+        val noWhVm = TraderViewModel(noWhRepo)
+        val flowNoWh = stateFlow(noWhVm)
+        flowNoWh.value = flowNoWh.value.copy(
+            basket = listOf(BasketItem(sampleProdProduct(validUlidList(1).single()), BigDecimal.ONE))
+        )
+        assertFalse(noWhVm.saveCurrentBasketAsDraft())
+        assertTrue(noWhVm.uiState.value.savedDrafts.isEmpty())
+        assertTrue(noWhVm.uiState.value.isBannerError)
+        assertNotNull(noWhVm.uiState.value.lastScannedBannerEn)
+
+        // Valid warehouse stamps warehouseId; missing/mismatched warehouseId refuses resume with zero HTTP requests
+        val vm = TraderViewModel(createProdRepo())
+        val prodId = validUlidList(1).single()
+        val flow = stateFlow(vm)
+        val p = sampleProdProduct(prodId)
+        flow.value = flow.value.copy(basket = listOf(BasketItem(p, BigDecimal.ONE)))
+        assertTrue(vm.saveCurrentBasketAsDraft("Stamped"))
+        val stamped = vm.uiState.value.savedDrafts.single()
+        assertEquals(warehouseId.value, stamped.warehouseId)
+
+        val missingWhDraft = stamped.copy(id = "missing_wh", warehouseId = null)
+        val wrongWhDraft = stamped.copy(id = "wrong_wh", warehouseId = otherWarehouseId.value)
+        val activeLine = BasketItem(p, BigDecimal("4"))
+        flow.value = flow.value.copy(
+            savedDrafts = listOf(missingWhDraft, wrongWhDraft),
+            basket = listOf(activeLine)
+        )
+
+        assertTrue(vm.resumeSaleDraftAsync(missingWhDraft.id).isFailure)
+        assertEquals(listOf(activeLine), vm.uiState.value.basket)
+        assertEquals(listOf(missingWhDraft, wrongWhDraft), vm.uiState.value.savedDrafts)
+
+        assertTrue(vm.resumeSaleDraftAsync(wrongWhDraft.id).isFailure)
+        assertEquals(listOf(activeLine), vm.uiState.value.basket)
+        assertEquals(listOf(missingWhDraft, wrongWhDraft), vm.uiState.value.savedDrafts)
+        assertEquals(0, server!!.requestCount)
+    }
+
+    @Test
+    fun productionResume_offPageProduct_usesFreshLookupWithoutFirst50Fallback_andPreservesSavedUnitAndPrice() = runBlocking {
+        val ids = validUlidList(2)
+        val first50Id = ids[0]
+        val offPageId = ids[1]
+
+        server!!.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .setBody(
+                    lookupEnvelopeJson(
+                        requestedIds = listOf(offPageId),
+                        productsJson = listOf(
+                            productJson(
+                                id = offPageId,
+                                availableQuantity = "12.000000",
+                                boxConversion = "6.000000",
+                                includeBoxUnit = true,
+                                defaultIsPiece = true, // server default switched back to Piece!
+                                piecePrice = "15.000000",
+                                boxPrice = "85.000000" // server Box price changed too!
+                            )
+                        )
+                    )
+                )
+        )
+
+        val vm = TraderViewModel(createProdRepo())
+        val flow = stateFlow(vm)
+        val first50Product = sampleProdProduct(first50Id, price = BigDecimal("5.00"))
+        val savedBoxProduct = sampleProdProduct(
+            id = offPageId,
+            unitId = boxUnitId.value,
+            conversion = BigDecimal("6.000000"),
+            price = BigDecimal("58.00"),
+            stock = BigDecimal("99")
+        )
+        val draftLine = BasketItem(
+            product = savedBoxProduct,
+            quantity = BigDecimal("2"), // 2 * 6 = 12 base
+            unitPriceExact = BigDecimal("58.00"),
+            taxRateId = null,
+            taxRateExact = BigDecimal.ZERO,
+            isTaxInclusive = false
+        )
+        flow.value = flow.value.copy(
+            products = listOf(first50Product), // Notice offPageId is NOT in first-50 state.products!
+            basket = listOf(draftLine),
+            customerNote = "Off-page draft"
+        )
+        assertTrue(vm.saveCurrentBasketAsDraft("Box off-page"))
+        val draftId = vm.uiState.value.savedDrafts.single().id
+        vm.clearBasket()
+
+        val result = vm.resumeSaleDraftAsync(draftId)
+        assertTrue("Off-page fresh lookup must succeed: ${result.exceptionOrNull()}", result.isSuccess)
+        assertEquals(1, server!!.requestCount)
+        val reqIdsParam = server!!.takeRequest(1, TimeUnit.SECONDS)!!.requestUrl?.queryParameter("ids") ?: ""
+        assertTrue("Expected $offPageId in query ids, got: $reqIdsParam", reqIdsParam.contains(offPageId))
+
+        // state.products first-50 slice untouched
+        assertEquals(listOf(first50Product), vm.uiState.value.products)
+
+        val restored = vm.uiState.value.basket.single()
+        assertEquals(draftLine.lineId, restored.lineId)
+        assertEquals(boxUnitId.value, restored.product.productUnitId)
+        assertEquals(0, BigDecimal("6.000000").compareTo(restored.product.conversionToBaseExact))
+        assertEquals(0, BigDecimal("58.00").compareTo(restored.unitPriceExact))
+        assertEquals(0, BigDecimal("2").compareTo(restored.quantity))
+        assertEquals("Off-page draft", vm.uiState.value.customerNote)
+    }
+
+    @Test
+    fun productionResume_failClosedOnMissingUnitConversionChangeOrAuthError_retainsActiveBasketAndDraft() = runBlocking {
+        val id = validUlidList(2)[0]
+        val activeOtherId = validUlidList(2)[1]
+
+        // 4 failure responses: (1) missing product, (2) inactive/removed Box unit, (3) conversion changed 6->12, (4) HTTP 401
+        server!!.enqueue(MockResponse().setResponseCode(200).setBody(lookupEnvelopeJson(listOf(id), emptyList())))
+        server!!.enqueue(MockResponse().setResponseCode(200).setBody(lookupEnvelopeJson(listOf(id), listOf(productJson(id, includeBoxUnit = false)))))
+        server!!.enqueue(MockResponse().setResponseCode(200).setBody(lookupEnvelopeJson(listOf(id), listOf(productJson(id, boxConversion = "12.000000")))))
+        server!!.enqueue(MockResponse().setResponseCode(401).setBody("""{"message":"Unauthenticated"}"""))
+
+        val vm = TraderViewModel(createProdRepo())
+        val flow = stateFlow(vm)
+        val draftProduct = sampleProdProduct(id, unitId = boxUnitId.value, conversion = BigDecimal("6"))
+        val draft = SaleDraft(
+            id = "d_fail_cases",
+            titleAr = "مسودة",
+            titleEn = "Draft",
+            timestamp = "12:00",
+            items = listOf(BasketItem(draftProduct, BigDecimal("1"))),
+            warehouseId = warehouseId.value,
+            hasExplicitDiscountIntent = true
+        )
+        val activeLine = BasketItem(sampleProdProduct(activeOtherId), BigDecimal("3"))
+
+        repeat(4) { attempt ->
+            flow.value = flow.value.copy(
+                savedDrafts = listOf(draft),
+                basket = listOf(activeLine),
+                customerNote = "Active sale note",
+                discountPreset = DiscountPreset.NONE
+            )
+            val res = vm.resumeSaleDraftAsync(draft.id)
+            assertTrue("Attempt $attempt must fail closed", res.isFailure)
+            assertEquals("Active basket untouched on failure $attempt", listOf(activeLine), vm.uiState.value.basket)
+            assertEquals("Saved drafts untouched on failure $attempt", listOf(draft), vm.uiState.value.savedDrafts)
+            assertEquals("Active sale note", vm.uiState.value.customerNote)
+            assertFalse(vm.uiState.value.isResumingDraft)
+            assertNull(vm.uiState.value.resumingDraftId)
+            assertTrue(vm.uiState.value.isBannerError)
+            assertNotNull(vm.uiState.value.lastScannedBannerEn)
+        }
+    }
+
+    @Test
+    fun productionResume_aggregatesMultiUnitDemandAndEnforcesChunkBoundsWith1And30And100Products() = runBlocking {
+        val id = validUlidList(1).single()
+        // Repeated product in same draft: 3 Boxes (conv 6 = 18) + 2 Pieces (conv 1 = 2) => 20 base demand
+        // First response has only 19 available -> fails closed; second response has 20 -> succeeds!
+        server!!.enqueue(MockResponse().setResponseCode(200).setBody(lookupEnvelopeJson(listOf(id), listOf(productJson(id, availableQuantity = "19.000000")))))
+        server!!.enqueue(MockResponse().setResponseCode(200).setBody(lookupEnvelopeJson(listOf(id), listOf(productJson(id, availableQuantity = "20.000000")))))
+
+        val vm = TraderViewModel(createProdRepo())
+        val flow = stateFlow(vm)
+        val boxLine = BasketItem(sampleProdProduct(id, unitId = boxUnitId.value, conversion = BigDecimal("6"), price = BigDecimal("58.00")), BigDecimal("3"))
+        val pieceLine = BasketItem(sampleProdProduct(id, unitId = baseUnitId.value, conversion = BigDecimal("1"), price = BigDecimal("10.00")), BigDecimal("2"))
+        val multiUnitDraft = SaleDraft(
+            id = "d_multi_unit",
+            titleAr = "وحدات متعددة",
+            titleEn = "Multi unit",
+            timestamp = "12:05",
+            items = listOf(boxLine, pieceLine),
+            warehouseId = warehouseId.value,
+            hasExplicitDiscountIntent = true
+        )
+        flow.value = flow.value.copy(savedDrafts = listOf(multiUnitDraft), basket = emptyList())
+
+        assertTrue("19 base stock < 20 combined demand must fail", vm.resumeSaleDraftAsync(multiUnitDraft.id).isFailure)
+        assertTrue(vm.uiState.value.basket.isEmpty())
+        assertEquals(listOf(multiUnitDraft), vm.uiState.value.savedDrafts)
+
+        assertTrue("20 base stock == 20 combined demand must succeed", vm.resumeSaleDraftAsync(multiUnitDraft.id).isSuccess)
+        assertEquals(2, vm.uiState.value.basket.size)
+        assertEquals(boxLine.lineId, vm.uiState.value.basket[0].lineId)
+        assertEquals(pieceLine.lineId, vm.uiState.value.basket[1].lineId)
+
+        // Now measure real chunk counts & elapsed durations for 1, 30, and 100 distinct products
+        val all100Ids = validUlidList(100)
+        server!!.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val reqIds = request.requestUrl?.queryParameter("ids")
+                    ?.split(",")
+                    ?.filter { it.isNotBlank() }
+                    .orEmpty()
+                assertTrue("Chunk must be 1..30 IDs, got ${reqIds.size}", reqIds.size in 1..30)
+                return MockResponse()
+                    .setResponseCode(200)
+                    .setBody(lookupEnvelopeJson(reqIds, reqIds.map { reqId -> productJson(reqId) }))
+            }
+        }
+
+        val measurements = linkedMapOf<Int, Pair<Int, Long>>()
+        for (count in listOf(1, 30, 100)) {
+            val reqBefore = server!!.requestCount
+            val subIds = all100Ids.take(count)
+            val draft = SaleDraft(
+                id = "d_perf_$count",
+                titleAr = "مسودة $count",
+                titleEn = "Draft $count",
+                timestamp = "12:10",
+                items = subIds.map { pid -> BasketItem(sampleProdProduct(pid), BigDecimal("1")) },
+                warehouseId = warehouseId.value,
+                hasExplicitDiscountIntent = true
+            )
+            flow.value = flow.value.copy(savedDrafts = listOf(draft), basket = emptyList())
+            val startNs = System.nanoTime()
+            val res = vm.resumeSaleDraftAsync(draft.id)
+            val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs)
+            assertTrue("Count=$count must succeed: ${res.exceptionOrNull()}", res.isSuccess)
+            assertEquals(count, vm.uiState.value.basket.size)
+            val chunksUsed = server!!.requestCount - reqBefore
+            val expectedChunks = (count + 29) / 30
+            assertEquals("Expected $expectedChunks chunks for $count items", expectedChunks, chunksUsed)
+            measurements[count] = chunksUsed to elapsedMs
+        }
+        println("DRAFT_REVALIDATION_METRICS: " + measurements.entries.joinToString { (n, m) ->
+            "${n}items=${m.first}chunks/${m.second}ms"
+        })
+    }
+
+    @Test
+    fun productionResume_chunk2Failure_retainsEntire35ItemDraftAndActiveBasket() = runBlocking {
+        val ids35 = validUlidList(35)
+        var calls = 0
+        server!!.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                calls++
+                return if (calls == 1) {
+                    val reqIds = request.requestUrl?.queryParameter("ids")
+                        ?.split(",")
+                        ?.filter { it.isNotBlank() }
+                        .orEmpty()
+                    MockResponse().setResponseCode(200).setBody(lookupEnvelopeJson(reqIds, reqIds.map { productJson(it) }))
+                } else {
+                    MockResponse().setResponseCode(500).setBody("""{"message":"Chunk 2 failed"}""")
+                }
+            }
+        }
+
+        val vm = TraderViewModel(createProdRepo())
+        val flow = stateFlow(vm)
+        val draft35 = SaleDraft(
+            id = "d_35",
+            titleAr = "35 صنف",
+            titleEn = "35 items",
+            timestamp = "12:20",
+            items = ids35.map { BasketItem(sampleProdProduct(it), BigDecimal("1")) },
+            warehouseId = warehouseId.value,
+            hasExplicitDiscountIntent = true
+        )
+        val activeLine = BasketItem(sampleProdProduct(ids35.first()), BigDecimal("2"))
+        flow.value = flow.value.copy(savedDrafts = listOf(draft35), basket = listOf(activeLine))
+
+        val res = vm.resumeSaleDraftAsync(draft35.id)
+        assertTrue(res.isFailure)
+        assertEquals(2, calls)
+        assertEquals(listOf(activeLine), vm.uiState.value.basket)
+        assertEquals(listOf(draft35), vm.uiState.value.savedDrafts)
+    }
+
+    @Test
+    fun productionResume_doubleTapGuardAndStaleCompletionGuards_preventRaceCorruption() {
+        val id = validUlidList(2)[0]
+        val extraId = validUlidList(2)[1]
+
+        fun setupSuspendedServer(): Pair<CountDownLatch, CountDownLatch> {
+            val entered = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            server!!.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    entered.countDown()
+                    release.await(5, TimeUnit.SECONDS)
+                    return MockResponse().setResponseCode(200).setBody(lookupEnvelopeJson(listOf(id), listOf(productJson(id))))
+                }
+            }
+            return entered to release
+        }
+
+        // 1. Double-tap guard + UI disabled while in-flight
+        val (entered1, release1) = setupSuspendedServer()
+        val vm1 = TraderViewModel(createProdRepo())
+        val flow1 = stateFlow(vm1)
+        val p1 = sampleProdProduct(id)
+        val draft1 = SaleDraft(
+            id = "d_lock",
+            titleAr = "مسودة القفل",
+            titleEn = "Lock draft",
+            timestamp = "12:30",
+            items = listOf(BasketItem(p1, BigDecimal("2"))),
+            warehouseId = warehouseId.value,
+            hasExplicitDiscountIntent = true
+        )
+        flow1.value = flow1.value.copy(savedDrafts = listOf(draft1), basket = emptyList())
+
+        var firstCallback: Boolean? = null
+        var secondCallback: Boolean? = null
+        vm1.resumeSaleDraft(draft1.id) { firstCallback = it }
+        assertTrue(vm1.uiState.value.isResumingDraft)
+        assertEquals(draft1.id, vm1.uiState.value.resumingDraftId)
+        assertTrue(entered1.await(3, TimeUnit.SECONDS))
+
+        // Second tap rejected synchronously without launching a second request
+        assertFalse(vm1.resumeSaleDraft(draft1.id) { secondCallback = it })
+        assertEquals(false, secondCallback)
+        assertEquals(1, server!!.requestCount)
+
+        composeTestRule.setContent {
+            val st by vm1.uiState.collectAsState()
+            SmallTraderTheme(darkTheme = st.isDarkTheme, isRtl = st.language.isRtl) {
+                InvoiceReviewScreen(
+                    state = st,
+                    onAddMoreItems = {},
+                    onIncrementProduct = {},
+                    onDecrementProduct = {},
+                    onRemoveProduct = {},
+                    onSelectDiscountPreset = {},
+                    onUpdateCustomDiscount = {},
+                    onUpdateCustomerNote = {},
+                    onAssignCustomer = {},
+                    onProceedToCashPayment = {},
+                    onResumeDraft = {},
+                    onDeleteDraft = {}
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("resume_draft_${draft1.id}").assertIsNotEnabled()
+        composeTestRule.onNodeWithTag("delete_draft_${draft1.id}").assertIsNotEnabled()
+
+        release1.countDown()
+        val deadline = System.currentTimeMillis() + 5000L
+        while (firstCallback == null && System.currentTimeMillis() < deadline) {
+            shadowOf(Looper.getMainLooper()).idle()
+            Thread.sleep(15)
+        }
+        composeTestRule.waitForIdle()
+        assertEquals(true, firstCallback)
+        assertFalse(vm1.uiState.value.isResumingDraft)
+        assertEquals(1, vm1.uiState.value.basket.size)
+
+        // 2. Stale completion refused after basket edit, draft deletion, hold, or scope invalidation
+        var staleGen: Long? = 1L
+        val mutations = listOf<(TraderViewModel, String) -> Unit>(
+            { v, _ -> v.addProductToBasket(sampleProdProduct(extraId), 1) },
+            { v, did -> v.deleteSaleDraft(did) },
+            { v, _ -> stateFlow(v).value = stateFlow(v).value.copy(isPaymentUnverifiedHold = true) },
+            { v, _ ->
+                staleGen = null
+                v.navigateTo(TraderScreen.NEW_SALE)
+            }
+        )
+        for ((idx, mutate) in mutations.withIndex()) {
+            staleGen = 1L
+            val (entered, release) = setupSuspendedServer()
+            val vm = TraderViewModel(createProdRepo(generationProvider = { staleGen }))
+            val fl = stateFlow(vm)
+            val d = draft1.copy(id = "d_stale_$idx")
+            fl.value = fl.value.copy(savedDrafts = listOf(d), basket = emptyList())
+            var cb: Boolean? = null
+            vm.resumeSaleDraft(d.id) { cb = it }
+            assertTrue(entered.await(3, TimeUnit.SECONDS))
+
+            mutate(vm, d.id)
+            val snapshotAfterMutation = vm.uiState.value
+            release.countDown()
+            val tEnd = System.currentTimeMillis() + 5000L
+            while (cb == null && System.currentTimeMillis() < tEnd) {
+                shadowOf(Looper.getMainLooper()).idle()
+                Thread.sleep(15)
+            }
+            assertEquals("Stale mutation $idx must refuse completion", false, cb)
+            assertEquals(snapshotAfterMutation.basket, vm.uiState.value.basket)
+            assertFalse(vm.uiState.value.isResumingDraft)
+        }
+    }
+
+    @Test
+    fun repeatedProductLines_composeKeysAndLineTargetedActions_isolateByLineId() {
+        val taxId = ServerUlid.parse("01JCV8X9MTA1B2C3D4E5F67890")
+        val vatTax = BootstrapTax(
+            id = taxId,
+            code = "VAT16",
+            name = "VAT 16%",
+            rate = TaxPercentage.fromString("16"),
+            calculation = "exclusive",
+            isDefault = false
+        )
+        val prodId = validUlidList(1).single()
+        val vm = TraderViewModel(createProdRepo(bootstrapTaxes = listOf(vatTax)))
+        val flow = stateFlow(vm)
+
+        val pieceProd = sampleProdProduct(prodId, unitId = baseUnitId.value, conversion = BigDecimal.ONE, price = BigDecimal("10.00"), stock = BigDecimal("20"))
+        val boxProd = sampleProdProduct(prodId, unitId = boxUnitId.value, conversion = BigDecimal("6"), price = BigDecimal("58.00"), stock = BigDecimal("20"))
+        val lineA = BasketItem(pieceProd, BigDecimal("2"), unitPriceExact = BigDecimal("10.00"))
+        val lineB = BasketItem(boxProd, BigDecimal("1"), unitPriceExact = BigDecimal("58.00"))
+        assertTrue(lineA.lineId != lineB.lineId)
+
+        flow.value = flow.value.copy(
+            products = listOf(pieceProd),
+            basket = listOf(lineA, lineB)
+        )
+
+        // Adding another Piece merges only into matching Piece lineA, NEVER merges financially different Box lineB
+        vm.addProductToBasket(pieceProd, 1)
+        assertEquals(2, vm.uiState.value.basket.size)
+        assertEquals(BigDecimal("3"), vm.uiState.value.basket.first { it.lineId == lineA.lineId }.quantity)
+        assertEquals(BigDecimal("1"), vm.uiState.value.basket.first { it.lineId == lineB.lineId }.quantity)
+
+        // Line-targeted tax update touches ONLY lineA
+        vm.selectBasketLineTax(lineA.lineId, taxId.value)
+        assertEquals(taxId.value, vm.uiState.value.basket.first { it.lineId == lineA.lineId }.taxRateId)
+        assertNull(vm.uiState.value.basket.first { it.lineId == lineB.lineId }.taxRateId)
+
+        // InvoiceReviewScreen with repeated product lines renders uniquely and routes buttons by lineId
+        composeTestRule.setContent {
+            val st by vm.uiState.collectAsState()
+            SmallTraderTheme(darkTheme = st.isDarkTheme, isRtl = st.language.isRtl) {
+                InvoiceReviewScreen(
+                    state = st,
+                    onAddMoreItems = {},
+                    onIncrementProduct = { vm.addProductToBasket(it, 1) },
+                    onDecrementProduct = vm::decrementProductInBasket,
+                    onRemoveProduct = vm::removeProductFromBasket,
+                    onSelectDiscountPreset = vm::selectDiscountPreset,
+                    onUpdateCustomDiscount = vm::updateCustomDiscountText,
+                    onUpdateCustomerNote = vm::updateCustomerNote,
+                    onAssignCustomer = vm::assignCustomerToSale,
+                    onProceedToCashPayment = {},
+                    onSelectLineTax = vm::selectSaleLineTax,
+                    onIncrementLine = vm::incrementBasketLine,
+                    onDecrementLine = vm::decrementBasketLine,
+                    onRemoveLine = vm::removeBasketLine,
+                    onSelectBasketLineTax = vm::selectBasketLineTax
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("invoice_line_${lineA.lineId}").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("invoice_line_${lineB.lineId}").performScrollTo().assertIsDisplayed()
+
+        composeTestRule.onNodeWithTag("inc_line_${lineB.lineId}")
+            .performScrollTo()
+            .assertIsDisplayed()
+            .assertIsEnabled()
+            .performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(BigDecimal("3"), vm.uiState.value.basket.first { it.lineId == lineA.lineId }.quantity)
+        assertEquals(BigDecimal("2"), vm.uiState.value.basket.first { it.lineId == lineB.lineId }.quantity)
+
+        composeTestRule.onNodeWithTag("remove_line_${lineA.lineId}")
+            .performScrollTo()
+            .assertIsDisplayed()
+            .performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(listOf(lineB.lineId), vm.uiState.value.basket.map { it.lineId })
+    }
+
+    @Test
+    fun newSaleScreen_repeatedProductLines_composeDrawerDoesNotCrashAndTargetsByLineId() {
+        val prodId = validUlidList(1).single()
+        val vm = TraderViewModel(createProdRepo())
+        val flow = stateFlow(vm)
+        val p1 = sampleProdProduct(prodId, unitId = baseUnitId.value, conversion = BigDecimal.ONE, price = BigDecimal("10.00"), stock = BigDecimal("20"))
+        val p2 = sampleProdProduct(prodId, unitId = boxUnitId.value, conversion = BigDecimal("6"), price = BigDecimal("58.00"), stock = BigDecimal("20"))
+        val lineA = BasketItem(p1, BigDecimal("2"), unitPriceExact = BigDecimal("10.00"))
+        val lineB = BasketItem(p2, BigDecimal("1"), unitPriceExact = BigDecimal("58.00"))
+        flow.value = flow.value.copy(products = listOf(p1), basket = listOf(lineA, lineB))
+
+        composeTestRule.setContent {
+            val st by vm.uiState.collectAsState()
+            SmallTraderTheme(darkTheme = st.isDarkTheme, isRtl = st.language.isRtl) {
+                NewSaleScreen(
+                    state = st,
+                    onSearchQueryChange = {},
+                    onSelectCategory = {},
+                    onAddProduct = { vm.addProductToBasket(it, 1) },
+                    onDecrementProduct = vm::decrementProductInBasket,
+                    onRemoveProduct = vm::removeProductFromBasket,
+                    onClearBasket = vm::clearBasket,
+                    onOpenScanner = {},
+                    onOpenCustomItem = {},
+                    onProceedToInvoiceReview = {},
+                    onIncrementLine = vm::incrementBasketLine,
+                    onDecrementLine = vm::decrementBasketLine,
+                    onRemoveLine = vm::removeBasketLine
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("toggle_basket_drawer_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("basket_inc_${lineA.lineId}").assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(BigDecimal("3"), vm.uiState.value.basket.first { it.lineId == lineA.lineId }.quantity)
+        assertEquals(BigDecimal("1"), vm.uiState.value.basket.first { it.lineId == lineB.lineId }.quantity)
+    }
+}

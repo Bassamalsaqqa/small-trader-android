@@ -132,7 +132,10 @@ fun NewSaleScreen(
     onOpenScanner: () -> Unit,
     onOpenCustomItem: () -> Unit,
     onProceedToInvoiceReview: () -> Unit,
-    onOpenSaleOptions: () -> Unit = onProceedToInvoiceReview
+    onOpenSaleOptions: () -> Unit = onProceedToInvoiceReview,
+    onIncrementLine: ((String) -> Unit)? = null,
+    onDecrementLine: ((String) -> Unit)? = null,
+    onRemoveLine: ((String) -> Unit)? = null
 ) {
     val lang = state.language
     var isBasketExpanded by remember { mutableStateOf(false) }
@@ -206,7 +209,10 @@ fun NewSaleScreen(
                         onRemove = onRemoveProduct,
                         onClearBasket = onClearBasket,
                         onProceedToPayment = onProceedToInvoiceReview,
-                        onOpenSaleOptions = onOpenSaleOptions
+                        onOpenSaleOptions = onOpenSaleOptions,
+                        onIncrementLine = onIncrementLine,
+                        onDecrementLine = onDecrementLine,
+                        onRemoveLine = onRemoveLine
                     )
                 }
             }
@@ -254,7 +260,10 @@ fun NewSaleScreen(
                         isBasketExpanded = false
                     },
                     onProceedToPayment = onProceedToInvoiceReview,
-                    onOpenSaleOptions = onOpenSaleOptions
+                    onOpenSaleOptions = onOpenSaleOptions,
+                    onIncrementLine = onIncrementLine,
+                    onDecrementLine = onDecrementLine,
+                    onRemoveLine = onRemoveLine
                 )
             }
         }
@@ -370,6 +379,7 @@ private fun PosCatalogResultsBody(
                     lang = lang,
                     isDarkTheme = state.isDarkTheme,
                     quantityInBasket = qtyInBasket,
+                    baseDemandExact = state.basketBaseDemandExact(product.id),
                     showBarcode = showBarcodeInRows,
                     onAdd = { onAddProduct(product) },
                     onDecrement = { onDecrementProduct(product.id) }
@@ -882,14 +892,18 @@ private fun ProductSaleCatalogRow(
     lang: AppLanguage,
     isDarkTheme: Boolean,
     quantityInBasket: Int,
+    baseDemandExact: BigDecimal = quantityInBasket.toBigDecimal(),
     showBarcode: Boolean,
     onAdd: () -> Unit,
     onDecrement: () -> Unit
 ) {
     val financial = TraderTheme.financial
     val isSelected = quantityInBasket > 0
-    val isOutOfStock = product.isStockTracked && product.stockCount <= 0
-    val isMaxStockReached = product.isStockTracked && product.stockCount > 0 && quantityInBasket >= product.stockCount
+    val stepConversion = product.conversionToBaseExact.takeIf { it > BigDecimal.ZERO } ?: BigDecimal.ONE
+    val isOutOfStock = product.isStockTracked && product.stockCountExact <= BigDecimal.ZERO
+    val isMaxStockReached = product.isStockTracked &&
+        product.stockCountExact > BigDecimal.ZERO &&
+        (baseDemandExact + stepConversion) > product.stockCountExact
 
     val cardBorder = if (isSelected) {
         BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f))
@@ -1158,7 +1172,10 @@ private fun BasketStickyBottomSheet(
     onRemove: (String) -> Unit,
     onClearBasket: () -> Unit,
     onProceedToPayment: () -> Unit,
-    onOpenSaleOptions: () -> Unit
+    onOpenSaleOptions: () -> Unit,
+    onIncrementLine: ((String) -> Unit)? = null,
+    onDecrementLine: ((String) -> Unit)? = null,
+    onRemoveLine: ((String) -> Unit)? = null
 ) {
     val lang = state.language
     val financial = TraderTheme.financial
@@ -1332,14 +1349,26 @@ private fun BasketStickyBottomSheet(
                         color = MaterialTheme.colorScheme.outlineVariant
                     )
 
+                    val productLineCounts = state.basket.groupingBy { it.product.id }.eachCount()
+                    val baseDemandByProduct = state.basket.groupBy { it.product.id }.mapValues { (_, items) ->
+                        items.fold(BigDecimal.ZERO) { acc, line ->
+                            val conv = line.product.conversionToBaseExact.takeIf { it > BigDecimal.ZERO } ?: BigDecimal.ONE
+                            acc + (line.quantity * conv)
+                        }
+                    }
+
                     LazyColumn(
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(max = minOf(240.dp, (LocalConfiguration.current.screenHeightDp * 0.25f).dp)),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        items(state.basket, key = { "basket_${it.product.id}" }) { item ->
-                            val atMaxStock = item.product.isStockTracked && item.quantity >= item.product.stockCountExact
+                        items(state.basket, key = { "basket_${it.lineId}" }) { item ->
+                            val itemConv = item.product.conversionToBaseExact.takeIf { it > BigDecimal.ZERO } ?: BigDecimal.ONE
+                            val baseDemandForProduct = baseDemandByProduct[item.product.id] ?: BigDecimal.ZERO
+                            val atMaxStock = item.product.isStockTracked &&
+                                (item.product.stockCountExact - baseDemandForProduct) < itemConv
+                            val tagKey = if ((productLineCounts[item.product.id] ?: 0) == 1) item.product.id else item.lineId
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -1363,7 +1392,7 @@ private fun BasketStickyBottomSheet(
                                     )
                                     Text(
                                         text = buildString {
-                                            append("${WesternFormatters.formatIls(item.product.priceIls)} × ${WesternFormatters.formatInt(item.quantity)}")
+                                            append("${WesternFormatters.formatIls(item.unitPriceExact.toDouble())} × ${WesternFormatters.formatInt(item.quantity)}")
                                             append(" = ${WesternFormatters.formatIls(item.lineTotal)}")
                                             if (atMaxStock) {
                                                 append(
@@ -1387,10 +1416,10 @@ private fun BasketStickyBottomSheet(
                                     horizontalArrangement = Arrangement.spacedBy(2.dp)
                                 ) {
                                     IconButton(
-                                        onClick = { onRemove(item.product.id) },
+                                        onClick = { onRemoveLine?.invoke(item.lineId) ?: onRemove(item.product.id) },
                                         modifier = Modifier
                                             .size(48.dp)
-                                            .testTag("basket_remove_${item.product.id}")
+                                            .testTag("basket_remove_$tagKey")
                                     ) {
                                         Icon(
                                             imageVector = Icons.Default.DeleteOutline,
@@ -1401,10 +1430,10 @@ private fun BasketStickyBottomSheet(
                                     }
 
                                     IconButton(
-                                        onClick = { onDecrement(item.product.id) },
+                                        onClick = { onDecrementLine?.invoke(item.lineId) ?: onDecrement(item.product.id) },
                                         modifier = Modifier
                                             .size(48.dp)
-                                            .testTag("basket_dec_${item.product.id}")
+                                            .testTag("basket_dec_$tagKey")
                                     ) {
                                         Icon(
                                             imageVector = Icons.Default.Remove,
@@ -1424,11 +1453,11 @@ private fun BasketStickyBottomSheet(
                                     )
 
                                     IconButton(
-                                        onClick = { onIncrement(item.product) },
+                                        onClick = { onIncrementLine?.invoke(item.lineId) ?: onIncrement(item.product) },
                                         enabled = !atMaxStock,
                                         modifier = Modifier
                                             .size(48.dp)
-                                            .testTag("basket_inc_${item.product.id}")
+                                            .testTag("basket_inc_$tagKey")
                                     ) {
                                         Icon(
                                             imageVector = Icons.Default.Add,
@@ -1774,7 +1803,10 @@ private fun WidePersistentCartPane(
     onRemove: (String) -> Unit,
     onClearBasket: () -> Unit,
     onProceedToPayment: () -> Unit,
-    onOpenSaleOptions: () -> Unit
+    onOpenSaleOptions: () -> Unit,
+    onIncrementLine: ((String) -> Unit)? = null,
+    onDecrementLine: ((String) -> Unit)? = null,
+    onRemoveLine: ((String) -> Unit)? = null
 ) {
     val lang = state.language
     val financial = TraderTheme.financial
@@ -1858,16 +1890,26 @@ private fun WidePersistentCartPane(
                 )
             }
         } else {
+            val productLineCounts = state.basket.groupingBy { it.product.id }.eachCount()
+            val baseDemandByProduct = state.basket.groupBy { it.product.id }.mapValues { (_, items) ->
+                items.fold(BigDecimal.ZERO) { acc, line ->
+                    val conv = line.product.conversionToBaseExact.takeIf { it > BigDecimal.ZERO } ?: BigDecimal.ONE
+                    acc + (line.quantity * conv)
+                }
+            }
+
             LazyColumn(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                items(state.basket, key = { it.product.id }) { item ->
+                items(state.basket, key = { it.lineId }) { item ->
+                    val itemConv = item.product.conversionToBaseExact.takeIf { it > BigDecimal.ZERO } ?: BigDecimal.ONE
+                    val baseDemandForProduct = baseDemandByProduct[item.product.id] ?: BigDecimal.ZERO
                     val atMaxStock = item.product.isStockTracked &&
-                        item.product.stockCount > 0 &&
-                        item.quantity >= item.product.stockCountExact
+                        (item.product.stockCountExact - baseDemandForProduct) < itemConv
+                    val tagKey = if ((productLineCounts[item.product.id] ?: 0) == 1) item.product.id else item.lineId
 
                     Surface(
                         shape = RoundedCornerShape(10.dp),
@@ -1891,7 +1933,7 @@ private fun WidePersistentCartPane(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = "${WesternFormatters.formatIls(item.product.priceIls)} × ${WesternFormatters.formatInt(item.quantity)} = ${WesternFormatters.formatIls(item.lineTotal)}",
+                                    text = "${WesternFormatters.formatIls(item.unitPriceExact.toDouble())} × ${WesternFormatters.formatInt(item.quantity)} = ${WesternFormatters.formatIls(item.lineTotal)}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.primary,
                                     fontWeight = FontWeight.Bold
@@ -1903,10 +1945,10 @@ private fun WidePersistentCartPane(
                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 IconButton(
-                                    onClick = { onRemove(item.product.id) },
+                                    onClick = { onRemoveLine?.invoke(item.lineId) ?: onRemove(item.product.id) },
                                     modifier = Modifier
                                         .size(36.dp)
-                                        .testTag("basket_remove_${item.product.id}")
+                                        .testTag("basket_remove_$tagKey")
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.DeleteOutline,
@@ -1916,10 +1958,10 @@ private fun WidePersistentCartPane(
                                     )
                                 }
                                 IconButton(
-                                    onClick = { onDecrement(item.product.id) },
+                                    onClick = { onDecrementLine?.invoke(item.lineId) ?: onDecrement(item.product.id) },
                                     modifier = Modifier
                                         .size(36.dp)
-                                        .testTag("basket_dec_${item.product.id}")
+                                        .testTag("basket_dec_$tagKey")
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.Remove,
@@ -1934,11 +1976,11 @@ private fun WidePersistentCartPane(
                                     modifier = Modifier.padding(horizontal = 4.dp)
                                 )
                                 IconButton(
-                                    onClick = { onIncrement(item.product) },
+                                    onClick = { onIncrementLine?.invoke(item.lineId) ?: onIncrement(item.product) },
                                     enabled = !atMaxStock,
                                     modifier = Modifier
                                         .size(36.dp)
-                                        .testTag("basket_inc_${item.product.id}")
+                                        .testTag("basket_inc_$tagKey")
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.Add,

@@ -144,7 +144,11 @@ fun InvoiceReviewScreen(
     onDeleteDraft: ((String) -> Unit)? = null,
     onFormatQuotation: (() -> String)? = null,
     onSearchCustomers: ((String) -> Unit)? = null,
-    onSelectLineTax: ((String, String?) -> Unit)? = null
+    onSelectLineTax: ((String, String?) -> Unit)? = null,
+    onIncrementLine: ((String) -> Unit)? = null,
+    onDecrementLine: ((String) -> Unit)? = null,
+    onRemoveLine: ((String) -> Unit)? = null,
+    onSelectBasketLineTax: ((String, String?) -> Unit)? = null
 ) {
     val lang = state.language
     var isCustomerPickerOpen by rememberSaveable { mutableStateOf(false) }
@@ -161,6 +165,8 @@ fun InvoiceReviewScreen(
                 lang = lang,
                 currency = state.businessInfo.defaultCurrency,
                 savedDrafts = state.savedDrafts,
+                isResumingDraft = state.isResumingDraft,
+                resumingDraftId = state.resumingDraftId,
                 onReturnToCatalog = onAddMoreItems,
                 onResumeDraft = onResumeDraft,
                 onDeleteDraft = onDeleteDraft,
@@ -202,11 +208,16 @@ fun InvoiceReviewScreen(
                         currency = state.businessInfo.defaultCurrency,
                         taxes = state.saleTaxOptions,
                         onSelectLineTax = onSelectLineTax,
+                        onSelectBasketLineTax = onSelectBasketLineTax,
                         lang = lang,
                         onAddMoreItems = onAddMoreItems,
                         onIncrementProduct = onIncrementProduct,
                         onDecrementProduct = onDecrementProduct,
-                        onRemoveProduct = onRemoveProduct
+                        onRemoveProduct = onRemoveProduct,
+                        onIncrementLine = onIncrementLine,
+                        onDecrementLine = onDecrementLine,
+                        onRemoveLine = onRemoveLine,
+                        isInteractionLocked = state.isResumingDraft
                     )
                 }
 
@@ -240,6 +251,8 @@ fun InvoiceReviewScreen(
                 item {
                     DraftsAndQuotationBar(
                         savedDrafts = state.savedDrafts,
+                        isResumingDraft = state.isResumingDraft,
+                        resumingDraftId = state.resumingDraftId,
                         lang = lang,
                         currency = state.businessInfo.defaultCurrency,
                         onSaveDraft = onSaveDraft,
@@ -296,6 +309,8 @@ private fun EmptyReviewBasketState(
     lang: AppLanguage,
     currency: String = "ILS",
     savedDrafts: List<SaleDraft>,
+    isResumingDraft: Boolean = false,
+    resumingDraftId: String? = null,
     onReturnToCatalog: () -> Unit,
     onResumeDraft: ((String) -> Unit)? = null,
     onDeleteDraft: ((String) -> Unit)? = null,
@@ -366,6 +381,8 @@ private fun EmptyReviewBasketState(
                 Spacer(modifier = Modifier.height(10.dp))
                 SavedSaleDraftsCard(
                     savedDrafts = savedDrafts,
+                    isResumingDraft = isResumingDraft,
+                    resumingDraftId = resumingDraftId,
                     lang = lang,
                     currency = currency,
                     onResumeDraft = onResumeDraft,
@@ -668,11 +685,16 @@ private fun EditableInvoiceLinesSection(
     currency: String,
     taxes: List<BootstrapTax>,
     onSelectLineTax: ((String, String?) -> Unit)?,
+    onSelectBasketLineTax: ((String, String?) -> Unit)? = null,
     lang: AppLanguage,
     onAddMoreItems: () -> Unit,
     onIncrementProduct: (Product) -> Unit,
     onDecrementProduct: (String) -> Unit,
-    onRemoveProduct: (String) -> Unit
+    onRemoveProduct: (String) -> Unit,
+    onIncrementLine: ((String) -> Unit)? = null,
+    onDecrementLine: ((String) -> Unit)? = null,
+    onRemoveLine: ((String) -> Unit)? = null,
+    isInteractionLocked: Boolean = false
 ) {
     val financial = TraderTheme.financial
 
@@ -733,210 +755,244 @@ private fun EditableInvoiceLinesSection(
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
             // Itemized Rows
-            basket.forEachIndexed { index, item ->
-                val product = item.product
-                val isMaxStock = product.isStockTracked && item.quantity >= product.stockCountExact
-                val stockRemainingAfterSale = (product.stockCountExact - item.quantity).coerceAtLeast(java.math.BigDecimal.ZERO)
-
-                if (index > 0) {
-                    HorizontalDivider(
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
-                        modifier = Modifier.padding(horizontal = 14.dp)
-                    )
+            val productLineCounts = basket.groupingBy { it.product.id }.eachCount()
+            val baseDemandByProduct = basket.groupBy { it.product.id }.mapValues { (_, items) ->
+                items.fold(java.math.BigDecimal.ZERO) { acc, line ->
+                    val conv = line.product.conversionToBaseExact.takeIf { it > java.math.BigDecimal.ZERO } ?: java.math.BigDecimal.ONE
+                    acc + (line.quantity * conv)
                 }
+            }
 
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 10.dp)
-                        .testTag("invoice_line_${product.id}"),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    if (product.saleCurrencyMinorUnits != null && onSelectLineTax != null) {
-                        var showTaxes by remember(product.id) { mutableStateOf(false) }
-                        val noTax = lang.tr("بدون ضريبة", "No tax")
-                        val selectedTax = taxes.firstOrNull { it.id.value == item.taxRateId }
-                        Box {
-                            OutlinedButton(
-                                onClick = { showTaxes = true },
-                                modifier = Modifier.heightIn(min = 44.dp).testTag("sale_tax_${product.id}")
-                            ) {
-                                Text(selectedTax?.name ?: if (item.hasResolvedTax) noTax else lang.tr("اختر الضريبة", "Select tax"))
-                            }
-                            DropdownMenu(expanded = showTaxes, onDismissRequest = { showTaxes = false }) {
-                                DropdownMenuItem(text = { Text(noTax) }, onClick = {
-                                    onSelectLineTax(product.id, null)
-                                    showTaxes = false
-                                })
-                                taxes.forEach { tax ->
-                                    val calculation = if (tax.calculation == "inclusive") {
-                                        lang.tr("شاملة", "inclusive")
-                                    } else lang.tr("إضافية", "exclusive")
-                                    DropdownMenuItem(
-                                        text = { Text("${tax.name} · ${tax.rate.value.stripTrailingZeros().toPlainString()}% · $calculation") },
-                                        onClick = {
-                                            onSelectLineTax(product.id, tax.id.value)
-                                            showTaxes = false
-                                        }
-                                    )
-                                }
-                            }
-                        }
-                    }
+            basket.forEachIndexed { index, item ->
+                androidx.compose.runtime.key(item.lineId) {
+                    val product = item.product
+                    val itemConv = product.conversionToBaseExact.takeIf { it > java.math.BigDecimal.ZERO } ?: java.math.BigDecimal.ONE
+                    val baseDemandForProduct = baseDemandByProduct[product.id] ?: java.math.BigDecimal.ZERO
+                    val isMaxStock = product.isStockTracked && (product.stockCountExact - baseDemandForProduct) < itemConv
+                    val stockRemainingAfterSale = (product.stockCountExact - baseDemandForProduct).coerceAtLeast(java.math.BigDecimal.ZERO)
+                    val isUniqueProductLine = (productLineCounts[product.id] ?: 0) == 1
 
-                    // Top Row: Index + Title | Line Total
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.Top
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .weight(1f)
-                                .padding(end = 12.dp),
-                            verticalAlignment = Alignment.Top,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Text(
-                                text = "${WesternFormatters.formatInt(index + 1)}.",
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(top = 1.dp)
-                            )
-                            Text(
-                                text = product.name(lang),
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-
-                        Text(
-                            text = StitchBidiUtils.formatHumanMoney2dp(
-                                item.lineTotalExact.takeIf { item.hasResolvedTax || product.saleCurrencyMinorUnits == null },
-                                currency,
-                                lang
-                            ),
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurface
+                    if (index > 0) {
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                            modifier = Modifier.padding(horizontal = 14.dp)
                         )
                     }
 
-                    // Bottom Row: Unit Price & Stock Note | Stepper Controls
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
+                    val rowContent: @Composable () -> Unit = {
                         Column(
                             modifier = Modifier
-                                .weight(1f)
-                                .padding(end = 8.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 10.dp)
+                                .testTag("invoice_line_${item.lineId}"),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            val unitPriceExact = if (product.priceExact != null) item.unitPriceExact else null
-                            val unitPriceDisplay = StitchBidiUtils.formatHumanMoney2dp(unitPriceExact, currency, lang)
-                            Text(
-                                text = lang.tr(
-                                    "الكمية: ${WesternFormatters.formatInt(item.quantity)} • سعر القطعة: $unitPriceDisplay (${product.unit(lang)})",
-                                    "Qty: ${WesternFormatters.formatInt(item.quantity)} • Unit: $unitPriceDisplay (${product.unit(lang)})"
-                                ),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                            if (product.saleCurrencyMinorUnits != null && (onSelectBasketLineTax != null || onSelectLineTax != null)) {
+                                var showTaxes by remember(item.lineId) { mutableStateOf(false) }
+                                val noTax = lang.tr("بدون ضريبة", "No tax")
+                                val selectedTax = taxes.firstOrNull { it.id.value == item.taxRateId }
+                                Box {
+                                    OutlinedButton(
+                                        onClick = { showTaxes = true },
+                                        enabled = !isInteractionLocked,
+                                        modifier = Modifier.heightIn(min = 44.dp).testTag("sale_tax_${item.lineId}")
+                                    ) {
+                                        Text(selectedTax?.name ?: if (item.hasResolvedTax) noTax else lang.tr("اختر الضريبة", "Select tax"))
+                                    }
+                                    DropdownMenu(expanded = showTaxes, onDismissRequest = { showTaxes = false }) {
+                                        DropdownMenuItem(text = { Text(noTax) }, onClick = {
+                                            if (onSelectBasketLineTax != null) {
+                                                onSelectBasketLineTax(item.lineId, null)
+                                            } else {
+                                                onSelectLineTax?.invoke(product.id, null)
+                                            }
+                                            showTaxes = false
+                                        })
+                                        taxes.forEach { tax ->
+                                            val calculation = if (tax.calculation == "inclusive") {
+                                                lang.tr("شاملة", "inclusive")
+                                            } else lang.tr("إضافية", "exclusive")
+                                            DropdownMenuItem(
+                                                text = { Text("${tax.name} · ${tax.rate.value.stripTrailingZeros().toPlainString()}% · $calculation") },
+                                                onClick = {
+                                                    if (onSelectBasketLineTax != null) {
+                                                        onSelectBasketLineTax(item.lineId, tax.id.value)
+                                                    } else {
+                                                        onSelectLineTax?.invoke(product.id, tax.id.value)
+                                                    }
+                                                    showTaxes = false
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
 
-                            if (product.isStockTracked) {
+                            // Top Row: Index + Title | Line Total
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.Top
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(end = 12.dp),
+                                    verticalAlignment = Alignment.Top,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = "${WesternFormatters.formatInt(index + 1)}.",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(top = 1.dp)
+                                    )
+                                    Text(
+                                        text = product.name(lang),
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+
                                 Text(
-                                    text = if (isMaxStock) {
-                                        lang.tr(
-                                            "الحد الأقصى بالمخزون (${WesternFormatters.formatInt(product.stockCount)})",
-                                            "Max available stock (${WesternFormatters.formatInt(product.stockCount)})"
-                                        )
-                                    } else {
-                                        lang.tr(
-                                            "يتبقى بالمخزون بعد البيع: ${WesternFormatters.formatInt(stockRemainingAfterSale)}",
-                                            "Remaining after sale: ${WesternFormatters.formatInt(stockRemainingAfterSale)}"
-                                        )
-                                    },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (isMaxStock) financial.warning else MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-
-                        // Stepper Action Group (Min 48dp touch hit targets)
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            IconButton(
-                                onClick = { onRemoveProduct(product.id) },
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .testTag("remove_line_${product.id}")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.DeleteOutline,
-                                    contentDescription = lang.tr("حذف الصنف", "Remove item"),
-                                    tint = MaterialTheme.colorScheme.error,
-                                    modifier = Modifier.size(19.dp)
+                                    text = StitchBidiUtils.formatHumanMoney2dp(
+                                        item.lineTotalExact.takeIf { item.hasResolvedTax || product.saleCurrencyMinorUnits == null },
+                                        currency,
+                                        lang
+                                    ),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface
                                 )
                             }
 
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant,
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                            // Bottom Row: Unit Price & Stock Note | Stepper Controls
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(end = 8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    val unitPriceExact = if (product.priceExact != null) item.unitPriceExact else null
+                                    val unitPriceDisplay = StitchBidiUtils.formatHumanMoney2dp(unitPriceExact, currency, lang)
+                                    Text(
+                                        text = lang.tr(
+                                            "الكمية: ${WesternFormatters.formatInt(item.quantity)} • سعر القطعة: $unitPriceDisplay (${product.unit(lang)})",
+                                            "Qty: ${WesternFormatters.formatInt(item.quantity)} • Unit: $unitPriceDisplay (${product.unit(lang)})"
+                                        ),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+
+                                    if (product.isStockTracked) {
+                                        Text(
+                                            text = if (isMaxStock) {
+                                                lang.tr(
+                                                    "الحد الأقصى بالمخزون (${WesternFormatters.formatInt(product.stockCount)})",
+                                                    "Max available stock (${WesternFormatters.formatInt(product.stockCount)})"
+                                                )
+                                            } else {
+                                                lang.tr(
+                                                    "يتبقى بالمخزون بعد البيع: ${WesternFormatters.formatInt(stockRemainingAfterSale)}",
+                                                    "Remaining after sale: ${WesternFormatters.formatInt(stockRemainingAfterSale)}"
+                                                )
+                                            },
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (isMaxStock) financial.warning else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+
+                                // Stepper Action Group (Min 48dp touch hit targets)
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
                                     IconButton(
-                                        onClick = { onDecrementProduct(product.id) },
+                                        onClick = { onRemoveLine?.invoke(item.lineId) ?: onRemoveProduct(product.id) },
+                                        enabled = !isInteractionLocked,
                                         modifier = Modifier
                                             .size(48.dp)
-                                            .testTag("dec_line_${product.id}")
+                                            .testTag("remove_line_${item.lineId}")
                                     ) {
                                         Icon(
-                                            imageVector = Icons.Default.Remove,
-                                            contentDescription = lang.tr("إنقاص", "Decrease"),
-                                            modifier = Modifier.size(18.dp)
+                                            imageVector = Icons.Default.DeleteOutline,
+                                            contentDescription = lang.tr("حذف الصنف", "Remove item"),
+                                            tint = MaterialTheme.colorScheme.error,
+                                            modifier = Modifier.size(19.dp)
                                         )
                                     }
 
-                                    Text(
-                                        text = WesternFormatters.formatInt(item.quantity),
-                                        style = MaterialTheme.typography.titleMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        modifier = Modifier
-                                            .padding(horizontal = 4.dp)
-                                            .testTag("qty_line_${product.id}")
-                                    )
-
-                                    IconButton(
-                                        onClick = { onIncrementProduct(product) },
-                                        enabled = !isMaxStock,
-                                        modifier = Modifier
-                                            .size(48.dp)
-                                            .testTag("inc_line_${product.id}")
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = MaterialTheme.colorScheme.surfaceVariant,
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                                     ) {
-                                        Icon(
-                                            imageVector = Icons.Default.Add,
-                                            contentDescription = lang.tr("زيادة", "Increase"),
-                                            tint = if (isMaxStock) {
-                                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
-                                            } else {
-                                                MaterialTheme.colorScheme.primary
-                                            },
-                                            modifier = Modifier.size(18.dp)
-                                        )
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            IconButton(
+                                                onClick = { onDecrementLine?.invoke(item.lineId) ?: onDecrementProduct(product.id) },
+                                                enabled = !isInteractionLocked,
+                                                modifier = Modifier
+                                                    .size(48.dp)
+                                                    .testTag("dec_line_${item.lineId}")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Remove,
+                                                    contentDescription = lang.tr("إنقاص", "Decrease"),
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+
+                                            Text(
+                                                text = WesternFormatters.formatInt(item.quantity),
+                                                style = MaterialTheme.typography.titleMedium,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                modifier = Modifier
+                                                    .padding(horizontal = 4.dp)
+                                                    .testTag("qty_line_${item.lineId}")
+                                            )
+
+                                            IconButton(
+                                                onClick = { onIncrementLine?.invoke(item.lineId) ?: onIncrementProduct(product) },
+                                                enabled = !isMaxStock && !isInteractionLocked,
+                                                modifier = Modifier
+                                                    .size(48.dp)
+                                                    .testTag("inc_line_${item.lineId}")
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Add,
+                                                    contentDescription = lang.tr("زيادة", "Increase"),
+                                                    tint = if (isMaxStock || isInteractionLocked) {
+                                                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
+                                                    } else {
+                                                        MaterialTheme.colorScheme.primary
+                                                    },
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
                         }
+                    }
+
+                    if (isUniqueProductLine) {
+                        Box(modifier = Modifier.testTag("invoice_line_${product.id}")) {
+                            rowContent()
+                        }
+                    } else {
+                        rowContent()
                     }
                 }
             }
@@ -1285,6 +1341,8 @@ private fun DiscountAndRoundingCard(
 @Composable
 private fun DraftsAndQuotationBar(
     savedDrafts: List<SaleDraft>,
+    isResumingDraft: Boolean = false,
+    resumingDraftId: String? = null,
     lang: AppLanguage,
     currency: String = "ILS",
     onSaveDraft: (() -> Unit)?,
@@ -1302,6 +1360,7 @@ private fun DraftsAndQuotationBar(
             if (onSaveDraft != null) {
                 OutlinedButton(
                     onClick = onSaveDraft,
+                    enabled = !isResumingDraft,
                     shape = RoundedCornerShape(10.dp),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     colors = ButtonDefaults.outlinedButtonColors(
@@ -1403,6 +1462,8 @@ private fun DraftsAndQuotationBar(
             ) {
                 SavedSaleDraftsCard(
                     savedDrafts = savedDrafts,
+                    isResumingDraft = isResumingDraft,
+                    resumingDraftId = resumingDraftId,
                     lang = lang,
                     currency = currency,
                     onResumeDraft = onResumeDraft,
@@ -1419,6 +1480,8 @@ private fun DraftsAndQuotationBar(
 @Composable
 private fun SavedSaleDraftsCard(
     savedDrafts: List<SaleDraft>,
+    isResumingDraft: Boolean = false,
+    resumingDraftId: String? = null,
     lang: AppLanguage,
     currency: String = "ILS",
     onResumeDraft: (String) -> Unit,
@@ -1478,22 +1541,38 @@ private fun SavedSaleDraftsCard(
                             )
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            val isThisDraftResuming = isResumingDraft && resumingDraftId == draft.id
                             FilledTonalButton(
                                 onClick = { onResumeDraft(draft.id) },
+                                enabled = !isResumingDraft,
                                 shape = RoundedCornerShape(8.dp),
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                 modifier = Modifier
                                     .heightIn(min = 48.dp)
                                     .testTag("resume_draft_${draft.id}")
                             ) {
+                                if (isThisDraftResuming) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier
+                                            .size(16.dp)
+                                            .testTag("resuming_draft_spinner_${draft.id}"),
+                                        strokeWidth = 2.dp
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                }
                                 Text(
-                                    text = lang.tr("استئناف", "Resume"),
+                                    text = if (isThisDraftResuming) {
+                                        lang.tr("جاري التحقق...", "Verifying...")
+                                    } else {
+                                        lang.tr("استئناف", "Resume")
+                                    },
                                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
                                 )
                             }
                             if (onDeleteDraft != null) {
                                 IconButton(
                                     onClick = { onDeleteDraft(draft.id) },
+                                    enabled = !isResumingDraft,
                                     modifier = Modifier
                                         .size(48.dp)
                                         .testTag("delete_draft_${draft.id}")
@@ -1822,7 +1901,11 @@ private fun ReviewCheckoutDock(
                             onProceedToCashPayment()
                         }
                     },
-                    enabled = state.basket.isNotEmpty() && !offlineCustomerUnsupported && !hasUnsupportedDiscount && !state.hasUnresolvedSaleTax,
+                    enabled = state.basket.isNotEmpty() &&
+                        !offlineCustomerUnsupported &&
+                        !hasUnsupportedDiscount &&
+                        !state.hasUnresolvedSaleTax &&
+                        !state.isResumingDraft,
                     shape = RoundedCornerShape(10.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.primary,
