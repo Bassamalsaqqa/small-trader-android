@@ -29,6 +29,7 @@ import com.example.data.mobile.merchantread.SalesInvoiceListItem
 import com.example.data.mobile.merchantread.SalesInvoicesQuery
 import com.example.data.mobile.merchantread.ShiftSummaryReportResponse
 import com.example.data.mobile.merchantread.TreasuryReportResponse
+import com.example.data.mobile.readclient.ProductLookupBatchResult
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -320,6 +321,12 @@ interface TraderRepository {
         limit: Int = 50
     ): Result<ProductHistoryResponse> =
         Result.failure(UnsupportedOperationException("Product stock history read not supported in this repository mode"))
+
+    suspend fun lookupProductsByIds(
+        productIds: List<String>,
+        warehouseId: String?
+    ): Result<ProductLookupBatchResult> =
+        Result.failure(UnsupportedOperationException("Exact-ID warehouse product lookup not supported in this repository mode"))
 }
 
 data class RecordedGrnOperation(

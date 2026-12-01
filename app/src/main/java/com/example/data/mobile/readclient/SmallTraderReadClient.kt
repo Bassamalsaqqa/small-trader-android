@@ -223,6 +223,34 @@ class SmallTraderReadClient(
     }
 
     /**
+     * Fetch bounded exact-ID products scoped to one active non-transit warehouse.
+     * GET /api/mobile/v1/companies/{companyId}/products?ids=...&warehouse_id=...
+     *
+     * Fails closed on legacy 6-key envelopes, hybrid envelopes, tenant mismatch,
+     * warehouse mismatch, or requested_ids mismatch.
+     */
+    fun lookupProducts(
+        token: String,
+        companyId: ServerUlid,
+        query: ProductLookupQuery
+    ): ReadClientResult<ProductLookupResponse> {
+        val path = EndpointSecurity.productsPath(companyId)
+        val transportRequest = TransportRequest(
+            method = HttpMethod.GET,
+            path = path,
+            baseOrigin = validatedBaseOrigin,
+            queryParams = query.toQueryParams(),
+            headers = mapOf(
+                "Accept" to "application/json",
+                "Authorization" to buildAuthHeader(token)
+            )
+        )
+        return executeRequest(transportRequest) { obj ->
+            ProductLookupResponse.parseVerified(obj, companyId, query)
+        }
+    }
+
+    /**
      * Fetch bounded customer directory for tenant company.
      * GET /api/mobile/v1/companies/{companyId}/customers
      *
