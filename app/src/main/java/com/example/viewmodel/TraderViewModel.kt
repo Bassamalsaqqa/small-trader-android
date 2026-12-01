@@ -313,6 +313,7 @@ class TraderViewModel(
                 savedDrafts = emptyList(),
                 isResumingDraft = false,
                 resumingDraftId = null,
+                resumingGeneration = null,
                 saleSessionId = state.saleSessionId + 1,
                 discountPreset = DiscountPreset.NONE,
                 customDiscountText = "",
@@ -520,6 +521,7 @@ class TraderViewModel(
                 savedDrafts = if (clearDemoDraftsForProd) emptyList() else state.savedDrafts,
                 isResumingDraft = false,
                 resumingDraftId = null,
+                resumingGeneration = null,
                 currentScreen = nextScreen,
                 selectedRoot = if (safe) state.selectedRoot else TraderScreen.HOME,
                 screenHistory = state.screenHistory.filter { TraderNavigationPolicy.allows(user, it) },
@@ -1584,10 +1586,9 @@ class TraderViewModel(
             val targetIndex = state.basket.indexOfFirst { it.lineId == lineId }
             if (targetIndex < 0) return@update state
             val targetItem = state.basket[targetIndex]
-            val catalogProduct = state.products.firstOrNull { it.id == targetItem.product.id }
-            val isTracked = catalogProduct?.isStockTracked ?: targetItem.product.isStockTracked
+            val isTracked = targetItem.product.isStockTracked
             if (isTracked) {
-                val stockBase = catalogProduct?.stockCountExact ?: targetItem.product.stockCountExact
+                val stockBase = targetItem.product.stockCountExact
                 if (stockBase <= BigDecimal.ZERO) {
                     return@update state.copy(
                         lastScannedBannerAr = "غير متوفر (نفد المخزون): ${targetItem.product.nameAr}",
@@ -4674,9 +4675,10 @@ class TraderViewModel(
                 return null
             }
 
-            val next = current.copy(isResumingDraft = true, resumingDraftId = draftId)
+            val gen = resumeDraftGeneration + 1
+            val next = current.copy(isResumingDraft = true, resumingDraftId = draftId, resumingGeneration = gen)
             if (_uiState.compareAndSet(current, next)) {
-                val gen = ++resumeDraftGeneration
+                resumeDraftGeneration = gen
                 return ProductionResumeCapture(
                     draftId = draftId,
                     draft = draft,
@@ -4704,7 +4706,7 @@ class TraderViewModel(
         if (repository.activeWarehouseId() != capture.warehouseId) return false
         if (current.currentSession != capture.session) return false
         if (current.isPaymentUnverifiedHold || current.isSubmittingSale) return false
-        if (!current.isResumingDraft || current.resumingDraftId != capture.draftId) return false
+        if (!current.isResumingDraft || current.resumingDraftId != capture.draftId || current.resumingGeneration != capture.resumeGeneration) return false
         if (current.saleSessionId != capture.saleSessionId) return false
         if (current.basket != capture.basket) return false
         if (current.selectedCustomerId != capture.selectedCustomerId ||
@@ -4718,8 +4720,8 @@ class TraderViewModel(
 
     private fun releaseStaleResumeFlag(capture: ProductionResumeCapture) {
         _uiState.update { current ->
-            if (current.resumingDraftId == capture.draftId) {
-                current.copy(isResumingDraft = false, resumingDraftId = null)
+            if (current.resumingDraftId == capture.draftId && current.resumingGeneration == capture.resumeGeneration) {
+                current.copy(isResumingDraft = false, resumingDraftId = null, resumingGeneration = null)
             } else {
                 current
             }
@@ -4736,8 +4738,8 @@ class TraderViewModel(
         while (true) {
             val current = _uiState.value
             val stillValid = isResumeCaptureStillValid(current, capture)
-            val next = if (current.resumingDraftId == capture.draftId) {
-                current.copy(isResumingDraft = false, resumingDraftId = null)
+            val next = if (current.resumingDraftId == capture.draftId && current.resumingGeneration == capture.resumeGeneration) {
+                current.copy(isResumingDraft = false, resumingDraftId = null, resumingGeneration = null)
             } else {
                 current
             }
@@ -4912,8 +4914,8 @@ class TraderViewModel(
             while (true) {
                 val current = _uiState.value
                 if (!isResumeCaptureStillValid(current, capture)) {
-                    val cleared = if (current.resumingDraftId == capture.draftId) {
-                        current.copy(isResumingDraft = false, resumingDraftId = null)
+                    val cleared = if (current.resumingDraftId == capture.draftId && current.resumingGeneration == capture.resumeGeneration) {
+                        current.copy(isResumingDraft = false, resumingDraftId = null, resumingGeneration = null)
                     } else {
                         current
                     }
@@ -4934,7 +4936,8 @@ class TraderViewModel(
                         checkoutErrorAr = null,
                         checkoutErrorEn = null,
                         isResumingDraft = false,
-                        resumingDraftId = null
+                        resumingDraftId = null,
+                        resumingGeneration = null
                     )
                     if (_uiState.compareAndSet(current, committedState)) {
                         break

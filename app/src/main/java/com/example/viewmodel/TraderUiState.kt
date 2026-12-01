@@ -108,6 +108,7 @@ data class TraderUiState(
     val basket: List<BasketItem> = emptyList(),
     val savedDrafts: List<SaleDraft> = emptyList(),
     val isResumingDraft: Boolean = false,
+    val resumingGeneration: Long? = null,
     val resumingDraftId: String? = null,
     val discountPreset: DiscountPreset = DiscountPreset.NONE,
     val customDiscountText: String = "",

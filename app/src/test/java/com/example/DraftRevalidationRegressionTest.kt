@@ -259,6 +259,94 @@ class DraftRevalidationRegressionTest {
     """.trimIndent()
 
     @Test
+    fun resumedLineIncrementUsesItsWarehouseStockInsteadOfTheCatalogPage() {
+        val id = validUlidList(1).single()
+        for ((catalogStock, lineStock, quantity, expected) in listOf(
+            listOf("5", "12", "5", "6"),
+            listOf("50", "4", "4", "4")
+        )) {
+            val vm = TraderViewModel(createProdRepo())
+            val line = BasketItem(sampleProdProduct(id, stock = BigDecimal(lineStock)), BigDecimal(quantity))
+            val flow = stateFlow(vm)
+            flow.value = flow.value.copy(
+                products = listOf(sampleProdProduct(id, stock = BigDecimal(catalogStock))),
+                basket = listOf(line)
+            )
+            vm.incrementBasketLine(line.lineId)
+            assertEquals(BigDecimal(expected), vm.uiState.value.basket.single().quantity)
+        }
+    }
+
+    @Test
+    fun cancelledResumeCannotUnlockANewResumeOfTheSameDraft() {
+        val id = validUlidList(1).single()
+        val firstGate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val secondGate = kotlinx.coroutines.CompletableDeferred<Unit>()
+        var calls = 0
+        val response = com.example.data.mobile.readclient.ProductLookupResponse.fromStrictJson(
+            com.example.data.mobile.contract.StrictJsonParser.parseObject(
+                lookupEnvelopeJson(listOf(id), listOf(productJson(id)))
+            )
+        )
+        val repo = object : TraderRepository by createProdRepo() {
+            override suspend fun lookupProductsByIds(productIds: List<String>, warehouseId: String?): Result<com.example.data.mobile.readclient.ProductLookupBatchResult> {
+                val gate = if (++calls == 1) firstGate else secondGate
+                kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { gate.await() }
+                return Result.success(com.example.data.mobile.readclient.ProductLookupBatchResult(
+                    companyId = response.companyId,
+                    warehouseId = response.lookupContext.warehouseId,
+                    requestedIds = response.lookupContext.requestedIds,
+                    productsById = response.products.associateBy { it.id.value }
+                ))
+            }
+        }
+        val vm = TraderViewModel(repo)
+        val draft = SaleDraft(
+            id = "same_draft", titleAr = "مسودة", titleEn = "Draft", timestamp = "12:30",
+            items = listOf(BasketItem(sampleProdProduct(id), BigDecimal.ONE)),
+            warehouseId = warehouseId.value, hasExplicitDiscountIntent = true
+        )
+        val flow = stateFlow(vm)
+        flow.value = flow.value.copy(savedDrafts = listOf(draft), basket = emptyList())
+        fun drainUntil(done: () -> Boolean) {
+            val deadline = System.currentTimeMillis() + 5000
+            while (!done() && System.currentTimeMillis() < deadline) {
+                shadowOf(Looper.getMainLooper()).idle()
+                Thread.sleep(10)
+            }
+            assertTrue(done())
+        }
+        var firstCompletion: Boolean? = null
+        var secondCompletion: Boolean? = null
+        try {
+            vm.resumeSaleDraft(draft.id) { firstCompletion = it }
+            drainUntil { calls == 1 }
+            vm.switchUserSession(vm.uiState.value.currentSession)
+            vm.resumeSaleDraft(draft.id) { secondCompletion = it }
+            drainUntil { calls == 2 }
+            val generation = vm.uiState.value.resumingGeneration
+            firstGate.complete(Unit)
+            drainUntil { firstCompletion != null }
+            assertEquals(false, firstCompletion)
+            assertTrue(vm.uiState.value.isResumingDraft)
+            assertEquals(generation, vm.uiState.value.resumingGeneration)
+            var thirdCompletion: Boolean? = null
+            vm.resumeSaleDraft(draft.id) { thirdCompletion = it }
+            assertEquals(false, thirdCompletion)
+            assertEquals(2, calls)
+            secondGate.complete(Unit)
+            drainUntil { secondCompletion != null }
+            assertEquals(true, secondCompletion)
+            assertFalse(vm.uiState.value.isResumingDraft)
+            assertNull(vm.uiState.value.resumingGeneration)
+            assertEquals(1, vm.uiState.value.basket.size)
+        } finally {
+            firstGate.complete(Unit)
+            secondGate.complete(Unit)
+        }
+    }
+
+    @Test
     fun productionInit_startsWithEmptyDraftsAndNoDemoUsers_andDemoInitSeedsOnlyWhenDemo() {
         val prodVm = TraderViewModel(createProdRepo())
         assertFalse(prodVm.uiState.value.currentSession.isDemoSession)
