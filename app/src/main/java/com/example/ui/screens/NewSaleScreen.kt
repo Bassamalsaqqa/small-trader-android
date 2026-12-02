@@ -367,19 +367,26 @@ private fun PosCatalogResultsBody(
             modifier = modifier
         )
     } else {
+        // Index the immutable basket once instead of rescanning it for each catalog row.
+        val basketByProduct = remember(state.basket) { state.basket.groupBy { it.product.id } }
         LazyColumn(
             modifier = modifier.testTag("product_catalog_list"),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             items(state.filteredProducts, key = { it.id }) { product ->
-                val qtyInBasket = state.quantityInBasket(product.id)
+                val selectedLines = basketByProduct[product.id].orEmpty()
+                val qtyInBasket = selectedLines.fold(BigDecimal.ZERO) { total, item -> total + item.quantity }
                 ProductSaleCatalogRow(
                     product = product,
                     lang = lang,
                     isDarkTheme = state.isDarkTheme,
                     quantityInBasket = qtyInBasket,
-                    baseDemandExact = state.basketBaseDemandExact(product.id),
+                    baseDemandExact = selectedLines.fold(BigDecimal.ZERO) { total, item ->
+                        total + item.quantity.multiply(item.product.conversionToBaseExact)
+                    },
+                    basketTotalExact = selectedLines.fold(BigDecimal.ZERO) { total, item -> total + item.lineTotalExact },
+                    currencyCode = state.businessInfo.defaultCurrency,
                     showBarcode = showBarcodeInRows,
                     onAdd = { onAddProduct(product) },
                     onDecrement = { onDecrementProduct(product.id) }
@@ -883,7 +890,7 @@ private fun ZeroResultCatalogState(
  * - Standard StitchCard (12dp radius, 1dp subtle border) matching Google Stitch design.
  * - Arabic title wraps cleanly over 2 lines without clipping on narrow 360dp screens.
  * - Unselected: Tabular price + quiet 48dp (+) add button. Stock shown strictly by exception.
- * - Selected: Active pale tint + inline line calculation (e.g. 38.00 ₪ × 2 = 76.00 ₪) +
+ * - Selected: Exact selected-line total (including saved units/prices/tax) +
  *   tactile 48dp stepper capsule (- qty +).
  */
 @Composable
@@ -891,14 +898,16 @@ private fun ProductSaleCatalogRow(
     product: Product,
     lang: AppLanguage,
     isDarkTheme: Boolean,
-    quantityInBasket: Int,
-    baseDemandExact: BigDecimal = quantityInBasket.toBigDecimal(),
+    quantityInBasket: BigDecimal,
+    baseDemandExact: BigDecimal,
+    basketTotalExact: BigDecimal,
+    currencyCode: String,
     showBarcode: Boolean,
     onAdd: () -> Unit,
     onDecrement: () -> Unit
 ) {
     val financial = TraderTheme.financial
-    val isSelected = quantityInBasket > 0
+    val isSelected = quantityInBasket > BigDecimal.ZERO
     val stepConversion = product.conversionToBaseExact.takeIf { it > BigDecimal.ZERO } ?: BigDecimal.ONE
     val isOutOfStock = product.isStockTracked && product.stockCountExact <= BigDecimal.ZERO
     val isMaxStockReached = product.isStockTracked &&
@@ -955,17 +964,14 @@ private fun ProductSaleCatalogRow(
                 )
 
                 if (isSelected) {
-                    // Active selection: Show line calculation & stock limits
+                    // Selected amount comes from the actual basket lines, not catalog price × mixed-unit quantity.
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text(
-                            text = if (quantityInBasket > 1) {
-                                "${WesternFormatters.formatIls(product.priceIls)} × ${WesternFormatters.formatInt(quantityInBasket)} = ${WesternFormatters.formatIls(product.priceIls * quantityInBasket)}"
-                            } else {
-                                "${WesternFormatters.formatIls(product.priceIls)} • ${product.unit(lang)}"
-                            },
+                            text = StitchBidiUtils.formatHumanMoney2dp(basketTotalExact, currencyCode, lang),
+                            modifier = Modifier.testTag("product_basket_total_${product.id}"),
                             style = MaterialTheme.typography.bodyMedium.copy(
                                 textDirection = TextDirection.Ltr
                             ),
@@ -1043,7 +1049,7 @@ private fun ProductSaleCatalogRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        text = WesternFormatters.formatIls(product.priceIls),
+                        text = StitchBidiUtils.formatHumanMoney2dp(product.priceExact, currencyCode, lang),
                         style = MaterialTheme.typography.titleMedium.copy(
                             textDirection = TextDirection.Ltr
                         ),
@@ -1101,13 +1107,13 @@ private fun ProductSaleCatalogRow(
                                 .testTag("dec_product_${product.id}")
                         ) {
                             Icon(
-                                imageVector = if (quantityInBasket == 1) {
+                                imageVector = if (quantityInBasket <= BigDecimal.ONE) {
                                     Icons.Default.DeleteOutline
                                 } else {
                                     Icons.Default.Remove
                                 },
                                 contentDescription = lang.tr("إنقاص", "Decrease"),
-                                tint = if (quantityInBasket == 1) {
+                                tint = if (quantityInBasket <= BigDecimal.ONE) {
                                     MaterialTheme.colorScheme.error
                                 } else {
                                     MaterialTheme.colorScheme.onSurface

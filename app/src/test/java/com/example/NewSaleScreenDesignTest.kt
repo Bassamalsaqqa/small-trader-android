@@ -114,11 +114,11 @@ class NewSaleScreenDesignTest {
         composeTestRule.onNodeWithTag("inc_product_p_olive_oil").performClick()
         composeTestRule.waitForIdle()
 
-        // Second tap increments to 2 units -> inline line math "38.00 ₪ × 2 = 76.00 ₪"
+        // Second tap increments to 2 units; the catalog shows their actual selected total.
         composeTestRule.onNodeWithTag("qty_product_p_olive_oil", useUnmergedTree = true)
             .assertTextContains("2")
-        composeTestRule.onNodeWithText("38.00 ₪ × 2 = 76.00 ₪", substring = true, useUnmergedTree = true)
-            .assertIsDisplayed()
+        composeTestRule.onNodeWithTag("product_basket_total_p_olive_oil", useUnmergedTree = true)
+            .assertIsDisplayed().assertTextContains("76.00", substring = true)
 
         // Add Jenin Za'atar (16.50 ₪) -> total 92.50 ₪ (3 units across 2 lines)
         composeTestRule.onNodeWithTag("add_product_p_zaatar_jenin").performClick()
