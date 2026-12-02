@@ -452,6 +452,40 @@ class DraftRevalidationRegressionTest {
     }
 
     @Test
+    fun productionRejectsUnpricedCatalogAddsScansAndLegacyDraftsButKeepsExplicitZero() = runBlocking {
+        val productId = validUlidList(1).single()
+        val vm = TraderViewModel(createProdRepo())
+        val flow = stateFlow(vm)
+        val unpriced = sampleProdProduct(productId).copy(priceExact = null)
+        flow.value = flow.value.copy(products = listOf(unpriced))
+        vm.addProductToBasket(unpriced, 1)
+        assertTrue(vm.uiState.value.basket.isEmpty())
+        assertTrue(vm.uiState.value.isBannerError)
+        vm.simulateBarcodeScan(unpriced)
+        assertTrue(vm.uiState.value.basket.isEmpty())
+        assertEquals(0, vm.uiState.value.scanCountSession)
+
+        // Legacy data already containing a synthetic zero must not gain a configured price on resume.
+        flow.value = flow.value.copy(basket = listOf(BasketItem(unpriced, 1)))
+        assertTrue(vm.saveCurrentBasketAsDraft("Unresolved price"))
+        val saved = vm.uiState.value.savedDrafts.single()
+        vm.clearBasket()
+        server!!.enqueue(MockResponse().setResponseCode(200).setBody(lookupEnvelopeJson(
+            requestedIds = listOf(productId), productsJson = listOf(productJson(id = productId))
+        )))
+        assertTrue(vm.resumeSaleDraftAsync(saved.id).isFailure)
+        assertTrue(vm.uiState.value.basket.isEmpty())
+        assertEquals(listOf(saved), vm.uiState.value.savedDrafts)
+        assertEquals(null, saved.items.single().product.priceExact)
+
+        val explicitlyFree = unpriced.copy(priceExact = BigDecimal.ZERO)
+        flow.value = flow.value.copy(products = listOf(explicitlyFree))
+        vm.addProductToBasket(explicitlyFree, 1)
+        assertEquals(1, vm.uiState.value.basket.size)
+        assertEquals(BigDecimal.ZERO, vm.uiState.value.basket.single().unitPriceExact)
+    }
+
+    @Test
     fun productionResume_offPageProduct_usesFreshLookupWithoutFirst50Fallback_andPreservesSavedUnitAndPrice() = runBlocking {
         val ids = validUlidList(2)
         val first50Id = ids[0]

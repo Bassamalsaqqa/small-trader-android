@@ -2171,6 +2171,12 @@ class ProductionTraderRepository(
     private suspend fun recordSaleLocked(invoice: InvoiceRecord): Result<InvoiceRecord> = withContext(ioDispatcher) {
         try { requireActiveScope() } catch (denied: SecurityException) { return@withContext Result.failure(denied) }
 
+        if (invoice.items.any { it.product.priceExact == null }) {
+            return@withContext Result.failure(IllegalArgumentException(
+                "سعر البيع غير محدد لأحد الأصناف | A sale price is not configured for an item."
+            ))
+        }
+
         if (isOfflineSalesCapabilityEnabled && isNetworkOffline) {
             return@withContext recordOfflineSaleLocked(invoice)
         }

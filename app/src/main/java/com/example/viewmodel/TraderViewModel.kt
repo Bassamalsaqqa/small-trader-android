@@ -1528,6 +1528,13 @@ class TraderViewModel(
         if (count <= BigDecimal.ZERO) return
         _uiState.update { state ->
             val productInCatalog = state.products.firstOrNull { it.id == product.id } ?: product
+            if (!state.currentSession.isDemoSession && productInCatalog.priceExact == null) {
+                return@update state.copy(
+                    lastScannedBannerAr = "حدد سعر البيع للصنف قبل إضافته: ${productInCatalog.nameAr}",
+                    lastScannedBannerEn = "Configure a sale price before adding: ${productInCatalog.nameEn}",
+                    isBannerError = true
+                )
+            }
             val existingIndex = state.basket.indexOfFirst { matchesCatalogLineEconomics(it, productInCatalog) }
             val currentBaseDemand = state.basketBaseDemandExact(productInCatalog.id)
 
@@ -1749,6 +1756,10 @@ class TraderViewModel(
     fun simulateBarcodeScan(product: Product) {
         val currentState = _uiState.value
         val productInCatalog = currentState.products.firstOrNull { it.id == product.id } ?: product
+        if (!currentState.currentSession.isDemoSession && productInCatalog.priceExact == null) {
+            addProductToBasket(productInCatalog, 1)
+            return
+        }
         val currentBaseDemand = currentState.basketBaseDemandExact(productInCatalog.id)
         val unitConv = productInCatalog.conversionToBaseExact.takeIf { it > BigDecimal.ZERO } ?: BigDecimal.ONE
         val remainingBase = productInCatalog.stockCountExact.subtract(currentBaseDemand)
@@ -4783,6 +4794,12 @@ class TraderViewModel(
         val matchedPairs = ArrayList<Pair<ProductCatalogItem, ProductPackagingUnit>>(itemsWithStableIds.size)
 
         for (item in itemsWithStableIds) {
+            if (item.product.priceExact == null) {
+                return Result.failure(DraftValidationException(
+                    ar = "سعر البيع غير محدد لأحد الأصناف؛ تم الاحتفاظ بالمسودة دون تغيير",
+                    en = "An item has no configured sale price; draft retained unchanged"
+                ))
+            }
             val freshItem = batch.productsById[item.product.id]
                 ?: return Result.failure(
                     DraftValidationException(

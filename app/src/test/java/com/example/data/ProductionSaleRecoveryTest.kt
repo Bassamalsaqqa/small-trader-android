@@ -62,6 +62,44 @@ class ProductionSaleRecoveryTest {
     private val crypto = JvmAesGcmCryptoEngine()
 
     @Test
+    fun mixedBasketRejectsAnUnavailablePriceBeforeCaptureButAllowsConfiguredZero() = withFixture { server, file ->
+        withDatabase(file) { db ->
+            val repo = repository(server, outbox(db))
+            try {
+                server.enqueue(json(catalog(null, "10.00")))
+                runBlocking { repo.refreshProducts().getOrThrow() }
+                take(server)
+                val priced = repo.getProducts().single().copy(taxRateExact = BigDecimal.ZERO, taxRateId = null)
+                val unpriced = priced.copy(priceExact = null)
+                val eventId = ClientUuid.random()
+                val sale = InvoiceRecord(
+                    id = eventId.value, invoiceNumber = 1, timestamp = "2026-12-02T08:00:00Z",
+                    items = listOf(BasketItem(priced, 1), BasketItem(unpriced, 1)),
+                    subtotalExact = BigDecimal("10.00"), discountExact = BigDecimal.ZERO,
+                    netTotalExact = BigDecimal("10.00"), cashReceivedExact = BigDecimal("10.00"),
+                    changeReturnedExact = BigDecimal.ZERO, remainingDebitExact = BigDecimal.ZERO,
+                    customerNote = "", cashierNameAr = "Owner", cashierNameEn = "Owner", isPaidInFull = true,
+                    clientEventId = eventId.value
+                )
+                val rejected = runBlocking { repo.recordSale(sale) }
+                assertTrue(rejected.isFailure)
+                assertTrue(rejected.exceptionOrNull()!!.message!!.contains("sale price is not configured"))
+                assertEquals(0, db.outboxDao().eventCount())
+                assertEquals(1, server.requestCount)
+
+                server.enqueue(json(status(eventId.value)))
+                server.enqueue(MockResponse().setResponseCode(500))
+                val explicitZero = sale.copy(items = listOf(BasketItem(priced, 1), BasketItem(priced.copy(priceExact = BigDecimal.ZERO), 1)))
+                assertTrue(runBlocking { repo.recordSale(explicitZero) }.isSuccess)
+                assertEquals(1, db.outboxDao().eventCount())
+                assertEquals(3, server.requestCount)
+            } finally {
+                repo.close()
+            }
+        }
+    }
+
+    @Test
     fun lostAcknowledgementRestoresSameSaleAndRequiresVerifiedGet() = withFixture { server, file ->
         val (eventId, digest, statusPath) = withDatabase(file) { db ->
             val outbox = outbox(db)
