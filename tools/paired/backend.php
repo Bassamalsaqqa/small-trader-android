@@ -86,14 +86,15 @@ try {
         'PAIRED_ANDROID_SHA' => $androidSha,
         'JAVA_HOME' => getenv('JAVA_HOME') ?: null,
         'ANDROID_HOME' => getenv('ANDROID_HOME') ?: null,
-        'JAVA_TOOL_OPTIONS' => '-XX:ActiveProcessorCount=1 -XX:CICompilerCount=2 -XX:TieredStopAtLevel=1 -XX:+UseSerialGC -Xss512k',
-        'GRADLE_OPTS' => '-Xmx1536m -Dorg.gradle.daemon=false',
+        'JAVA_TOOL_OPTIONS' => '-XX:ActiveProcessorCount=1 -XX:+UseSerialGC -XX:-TieredCompilation -XX:CICompilerCount=1 -Xss512k',
+        'GRADLE_OPTS' => '-Xmx512m -Dorg.gradle.daemon=false',
     ], static fn ($value): bool => is_string($value) && $value !== '');
     $gradleCommand = [
-        $android.'/gradlew', '--offline', '--no-daemon', '--max-workers=1',
+        $android.'/gradlew', '--offline', '--no-daemon', '--no-configuration-cache', '--no-watch-fs', '--max-workers=1',
         '-Dorg.gradle.workers.max=1', '-Dorg.gradle.parallel=false',
-        '-Dorg.gradle.jvmargs=-Xmx1536m -XX:ActiveProcessorCount=1 -XX:CICompilerCount=2 -XX:+UseSerialGC -Xss512k -Dfile.encoding=UTF-8',
+        '-Dorg.gradle.jvmargs=-Xmx1536m -XX:ActiveProcessorCount=1 -XX:+UseSerialGC -XX:-TieredCompilation -XX:CICompilerCount=1 -Xss512k -Dfile.encoding=UTF-8',
         '-Pkotlin.compiler.execution.strategy=in-process',
+        '-Psmalltrader.lowThreadTests=true',
         ':app:testDebugUnitTest', '--tests', 'com.example.data.PairedProductionSaleTest',
     ];
     if (is_executable('/usr/bin/taskset')) {

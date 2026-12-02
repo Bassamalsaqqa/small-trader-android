@@ -78,6 +78,22 @@ class CatalogBasketAmountRegressionTest {
     }
 
     @Test
+    fun unresolvedTaxWithCurrencyScaleDoesNotPresentConfirmedAmount() {
+        val unresolvedTax = product.copy(priceExact = BigDecimal("40.00"), taxRateId = null, taxRateExact = null, saleCurrencyMinorUnits = 2)
+        render(AppLanguage.EN, listOf(BasketItem(unresolvedTax, BigDecimal.ONE)))
+        compose.onNodeWithTag("product_basket_total_${product.id}", useUnmergedTree = true)
+            .assertIsDisplayed().assertTextContains("Price or tax pending", substring = true)
+    }
+
+    @Test
+    fun legacyDemoLineWithoutCurrencyScaleShowsExactPrice() {
+        val demoProduct = product.copy(priceExact = BigDecimal("40.00"), taxRateId = null, taxRateExact = null, saleCurrencyMinorUnits = null)
+        render(AppLanguage.EN, listOf(BasketItem(demoProduct, BigDecimal.ONE)))
+        compose.onNodeWithTag("product_basket_total_${product.id}", useUnmergedTree = true)
+            .assertIsDisplayed().assertTextContains("40.00", substring = true)
+    }
+
+    @Test
     fun storedTotalRemainsVisibleEvenWhenCurrentTaxIsUnavailable() {
         render(AppLanguage.AR, listOf(BasketItem(product.copy(taxRateExact = null), BigDecimal.ONE,
             precomputedLineTotalExact = BigDecimal("17.25"))))

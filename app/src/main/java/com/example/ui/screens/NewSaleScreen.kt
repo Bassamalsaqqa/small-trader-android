@@ -388,7 +388,10 @@ private fun PosCatalogResultsBody(
                     quantityInBasket = qtyInBasket,
                     selectedLineCount = selectedLines.size,
                     hasMixedPackaging = selectedLines.map { it.product.productUnitId to it.product.conversionToBaseExact }.distinct().size > 1,
-                    hasPendingAmount = selectedLines.any { it.precomputedLineTotalExact == null && (it.product.priceExact == null || !it.hasResolvedTax) },
+                    hasPendingAmount = selectedLines.any {
+                        it.precomputedLineTotalExact == null &&
+                            (it.product.priceExact == null || (it.product.saleCurrencyMinorUnits != null && !it.hasResolvedTax))
+                    },
                     baseDemandExact = selectedLines.fold(BigDecimal.ZERO) { total, item ->
                         total + item.quantity.multiply(item.product.conversionToBaseExact)
                     },
