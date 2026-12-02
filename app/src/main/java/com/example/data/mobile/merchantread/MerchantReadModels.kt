@@ -12,6 +12,7 @@ import com.example.data.mobile.contract.StrictJsonObject
 import com.example.data.mobile.contract.StrictJsonParser
 import com.example.data.mobile.contract.StrictJsonString
 import java.math.BigDecimal
+import java.math.RoundingMode
 import java.util.Collections
 import java.util.GregorianCalendar
 import java.util.TimeZone
@@ -284,6 +285,294 @@ internal object MerchantReadValidationUtils {
             throw CanonicalSerializationException("Decimal property '$key' cannot be parsed: '$s'")
         }
     }
+
+    /**
+     * Reads an optional decimal field cleanly: returns null only when the key is omitted.
+     * Rejects explicit JSON null, numeric/IEEE-float literals, and malformed strings when present.
+     */
+    fun optionalPresentNonNullBigDecimal(obj: StrictJsonObject, key: String): BigDecimal? {
+        if (!obj.properties.containsKey(key)) return null
+        return requireBigDecimal(obj, key)
+    }
+
+    fun validateNonNegativeBigDecimal(value: BigDecimal, fieldName: String) {
+        if (value.compareTo(BigDecimal.ZERO) < 0) {
+            throw CanonicalSerializationException("$fieldName must be non-negative, got $value")
+        }
+    }
+
+    fun validateMinorUnitRepresentable(value: BigDecimal, minorUnits: Int, fieldName: String) {
+        validateMinorUnits(minorUnits)
+        val scaled = value.multiply(BigDecimal.TEN.pow(minorUnits))
+        if (scaled.remainder(BigDecimal.ONE).compareTo(BigDecimal.ZERO) != 0) {
+            throw CanonicalSerializationException(
+                "$fieldName '$value' exceeds precision of currency_minor_units=$minorUnits"
+            )
+        }
+    }
+
+    fun validateOptionalExactAndReturnPresence(
+        scopeName: String,
+        returnedDisplay: BigDecimal?,
+        totalExact: BigDecimal?,
+        paidExact: BigDecimal?,
+        returnedExact: BigDecimal?,
+        remainingExact: BigDecimal?
+    ) {
+        val exactFlags = listOf(totalExact != null, paidExact != null, remainingExact != null)
+        if (exactFlags.any { it } && !exactFlags.all { it }) {
+            throw CanonicalSerializationException(
+                "Incomplete exact position fields in $scopeName: total_exact, paid_exact, and remaining_exact must appear together"
+            )
+        }
+        val returnFlags = listOf(returnedDisplay != null, returnedExact != null)
+        if (returnFlags.any { it } && !returnFlags.all { it }) {
+            throw CanonicalSerializationException(
+                "Incomplete return summary fields in $scopeName: display return amount and returned_exact must appear together"
+            )
+        }
+        if (returnedExact != null && totalExact == null) {
+            throw CanonicalSerializationException(
+                "Invalid return summary in $scopeName: returned_exact requires total_exact, paid_exact, and remaining_exact"
+            )
+        }
+    }
+
+    private val VALID_SALES_INVOICE_STATUSES = setOf("draft", "posted", "void")
+    private val VALID_SALES_PAYMENT_STATUSES = setOf("PAID_CASH", "PAID", "PARTIAL", "ON_CREDIT")
+
+    fun validateSalesInvoiceSemantics(
+        scopeName: String,
+        status: String,
+        paymentStatus: String,
+        currencyMinorUnits: Int,
+        subtotal: BigDecimal,
+        discount: BigDecimal,
+        tax: BigDecimal,
+        total: BigDecimal,
+        paid: BigDecimal,
+        returned: BigDecimal?,
+        remaining: BigDecimal,
+        totalExact: BigDecimal?,
+        paidExact: BigDecimal?,
+        returnedExact: BigDecimal?,
+        remainingExact: BigDecimal?
+    ) {
+        if (status !in VALID_SALES_INVOICE_STATUSES) {
+            throw CanonicalSerializationException(
+                "$scopeName.status must be one of $VALID_SALES_INVOICE_STATUSES, got '$status'"
+            )
+        }
+        if (paymentStatus !in VALID_SALES_PAYMENT_STATUSES) {
+            throw CanonicalSerializationException(
+                "$scopeName.payment_status must be one of $VALID_SALES_PAYMENT_STATUSES, got '$paymentStatus'"
+            )
+        }
+
+        validateOptionalExactAndReturnPresence(
+            scopeName = scopeName,
+            returnedDisplay = returned,
+            totalExact = totalExact,
+            paidExact = paidExact,
+            returnedExact = returnedExact,
+            remainingExact = remainingExact
+        )
+
+        val displayFields = listOf(
+            "subtotal" to subtotal,
+            "discount" to discount,
+            "tax" to tax,
+            "total" to total,
+            "paid" to paid,
+            "remaining" to remaining
+        )
+        for ((name, amount) in displayFields) {
+            validateNonNegativeBigDecimal(amount, "$scopeName.$name")
+            validateMinorUnitRepresentable(amount, currencyMinorUnits, "$scopeName.$name")
+        }
+        if (returned != null) {
+            validateNonNegativeBigDecimal(returned, "$scopeName.returned")
+            validateMinorUnitRepresentable(returned, currencyMinorUnits, "$scopeName.returned")
+        }
+
+        if (totalExact != null && paidExact != null && remainingExact != null) {
+            validateNonNegativeBigDecimal(totalExact, "$scopeName.total_exact")
+            validateNonNegativeBigDecimal(paidExact, "$scopeName.paid_exact")
+            validateNonNegativeBigDecimal(remainingExact, "$scopeName.remaining_exact")
+            if (totalExact.setScale(currencyMinorUnits, RoundingMode.HALF_UP).compareTo(total) != 0) {
+                throw CanonicalSerializationException(
+                    "$scopeName.total ($total) does not match total_exact ($totalExact) at scale $currencyMinorUnits"
+                )
+            }
+            if (paidExact.setScale(currencyMinorUnits, RoundingMode.HALF_UP).compareTo(paid) != 0) {
+                throw CanonicalSerializationException(
+                    "$scopeName.paid ($paid) does not match paid_exact ($paidExact) at scale $currencyMinorUnits"
+                )
+            }
+            if (remainingExact.setScale(currencyMinorUnits, RoundingMode.HALF_UP).compareTo(remaining) != 0) {
+                throw CanonicalSerializationException(
+                    "$scopeName.remaining ($remaining) does not match remaining_exact ($remainingExact) at scale $currencyMinorUnits"
+                )
+            }
+        }
+        if (returned != null && returnedExact != null) {
+            validateNonNegativeBigDecimal(returnedExact, "$scopeName.returned_exact")
+            if (returnedExact.setScale(currencyMinorUnits, RoundingMode.HALF_UP).compareTo(returned) != 0) {
+                throw CanonicalSerializationException(
+                    "$scopeName.returned ($returned) does not match returned_exact ($returnedExact) at scale $currencyMinorUnits"
+                )
+            }
+        }
+
+        when (status) {
+            "draft" -> {
+                if (paid.compareTo(BigDecimal.ZERO) != 0 ||
+                    (paidExact != null && paidExact.compareTo(BigDecimal.ZERO) != 0)
+                ) {
+                    throw CanonicalSerializationException("$scopeName draft invoice must have zero paid amount")
+                }
+                if ((returned != null && returned.compareTo(BigDecimal.ZERO) != 0) ||
+                    (returnedExact != null && returnedExact.compareTo(BigDecimal.ZERO) != 0)
+                ) {
+                    throw CanonicalSerializationException("$scopeName draft invoice must have zero returned amount")
+                }
+                if (remaining.compareTo(total) != 0 ||
+                    (totalExact != null && remainingExact != null && remainingExact.compareTo(totalExact) != 0)
+                ) {
+                    throw CanonicalSerializationException("$scopeName draft invoice must have remaining equal to total")
+                }
+                if (paymentStatus != "ON_CREDIT") {
+                    throw CanonicalSerializationException(
+                        "$scopeName draft invoice must have payment_status='ON_CREDIT', got '$paymentStatus'"
+                    )
+                }
+            }
+            "void" -> {
+                if (paid.compareTo(BigDecimal.ZERO) != 0 ||
+                    (paidExact != null && paidExact.compareTo(BigDecimal.ZERO) != 0)
+                ) {
+                    throw CanonicalSerializationException("$scopeName void invoice must have zero paid amount")
+                }
+                if ((returned != null && returned.compareTo(BigDecimal.ZERO) != 0) ||
+                    (returnedExact != null && returnedExact.compareTo(BigDecimal.ZERO) != 0)
+                ) {
+                    throw CanonicalSerializationException("$scopeName void invoice must have zero returned amount")
+                }
+                if (remaining.compareTo(BigDecimal.ZERO) != 0 ||
+                    (remainingExact != null && remainingExact.compareTo(BigDecimal.ZERO) != 0)
+                ) {
+                    throw CanonicalSerializationException("$scopeName void invoice must have zero remaining balance")
+                }
+                if (paymentStatus != "ON_CREDIT") {
+                    throw CanonicalSerializationException(
+                        "$scopeName void invoice must have payment_status='ON_CREDIT', got '$paymentStatus'"
+                    )
+                }
+            }
+            "posted" -> {
+                if (totalExact != null && paidExact != null && remainingExact != null) {
+                    if (returnedExact != null) {
+                        val expectedRemaining =
+                            totalExact.subtract(paidExact).subtract(returnedExact).max(BigDecimal.ZERO)
+                        if (remainingExact.compareTo(expectedRemaining) != 0) {
+                            throw CanonicalSerializationException(
+                                "$scopeName posted remaining_exact ($remainingExact) does not match max(0, total_exact - paid_exact - returned_exact) ($expectedRemaining)"
+                            )
+                        }
+                    } else {
+                        val maxRemaining = totalExact.subtract(paidExact).max(BigDecimal.ZERO)
+                        if (remainingExact > maxRemaining) {
+                            throw CanonicalSerializationException(
+                                "$scopeName posted remaining_exact ($remainingExact) exceeds max(0, total_exact - paid_exact) ($maxRemaining)"
+                            )
+                        }
+                    }
+                    val paidPos = paidExact.compareTo(BigDecimal.ZERO) > 0
+                    val remPos = remainingExact.compareTo(BigDecimal.ZERO) > 0
+                    val validStatus = when {
+                        !remPos -> paymentStatus == "PAID_CASH" || paymentStatus == "PAID"
+                        paidPos -> paymentStatus == "PARTIAL"
+                        else -> paymentStatus == "ON_CREDIT"
+                    }
+                    if (!validStatus) {
+                        throw CanonicalSerializationException(
+                            "$scopeName posted payment_status '$paymentStatus' contradicts paid_exact=$paidExact and remaining_exact=$remainingExact"
+                        )
+                    }
+                } else {
+                    if (remaining > total) {
+                        throw CanonicalSerializationException(
+                            "$scopeName posted remaining ($remaining) exceeds total ($total)"
+                        )
+                    }
+                    val displayRemPos = remaining.compareTo(BigDecimal.ZERO) > 0
+                    val displayPaidPos = paid.compareTo(BigDecimal.ZERO) > 0
+                    if (displayRemPos && (paymentStatus == "PAID_CASH" || paymentStatus == "PAID")) {
+                        throw CanonicalSerializationException(
+                            "$scopeName posted payment_status '$paymentStatus' contradicts positive remaining=$remaining"
+                        )
+                    }
+                    if (displayRemPos && displayPaidPos && paymentStatus != "PARTIAL") {
+                        throw CanonicalSerializationException(
+                            "$scopeName posted payment_status '$paymentStatus' contradicts positive paid=$paid and remaining=$remaining"
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun validateThermalReceiptParity(
+        detail: SalesInvoiceDetailResponse,
+        thermal: ThermalReceiptData
+    ) {
+        if (thermal.invoiceNumber != detail.invoiceNumber) {
+            throw CanonicalSerializationException(
+                "thermal_receipt.invoice_number '${thermal.invoiceNumber}' does not match invoice_number '${detail.invoiceNumber}'"
+            )
+        }
+        if (thermal.currency != detail.currency) {
+            throw CanonicalSerializationException(
+                "thermal_receipt.currency '${thermal.currency}' does not match currency '${detail.currency}'"
+            )
+        }
+        val fields = listOf(
+            Triple("subtotal", thermal.subtotal, detail.subtotal),
+            Triple("discount", thermal.discount, detail.discount),
+            Triple("tax", thermal.tax, detail.tax),
+            Triple("grand_total", thermal.grandTotal, detail.total),
+            Triple("paid_amount", thermal.paidAmount, detail.paid),
+            Triple("remaining_balance", thermal.remainingBalance, detail.remaining)
+        )
+        for ((name, thermalVal, detailVal) in fields) {
+            validateMinorUnitRepresentable(thermalVal, detail.currencyMinorUnits, "thermal_receipt.$name")
+            if (thermalVal.compareTo(detailVal) != 0) {
+                throw CanonicalSerializationException(
+                    "thermal_receipt.$name ($thermalVal) does not match detail value ($detailVal)"
+                )
+            }
+        }
+        if ((thermal.returnedAmount != null) != (detail.returned != null) ||
+            (thermal.returnedAmount != null && thermal.returnedAmount.compareTo(detail.returned) != 0)
+        ) {
+            throw CanonicalSerializationException(
+                "thermal_receipt.returned_amount (${thermal.returnedAmount}) does not match detail.returned (${detail.returned})"
+            )
+        }
+        if ((thermal.totalExact != null) != (detail.totalExact != null) ||
+            (thermal.totalExact != null && (
+                thermal.totalExact.compareTo(detail.totalExact) != 0 ||
+                    thermal.paidExact!!.compareTo(detail.paidExact) != 0 ||
+                    thermal.remainingExact!!.compareTo(detail.remainingExact) != 0
+                )) ||
+            (thermal.returnedExact != null) != (detail.returnedExact != null) ||
+            (thermal.returnedExact != null && thermal.returnedExact.compareTo(detail.returnedExact) != 0)
+        ) {
+            throw CanonicalSerializationException(
+                "thermal_receipt exact amounts do not match detail exact amounts"
+            )
+        }
+    }
 }
 
 // ============================================================================
@@ -550,7 +839,12 @@ data class SalesInvoiceListItem(
     val currency: String,
     val currencyMinorUnits: Int,
     val paymentStatus: String,
-    val createdAt: String?
+    val createdAt: String?,
+    val returned: BigDecimal? = null,
+    val totalExact: BigDecimal? = null,
+    val paidExact: BigDecimal? = null,
+    val returnedExact: BigDecimal? = null,
+    val remainingExact: BigDecimal? = null
 ) {
     init {
         MerchantReadValidationUtils.validateStringBounds(invoiceNumber, "invoice.invoice_number", minLength = 1, maxLength = 64)
@@ -565,19 +859,39 @@ data class SalesInvoiceListItem(
         if (createdAt != null) {
             MerchantReadValidationUtils.validateDateTime(createdAt, "invoice.created_at")
         }
+        MerchantReadValidationUtils.validateSalesInvoiceSemantics(
+            scopeName = "SalesInvoiceListItem",
+            status = status,
+            paymentStatus = paymentStatus,
+            currencyMinorUnits = currencyMinorUnits,
+            subtotal = subtotal,
+            discount = discount,
+            tax = tax,
+            total = total,
+            paid = paid,
+            returned = returned,
+            remaining = remaining,
+            totalExact = totalExact,
+            paidExact = paidExact,
+            returnedExact = returnedExact,
+            remainingExact = remainingExact
+        )
     }
 
-    val isCreditSale: Boolean get() = paymentStatus == "ON_CREDIT" || paid.compareTo(BigDecimal.ZERO) <= 0
-    val isPaidInFull: Boolean get() = remaining.compareTo(BigDecimal.ZERO) <= 0
+    val effectivePaid: BigDecimal get() = paidExact ?: paid
+    val effectiveRemaining: BigDecimal get() = remainingExact ?: remaining
+    val isCreditSale: Boolean get() = paymentStatus == "ON_CREDIT" || effectivePaid.compareTo(BigDecimal.ZERO) <= 0
+    val isPaidInFull: Boolean get() = effectiveRemaining.compareTo(BigDecimal.ZERO) <= 0
     val isFullCashSale: Boolean get() = paymentStatus == "PAID_CASH"
 
     override fun toString(): String =
-        "SalesInvoiceListItem(id=$id, invoiceNumber='$invoiceNumber', status='$status', customerId=$customerId, customerName='[REDACTED]', date='$date', total=$total, paid=$paid, remaining=$remaining, currency='$currency', currencyMinorUnits=$currencyMinorUnits, paymentStatus='$paymentStatus')"
+        "SalesInvoiceListItem(id=$id, invoiceNumber='$invoiceNumber', status='$status', customerId=$customerId, customerName='[REDACTED]', date='$date', total=$total, paid=$paid, returned=$returned, remaining=$remaining, totalExact=$totalExact, paidExact=$paidExact, returnedExact=$returnedExact, remainingExact=$remainingExact, currency='$currency', currencyMinorUnits=$currencyMinorUnits, paymentStatus='$paymentStatus')"
 
     companion object {
         private val ALLOWED_KEYS = setOf(
             "id", "invoice_number", "status", "customer_id", "customer_name",
-            "date", "subtotal", "discount", "tax", "total", "paid",
+            "date", "subtotal", "discount", "tax", "total", "paid", "returned",
+            "total_exact", "paid_exact", "returned_exact", "remaining_exact",
             "remaining", "currency", "currency_minor_units", "payment_status", "created_at"
         )
 
@@ -599,7 +913,12 @@ data class SalesInvoiceListItem(
                 currency = MerchantReadValidationUtils.requireString(obj, "currency", minLength = 3, maxLength = 3),
                 currencyMinorUnits = MerchantReadValidationUtils.requireInt(obj, "currency_minor_units", min = 0, max = 6),
                 paymentStatus = MerchantReadValidationUtils.requireString(obj, "payment_status", minLength = 1, maxLength = 32),
-                createdAt = MerchantReadValidationUtils.requireNullableString(obj, "created_at", minLength = 1, maxLength = 64)
+                createdAt = MerchantReadValidationUtils.requireNullableString(obj, "created_at", minLength = 1, maxLength = 64),
+                returned = MerchantReadValidationUtils.optionalPresentNonNullBigDecimal(obj, "returned"),
+                totalExact = MerchantReadValidationUtils.optionalPresentNonNullBigDecimal(obj, "total_exact"),
+                paidExact = MerchantReadValidationUtils.optionalPresentNonNullBigDecimal(obj, "paid_exact"),
+                returnedExact = MerchantReadValidationUtils.optionalPresentNonNullBigDecimal(obj, "returned_exact"),
+                remainingExact = MerchantReadValidationUtils.optionalPresentNonNullBigDecimal(obj, "remaining_exact")
             )
         }
     }
@@ -718,7 +1037,12 @@ class ThermalReceiptData(
     val paidAmount: BigDecimal,
     val remainingBalance: BigDecimal,
     val currency: String,
-    lines: List<SalesInvoiceDetailLine>
+    lines: List<SalesInvoiceDetailLine>,
+    val returnedAmount: BigDecimal? = null,
+    val totalExact: BigDecimal? = null,
+    val paidExact: BigDecimal? = null,
+    val returnedExact: BigDecimal? = null,
+    val remainingExact: BigDecimal? = null
 ) {
     val lines: List<SalesInvoiceDetailLine> = Collections.unmodifiableList(lines.toList())
 
@@ -733,12 +1057,33 @@ class ThermalReceiptData(
         if (taxNumber != null) MerchantReadValidationUtils.validateStringBounds(taxNumber, "thermal_receipt.tax_number", minLength = 0, maxLength = 64)
         if (cashier != null) MerchantReadValidationUtils.validateStringBounds(cashier, "thermal_receipt.cashier", minLength = 0, maxLength = 255)
         if (customerName != null) MerchantReadValidationUtils.validateStringBounds(customerName, "thermal_receipt.customer_name", minLength = 0, maxLength = 255)
+        MerchantReadValidationUtils.validateOptionalExactAndReturnPresence(
+            scopeName = "ThermalReceiptData",
+            returnedDisplay = returnedAmount,
+            totalExact = totalExact,
+            paidExact = paidExact,
+            returnedExact = returnedExact,
+            remainingExact = remainingExact
+        )
+        MerchantReadValidationUtils.validateNonNegativeBigDecimal(subtotal, "thermal_receipt.subtotal")
+        MerchantReadValidationUtils.validateNonNegativeBigDecimal(discount, "thermal_receipt.discount")
+        MerchantReadValidationUtils.validateNonNegativeBigDecimal(tax, "thermal_receipt.tax")
+        MerchantReadValidationUtils.validateNonNegativeBigDecimal(grandTotal, "thermal_receipt.grand_total")
+        MerchantReadValidationUtils.validateNonNegativeBigDecimal(paidAmount, "thermal_receipt.paid_amount")
+        MerchantReadValidationUtils.validateNonNegativeBigDecimal(remainingBalance, "thermal_receipt.remaining_balance")
+        if (returnedAmount != null) MerchantReadValidationUtils.validateNonNegativeBigDecimal(returnedAmount, "thermal_receipt.returned_amount")
+        if (totalExact != null) MerchantReadValidationUtils.validateNonNegativeBigDecimal(totalExact, "thermal_receipt.total_exact")
+        if (paidExact != null) MerchantReadValidationUtils.validateNonNegativeBigDecimal(paidExact, "thermal_receipt.paid_exact")
+        if (returnedExact != null) MerchantReadValidationUtils.validateNonNegativeBigDecimal(returnedExact, "thermal_receipt.returned_exact")
+        if (remainingExact != null) MerchantReadValidationUtils.validateNonNegativeBigDecimal(remainingExact, "thermal_receipt.remaining_exact")
     }
 
-    val isCreditReceipt: Boolean get() = paidAmount.compareTo(BigDecimal.ZERO) <= 0
-    val isPartialReceipt: Boolean get() = paidAmount.compareTo(BigDecimal.ZERO) > 0 && remainingBalance.compareTo(BigDecimal.ZERO) > 0
-    val isPaidInFull: Boolean get() = remainingBalance.compareTo(BigDecimal.ZERO) <= 0
-    val isFullyPaidReceipt: Boolean get() = remainingBalance.compareTo(BigDecimal.ZERO) <= 0
+    val effectivePaidAmount: BigDecimal get() = paidExact ?: paidAmount
+    val effectiveRemainingBalance: BigDecimal get() = remainingExact ?: remainingBalance
+    val isCreditReceipt: Boolean get() = effectivePaidAmount.compareTo(BigDecimal.ZERO) <= 0
+    val isPartialReceipt: Boolean get() = effectivePaidAmount.compareTo(BigDecimal.ZERO) > 0 && effectiveRemainingBalance.compareTo(BigDecimal.ZERO) > 0
+    val isPaidInFull: Boolean get() = effectiveRemainingBalance.compareTo(BigDecimal.ZERO) <= 0
+    val isFullyPaidReceipt: Boolean get() = effectiveRemainingBalance.compareTo(BigDecimal.ZERO) <= 0
 
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
@@ -760,7 +1105,12 @@ class ThermalReceiptData(
                 paidAmount == other.paidAmount &&
                 remainingBalance == other.remainingBalance &&
                 currency == other.currency &&
-                lines == other.lines
+                lines == other.lines &&
+                returnedAmount == other.returnedAmount &&
+                totalExact == other.totalExact &&
+                paidExact == other.paidExact &&
+                returnedExact == other.returnedExact &&
+                remainingExact == other.remainingExact
     }
 
     override fun hashCode(): Int {
@@ -769,18 +1119,24 @@ class ThermalReceiptData(
         result = 31 * result + paidAmount.hashCode()
         result = 31 * result + remainingBalance.hashCode()
         result = 31 * result + lines.hashCode()
+        result = 31 * result + (returnedAmount?.hashCode() ?: 0)
+        result = 31 * result + (totalExact?.hashCode() ?: 0)
+        result = 31 * result + (paidExact?.hashCode() ?: 0)
+        result = 31 * result + (returnedExact?.hashCode() ?: 0)
+        result = 31 * result + (remainingExact?.hashCode() ?: 0)
         return result
     }
 
     override fun toString(): String =
-        "ThermalReceiptData(storeNameAr='$storeNameAr', storeNameEn='$storeNameEn', invoiceNumber='$invoiceNumber', cashier='[REDACTED]', customerName='[REDACTED]', grandTotal=$grandTotal, paidAmount=$paidAmount, remainingBalance=$remainingBalance, currency='$currency', lineCount=${lines.size})"
+        "ThermalReceiptData(storeNameAr='$storeNameAr', storeNameEn='$storeNameEn', invoiceNumber='$invoiceNumber', cashier='[REDACTED]', customerName='[REDACTED]', grandTotal=$grandTotal, paidAmount=$paidAmount, returnedAmount=$returnedAmount, remainingBalance=$remainingBalance, totalExact=$totalExact, paidExact=$paidExact, returnedExact=$returnedExact, remainingExact=$remainingExact, currency='$currency', lineCount=${lines.size})"
 
     companion object {
         private val ALLOWED_KEYS = setOf(
             "store_name_ar", "store_name_en", "city_ar", "city_en", "phone",
             "tax_number", "invoice_number", "date_time", "cashier",
             "customer_name", "subtotal", "discount", "tax", "grand_total",
-            "paid_amount", "remaining_balance", "currency", "lines"
+            "paid_amount", "returned_amount", "total_exact", "paid_exact",
+            "returned_exact", "remaining_exact", "remaining_balance", "currency", "lines"
         )
 
         fun fromStrictJson(obj: StrictJsonObject): ThermalReceiptData {
@@ -805,7 +1161,12 @@ class ThermalReceiptData(
                 paidAmount = MerchantReadValidationUtils.requireBigDecimal(obj, "paid_amount"),
                 remainingBalance = MerchantReadValidationUtils.requireBigDecimal(obj, "remaining_balance"),
                 currency = MerchantReadValidationUtils.requireString(obj, "currency", minLength = 3, maxLength = 3),
-                lines = parsedLines
+                lines = parsedLines,
+                returnedAmount = MerchantReadValidationUtils.optionalPresentNonNullBigDecimal(obj, "returned_amount"),
+                totalExact = MerchantReadValidationUtils.optionalPresentNonNullBigDecimal(obj, "total_exact"),
+                paidExact = MerchantReadValidationUtils.optionalPresentNonNullBigDecimal(obj, "paid_exact"),
+                returnedExact = MerchantReadValidationUtils.optionalPresentNonNullBigDecimal(obj, "returned_exact"),
+                remainingExact = MerchantReadValidationUtils.optionalPresentNonNullBigDecimal(obj, "remaining_exact")
             )
         }
     }
@@ -829,22 +1190,49 @@ class SalesInvoiceDetailResponse(
     val paid: BigDecimal,
     val remaining: BigDecimal,
     lines: List<SalesInvoiceDetailLine>,
-    val thermalReceipt: ThermalReceiptData?
+    val thermalReceipt: ThermalReceiptData?,
+    val returned: BigDecimal? = null,
+    val totalExact: BigDecimal? = null,
+    val paidExact: BigDecimal? = null,
+    val returnedExact: BigDecimal? = null,
+    val remainingExact: BigDecimal? = null
 ) {
     val lines: List<SalesInvoiceDetailLine> = Collections.unmodifiableList(lines.toList())
 
     init {
         MerchantReadValidationUtils.validateStringBounds(invoiceNumber, "invoice.invoice_number", minLength = 1, maxLength = 64)
+        MerchantReadValidationUtils.validateStringBounds(status, "invoice.status", minLength = 1, maxLength = 32)
+        MerchantReadValidationUtils.validateStringBounds(paymentStatus, "invoice.payment_status", minLength = 1, maxLength = 32)
         if (customerName != null) {
             MerchantReadValidationUtils.validateStringBounds(customerName, "invoice.customer_name", minLength = 1, maxLength = 255)
         }
         MerchantReadValidationUtils.validateDateString(date, "invoice.date")
         MerchantReadValidationUtils.validateCurrencyCode(currency, "invoice.currency")
         MerchantReadValidationUtils.validateMinorUnits(currencyMinorUnits, "invoice.currency_minor_units")
+        MerchantReadValidationUtils.validateSalesInvoiceSemantics(
+            scopeName = "SalesInvoiceDetailResponse",
+            status = status,
+            paymentStatus = paymentStatus,
+            currencyMinorUnits = currencyMinorUnits,
+            subtotal = subtotal,
+            discount = discount,
+            tax = tax,
+            total = total,
+            paid = paid,
+            returned = returned,
+            remaining = remaining,
+            totalExact = totalExact,
+            paidExact = paidExact,
+            returnedExact = returnedExact,
+            remainingExact = remainingExact
+        )
+        thermalReceipt?.let { MerchantReadValidationUtils.validateThermalReceiptParity(this, it) }
     }
 
-    val isCreditSale: Boolean get() = paymentStatus == "ON_CREDIT" || paid.compareTo(BigDecimal.ZERO) <= 0
-    val isPaidInFull: Boolean get() = remaining.compareTo(BigDecimal.ZERO) <= 0
+    val effectivePaid: BigDecimal get() = paidExact ?: paid
+    val effectiveRemaining: BigDecimal get() = remainingExact ?: remaining
+    val isCreditSale: Boolean get() = paymentStatus == "ON_CREDIT" || effectivePaid.compareTo(BigDecimal.ZERO) <= 0
+    val isPaidInFull: Boolean get() = effectiveRemaining.compareTo(BigDecimal.ZERO) <= 0
     val isFullCashSale: Boolean get() = paymentStatus == "PAID_CASH"
 
     override fun equals(other: Any?): Boolean {
@@ -867,7 +1255,12 @@ class SalesInvoiceDetailResponse(
                 paid == other.paid &&
                 remaining == other.remaining &&
                 lines == other.lines &&
-                thermalReceipt == other.thermalReceipt
+                thermalReceipt == other.thermalReceipt &&
+                returned == other.returned &&
+                totalExact == other.totalExact &&
+                paidExact == other.paidExact &&
+                returnedExact == other.returnedExact &&
+                remainingExact == other.remainingExact
     }
 
     override fun hashCode(): Int {
@@ -876,17 +1269,23 @@ class SalesInvoiceDetailResponse(
         result = 31 * result + invoiceNumber.hashCode()
         result = 31 * result + total.hashCode()
         result = 31 * result + lines.hashCode()
+        result = 31 * result + (returned?.hashCode() ?: 0)
+        result = 31 * result + (totalExact?.hashCode() ?: 0)
+        result = 31 * result + (paidExact?.hashCode() ?: 0)
+        result = 31 * result + (returnedExact?.hashCode() ?: 0)
+        result = 31 * result + (remainingExact?.hashCode() ?: 0)
         return result
     }
 
     override fun toString(): String =
-        "SalesInvoiceDetailResponse(id=$id, companyId=$companyId, invoiceNumber='$invoiceNumber', status='$status', paymentStatus='$paymentStatus', customerId=$customerId, customerName='[REDACTED]', date='$date', total=$total, paid=$paid, remaining=$remaining, currency='$currency', currencyMinorUnits=$currencyMinorUnits, lineCount=${lines.size}, hasThermalReceipt=${thermalReceipt != null})"
+        "SalesInvoiceDetailResponse(id=$id, companyId=$companyId, invoiceNumber='$invoiceNumber', status='$status', paymentStatus='$paymentStatus', customerId=$customerId, customerName='[REDACTED]', date='$date', total=$total, paid=$paid, returned=$returned, remaining=$remaining, totalExact=$totalExact, paidExact=$paidExact, returnedExact=$returnedExact, remainingExact=$remainingExact, currency='$currency', currencyMinorUnits=$currencyMinorUnits, lineCount=${lines.size}, hasThermalReceipt=${thermalReceipt != null})"
 
     companion object {
         private val ALLOWED_KEYS = setOf(
             "id", "company_id", "invoice_number", "status", "payment_status",
             "customer_id", "customer_name", "date", "currency", "currency_minor_units", "subtotal",
-            "discount", "tax", "total", "paid", "remaining", "lines", "thermal_receipt"
+            "discount", "tax", "total", "paid", "returned", "total_exact", "paid_exact",
+            "returned_exact", "remaining_exact", "remaining", "lines", "thermal_receipt"
         )
 
         fun fromStrictJson(obj: StrictJsonObject): SalesInvoiceDetailResponse {
@@ -913,7 +1312,12 @@ class SalesInvoiceDetailResponse(
                 paid = MerchantReadValidationUtils.requireBigDecimal(obj, "paid"),
                 remaining = MerchantReadValidationUtils.requireBigDecimal(obj, "remaining"),
                 lines = parsedLines,
-                thermalReceipt = thermal
+                thermalReceipt = thermal,
+                returned = MerchantReadValidationUtils.optionalPresentNonNullBigDecimal(obj, "returned"),
+                totalExact = MerchantReadValidationUtils.optionalPresentNonNullBigDecimal(obj, "total_exact"),
+                paidExact = MerchantReadValidationUtils.optionalPresentNonNullBigDecimal(obj, "paid_exact"),
+                returnedExact = MerchantReadValidationUtils.optionalPresentNonNullBigDecimal(obj, "returned_exact"),
+                remainingExact = MerchantReadValidationUtils.optionalPresentNonNullBigDecimal(obj, "remaining_exact")
             )
         }
     }

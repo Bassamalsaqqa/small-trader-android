@@ -105,9 +105,10 @@ import java.math.RoundingMode
 
 private enum class InvoiceHistoryFilter {
     ALL,
-    PAID_CASH,
+    PAID,
     PARTIAL,
-    ON_CREDIT
+    ON_CREDIT,
+    SETTLED
 }
 
 /**
@@ -248,8 +249,12 @@ fun ReceiptScreen(
                         Text(
                             text = when {
                                 receipt.localReceiptNumber != null && receipt.serverInvoiceNumber == null -> lang.tr("تم تسجيل البيع محلياً (معلق)", "Sale Captured Locally (Pending)")
-                                amounts.isPaidInFull && amounts.isCashFull -> lang.tr("تم تسجيل البيع بنجاح", "Sale Completed Successfully")
+                                amounts.settlementKind == ReceiptSettlementKind.PAID_CASH && !amounts.hasReturns -> lang.tr("تم تسجيل البيع بنجاح", "Sale Completed Successfully")
+                                amounts.isPaidInFull && amounts.hasReturns -> lang.tr("تم تسجيل الفاتورة (سداد مع مرتجع)", "Invoice Settled (Paid & Returned)")
                                 amounts.isPaidInFull -> lang.tr("تم تسجيل البيع وتحصيله بالكامل", "Sale Recorded — Paid in Full")
+                                amounts.settlementKind == ReceiptSettlementKind.SETTLED_BY_RETURN -> lang.tr("فاتورة مرتجعة بالكامل (غير مدفوعة)", "Invoice Returned in Full (Unpaid)")
+                                amounts.settlementKind == ReceiptSettlementKind.SETTLED_NO_PAYMENT -> lang.tr("فاتورة مسواة دون سداد نقدي", "Invoice Settled Without Payment")
+                                amounts.isVoid -> lang.tr("فاتورة ملغاة", "Voided Invoice")
                                 amounts.isPartial -> lang.tr("تم تسجيل البيع بسداد جزئي", "Partial-Payment Sale Posted")
                                 else -> lang.tr("تم تسجيل البيع الآجل بالذمة", "Credit Invoice Posted")
                             },
@@ -276,14 +281,22 @@ fun ReceiptScreen(
                             )
                             StitchBadge(
                                 text = when {
-                                    amounts.isPaidInFull && amounts.isCashFull -> lang.tr("نقداً", "Cash")
+                                    amounts.settlementKind == ReceiptSettlementKind.PAID_CASH && !amounts.hasReturns -> lang.tr("نقداً", "Cash")
+                                    amounts.settlementKind == ReceiptSettlementKind.PAID_CASH -> lang.tr("نقداً ومرتجع", "Cash & Return")
+                                    amounts.settlementKind == ReceiptSettlementKind.PAID_NON_CASH && amounts.hasReturns -> lang.tr("مدفوع ومرتجع", "Paid & Return")
                                     amounts.isPaidInFull -> lang.tr("مدفوع بالكامل", "Paid in Full")
+                                    amounts.settlementKind == ReceiptSettlementKind.SETTLED_BY_RETURN -> lang.tr("مرتجع بالكامل", "Returned in Full")
+                                    amounts.settlementKind == ReceiptSettlementKind.SETTLED_NO_PAYMENT -> lang.tr("مسواة", "Settled")
+                                    amounts.isVoid -> lang.tr("ملغاة", "Void")
                                     amounts.isPartial -> lang.tr("سداد جزئي", "Partial")
                                     else -> lang.tr("ذمة آجلة", "On Credit")
                                 },
                                 tone = when {
                                     amounts.isPaidInFull -> StitchBadgeTone.SUCCESS
                                     amounts.isPartial -> StitchBadgeTone.WARNING
+                                    amounts.settlementKind == ReceiptSettlementKind.SETTLED_BY_RETURN ||
+                                        amounts.settlementKind == ReceiptSettlementKind.SETTLED_NO_PAYMENT ||
+                                        amounts.isVoid -> StitchBadgeTone.NEUTRAL
                                     else -> StitchBadgeTone.DANGER
                                 }
                             )
@@ -325,14 +338,22 @@ fun ReceiptScreen(
                                 )
                                 StitchBadge(
                                     text = when {
-                                        amounts.isPaidInFull && amounts.isCashFull -> lang.tr("مدفوع نقداً", "Paid Cash")
+                                        amounts.settlementKind == ReceiptSettlementKind.PAID_CASH && !amounts.hasReturns -> lang.tr("مدفوع نقداً", "Paid Cash")
+                                        amounts.settlementKind == ReceiptSettlementKind.PAID_CASH -> lang.tr("نقداً ومرتجع", "Paid Cash & Returned")
+                                        amounts.settlementKind == ReceiptSettlementKind.PAID_NON_CASH && amounts.hasReturns -> lang.tr("مدفوع ومرتجع", "Paid & Returned")
                                         amounts.isPaidInFull -> lang.tr("مدفوع بالكامل", "Paid in Full")
+                                        amounts.settlementKind == ReceiptSettlementKind.SETTLED_BY_RETURN -> lang.tr("مرتجع بالكامل", "Returned in Full")
+                                        amounts.settlementKind == ReceiptSettlementKind.SETTLED_NO_PAYMENT -> lang.tr("مسواة (دون سداد)", "Settled (Unpaid)")
+                                        amounts.isVoid -> lang.tr("ملغاة", "Void")
                                         amounts.isPartial -> lang.tr("سداد جزئي", "Partial Payment")
                                         else -> lang.tr("ذمة آجلة", "On Credit")
                                     },
                                     tone = when {
                                         amounts.isPaidInFull -> StitchBadgeTone.SUCCESS
                                         amounts.isPartial -> StitchBadgeTone.WARNING
+                                        amounts.settlementKind == ReceiptSettlementKind.SETTLED_BY_RETURN ||
+                                            amounts.settlementKind == ReceiptSettlementKind.SETTLED_NO_PAYMENT ||
+                                            amounts.isVoid -> StitchBadgeTone.NEUTRAL
                                         else -> StitchBadgeTone.DANGER
                                     }
                                 )
@@ -344,19 +365,51 @@ fun ReceiptScreen(
                                 }
                             }
                             val settledPaidLabel = WesternFormatters.formatReceiptMoneyBidi(amounts.paidExact, displayCurrency, lang)
+                            val returnedLabel = amounts.returnedExact?.let {
+                                WesternFormatters.formatReceiptMoneyBidi(it, displayCurrency, lang)
+                            }
+                            val isFullAmountPaid = amounts.paidExact.compareTo(amounts.netTotalExact) >= 0
                             Text(
                                 text = when {
-                                    amounts.isPaidInFull && amounts.isCashFull -> lang.tr(
+                                    amounts.settlementKind == ReceiptSettlementKind.PAID_CASH && !amounts.hasReturns && isFullAmountPaid -> lang.tr(
                                         "مسددة نقداً بالكامل ($displayNetTotal) بتاريخ ${receipt.timestamp}",
                                         "Paid in full (Cash $displayNetTotal) on ${receipt.timestamp}"
+                                    )
+                                    amounts.isPaidInFull && amounts.hasReturns -> lang.tr(
+                                        "مسدد $settledPaidLabel • مرتجع ${returnedLabel.orEmpty()} (الإجمالي $displayNetTotal) بتاريخ ${receipt.timestamp}",
+                                        "Paid $settledPaidLabel • Returned ${returnedLabel.orEmpty()} (Total $displayNetTotal) on ${receipt.timestamp}"
+                                    )
+                                    amounts.isPaidInFull && !isFullAmountPaid && amounts.returnedExact == null -> lang.tr(
+                                        "مدفوع $settledPaidLabel (الإجمالي $displayNetTotal) • المرتجع غير متاح بتاريخ ${receipt.timestamp}",
+                                        "Paid $settledPaidLabel (Total $displayNetTotal) • Returned Unavailable on ${receipt.timestamp}"
                                     )
                                     amounts.isPaidInFull -> lang.tr(
                                         "مسددة بالكامل ($displayNetTotal) بتاريخ ${receipt.timestamp}",
                                         "Paid in full ($displayNetTotal) on ${receipt.timestamp}"
                                     )
+                                    amounts.settlementKind == ReceiptSettlementKind.SETTLED_BY_RETURN -> lang.tr(
+                                        "مرتجع بالكامل (${returnedLabel.orEmpty()} من $displayNetTotal) • مدفوع $settledPaidLabel بتاريخ ${receipt.timestamp}",
+                                        "Returned in full (${returnedLabel.orEmpty()} of $displayNetTotal) • Paid $settledPaidLabel on ${receipt.timestamp}"
+                                    )
+                                    amounts.settlementKind == ReceiptSettlementKind.SETTLED_NO_PAYMENT -> lang.tr(
+                                        "مسواة دون سداد • مدفوع $settledPaidLabel (الإجمالي $displayNetTotal) بتاريخ ${receipt.timestamp}",
+                                        "Settled without payment • Paid $settledPaidLabel (Total $displayNetTotal) on ${receipt.timestamp}"
+                                    )
+                                    amounts.isVoid -> lang.tr(
+                                        "فاتورة ملغاة ($displayNetTotal) بتاريخ ${receipt.timestamp}",
+                                        "Voided invoice ($displayNetTotal) on ${receipt.timestamp}"
+                                    )
+                                    amounts.isPartial && amounts.hasReturns -> lang.tr(
+                                        "سداد جزئي: مسدد $settledPaidLabel • مرتجع ${returnedLabel.orEmpty()} • متبقي $displayRemainingDebit (الإجمالي $displayNetTotal)",
+                                        "Partial: Paid $settledPaidLabel • Returned ${returnedLabel.orEmpty()} • Remaining $displayRemainingDebit (Total $displayNetTotal)"
+                                    )
                                     amounts.isPartial -> lang.tr(
                                         "سداد جزئي: مسدد $settledPaidLabel • متبقي $displayRemainingDebit (الإجمالي $displayNetTotal)",
                                         "Partial: Paid $settledPaidLabel • Remaining $displayRemainingDebit (Total $displayNetTotal)"
+                                    )
+                                    amounts.hasReturns -> lang.tr(
+                                        "ذمة آجلة: مرتجع ${returnedLabel.orEmpty()} • متبقي $displayRemainingDebit (الإجمالي $displayNetTotal)",
+                                        "On credit: Returned ${returnedLabel.orEmpty()} • Remaining $displayRemainingDebit (Total $displayNetTotal)"
                                     )
                                     else -> lang.tr(
                                         "فاتورة آجلة بقيمة $displayRemainingDebit بتاريخ ${receipt.timestamp}",
@@ -575,7 +628,7 @@ fun ReceiptScreen(
                             verticalAlignment = Alignment.Bottom
                         ) {
                             Text(
-                                text = if (amounts.isPaidInFull) {
+                                text = if (amounts.isPaidInFull && !amounts.hasReturns && amounts.paidExact.compareTo(amounts.netTotalExact) >= 0) {
                                     lang.tr("صافي الفاتورة المدفوع", "Total Net Paid")
                                 } else {
                                     lang.tr("صافي الفاتورة", "Net Invoice Total")
@@ -596,6 +649,10 @@ fun ReceiptScreen(
                     }
 
                     // Cash / Credit Tender Breakdown Box (ST-13)
+                    val directLocalCash = canShowDirectLocalCashTender(receipt, amounts)
+                    val returnedDisplay = amounts.returnedExact?.let {
+                        WesternFormatters.formatReceiptMoneyBidi(it, displayCurrency, lang)
+                    }
                     Surface(
                         shape = RoundedCornerShape(10.dp),
                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
@@ -610,7 +667,7 @@ fun ReceiptScreen(
                         ) {
                             when {
                                 amounts.isPaidInFull -> {
-                                    if (receipt.hasLocalTenderDetails && amounts.isCashFull) {
+                                    if (directLocalCash) {
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),
                                             horizontalArrangement = Arrangement.SpaceBetween
@@ -671,38 +728,181 @@ fun ReceiptScreen(
                                                 color = MaterialTheme.colorScheme.onSurface
                                             )
                                         }
+                                        if (amounts.hasReturns && returnedDisplay != null) {
+                                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween
+                                            ) {
+                                                Text(
+                                                    text = lang.tr("المرتجع", "Returned"),
+                                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                                Text(
+                                                    text = returnedDisplay,
+                                                    style = MaterialTheme.typography.bodySmall.copy(
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        fontFamily = MonoFontFamily
+                                                    ),
+                                                    color = MaterialTheme.colorScheme.onSurface
+                                                )
+                                            }
+                                        } else if (amounts.returnedExact == null && amounts.paidExact.compareTo(amounts.netTotalExact) < 0) {
+                                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween
+                                            ) {
+                                                Text(
+                                                    text = lang.tr("المرتجع", "Returned"),
+                                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                                Text(
+                                                    text = lang.tr("غير متاح", "Unavailable"),
+                                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                        }
                                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween
-                                        ) {
-                                            Text(
-                                                text = lang.tr("المقبوض والباقي", "Cash Tendered & Change"),
-                                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                            Text(
-                                                text = lang.tr("غير متاح", "Unavailable"),
-                                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
+                                        if (receipt.hasLocalTenderDetails && amounts.isCashFull && receipt.cashReceivedExact.signum() > 0) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween
+                                            ) {
+                                                Text(
+                                                    text = lang.tr("المقبوض نقداً عند الإصدار", "Cash Tendered at Issue"),
+                                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                                Text(
+                                                    text = WesternFormatters.formatReceiptMoneyBidi(receipt.cashReceivedExact, displayCurrency, lang),
+                                                    style = MaterialTheme.typography.bodySmall.copy(
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        fontFamily = MonoFontFamily
+                                                    ),
+                                                    color = MaterialTheme.colorScheme.onSurface
+                                                )
+                                            }
+                                            if (receipt.changeReturnedExact.signum() > 0) {
+                                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.SpaceBetween
+                                                ) {
+                                                    Text(
+                                                        text = lang.tr("الباقي للزبون عند الإصدار", "Change Returned at Issue"),
+                                                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                    Text(
+                                                        text = WesternFormatters.formatReceiptMoneyBidi(receipt.changeReturnedExact, displayCurrency, lang),
+                                                        style = MaterialTheme.typography.bodySmall.copy(
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            fontFamily = MonoFontFamily
+                                                        ),
+                                                        color = MaterialTheme.colorScheme.onSurface
+                                                    )
+                                                }
+                                            }
+                                        } else {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween
+                                            ) {
+                                                Text(
+                                                    text = lang.tr("المقبوض والباقي", "Cash Tendered & Change"),
+                                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                                Text(
+                                                    text = lang.tr("غير متاح", "Unavailable"),
+                                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
                                         }
                                     }
                                 }
-                                amounts.isPartial -> {
+                                amounts.settlementKind == ReceiptSettlementKind.SETTLED_BY_RETURN ||
+                                    amounts.settlementKind == ReceiptSettlementKind.SETTLED_NO_PAYMENT ||
+                                    amounts.isVoid -> {
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.SpaceBetween
                                     ) {
                                         Text(
-                                            text = if (receipt.hasLocalTenderDetails) lang.tr("المقبوض نقداً", "Cash Paid")
+                                            text = lang.tr("المدفوع", "Paid"),
+                                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Text(
+                                            text = WesternFormatters.formatReceiptMoneyBidi(amounts.paidExact, displayCurrency, lang),
+                                            style = MaterialTheme.typography.bodySmall.copy(
+                                                fontWeight = FontWeight.SemiBold,
+                                                fontFamily = MonoFontFamily
+                                            ),
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(
+                                            text = lang.tr("المرتجع", "Returned"),
+                                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Text(
+                                            text = returnedDisplay ?: lang.tr("غير متاح", "Unavailable"),
+                                            style = MaterialTheme.typography.bodySmall.copy(
+                                                fontWeight = FontWeight.SemiBold,
+                                                fontFamily = if (returnedDisplay != null) MonoFontFamily else MaterialTheme.typography.bodySmall.fontFamily
+                                            ),
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = lang.tr("المتبقي بالذمة", "Remaining Due"),
+                                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Text(
+                                            text = displayRemainingDebit,
+                                            style = MaterialTheme.typography.titleMedium.copy(
+                                                fontWeight = FontWeight.Bold,
+                                                fontFamily = MonoFontFamily
+                                            ),
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
+                                }
+                                amounts.isPartial -> {
+                                    val localCashMatchesPaid = receipt.hasLocalTenderDetails &&
+                                        amounts.paidExact.compareTo(receipt.cashReceivedExact) == 0
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(
+                                            text = if (localCashMatchesPaid) lang.tr("المقبوض نقداً", "Cash Paid")
                                             else lang.tr("المدفوع", "Paid"),
                                             style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                         Text(
                                             text = WesternFormatters.formatReceiptMoneyBidi(
-                                                if (receipt.hasLocalTenderDetails) receipt.cashReceivedExact else amounts.paidExact,
+                                                if (localCashMatchesPaid) receipt.cashReceivedExact else amounts.paidExact,
                                                 displayCurrency,
                                                 lang
                                             ),
@@ -712,6 +912,48 @@ fun ReceiptScreen(
                                             ),
                                             color = MaterialTheme.colorScheme.onSurface
                                         )
+                                    }
+                                    if (receipt.hasLocalTenderDetails && !localCashMatchesPaid && receipt.cashReceivedExact.signum() > 0) {
+                                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Text(
+                                                text = lang.tr("المقبوض نقداً عند الإصدار", "Cash Paid at Issue"),
+                                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                            Text(
+                                                text = WesternFormatters.formatReceiptMoneyBidi(receipt.cashReceivedExact, displayCurrency, lang),
+                                                style = MaterialTheme.typography.bodySmall.copy(
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    fontFamily = MonoFontFamily
+                                                ),
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                    if (amounts.hasReturns && returnedDisplay != null) {
+                                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Text(
+                                                text = lang.tr("المرتجع", "Returned"),
+                                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                            Text(
+                                                text = returnedDisplay,
+                                                style = MaterialTheme.typography.bodySmall.copy(
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    fontFamily = MonoFontFamily
+                                                ),
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                        }
                                     }
                                     if (!receipt.hasLocalTenderDetails) {
                                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
@@ -753,7 +995,11 @@ fun ReceiptScreen(
                                     }
                                 }
                                 else -> {
-                                    val upfrontPaid = if (receipt.hasLocalTenderDetails) receipt.cashReceivedExact else amounts.paidExact
+                                    val upfrontPaid = if (receipt.hasLocalTenderDetails && amounts.paidExact.compareTo(receipt.cashReceivedExact) == 0) {
+                                        receipt.cashReceivedExact
+                                    } else {
+                                        amounts.paidExact
+                                    }
                                     if (upfrontPaid.signum() > 0) {
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),
@@ -772,6 +1018,27 @@ fun ReceiptScreen(
                                                     fontFamily = MonoFontFamily
                                                 ),
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                                    }
+                                    if (amounts.hasReturns && returnedDisplay != null) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Text(
+                                                text = lang.tr("المرتجع", "Returned"),
+                                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                            Text(
+                                                text = returnedDisplay,
+                                                style = MaterialTheme.typography.bodySmall.copy(
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    fontFamily = MonoFontFamily
+                                                ),
+                                                color = MaterialTheme.colorScheme.onSurface
                                             )
                                         }
                                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
@@ -1290,8 +1557,11 @@ private fun SalesReturnPreviewDialog(
 
                 HorizontalDivider()
 
+                val canCashRefund = receipt.settledPaidExact.signum() > 0 &&
+                    (receipt.isPaidInFull || receipt.remainingDebitExact.signum() <= 0) &&
+                    receipt.serverPaymentStatus != "ON_CREDIT"
                 Text(
-                    text = if (receipt.isPaidInFull) {
+                    text = if (canCashRefund) {
                         lang.tr(
                             "الأثر المالي المتوقع عند إرجاع وحدة واحدة: رد نقدي $sampleReturnFormatted من الصندوق + إعادة +1 للمخزون.",
                             "Projected impact for 1-unit return: Cash refund of $sampleReturnFormatted + restock +1 unit."
@@ -1350,8 +1620,12 @@ private fun InvoiceReceiptDocumentCard(
     val hasDiscount = amounts.discountExact.signum() > 0
     val hasTax = amounts.taxExact != null && amounts.taxExact.signum() > 0
     val displaySettledPaid = WesternFormatters.formatReceiptMoneyBidi(amounts.paidExact, txCurrency, lang)
+    val displayReturned = amounts.returnedExact?.let { WesternFormatters.formatReceiptMoneyBidi(it, txCurrency, lang) }
     val displayLocalCash = WesternFormatters.formatReceiptMoneyBidi(receipt.cashReceivedExact, txCurrency, lang)
     val displayRemaining = WesternFormatters.formatReceiptMoneyBidi(amounts.remainingDueExact, txCurrency, lang)
+    val isNeutralSettled = amounts.settlementKind == ReceiptSettlementKind.SETTLED_BY_RETURN ||
+        amounts.settlementKind == ReceiptSettlementKind.SETTLED_NO_PAYMENT ||
+        amounts.isVoid
 
     Card(
         modifier = modifier.testTag("thermal_receipt_paper"),
@@ -1414,6 +1688,7 @@ private fun InvoiceReceiptDocumentCard(
                     isPaidCash -> TraderTheme.financial.incomeContainer
                     isPaidFull -> TraderTheme.financial.incomeContainer
                     isPartial -> TraderTheme.financial.warningContainer
+                    isNeutralSettled -> MaterialTheme.colorScheme.surfaceVariant
                     else -> TraderTheme.financial.debitContainer
                 },
                 modifier = Modifier.fillMaxWidth()
@@ -1427,8 +1702,13 @@ private fun InvoiceReceiptDocumentCard(
                 ) {
                     Text(
                         text = when {
-                            isPaidCash -> lang.tr("إيصال قبض وفاتورة مبيعات نقدية", "Cash Sales Invoice & Receipt")
+                            isPaidCash && !amounts.hasReturns -> lang.tr("إيصال قبض وفاتورة مبيعات نقدية", "Cash Sales Invoice & Receipt")
+                            isPaidCash -> lang.tr("فاتورة مبيعات نقدية (مسواة مع مرتجع)", "Cash Sales Invoice (Settled with Return)")
+                            isPaidFull && amounts.hasReturns -> lang.tr("فاتورة مبيعات مدفوعة (مع مرتجع)", "Paid Sales Invoice (Settled with Return)")
                             isPaidFull -> lang.tr("فاتورة مبيعات مدفوعة بالكامل", "Paid Sales Invoice — Settled in Full")
+                            amounts.settlementKind == ReceiptSettlementKind.SETTLED_BY_RETURN -> lang.tr("فاتورة مبيعات — مرتجع بالكامل (غير مدفوعة)", "Sales Invoice — Returned in Full (Unpaid)")
+                            amounts.settlementKind == ReceiptSettlementKind.SETTLED_NO_PAYMENT -> lang.tr("فاتورة مبيعات — مسواة دون سداد", "Sales Invoice — Settled Without Payment")
+                            amounts.isVoid -> lang.tr("فاتورة مبيعات ملغاة", "Voided Sales Invoice")
                             isPartial -> lang.tr("فاتورة مبيعات — سداد جزئي والباقي بالذمة", "Sales Invoice — Partial Payment & Credit")
                             else -> lang.tr("فاتورة مبيعات آجلة — ذمة على الحساب", "Credit Sales Invoice — On Account")
                         },
@@ -1437,6 +1717,7 @@ private fun InvoiceReceiptDocumentCard(
                             isPaidCash -> TraderTheme.financial.income
                             isPaidFull -> TraderTheme.financial.income
                             isPartial -> TraderTheme.financial.warning
+                            isNeutralSettled -> MaterialTheme.colorScheme.onSurfaceVariant
                             else -> TraderTheme.financial.debit
                         },
                         modifier = Modifier.weight(1f)
@@ -1452,6 +1733,7 @@ private fun InvoiceReceiptDocumentCard(
                             isPaidCash -> TraderTheme.financial.income
                             isPaidFull -> TraderTheme.financial.income
                             isPartial -> TraderTheme.financial.warning
+                            isNeutralSettled -> MaterialTheme.colorScheme.onSurfaceVariant
                             else -> TraderTheme.financial.debit
                         }
                     )
@@ -1633,16 +1915,24 @@ private fun InvoiceReceiptDocumentCard(
 
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
 
+                val directLocalCash = canShowDirectLocalCashTender(receipt, amounts)
                 when {
                     amounts.isPaidInFull -> {
+                        val isFullAmountPaid = amounts.paidExact.compareTo(amounts.netTotalExact) >= 0
                         DocumentMetaRow(
                             label = lang.tr("طريقة السداد:", "Settlement:"),
-                            value = if (isPaidCash) lang.tr("مدفوع نقداً بالكامل", "Paid in Full (Cash)")
-                                else lang.tr("مدفوع بالكامل", "Paid in Full"),
+                            value = when {
+                                isPaidCash && amounts.hasReturns -> lang.tr("سداد نقدي ومرتجع (مسواة)", "Paid Cash & Returned (Settled)")
+                                isPaidCash && !isFullAmountPaid && amounts.returnedExact == null -> lang.tr("سداد نقدي (مسواة)", "Paid Cash (Settled)")
+                                isPaidCash -> lang.tr("مدفوع نقداً بالكامل", "Paid in Full (Cash)")
+                                amounts.hasReturns -> lang.tr("مدفوع ومرتجع (مسواة)", "Paid & Returned (Settled)")
+                                !isFullAmountPaid && amounts.returnedExact == null -> lang.tr("مدفوع (مسواة)", "Paid (Settled)")
+                                else -> lang.tr("مدفوع بالكامل", "Paid in Full")
+                            },
                             useMono = false,
                             valueColor = TraderTheme.financial.income
                         )
-                        if (receipt.hasLocalTenderDetails && amounts.isCashFull) {
+                        if (directLocalCash) {
                             DocumentMetaRow(
                                 label = lang.tr("المبلغ المقبوض نقداً:", "Cash Tendered:"),
                                 value = displayLocalCash,
@@ -1661,32 +1951,107 @@ private fun InvoiceReceiptDocumentCard(
                                 value = displaySettledPaid,
                                 useMono = false
                             )
-                            DocumentMetaRow(
-                                label = lang.tr("المبلغ المقبوض نقداً:", "Cash Tendered:"),
-                                value = lang.tr("غير متاح", "Unavailable"),
-                                useMono = false
-                            )
-                            DocumentMetaRow(
-                                label = lang.tr("الباقي المرجع للزبون:", "Change Returned:"),
-                                value = lang.tr("غير متاح", "Unavailable"),
-                                useMono = false
-                            )
+                            if (amounts.hasReturns && displayReturned != null) {
+                                DocumentMetaRow(
+                                    label = lang.tr("المرتجع:", "Returned:"),
+                                    value = displayReturned,
+                                    useMono = false
+                                )
+                            } else if (amounts.returnedExact == null && !isFullAmountPaid) {
+                                DocumentMetaRow(
+                                    label = lang.tr("المرتجع:", "Returned:"),
+                                    value = lang.tr("غير متاح", "Unavailable"),
+                                    useMono = false
+                                )
+                            }
+                            if (receipt.hasLocalTenderDetails && isPaidCash && receipt.cashReceivedExact.signum() > 0) {
+                                DocumentMetaRow(
+                                    label = lang.tr("المبلغ المقبوض نقداً عند الإصدار:", "Cash Tendered at Issue:"),
+                                    value = displayLocalCash,
+                                    useMono = false
+                                )
+                                if (receipt.changeReturnedExact.signum() > 0) {
+                                    DocumentMetaRow(
+                                        label = lang.tr("الباقي المرجع عند الإصدار:", "Change Returned at Issue:"),
+                                        value = WesternFormatters.formatReceiptMoneyBidi(receipt.changeReturnedExact, txCurrency, lang),
+                                        useMono = false
+                                    )
+                                }
+                            } else {
+                                DocumentMetaRow(
+                                    label = lang.tr("المبلغ المقبوض نقداً:", "Cash Tendered:"),
+                                    value = lang.tr("غير متاح", "Unavailable"),
+                                    useMono = false
+                                )
+                                DocumentMetaRow(
+                                    label = lang.tr("الباقي المرجع للزبون:", "Change Returned:"),
+                                    value = lang.tr("غير متاح", "Unavailable"),
+                                    useMono = false
+                                )
+                            }
                         }
                     }
-                    isPartial -> {
+                    isNeutralSettled -> {
                         DocumentMetaRow(
                             label = lang.tr("طريقة السداد:", "Settlement:"),
-                            value = lang.tr("سداد جزئي (دفعة نقدية + باقي بالذمة)", "Partial Payment (Cash + Account Debt)"),
+                            value = when {
+                                amounts.settlementKind == ReceiptSettlementKind.SETTLED_BY_RETURN -> lang.tr("مرتجع بالكامل (غير مدفوع)", "Returned in Full (Unpaid)")
+                                amounts.isVoid -> lang.tr("ملغاة", "Voided")
+                                else -> lang.tr("مسواة دون سداد", "Settled Without Payment")
+                            },
+                            useMono = false,
+                            valueColor = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        DocumentMetaRow(
+                            label = lang.tr("المدفوع:", "Paid:"),
+                            value = displaySettledPaid,
+                            useMono = false
+                        )
+                        DocumentMetaRow(
+                            label = lang.tr("المرتجع:", "Returned:"),
+                            value = displayReturned ?: lang.tr("غير متاح", "Unavailable"),
+                            useMono = false
+                        )
+                        DocumentMetaRow(
+                            label = lang.tr("المبلغ المقيد بالذمة:", "Balance Due on Account:"),
+                            value = displayRemaining,
+                            useMono = false
+                        )
+                    }
+                    isPartial -> {
+                        val localCashMatchesPaid = receipt.hasLocalTenderDetails &&
+                            amounts.paidExact.compareTo(receipt.cashReceivedExact) == 0
+                        DocumentMetaRow(
+                            label = lang.tr("طريقة السداد:", "Settlement:"),
+                            value = if (amounts.hasReturns) {
+                                lang.tr("سداد جزئي مع مرتجع والباقي بالذمة", "Partial Payment (With Return & Balance Due)")
+                            } else {
+                                lang.tr("سداد جزئي (دفعة نقدية + باقي بالذمة)", "Partial Payment (Cash + Account Debt)")
+                            },
                             useMono = false,
                             valueColor = TraderTheme.financial.warning
                         )
                         DocumentMetaRow(
-                            label = if (receipt.hasLocalTenderDetails) lang.tr("المدفوع نقداً:", "Cash Paid:")
-                                else lang.tr("المدفوع:", "Paid:"),
-                            value = if (receipt.hasLocalTenderDetails) displayLocalCash else displaySettledPaid,
+                            label = if (localCashMatchesPaid) lang.tr("المدفوع نقداً:", "Cash Paid:")
+                            else lang.tr("المدفوع:", "Paid:"),
+                            value = if (localCashMatchesPaid) displayLocalCash else displaySettledPaid,
                             useMono = false,
                             valueColor = TraderTheme.financial.income
                         )
+                        if (receipt.hasLocalTenderDetails && !localCashMatchesPaid && receipt.cashReceivedExact.signum() > 0) {
+                            DocumentMetaRow(
+                                label = lang.tr("المدفوع نقداً عند الإصدار:", "Cash Paid at Issue:"),
+                                value = displayLocalCash,
+                                useMono = false
+                            )
+                        }
+                        if (amounts.hasReturns && displayReturned != null) {
+                            DocumentMetaRow(
+                                label = lang.tr("المرتجع:", "Returned:"),
+                                value = displayReturned,
+                                useMono = false
+                            )
+                        }
                         if (!receipt.hasLocalTenderDetails) {
                             DocumentMetaRow(
                                 label = lang.tr("المقبوض والباقي:", "Cash Tendered & Change:"),
@@ -1708,12 +2073,21 @@ private fun InvoiceReceiptDocumentCard(
                             useMono = false,
                             valueColor = TraderTheme.financial.debit
                         )
-                        val upfrontPaid = if (receipt.hasLocalTenderDetails) receipt.cashReceivedExact else amounts.paidExact
+                        val localCashMatchesPaid = receipt.hasLocalTenderDetails &&
+                            amounts.paidExact.compareTo(receipt.cashReceivedExact) == 0
+                        val upfrontPaid = if (localCashMatchesPaid) receipt.cashReceivedExact else amounts.paidExact
                         if (upfrontPaid.signum() > 0) {
                             DocumentMetaRow(
-                                label = if (receipt.hasLocalTenderDetails) lang.tr("المدفوع نقداً عند الإصدار:", "Cash Paid at Issue:")
-                                    else lang.tr("المدفوع عند الإصدار:", "Paid at Issue:"),
-                                value = if (receipt.hasLocalTenderDetails) displayLocalCash else displaySettledPaid,
+                                label = if (localCashMatchesPaid) lang.tr("المدفوع نقداً عند الإصدار:", "Cash Paid at Issue:")
+                                else lang.tr("المدفوع عند الإصدار:", "Paid at Issue:"),
+                                value = if (localCashMatchesPaid) displayLocalCash else displaySettledPaid,
+                                useMono = false
+                            )
+                        }
+                        if (amounts.hasReturns && displayReturned != null) {
+                            DocumentMetaRow(
+                                label = lang.tr("المرتجع:", "Returned:"),
+                                value = displayReturned,
                                 useMono = false
                             )
                         }
@@ -1761,42 +2135,106 @@ private fun DocumentMetaRow(
     }
 }
 
-private data class ResolvedReceiptAmounts(
+internal enum class ReceiptSettlementKind {
+    PAID_CASH,
+    PAID_NON_CASH,
+    SETTLED_BY_RETURN,
+    SETTLED_NO_PAYMENT,
+    PARTIAL,
+    ON_CREDIT
+}
+
+internal data class ResolvedReceiptAmounts(
     val txCurrency: String?,
+    val settlementKind: ReceiptSettlementKind,
     val isCashFull: Boolean,
     val isPaidInFull: Boolean,
     val isPartial: Boolean,
+    val hasReturns: Boolean,
+    val isVoid: Boolean,
     val subtotalExact: BigDecimal,
     val discountExact: BigDecimal,
     val taxExact: BigDecimal?,
     val netTotalExact: BigDecimal,
     val paidExact: BigDecimal,
+    val returnedExact: BigDecimal?,
     val remainingDueExact: BigDecimal
 )
 
-private fun resolveReceiptAmounts(
+internal fun canShowDirectLocalCashTender(
+    receipt: InvoiceRecord,
+    amounts: ResolvedReceiptAmounts
+): Boolean = receipt.hasLocalTenderDetails &&
+    amounts.isCashFull &&
+    !amounts.hasReturns &&
+    receipt.cashReceivedExact.subtract(receipt.changeReturnedExact).compareTo(amounts.paidExact) == 0
+
+internal fun resolveReceiptAmounts(
     receipt: InvoiceRecord,
     liveDetail: LiveInvoiceRecord?
 ): ResolvedReceiptAmounts {
     val txCurrency = liveDetail?.currency?.trim()?.takeIf { it.isNotEmpty() }
         ?: receipt.normalizedCurrency
-    val isPaidFull = liveDetail?.isPaidInFull ?: (receipt.isPaidInFull || receipt.remainingDebitExact.signum() <= 0)
-    val isCashFull = liveDetail?.isFullCashSale ?: isPaidFull
+    val netTotal = liveDetail?.totalExact ?: receipt.netTotalExact
     val paid = liveDetail?.paidExact ?: receipt.settledPaidExact
+    val returned = if (liveDetail != null) liveDetail.returnedExact else receipt.serverReturnedExact
     val remaining = liveDetail?.remainingDebitExact ?: receipt.remainingDebitExact
-    val isPartial = !isPaidFull && (
-        if (liveDetail != null) paid.signum() > 0 else receipt.paymentStatus == InvoicePaymentStatus.PARTIAL
-    )
+    val hasReturns = returned != null && returned.signum() > 0
+    val hasRemaining = remaining.signum() > 0
+    val isVoid = liveDetail?.status == "void" ||
+        (liveDetail == null && receipt.serverPaymentStatus == "ON_CREDIT" && !hasRemaining && paid.signum() <= 0 && !hasReturns)
+
+    val settlementKind = when {
+        isVoid -> ReceiptSettlementKind.ON_CREDIT
+        liveDetail != null -> when {
+            !hasRemaining && liveDetail.isPaidInFull -> when {
+                paid.signum() > 0 -> if (liveDetail.isFullCashSale) ReceiptSettlementKind.PAID_CASH else ReceiptSettlementKind.PAID_NON_CASH
+                hasReturns -> ReceiptSettlementKind.SETTLED_BY_RETURN
+                netTotal.signum() <= 0 -> ReceiptSettlementKind.PAID_CASH
+                else -> ReceiptSettlementKind.SETTLED_NO_PAYMENT
+            }
+            paid.signum() > 0 || liveDetail.paymentStatus == "PARTIAL" -> ReceiptSettlementKind.PARTIAL
+            else -> ReceiptSettlementKind.ON_CREDIT
+        }
+        else -> when {
+            receipt.serverPaymentStatus == "ON_CREDIT" -> ReceiptSettlementKind.ON_CREDIT
+            receipt.serverPaymentStatus == "PARTIAL" -> ReceiptSettlementKind.PARTIAL
+            receipt.isPaidInFull || !hasRemaining -> when {
+                paid.signum() > 0 -> if (receipt.serverPaymentStatus == "PAID_CASH" ||
+                    (receipt.serverPaymentStatus == null && receipt.paymentStatus == InvoicePaymentStatus.PAID_CASH)
+                ) {
+                    ReceiptSettlementKind.PAID_CASH
+                } else {
+                    ReceiptSettlementKind.PAID_NON_CASH
+                }
+                hasReturns -> ReceiptSettlementKind.SETTLED_BY_RETURN
+                netTotal.signum() <= 0 -> ReceiptSettlementKind.PAID_CASH
+                else -> ReceiptSettlementKind.SETTLED_NO_PAYMENT
+            }
+            receipt.paymentStatus == InvoicePaymentStatus.PARTIAL -> ReceiptSettlementKind.PARTIAL
+            else -> ReceiptSettlementKind.ON_CREDIT
+        }
+    }
+
+    val isPaidFull = settlementKind == ReceiptSettlementKind.PAID_CASH ||
+        settlementKind == ReceiptSettlementKind.PAID_NON_CASH
+    val isCashFull = settlementKind == ReceiptSettlementKind.PAID_CASH
+    val isPartial = settlementKind == ReceiptSettlementKind.PARTIAL
+
     return ResolvedReceiptAmounts(
         txCurrency = txCurrency,
+        settlementKind = settlementKind,
         isCashFull = isCashFull,
         isPaidInFull = isPaidFull,
         isPartial = isPartial,
+        hasReturns = hasReturns,
+        isVoid = isVoid,
         subtotalExact = liveDetail?.subtotalExact ?: receipt.subtotalExact,
         discountExact = liveDetail?.discountExact ?: receipt.discountExact,
         taxExact = liveDetail?.taxExact ?: receipt.taxExact,
-        netTotalExact = liveDetail?.totalExact ?: receipt.netTotalExact,
+        netTotalExact = netTotal,
         paidExact = paid,
+        returnedExact = returned,
         remainingDueExact = remaining
     )
 }
@@ -1817,8 +2255,13 @@ private fun buildPlainTextDocument(
     )
     val sb = StringBuilder()
     val docTitle = when {
-        amounts.isPaidInFull && amounts.isCashFull -> lang.tr("إيصال قبض وفاتورة مبيعات نقدية", "Cash Sales Invoice & Receipt")
+        amounts.settlementKind == ReceiptSettlementKind.PAID_CASH && !amounts.hasReturns -> lang.tr("إيصال قبض وفاتورة مبيعات نقدية", "Cash Sales Invoice & Receipt")
+        amounts.settlementKind == ReceiptSettlementKind.PAID_CASH -> lang.tr("فاتورة مبيعات نقدية (مع مرتجع)", "Cash Sales Invoice (With Return)")
+        amounts.isPaidInFull && amounts.hasReturns -> lang.tr("فاتورة مبيعات مدفوعة (مع مرتجع)", "Paid Sales Invoice (With Return)")
         amounts.isPaidInFull -> lang.tr("فاتورة مبيعات مدفوعة", "Paid Sales Invoice")
+        amounts.settlementKind == ReceiptSettlementKind.SETTLED_BY_RETURN -> lang.tr("فاتورة مبيعات — مرتجع بالكامل (غير مدفوعة)", "Sales Invoice — Returned in Full (Unpaid)")
+        amounts.settlementKind == ReceiptSettlementKind.SETTLED_NO_PAYMENT -> lang.tr("فاتورة مبيعات — مسواة دون سداد", "Sales Invoice — Settled Without Payment")
+        amounts.isVoid -> lang.tr("فاتورة مبيعات ملغاة", "Voided Sales Invoice")
         amounts.isPartial -> lang.tr("فاتورة مبيعات بسداد جزئي", "Partial-Payment Sales Invoice")
         else -> lang.tr("فاتورة مبيعات آجلة (ذمة على الحساب)", "Credit Sales Invoice (On Account)")
     }
@@ -1876,19 +2319,41 @@ private fun buildPlainTextDocument(
         }
     }
     sb.appendLine("${lang.tr("الصافي المطلوب", "Net Total")}: ${fmtMoney(amounts.netTotalExact)}")
+    val directLocalCash = canShowDirectLocalCashTender(receipt, amounts)
+    val isNeutralSettled = amounts.settlementKind == ReceiptSettlementKind.SETTLED_BY_RETURN ||
+        amounts.settlementKind == ReceiptSettlementKind.SETTLED_NO_PAYMENT ||
+        amounts.isVoid
     if (amounts.isPaidInFull) {
-        if (receipt.hasLocalTenderDetails && amounts.isCashFull) {
+        if (directLocalCash) {
             sb.appendLine("${lang.tr("المقبوض نقداً", "Cash Tendered")}: ${fmtMoney(receipt.cashReceivedExact)}")
             if (receipt.changeReturnedExact.signum() > 0) {
                 sb.appendLine("${lang.tr("الباقي للزبون", "Change Returned")}: ${fmtMoney(receipt.changeReturnedExact)}")
             }
         } else {
             sb.appendLine("${lang.tr("المدفوع", "Paid")}: ${fmtMoney(amounts.paidExact)}")
-            sb.appendLine("${lang.tr("المقبوض نقداً", "Cash Tendered")}: ${lang.tr("غير متاح", "Unavailable")}")
-            sb.appendLine("${lang.tr("الباقي للزبون", "Change Returned")}: ${lang.tr("غير متاح", "Unavailable")}")
+            if (amounts.hasReturns && amounts.returnedExact != null) {
+                sb.appendLine("${lang.tr("المرتجع", "Returned")}: ${fmtMoney(amounts.returnedExact)}")
+            } else if (amounts.returnedExact == null && amounts.paidExact.compareTo(amounts.netTotalExact) < 0) {
+                sb.appendLine("${lang.tr("المرتجع", "Returned")}: ${lang.tr("غير متاح", "Unavailable")}")
+            }
+            if (receipt.hasLocalTenderDetails && amounts.isCashFull && receipt.cashReceivedExact.signum() > 0) {
+                sb.appendLine("${lang.tr("المقبوض نقداً عند الإصدار", "Cash Tendered at Issue")}: ${fmtMoney(receipt.cashReceivedExact)}")
+                if (receipt.changeReturnedExact.signum() > 0) {
+                    sb.appendLine("${lang.tr("الباقي للزبون عند الإصدار", "Change Returned at Issue")}: ${fmtMoney(receipt.changeReturnedExact)}")
+                }
+            } else {
+                sb.appendLine("${lang.tr("المقبوض نقداً", "Cash Tendered")}: ${lang.tr("غير متاح", "Unavailable")}")
+                sb.appendLine("${lang.tr("الباقي للزبون", "Change Returned")}: ${lang.tr("غير متاح", "Unavailable")}")
+            }
         }
+    } else if (isNeutralSettled) {
+        sb.appendLine("${lang.tr("المدفوع", "Paid")}: ${fmtMoney(amounts.paidExact)}")
+        sb.appendLine("${lang.tr("المرتجع", "Returned")}: ${if (amounts.returnedExact != null) fmtMoney(amounts.returnedExact) else lang.tr("غير متاح", "Unavailable")}")
+        sb.appendLine("${lang.tr("المتبقي بالذمة", "Balance Due on Account")}: ${fmtMoney(amounts.remainingDueExact)}")
     } else {
-        if (receipt.hasLocalTenderDetails) {
+        val localCashMatchesPaid = receipt.hasLocalTenderDetails &&
+            amounts.paidExact.compareTo(receipt.cashReceivedExact) == 0
+        if (localCashMatchesPaid) {
             if (receipt.cashReceivedExact.signum() > 0) {
                 sb.appendLine("${lang.tr("المدفوع نقداً", "Cash Paid")}: ${fmtMoney(receipt.cashReceivedExact)}")
             }
@@ -1896,7 +2361,14 @@ private fun buildPlainTextDocument(
             if (amounts.paidExact.signum() > 0) {
                 sb.appendLine("${lang.tr("المدفوع", "Paid")}: ${fmtMoney(amounts.paidExact)}")
             }
-            sb.appendLine("${lang.tr("تفاصيل المقبوض والباقي", "Tender & Change")}: ${lang.tr("غير متاح", "Unavailable")}")
+            if (receipt.hasLocalTenderDetails && receipt.cashReceivedExact.signum() > 0) {
+                sb.appendLine("${lang.tr("المقبوض نقداً عند الإصدار", "Cash Paid at Issue")}: ${fmtMoney(receipt.cashReceivedExact)}")
+            } else if (!receipt.hasLocalTenderDetails) {
+                sb.appendLine("${lang.tr("تفاصيل المقبوض والباقي", "Tender & Change")}: ${lang.tr("غير متاح", "Unavailable")}")
+            }
+        }
+        if (amounts.hasReturns && amounts.returnedExact != null) {
+            sb.appendLine("${lang.tr("المرتجع", "Returned")}: ${fmtMoney(amounts.returnedExact)}")
         }
         sb.appendLine("${lang.tr("المتبقي بالذمة", "Balance Due on Account")}: ${fmtMoney(amounts.remainingDueExact)}")
     }
@@ -1906,14 +2378,14 @@ private fun buildPlainTextDocument(
 /**
  * Calculates the actual settled (paid) monetary portion of an invoice record.
  *
- * For fully paid invoices (isPaidInFull == true or remainingDebitIls <= 0.005),
- * the settled amount equals netTotalIls.
- * For partial or credit invoices, the settled amount is netTotalIls minus remainingDebitIls,
- * clamped to zero and rounded to 2 decimal places using HALF_UP.
- * This represents the true accounting settlement (net minus remaining debt),
- * avoiding conflation of cash tender (which may include change returned) with actual settled debt.
+ * For server-backed records (with authoritative server paid/returned/payment_status), returns
+ * the exact server-reported paid amount rounded to 2dp (never conflating returns with payments).
+ * For legacy/demo invoices without server fields, uses net minus remaining debt (or net when settled).
  */
 fun computeInvoiceSettledPaidPortion(inv: InvoiceRecord): Double {
+    if (inv.serverPaidExact != null || inv.serverReturnedExact != null || inv.serverPaymentStatus != null) {
+        return inv.settledPaidExact.setScale(2, RoundingMode.HALF_UP).toDouble()
+    }
     val net = BigDecimal(inv.netTotalIls.toString())
     val debt = if (inv.isPaidInFull || inv.remainingDebitIls <= 0.005) {
         BigDecimal.ZERO
@@ -1944,13 +2416,19 @@ fun InvoicesHistoryScreen(
     var selectedFilter by remember { mutableStateOf(InvoiceHistoryFilter.ALL) }
 
     val paidCount = remember(state.invoices) {
-        state.invoices.count { it.paymentStatus == com.example.model.InvoicePaymentStatus.PAID_CASH }
+        state.invoices.count {
+            it.paymentStatus == InvoicePaymentStatus.PAID_CASH ||
+                it.paymentStatus == InvoicePaymentStatus.PAID
+        }
     }
     val partialCount = remember(state.invoices) {
-        state.invoices.count { it.paymentStatus == com.example.model.InvoicePaymentStatus.PARTIAL }
+        state.invoices.count { it.paymentStatus == InvoicePaymentStatus.PARTIAL }
     }
     val creditCount = remember(state.invoices) {
-        state.invoices.count { it.paymentStatus == com.example.model.InvoicePaymentStatus.ON_CREDIT }
+        state.invoices.count { it.paymentStatus == InvoicePaymentStatus.ON_CREDIT }
+    }
+    val settledCount = remember(state.invoices) {
+        state.invoices.count { it.paymentStatus == InvoicePaymentStatus.SETTLED }
     }
 
     val filteredInvoices = remember(state.invoices, searchQuery, selectedFilter) {
@@ -1958,9 +2436,11 @@ fun InvoicesHistoryScreen(
         state.invoices.filter { inv ->
             val matchesStatus = when (selectedFilter) {
                 InvoiceHistoryFilter.ALL -> true
-                InvoiceHistoryFilter.PAID_CASH -> inv.paymentStatus == com.example.model.InvoicePaymentStatus.PAID_CASH
-                InvoiceHistoryFilter.PARTIAL -> inv.paymentStatus == com.example.model.InvoicePaymentStatus.PARTIAL
-                InvoiceHistoryFilter.ON_CREDIT -> inv.paymentStatus == com.example.model.InvoicePaymentStatus.ON_CREDIT
+                InvoiceHistoryFilter.PAID -> inv.paymentStatus == InvoicePaymentStatus.PAID_CASH ||
+                    inv.paymentStatus == InvoicePaymentStatus.PAID
+                InvoiceHistoryFilter.PARTIAL -> inv.paymentStatus == InvoicePaymentStatus.PARTIAL
+                InvoiceHistoryFilter.ON_CREDIT -> inv.paymentStatus == InvoicePaymentStatus.ON_CREDIT
+                InvoiceHistoryFilter.SETTLED -> inv.paymentStatus == InvoicePaymentStatus.SETTLED
             }
             if (!matchesStatus) return@filter false
             if (q.isEmpty()) return@filter true
@@ -1984,9 +2464,22 @@ fun InvoicesHistoryScreen(
         filteredInvoices.fold(BigDecimal.ZERO) { acc, inv -> acc.add(inv.settledPaidExact) }
     }
 
+    val allReturnsKnown = remember(filteredInvoices) {
+        filteredInvoices.isNotEmpty() && filteredInvoices.all { it.serverReturnedExact != null }
+    }
+
+    val filteredReturnedTotalExact = remember(filteredInvoices, allReturnsKnown) {
+        if (!allReturnsKnown) BigDecimal.ZERO
+        else filteredInvoices.fold(BigDecimal.ZERO) { acc, inv ->
+            acc.add(inv.serverReturnedExact ?: BigDecimal.ZERO)
+        }
+    }
+
     val filteredCreditTotalExact = remember(filteredInvoices) {
-        filteredInvoices.filter { !it.isPaidInFull && it.remainingDebitExact.signum() > 0 }
-            .fold(BigDecimal.ZERO) { acc, inv -> acc.add(inv.remainingDebitExact) }
+        filteredInvoices.filter {
+            (!it.isPaidInFull || it.serverPaymentStatus == "PARTIAL" || it.serverPaymentStatus == "ON_CREDIT") &&
+                it.remainingDebitExact.signum() > 0
+        }.fold(BigDecimal.ZERO) { acc, inv -> acc.add(inv.remainingDebitExact) }
     }
 
     val filteredTotalExact = remember(filteredInvoices) {
@@ -2276,6 +2769,32 @@ fun InvoicesHistoryScreen(
                                 }
                             }
                         }
+
+                        if ((isFiltered || !canViewReports) && allReturnsKnown && filteredReturnedTotalExact.signum() > 0) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Surface(
+                                    shape = CircleShape,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(8.dp)
+                                ) {}
+                                val returnedInViewValue = if (singleViewCurrency == null) {
+                                    unavailableMultiOrMissingLabel
+                                } else {
+                                    WesternFormatters.formatReceiptMoneyBidi(filteredReturnedTotalExact, singleViewCurrency, lang)
+                                }
+                                Text(
+                                    text = "${lang.tr("مرتجع بالعرض:", "Returned in View:")} $returnedInViewValue",
+                                    style = MaterialTheme.typography.bodySmall.copy(
+                                        fontFamily = MonoFontFamily,
+                                        fontWeight = FontWeight.SemiBold
+                                    ),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -2342,13 +2861,13 @@ fun InvoicesHistoryScreen(
                     }
                     item {
                         FilterChip(
-                            selected = selectedFilter == InvoiceHistoryFilter.PAID_CASH,
-                            onClick = { selectedFilter = InvoiceHistoryFilter.PAID_CASH },
+                            selected = selectedFilter == InvoiceHistoryFilter.PAID,
+                            onClick = { selectedFilter = InvoiceHistoryFilter.PAID },
                             label = {
                                 Text(
                                     lang.tr(
-                                        "مدفوع نقداً (${WesternFormatters.formatInt(paidCount)})",
-                                        "Paid Cash (${WesternFormatters.formatInt(paidCount)})"
+                                        "مدفوع (${WesternFormatters.formatInt(paidCount)})",
+                                        "Paid (${WesternFormatters.formatInt(paidCount)})"
                                     )
                                 )
                             },
@@ -2390,6 +2909,25 @@ fun InvoicesHistoryScreen(
                                 .heightIn(min = 48.dp)
                                 .testTag("invoice_filter_CREDIT")
                         )
+                    }
+                    if (settledCount > 0 || selectedFilter == InvoiceHistoryFilter.SETTLED) {
+                        item {
+                            FilterChip(
+                                selected = selectedFilter == InvoiceHistoryFilter.SETTLED,
+                                onClick = { selectedFilter = InvoiceHistoryFilter.SETTLED },
+                                label = {
+                                    Text(
+                                        lang.tr(
+                                            "مرتجع / مسواة (${WesternFormatters.formatInt(settledCount)})",
+                                            "Returned / Settled (${WesternFormatters.formatInt(settledCount)})"
+                                        )
+                                    )
+                                },
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("invoice_filter_SETTLED")
+                            )
+                        }
                     }
                 }
             }

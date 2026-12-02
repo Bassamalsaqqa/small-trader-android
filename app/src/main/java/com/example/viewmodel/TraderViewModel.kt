@@ -4337,8 +4337,8 @@ class TraderViewModel(
         val matchingDetail = (overrideDetail ?: state.selectedInvoiceDetail)?.takeIf {
             target.serverInvoiceUlid == it.id || target.id == it.id
         }
-        val txCurrency = matchingDetail?.currency?.trim()?.takeIf { it.isNotEmpty() }
-            ?: target.normalizedCurrency
+        val amounts = com.example.ui.screens.resolveReceiptAmounts(target, matchingDetail)
+        val txCurrency = amounts.txCurrency
         val unavailCurrency = lang.tr("العملة غير متاحة", "Currency unavailable")
         fun fmtMoney(amount: BigDecimal?): String = WesternFormatters.formatReceiptMoney(
             amount = amount,
@@ -4347,17 +4347,23 @@ class TraderViewModel(
         )
 
         val sb = StringBuilder()
-        val settledPaid = matchingDetail?.paidExact ?: target.settledPaidExact
-        val remainingDue = matchingDetail?.remainingDebitExact ?: target.remainingDebitExact
-        val isPaidFull = matchingDetail?.isPaidInFull ?: (target.isPaidInFull || remainingDue.signum() <= 0)
-        val isCashFull = matchingDetail?.isFullCashSale ?: isPaidFull
-        val isPartial = !isPaidFull && (
-            if (matchingDetail != null) settledPaid.signum() > 0 else target.paymentStatus == com.example.model.InvoicePaymentStatus.PARTIAL
-        )
+        val settledPaid = amounts.paidExact
+        val remainingDue = amounts.remainingDueExact
+        val isPaidFull = amounts.isPaidInFull
+        val isCashFull = amounts.isCashFull
+        val isPartial = amounts.isPartial
+        val isNeutralSettled = amounts.settlementKind == com.example.ui.screens.ReceiptSettlementKind.SETTLED_BY_RETURN ||
+            amounts.settlementKind == com.example.ui.screens.ReceiptSettlementKind.SETTLED_NO_PAYMENT ||
+            amounts.isVoid
 
         val docTitle = when {
-            isPaidFull && isCashFull -> lang.tr("إيصال قبض وفاتورة مبيعات نقدية", "Cash Sales Invoice & Receipt")
+            isPaidFull && isCashFull && !amounts.hasReturns -> lang.tr("إيصال قبض وفاتورة مبيعات نقدية", "Cash Sales Invoice & Receipt")
+            isPaidFull && isCashFull -> lang.tr("فاتورة مبيعات نقدية (مع مرتجع)", "Cash Sales Invoice (With Return)")
+            isPaidFull && amounts.hasReturns -> lang.tr("فاتورة مبيعات مدفوعة (مع مرتجع)", "Paid Sales Invoice (With Return)")
             isPaidFull -> lang.tr("فاتورة مبيعات مدفوعة", "Paid Sales Invoice")
+            amounts.settlementKind == com.example.ui.screens.ReceiptSettlementKind.SETTLED_BY_RETURN -> lang.tr("فاتورة مبيعات — مرتجع بالكامل (غير مدفوعة)", "Sales Invoice — Returned in Full (Unpaid)")
+            amounts.settlementKind == com.example.ui.screens.ReceiptSettlementKind.SETTLED_NO_PAYMENT -> lang.tr("فاتورة مبيعات — مسواة دون سداد", "Sales Invoice — Settled Without Payment")
+            amounts.isVoid -> lang.tr("فاتورة مبيعات ملغاة", "Voided Sales Invoice")
             isPartial -> lang.tr("فاتورة مبيعات بسداد جزئي", "Partial-Payment Sales Invoice")
             else -> lang.tr("فاتورة مبيعات آجلة (ذمة على الحساب)", "Credit Sales Invoice (On Account)")
         }
@@ -4411,10 +4417,10 @@ class TraderViewModel(
             }
         }
         sb.appendLine("--------------------------------")
-        val subtotal = matchingDetail?.subtotalExact ?: target.subtotalExact
-        val discount = matchingDetail?.discountExact ?: target.discountExact
-        val tax = matchingDetail?.taxExact ?: target.taxExact
-        val netTotal = matchingDetail?.totalExact ?: target.netTotalExact
+        val subtotal = amounts.subtotalExact
+        val discount = amounts.discountExact
+        val tax = amounts.taxExact
+        val netTotal = amounts.netTotalExact
         val hasDiscount = discount.signum() > 0
         val hasTax = tax != null && tax.signum() > 0
         if (hasDiscount || hasTax) {
@@ -4428,31 +4434,62 @@ class TraderViewModel(
         }
         sb.appendLine("${lang.tr("الصافي المطلوب", "Net Total")}: ${fmtMoney(netTotal)}")
 
+        val directLocalCash = com.example.ui.screens.canShowDirectLocalCashTender(target, amounts)
+        val isFullAmountPaid = settledPaid.compareTo(netTotal) >= 0
         if (isPaidFull) {
-            val statusStr = if (isCashFull) {
-                lang.tr("مدفوع نقداً بالكامل", "Paid in Full (Cash)")
-            } else {
-                lang.tr("مدفوع بالكامل", "Paid in Full")
+            val statusStr = when {
+                isCashFull && amounts.hasReturns -> lang.tr("مدفوع نقداً ومرتجع (مسواة)", "Paid Cash & Returned (Settled)")
+                isCashFull && !isFullAmountPaid && amounts.returnedExact == null -> lang.tr("مدفوع نقداً (مسواة)", "Paid Cash (Settled)")
+                isCashFull -> lang.tr("مدفوع نقداً بالكامل", "Paid in Full (Cash)")
+                amounts.hasReturns -> lang.tr("مدفوع ومرتجع (مسواة)", "Paid & Returned (Settled)")
+                !isFullAmountPaid && amounts.returnedExact == null -> lang.tr("مدفوع (مسواة)", "Paid (Settled)")
+                else -> lang.tr("مدفوع بالكامل", "Paid in Full")
             }
             sb.appendLine("${lang.tr("الحالة", "Status")}: $statusStr")
-            if (target.hasLocalTenderDetails && isCashFull) {
+            if (directLocalCash) {
                 sb.appendLine("${lang.tr("المقبوض نقداً", "Cash Tendered")}: ${fmtMoney(target.cashReceivedExact)}")
                 if (target.changeReturnedExact.signum() > 0) {
                     sb.appendLine("${lang.tr("الباقي للزبون", "Change Returned")}: ${fmtMoney(target.changeReturnedExact)}")
                 }
             } else {
                 sb.appendLine("${lang.tr("المدفوع", "Paid")}: ${fmtMoney(settledPaid)}")
-                sb.appendLine("${lang.tr("المقبوض نقداً", "Cash Tendered")}: ${lang.tr("غير متاح", "Unavailable")}")
-                sb.appendLine("${lang.tr("الباقي للزبون", "Change Returned")}: ${lang.tr("غير متاح", "Unavailable")}")
+                if (amounts.hasReturns && amounts.returnedExact != null) {
+                    sb.appendLine("${lang.tr("المرتجع", "Returned")}: ${fmtMoney(amounts.returnedExact)}")
+                } else if (amounts.returnedExact == null && !isFullAmountPaid) {
+                    sb.appendLine("${lang.tr("المرتجع", "Returned")}: ${lang.tr("غير متاح", "Unavailable")}")
+                }
+                if (target.hasLocalTenderDetails && isCashFull && target.cashReceivedExact.signum() > 0) {
+                    sb.appendLine("${lang.tr("المقبوض نقداً عند الإصدار", "Cash Tendered at Issue")}: ${fmtMoney(target.cashReceivedExact)}")
+                    if (target.changeReturnedExact.signum() > 0) {
+                        sb.appendLine("${lang.tr("الباقي للزبون عند الإصدار", "Change Returned at Issue")}: ${fmtMoney(target.changeReturnedExact)}")
+                    }
+                } else {
+                    sb.appendLine("${lang.tr("المقبوض نقداً", "Cash Tendered")}: ${lang.tr("غير متاح", "Unavailable")}")
+                    sb.appendLine("${lang.tr("الباقي للزبون", "Change Returned")}: ${lang.tr("غير متاح", "Unavailable")}")
+                }
             }
-        } else {
-            val statusStr = if (settledPaid.signum() > 0) {
-                lang.tr("سداد جزئي على حساب الزبون", "Partial Payment — Balance on Account")
-            } else {
-                lang.tr("ذمة آجلة على حساب الزبون", "Unpaid — On Customer Account")
+        } else if (isNeutralSettled) {
+            val statusStr = when {
+                amounts.settlementKind == com.example.ui.screens.ReceiptSettlementKind.SETTLED_BY_RETURN ->
+                    lang.tr("مرتجع بالكامل (غير مدفوع)", "Returned in Full (Unpaid)")
+                amounts.isVoid -> lang.tr("فاتورة ملغاة", "Voided Invoice")
+                else -> lang.tr("مسواة دون سداد", "Settled Without Payment")
             }
             sb.appendLine("${lang.tr("الحالة", "Status")}: $statusStr")
-            if (target.hasLocalTenderDetails) {
+            sb.appendLine("${lang.tr("المدفوع", "Paid")}: ${fmtMoney(settledPaid)}")
+            sb.appendLine("${lang.tr("المرتجع", "Returned")}: ${if (amounts.returnedExact != null) fmtMoney(amounts.returnedExact) else lang.tr("غير متاح", "Unavailable")}")
+            sb.appendLine("${lang.tr("المتبقي بالذمة", "Balance Due on Account")}: ${fmtMoney(remainingDue)}")
+        } else {
+            val statusStr = when {
+                isPartial && amounts.hasReturns -> lang.tr("سداد جزئي ومرتجع على حساب الزبون", "Partial Payment & Return — Balance on Account")
+                isPartial -> lang.tr("سداد جزئي على حساب الزبون", "Partial Payment — Balance on Account")
+                amounts.hasReturns -> lang.tr("ذمة آجلة مع مرتجع على حساب الزبون", "On Account — With Return")
+                else -> lang.tr("ذمة آجلة على حساب الزبون", "Unpaid — On Customer Account")
+            }
+            sb.appendLine("${lang.tr("الحالة", "Status")}: $statusStr")
+            val localCashMatchesPaid = target.hasLocalTenderDetails &&
+                settledPaid.compareTo(target.cashReceivedExact) == 0
+            if (localCashMatchesPaid) {
                 if (target.cashReceivedExact.signum() > 0) {
                     sb.appendLine("${lang.tr("المدفوع عند الإصدار", "Cash Paid at Issue")}: ${fmtMoney(target.cashReceivedExact)}")
                 }
@@ -4460,7 +4497,14 @@ class TraderViewModel(
                 if (settledPaid.signum() > 0) {
                     sb.appendLine("${lang.tr("المدفوع", "Paid")}: ${fmtMoney(settledPaid)}")
                 }
-                sb.appendLine("${lang.tr("تفاصيل المقبوض والباقي", "Tender & Change")}: ${lang.tr("غير متاح", "Unavailable")}")
+                if (target.hasLocalTenderDetails && target.cashReceivedExact.signum() > 0) {
+                    sb.appendLine("${lang.tr("المدفوع عند الإصدار", "Cash Paid at Issue")}: ${fmtMoney(target.cashReceivedExact)}")
+                } else if (!target.hasLocalTenderDetails) {
+                    sb.appendLine("${lang.tr("تفاصيل المقبوض والباقي", "Tender & Change")}: ${lang.tr("غير متاح", "Unavailable")}")
+                }
+            }
+            if (amounts.hasReturns && amounts.returnedExact != null) {
+                sb.appendLine("${lang.tr("المرتجع", "Returned")}: ${fmtMoney(amounts.returnedExact)}")
             }
             sb.appendLine("${lang.tr("المتبقي بالذمة", "Balance Due on Account")}: ${fmtMoney(remainingDue)}")
         }

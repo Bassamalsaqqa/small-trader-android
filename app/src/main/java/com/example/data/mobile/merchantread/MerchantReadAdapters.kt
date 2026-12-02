@@ -41,14 +41,15 @@ data class LiveInvoiceRecord(
     val thermalReceipt: ThermalReceiptData? = null,
     val clientEventId: String? = null,
     val serverInvoiceUlid: String? = null,
-    val outboxStatus: String? = null
+    val outboxStatus: String? = null,
+    val returnedExact: BigDecimal? = null
 ) {
     val isPaidInFull: Boolean get() = remainingDebitExact.compareTo(BigDecimal.ZERO) <= 0
     val isCreditSale: Boolean get() = paymentStatus == "ON_CREDIT" || paidExact.compareTo(BigDecimal.ZERO) <= 0
     val isFullCashSale: Boolean get() = paymentStatus == "PAID_CASH"
 
     override fun toString(): String =
-        "LiveInvoiceRecord(id='$id', invoiceNumber='$invoiceNumber', status='$status', paymentStatus='$paymentStatus', customerId='$customerId', customerName='[REDACTED]', date='$date', totalExact=$totalExact, paidExact=$paidExact, remainingDebitExact=$remainingDebitExact, currency='$currency', outboxStatus=$outboxStatus)"
+        "LiveInvoiceRecord(id='$id', invoiceNumber='$invoiceNumber', status='$status', paymentStatus='$paymentStatus', customerId='$customerId', customerName='[REDACTED]', date='$date', totalExact=$totalExact, paidExact=$paidExact, returnedExact=$returnedExact, remainingDebitExact=$remainingDebitExact, currency='$currency', outboxStatus=$outboxStatus)"
 }
 
 data class LiveHomeMetrics(
@@ -115,6 +116,8 @@ object MerchantReadAdapter {
         val invoiceNumberInt = serverItem.invoiceNumber.filter { it.isDigit() }.toIntOrNull()
             ?: localMatch?.invoiceNumber
             ?: 0
+        val authoritativePaid = serverItem.paidExact ?: serverItem.paid
+        val authoritativeReturned = serverItem.returnedExact ?: serverItem.returned
 
         return InvoiceRecord(
             id = serverItem.id.value,
@@ -123,15 +126,16 @@ object MerchantReadAdapter {
             items = localMatch?.items ?: emptyList(), // Never synthesize fake items
             subtotalExact = serverItem.subtotal,
             discountExact = serverItem.discount,
-            netTotalExact = serverItem.total,
-            cashReceivedExact = localMatch?.takeIf { it.hasLocalTenderDetails }?.cashReceivedExact ?: serverItem.paid,
+            netTotalExact = serverItem.totalExact ?: serverItem.total,
+            cashReceivedExact = localMatch?.takeIf { it.hasLocalTenderDetails }?.cashReceivedExact
+                ?: authoritativePaid,
             changeReturnedExact = localMatch?.takeIf { it.hasLocalTenderDetails }?.changeReturnedExact ?: BigDecimal.ZERO,
             customerId = serverItem.customerId.value,
             customerNote = localMatch?.customerNote ?: "",
             cashierNameAr = localMatch?.cashierNameAr ?: "",
             cashierNameEn = localMatch?.cashierNameEn ?: "",
             isPaidInFull = serverItem.isPaidInFull,
-            remainingDebitExact = serverItem.remaining,
+            remainingDebitExact = serverItem.remainingExact ?: serverItem.remaining,
             printCount = localMatch?.printCount ?: 0,
             clientEventId = localMatch?.clientEventId,
             serverInvoiceUlid = serverItem.id.value,
@@ -144,7 +148,44 @@ object MerchantReadAdapter {
             localReceiptNumber = localMatch?.localReceiptNumber,
             currency = serverItem.currency,
             currencyMinorUnits = serverItem.currencyMinorUnits,
-            taxExact = serverItem.tax
+            taxExact = serverItem.tax,
+            serverPaidExact = authoritativePaid,
+            serverReturnedExact = authoritativeReturned,
+            serverPaymentStatus = serverItem.paymentStatus
+        )
+    }
+
+    /**
+     * Maps a server [HomeRecentInvoice] summary to a domain [InvoiceRecord] without inventing unknown returns.
+     */
+    fun toDomainInvoiceRecord(recent: HomeRecentInvoice): InvoiceRecord {
+        return InvoiceRecord(
+            id = recent.id.value,
+            invoiceNumber = recent.invoiceNumber.filter { it.isDigit() }.toIntOrNull() ?: 0,
+            timestamp = recent.date,
+            items = emptyList(),
+            subtotalExact = recent.total,
+            discountExact = BigDecimal.ZERO,
+            netTotalExact = recent.total,
+            cashReceivedExact = recent.paid,
+            changeReturnedExact = BigDecimal.ZERO,
+            customerId = "",
+            customerNote = recent.customerName,
+            cashierNameAr = "",
+            cashierNameEn = "",
+            isPaidInFull = recent.isPaidInFull,
+            remainingDebitExact = recent.remaining,
+            serverInvoiceUlid = recent.id.value,
+            serverInvoiceNumber = recent.invoiceNumber,
+            serverPaymentUlid = null,
+            serverPaymentReceiptNumber = null,
+            serverPostedAt = recent.date,
+            outboxStatus = "CONFIRMED",
+            hasLocalTenderDetails = false,
+            currency = recent.currency,
+            serverPaidExact = recent.paid,
+            serverReturnedExact = null,
+            serverPaymentStatus = recent.paymentStatus.takeIf { it in InvoiceRecord.VALID_SERVER_PAYMENT_STATUSES }
         )
     }
 
@@ -167,16 +208,17 @@ object MerchantReadAdapter {
             subtotalExact = serverItem.subtotal,
             discountExact = serverItem.discount,
             taxExact = serverItem.tax,
-            totalExact = serverItem.total,
-            paidExact = serverItem.paid,
-            remainingDebitExact = serverItem.remaining,
+            totalExact = serverItem.totalExact ?: serverItem.total,
+            paidExact = serverItem.paidExact ?: serverItem.paid,
+            remainingDebitExact = serverItem.remainingExact ?: serverItem.remaining,
             currency = serverItem.currency,
             currencyMinorUnits = serverItem.currencyMinorUnits,
             lines = emptyList(),
             thermalReceipt = null,
             clientEventId = localMatch?.clientEventId,
             serverInvoiceUlid = serverItem.id.value,
-            outboxStatus = "CONFIRMED"
+            outboxStatus = "CONFIRMED",
+            returnedExact = serverItem.returnedExact ?: serverItem.returned
         )
     }
 
@@ -199,16 +241,17 @@ object MerchantReadAdapter {
             subtotalExact = detail.subtotal,
             discountExact = detail.discount,
             taxExact = detail.tax,
-            totalExact = detail.total,
-            paidExact = detail.paid,
-            remainingDebitExact = detail.remaining,
+            totalExact = detail.totalExact ?: detail.total,
+            paidExact = detail.paidExact ?: detail.paid,
+            remainingDebitExact = detail.remainingExact ?: detail.remaining,
             currency = detail.currency,
             currencyMinorUnits = detail.currencyMinorUnits,
             lines = detail.lines,
             thermalReceipt = detail.thermalReceipt,
             clientEventId = localMatch?.clientEventId,
             serverInvoiceUlid = detail.id.value,
-            outboxStatus = "CONFIRMED"
+            outboxStatus = "CONFIRMED",
+            returnedExact = detail.returnedExact ?: detail.returned
         )
     }
 

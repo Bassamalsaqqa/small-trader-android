@@ -363,6 +363,8 @@ enum class DiscountPreset(val labelAr: String, val labelEn: String) {
 
 enum class InvoicePaymentStatus(val labelAr: String, val labelEn: String) {
     PAID_CASH("مسددة نقداً", "Paid Cash"),
+    PAID("مسددة", "Paid"),
+    SETTLED("مسواة", "Settled"),
     PARTIAL("سداد جزئي", "Partial"),
     ON_CREDIT("آجلة بالذمة", "On Credit");
 
@@ -398,8 +400,32 @@ data class InvoiceRecord(
     val localReceiptNumber: String? = null,
     val currency: String? = null,
     val currencyMinorUnits: Int? = null,
-    val taxExact: BigDecimal? = null
+    val taxExact: BigDecimal? = null,
+    val serverPaidExact: BigDecimal? = null,
+    val serverReturnedExact: BigDecimal? = null,
+    val serverPaymentStatus: String? = null
 ) {
+    init {
+        if (serverPaidExact != null) {
+            require(serverPaidExact.compareTo(BigDecimal.ZERO) >= 0) {
+                "serverPaidExact must be non-negative, got $serverPaidExact"
+            }
+        }
+        if (serverReturnedExact != null) {
+            require(serverReturnedExact.compareTo(BigDecimal.ZERO) >= 0) {
+                "serverReturnedExact must be non-negative, got $serverReturnedExact"
+            }
+        }
+        if (serverPaymentStatus != null) {
+            require(serverPaymentStatus in VALID_SERVER_PAYMENT_STATUSES) {
+                "serverPaymentStatus must be one of $VALID_SERVER_PAYMENT_STATUSES, got '$serverPaymentStatus'"
+            }
+        }
+    }
+
+    companion object {
+        val VALID_SERVER_PAYMENT_STATUSES = setOf("PAID_CASH", "PAID", "PARTIAL", "ON_CREDIT")
+    }
     constructor(
         id: String,
         invoiceNumber: Int,
@@ -469,10 +495,15 @@ data class InvoiceRecord(
         get() = currency?.trim()?.takeIf { it.isNotEmpty() }?.uppercase(Locale.US)
 
     val settledPaidExact: BigDecimal
-        get() = if (isPaidInFull || remainingDebitExact.signum() <= 0) {
-            netTotalExact
-        } else {
-            netTotalExact.subtract(remainingDebitExact).coerceAtLeast(BigDecimal.ZERO)
+        get() = when {
+            serverPaidExact != null -> serverPaidExact
+            serverPaymentStatus == "ON_CREDIT" -> BigDecimal.ZERO
+            serverReturnedExact != null -> netTotalExact
+                .subtract(serverReturnedExact)
+                .subtract(remainingDebitExact)
+                .coerceAtLeast(BigDecimal.ZERO)
+            isPaidInFull || remainingDebitExact.signum() <= 0 -> netTotalExact
+            else -> netTotalExact.subtract(remainingDebitExact).coerceAtLeast(BigDecimal.ZERO)
         }
 
     val totalQuantityDecimal: BigDecimal
@@ -482,10 +513,19 @@ data class InvoiceRecord(
         get() = totalQuantityDecimal.toInt()
 
     val paymentStatus: InvoicePaymentStatus
-        get() = when {
-            isPaidInFull || remainingDebitExact.signum() <= 0 -> InvoicePaymentStatus.PAID_CASH
-            (if (hasLocalTenderDetails) cashReceivedExact else settledPaidExact).signum() > 0 -> InvoicePaymentStatus.PARTIAL
-            else -> InvoicePaymentStatus.ON_CREDIT
+        get() = when (serverPaymentStatus) {
+            "PAID_CASH" -> if (settledPaidExact.signum() > 0) InvoicePaymentStatus.PAID_CASH else InvoicePaymentStatus.SETTLED
+            "PAID" -> if (settledPaidExact.signum() > 0) InvoicePaymentStatus.PAID else InvoicePaymentStatus.SETTLED
+            "PARTIAL" -> InvoicePaymentStatus.PARTIAL
+            "ON_CREDIT" -> InvoicePaymentStatus.ON_CREDIT
+            else -> when {
+                isPaidInFull || remainingDebitExact.signum() <= 0 -> when {
+                    settledPaidExact.signum() > 0 || netTotalExact.signum() <= 0 -> InvoicePaymentStatus.PAID_CASH
+                    else -> InvoicePaymentStatus.SETTLED
+                }
+                (if (hasLocalTenderDetails && serverPaidExact == null) cashReceivedExact else settledPaidExact).signum() > 0 -> InvoicePaymentStatus.PARTIAL
+                else -> InvoicePaymentStatus.ON_CREDIT
+            }
         }
 }
 
