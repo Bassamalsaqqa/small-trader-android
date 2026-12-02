@@ -1,6 +1,8 @@
 package com.example.data.mobile.outbox
 
 import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import java.io.File
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.mobile.contract.*
 import com.example.data.mobile.contract.v2.*
@@ -86,6 +88,124 @@ class TerminalRejectionRecoveryTest {
                 assertArrayEquals(bytes, repo.getRecord(company, actor, device, event)!!.payloadBytes)
             } finally { db.close() }
         } finally { context.deleteDatabase(name) }
+    }
+
+    @Test fun existingVersionThreeWithoutLocalCashTableOpensWithoutChangingHistoricalIntent() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val name = "terminal-v3-${ClientUuid.random().value}.db"
+        val p = createProfile("full", "58.000000")
+        val bytes = CanonicalJsonSerializer.serialize(p).toByteArray()
+        val digest = p.computePayloadDigest().value
+        try {
+            val original = OutboxDatabase.buildDatabase(context, name, true)
+            try {
+                val repo = testOutboxRepository(original)
+                capture(repo, p, cash = false)
+                val claim = repo.claimNextBatch(company, actor, device, 1, 30000L)
+                assertTrue(repo.markClaimConflict(company, actor, device, event, claim.claimToken, "BUSINESS_CONFLICT"))
+            } finally { original.close() }
+            // Simulate the existing v3 installation before this callback-owned table existed.
+            val identity = SQLiteDatabase.openDatabase(context.getDatabasePath(name).absolutePath, null, SQLiteDatabase.OPEN_READWRITE).use { legacy ->
+                assertEquals(3, legacy.version)
+                legacy.execSQL("DROP TABLE outbox_local_cash")
+                legacy.rawQuery("SELECT identity_hash FROM room_master_table WHERE id=42", null).use {
+                    assertTrue(it.moveToFirst()); it.getString(0)
+                }
+            }
+            val reopened = OutboxDatabase.buildDatabase(context, name, true)
+            try {
+                val repo = testOutboxRepository(reopened)
+                val sql = reopened.openHelper.writableDatabase
+                sql.query("PRAGMA user_version").use { assertTrue(it.moveToFirst()); assertEquals(3, it.getInt(0)) }
+                sql.query("SELECT identity_hash FROM room_master_table WHERE id=42").use {
+                    assertTrue(it.moveToFirst()); assertEquals(identity, it.getString(0))
+                }
+                sql.query("SELECT COUNT(*) FROM outbox_local_cash").use { assertTrue(it.moveToFirst()); assertEquals(0, it.getInt(0)) }
+                val old = repo.getRecord(company, actor, device, event)!!
+                assertEquals(OutboxStatus.CONFLICT, old.status)
+                assertEquals(digest, old.payloadDigest)
+                assertArrayEquals(bytes, old.payloadBytes)
+                assertNull(repo.loadLocalTender(company, actor, device, event, digest))
+                // An exact old-event replay must not invent historical tender after the upgrade.
+                assertTrue(capture(repo, p) is CaptureResult.Duplicate)
+                assertNull(repo.loadLocalTender(company, actor, device, event, digest))
+                assertTrue(repo.recordVerifiedRejection(company, actor, device, receipt(p)))
+                assertTrue(repo.acknowledgeRejectedSale(company, actor, device, event))
+                val fresh = p.copy(clientEventId = ClientUuid.random())
+                assertTrue(capture(repo, fresh) is CaptureResult.Created)
+                assertEquals("60.00" to "2.00", repo.loadLocalTender(company, actor, device, fresh.clientEventId, fresh.computePayloadDigest().value))
+                sql.query("PRAGMA foreign_key_check").use { assertFalse(it.moveToFirst()) }
+            } finally { reopened.close() }
+        } finally { context.deleteDatabase(name) }
+    }
+
+    @Test fun sameKeyClosedDatabaseSnapshotRetainsTenderAndAcknowledgedTerminalIdentity() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val name = "terminal-snapshot-${ClientUuid.random().value}.db"
+        val restoredName = "terminal-restored-${ClientUuid.random().value}.db"
+        val snapshot = File(context.cacheDir, "terminal-test-only-${ClientUuid.random().value}.snapshot")
+        val p = createProfile("full", "58.000000")
+        val bytes = CanonicalJsonSerializer.serialize(p).toByteArray()
+        val digest = p.computePayloadDigest().value
+        try {
+            val original = OutboxDatabase.buildDatabase(context, name, true)
+            val ciphertext = try {
+                val repo = testOutboxRepository(original)
+                capture(repo, p)
+                assertTrue(repo.recordVerifiedRejection(company, actor, device, receipt(p)))
+                original.openHelper.writableDatabase.query("SELECT encrypted_payload FROM outbox_local_cash").use {
+                    assertTrue(it.moveToFirst()); it.getBlob(0)
+                }
+            } finally { original.close() }
+            // Test-only closed-file snapshot with the SAME injected key, never Android/cloud backup.
+            context.getDatabasePath(name).copyTo(snapshot)
+            val restoredPath = context.getDatabasePath(restoredName)
+            restoredPath.parentFile!!.mkdirs()
+            snapshot.copyTo(restoredPath)
+            var restored = OutboxDatabase.buildDatabase(context, restoredName, true)
+            try {
+                val repo = testOutboxRepository(restored)
+                val record = repo.getRecord(company, actor, device, event)!!
+                assertEquals(OutboxStatus.REJECTED, record.status)
+                assertEquals(digest, record.payloadDigest)
+                assertArrayEquals(bytes, record.payloadBytes)
+                assertEquals("60.00" to "2.00", repo.loadLocalTender(company, actor, device, event, digest))
+                restored.openHelper.writableDatabase.query("SELECT encrypted_payload FROM outbox_local_cash").use {
+                    assertTrue(it.moveToFirst()); assertArrayEquals(ciphertext, it.getBlob(0))
+                }
+                assertTrue(repo.acknowledgeRejectedSale(company, actor, device, event))
+                // Stop immediately after the durable local acknowledgement, before any UI retirement.
+            } finally { restored.close() }
+            restored = OutboxDatabase.buildDatabase(context, restoredName, true)
+            try {
+                val repo = testOutboxRepository(restored)
+                val acknowledged = repo.getRecord(company, actor, device, event)!!
+                assertEquals(OutboxStatus.REJECTION_ACKNOWLEDGED, acknowledged.status)
+                assertEquals(digest, acknowledged.payloadDigest)
+                assertArrayEquals(bytes, acknowledged.payloadBytes)
+                assertNull(acknowledged.deliveryState.invoiceUlid)
+                assertNull(acknowledged.deliveryState.paymentUlid)
+                assertNull(repo.oldestHeldOnlineSale(company, actor, device))
+                assertEquals("60.00" to "2.00", repo.loadLocalTender(company, actor, device, event, digest))
+                assertTrue(capture(repo, p) is CaptureResult.Duplicate)
+                assertTrue(capture(repo, createProfile("partial", "57.000000")) is CaptureResult.Conflict)
+                assertThrows(InvalidAcknowledgementException::class.java) {
+                    repo.confirmDelivery(company, actor, device, event, p.computePayloadDigest(),
+                        ServerUlid.parse("01M3WMTQQZE7P30Z3KC93N7YJB"), ServerUlid.parse("01M3WMTQQZE7P30Z3KC93N7YJC"), "2026-12-02T10:00:00Z", "stale")
+                }
+                assertFalse(repo.acknowledgeRejectedSale(company, actor, device, event))
+                val unchanged = repo.getRecord(company, actor, device, event)!!
+                assertEquals(OutboxStatus.REJECTION_ACKNOWLEDGED, unchanged.status)
+                assertEquals(digest, unchanged.payloadDigest)
+                assertArrayEquals(bytes, unchanged.payloadBytes)
+                assertEquals("60.00" to "2.00", repo.loadLocalTender(company, actor, device, event, digest))
+                assertTrue(repo.claimNextBatch(company, actor, device, 1, 30000L).records.isEmpty())
+            } finally { restored.close() }
+        } finally {
+            context.deleteDatabase(name)
+            context.deleteDatabase(restoredName)
+            snapshot.delete()
+        }
     }
 
     @Test fun staleClaimWrongIdentityAndConfirmedMutationCannotReject() {

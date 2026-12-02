@@ -129,12 +129,14 @@ class ProductionSaleRecoveryTest {
                 assertEquals(OutboxStatus.REJECTED, outbox(db).getRecord(company, actor, device, eventId)!!.status)
             } finally { vm.viewModelScope.cancel(); repo.close() }
         }
+        var acknowledgedReceipt: InvoiceRecord? = null
         withDatabase(file) { db ->
             val outbox = outbox(db)
             val repo = repository(server, outbox)
             val vm = TraderViewModel(repo)
             try {
                 val restored = await(vm) { it.activeReceipt?.outboxStatus == "rejected" && !it.isSubmittingSale }
+                acknowledgedReceipt = restored.activeReceipt
                 assertTrue(restored.isPaymentUnverifiedHold)
                 assertTrue(restored.activeReceipt!!.hasLocalTenderDetails)
                 assertEquals(0, BigDecimal("20.00").compareTo(restored.activeReceipt!!.cashReceivedExact))
@@ -150,6 +152,21 @@ class ProductionSaleRecoveryTest {
                 assertNull(runBlocking { repo.restoreHeldSale().getOrThrow() })
                 assertTrue(runBlocking { repo.recordSale(restored.activeReceipt!!) }.isFailure)
             } finally { vm.viewModelScope.cancel(); repo.close() }
+        }
+        // New repository/connection after acknowledgement must neither restore nor reuse the retired event.
+        // This exercises durable restart behavior, not a physical process-kill/Keystore acceptance claim.
+        withDatabase(file) { db ->
+            val outbox = outbox(db)
+            val repo = repository(server, outbox)
+            try {
+                val requestCount = server.requestCount
+                assertEquals(OutboxStatus.REJECTION_ACKNOWLEDGED, outbox.getRecord(company, actor, device, eventId)!!.status)
+                assertNull(runBlocking { repo.restoreHeldSale().getOrThrow() })
+                assertTrue(runBlocking { repo.recordSale(requireNotNull(acknowledgedReceipt)) }.isFailure)
+                assertFalse(repo.invoicesFlow.value.any { it.clientEventId == eventId.value })
+                assertEquals(requestCount, server.requestCount)
+                assertEquals("20.00" to "10.00", outbox.loadLocalTender(company, actor, device, eventId, digest))
+            } finally { repo.close() }
         }
     }
 
