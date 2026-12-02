@@ -110,6 +110,9 @@ data class TraderUiState(
     val isResumingDraft: Boolean = false,
     val resumingGeneration: Long? = null,
     val resumingDraftId: String? = null,
+    val activeWarehouseScope: ScopedWarehouseAvailabilityKey? = null,
+    val warehouseAvailabilityScope: ScopedWarehouseAvailabilityKey? = null,
+    val warehouseAvailabilityByProduct: Map<String, ScopedProductAvailability> = emptyMap(),
     val discountPreset: DiscountPreset = DiscountPreset.NONE,
     val customDiscountText: String = "",
     val customerNote: String = "",
@@ -747,6 +750,29 @@ data class TraderUiState(
                 acc.add(item.quantity.multiply(item.product.conversionToBaseExact))
             }
 
+    /**
+     * Authoritative stock visibility/cap for [product] in the currently active scope and warehouse.
+     * Prefers retained exact-ID lookup availability when scope, session, generation, and warehouse match;
+     * otherwise falls back safely to the [product]'s own tracked stock metadata.
+     */
+    fun scopedAvailabilityFor(product: Product): ScopedProductAvailability {
+        val retained = if (
+            !isScopeInvalidated &&
+            warehouseAvailabilityScope != null &&
+            (activeWarehouseScope == null || warehouseAvailabilityScope == activeWarehouseScope) &&
+            warehouseAvailabilityScope.sessionId == currentSession.id &&
+            warehouseAvailabilityScope.isDemoSession == currentSession.isDemoSession
+        ) {
+            warehouseAvailabilityByProduct[product.id]
+        } else {
+            null
+        }
+        return retained ?: ScopedProductAvailability(
+            isStockTracked = product.isStockTracked,
+            availableQuantityExact = product.stockCountExact
+        )
+    }
+
     fun supplierActionMessage(lang: AppLanguage): String =
         if (lang == AppLanguage.AR) lastSupplierActionMessageAr.orEmpty() else lastSupplierActionMessageEn.orEmpty()
 
@@ -779,4 +805,19 @@ data class TraderUiState(
         fun normalizeForSearch(raw: String): String = ProductSearch.normalize(raw)
     }
 }
+
+data class ScopedWarehouseAvailabilityKey(
+    val companyId: String?,
+    val actorId: String?,
+    val deviceId: String?,
+    val generation: Long?,
+    val sessionId: String,
+    val isDemoSession: Boolean,
+    val warehouseId: String?
+)
+
+data class ScopedProductAvailability(
+    val isStockTracked: Boolean,
+    val availableQuantityExact: BigDecimal
+)
 

@@ -1139,7 +1139,26 @@ class ProductionTraderRepository(
     }
 
     private fun mapProductFromCatalog(item: ProductCatalogItem): Product {
-        val defaultPackaging = item.units.firstOrNull { it.isDefaultSale } ?: item.units.firstOrNull()
+        val defaultPackaging = item.units.firstOrNull { it.isDefaultSale }
+            ?: item.units.firstOrNull { it.productUnitId == item.defaultUnit.productUnitId }
+            ?: item.units.firstOrNull()
+        val bootstrapDefaultUnit = if (defaultPackaging == null) {
+            bootstrapUnits.firstOrNull { it.id == item.defaultUnit.unitId }
+        } else {
+            null
+        }
+        val resolvedUnitAr = when {
+            defaultPackaging != null -> defaultPackaging.name
+            item.defaultUnit.unitId == item.baseUnit.id -> item.baseUnit.name
+            bootstrapDefaultUnit != null -> bootstrapDefaultUnit.name
+            else -> ""
+        }
+        val resolvedUnitEn = when {
+            defaultPackaging != null -> defaultPackaging.code
+            item.defaultUnit.unitId == item.baseUnit.id -> item.baseUnit.code
+            bootstrapDefaultUnit != null -> bootstrapDefaultUnit.code
+            else -> ""
+        }
         val priceExact = (if (defaultPackaging != null) defaultPackaging.salePrice?.value else item.defaultUnit.salePrice?.value)
             ?: item.unitPrice?.value?.multiply(defaultPackaging?.conversionToBase?.value ?: item.defaultUnit.conversionToBase.value)
         val stockCountExact = item.availableQuantity.value
@@ -1157,8 +1176,8 @@ class ProductionTraderRepository(
             barcode = item.barcode ?: item.sku,
             priceExact = priceExact,
             costExact = null,
-            unitAr = item.baseUnit.name,
-            unitEn = item.baseUnit.code,
+            unitAr = resolvedUnitAr,
+            unitEn = resolvedUnitEn,
             stockCount = stockCountExact.toInt(),
             stockCountExact = stockCountExact,
             minStockThresholdExact = BigDecimal.valueOf(8),
@@ -1555,8 +1574,150 @@ class ProductionTraderRepository(
         return intent
     }
 
+    private data class RecoveryDisplayContext(
+        val catalogById: Map<String, Product>,
+        val cachedCatalogById: Map<String, ProductCatalogItem>,
+        val displayHintsByKey: Map<Pair<String, String>, com.example.data.mobile.outbox.HeldSaleLineDisplayMetadata>
+    )
+
+    private fun loadRecoveryDisplayContext(record: OutboxRecord): RecoveryDisplayContext {
+        val catalogById = _productsFlow.value.associateBy { it.id }
+        val cachedCatalogById = try {
+            offlineLeaseStore.getCatalogPages(companyId, actorId, deviceId)
+                .flatMap { bytes ->
+                    val page = com.example.data.mobile.readclient.ProductCatalogResponse.fromStrictJson(
+                        StrictJsonParser.parseObject(String(bytes, StandardCharsets.UTF_8))
+                    )
+                    if (page.companyId == companyId) page.products else emptyList()
+                }
+                .associateBy { it.id.value }
+        } catch (_: Exception) {
+            emptyMap()
+        }
+        val displayHintsByKey = try {
+            val eventUuid = ClientUuid.parse(record.clientEventId)
+            outboxRepository?.loadHeldSaleDisplayMetadata(
+                companyId = companyId,
+                actorId = actorId,
+                deviceId = deviceId,
+                clientEventId = eventUuid,
+                payloadDigest = record.payloadDigest
+            ).orEmpty().associateBy { it.productId to it.productUnitId }
+        } catch (_: Exception) {
+            emptyMap()
+        }
+        return RecoveryDisplayContext(
+            catalogById = catalogById,
+            cachedCatalogById = cachedCatalogById,
+            displayHintsByKey = displayHintsByKey
+        )
+    }
+
+    private fun resolveRecoveredProductForLine(
+        productId: String,
+        productUnitId: String,
+        conversionToBase: BigDecimal,
+        unitPrice: BigDecimal,
+        currencyMinorUnits: Int?,
+        context: RecoveryDisplayContext
+    ): Product {
+        val hint = context.displayHintsByKey[productId to productUnitId]
+        val catalogProduct = context.catalogById[productId]
+        val cachedItem = context.cachedCatalogById[productId]
+
+        val resolvedNameAr = hint?.nameAr?.takeIf { it.isNotBlank() }
+            ?: catalogProduct?.nameAr?.takeIf { it.isNotBlank() }
+            ?: cachedItem?.name?.takeIf { it.isNotBlank() }
+            ?: productId
+        val resolvedNameEn = hint?.nameEn?.takeIf { it.isNotBlank() }
+            ?: catalogProduct?.nameEn?.takeIf { it.isNotBlank() }
+            ?: cachedItem?.name?.takeIf { it.isNotBlank() }
+            ?: productId
+
+        val cachedUnit = cachedItem?.units?.firstOrNull { it.productUnitId.value == productUnitId }
+        val cachedDefaultUnit = cachedItem?.defaultUnit?.takeIf { it.productUnitId.value == productUnitId }
+        val cachedBootstrapUnit = if (cachedUnit == null && cachedDefaultUnit != null) {
+            if (cachedDefaultUnit.unitId == cachedItem.baseUnit.id) {
+                cachedItem.baseUnit.name to cachedItem.baseUnit.code
+            } else {
+                bootstrapUnits.firstOrNull { it.id == cachedDefaultUnit.unitId }?.let { it.name to it.code }
+            }
+        } else {
+            null
+        }
+
+        // Never attach current catalog default unit labels by product ID unless unit identity matches.
+        val (resolvedUnitAr, resolvedUnitEn) = when {
+            hint != null && (hint.unitAr.isNotBlank() || hint.unitEn.isNotBlank()) ->
+                hint.unitAr to hint.unitEn
+            cachedUnit != null ->
+                cachedUnit.name to cachedUnit.code
+            cachedBootstrapUnit != null ->
+                cachedBootstrapUnit
+            catalogProduct != null &&
+                catalogProduct.productUnitId == productUnitId &&
+                (catalogProduct.unitAr.isNotBlank() || catalogProduct.unitEn.isNotBlank()) ->
+                catalogProduct.unitAr to catalogProduct.unitEn
+            else -> {
+                val unitSuffix = productUnitId.takeLast(6)
+                "وحدة غير معروفة ($unitSuffix)" to "Unknown unit ($unitSuffix)"
+            }
+        }
+
+        return (catalogProduct ?: Product(
+            id = productId,
+            nameAr = resolvedNameAr,
+            nameEn = resolvedNameEn,
+            category = ProductCategory.ALL,
+            barcode = cachedItem?.barcode ?: cachedItem?.sku ?: "",
+            priceExact = unitPrice,
+            unitAr = resolvedUnitAr,
+            unitEn = resolvedUnitEn,
+            stockCount = cachedItem?.availableQuantity?.value?.toInt() ?: 0,
+            stockCountExact = cachedItem?.availableQuantity?.value ?: BigDecimal.ZERO,
+            isStockTracked = cachedItem?.isTracked ?: false,
+            accentHex = 0xFF2E7D32,
+            sku = cachedItem?.sku ?: ""
+        )).copy(
+            nameAr = resolvedNameAr,
+            nameEn = resolvedNameEn,
+            unitAr = resolvedUnitAr,
+            unitEn = resolvedUnitEn,
+            productUnitId = productUnitId,
+            conversionToBaseExact = conversionToBase,
+            priceExact = unitPrice,
+            saleCurrencyMinorUnits = currencyMinorUnits
+        )
+    }
+
+    private fun saveInvoiceDisplayMetadata(
+        outbox: OutboxRepository,
+        clientEventId: ClientUuid,
+        payloadDigest: String,
+        invoice: InvoiceRecord
+    ) {
+        val hints = invoice.items.map { item ->
+            com.example.data.mobile.outbox.HeldSaleLineDisplayMetadata(
+                productId = item.product.id,
+                productUnitId = item.product.productUnitId.orEmpty(),
+                nameAr = item.product.nameAr,
+                nameEn = item.product.nameEn,
+                unitAr = item.product.unitAr,
+                unitEn = item.product.unitEn
+            )
+        }
+        outbox.saveHeldSaleDisplayMetadata(
+            companyId = companyId,
+            actorId = actorId,
+            deviceId = deviceId,
+            clientEventId = clientEventId,
+            payloadDigest = payloadDigest,
+            lines = hints
+        )
+    }
+
     private fun recoverInvoice(record: OutboxRecord, intent: OnlineSaleIntentProfile): InvoiceRecord {
-        val catalog = _productsFlow.value.associateBy { it.id }
+        val displayContext = loadRecoveryDisplayContext(record)
         var total = BigDecimal.ZERO
         var taxTotal = BigDecimal.ZERO
         val items = intent.lines.map { line ->
@@ -1569,24 +1730,16 @@ class ProductionTraderRepository(
             )
             total = total.add(calc.lineTotal.value)
             taxTotal = taxTotal.add(calc.taxAmount.value)
-            val product = catalog[line.productId.value] ?: Product(
-                id = line.productId.value,
-                nameAr = line.productId.value,
-                nameEn = line.productId.value,
-                category = ProductCategory.ALL,
-                barcode = "",
-                priceExact = line.unitPrice.value,
-                unitAr = "",
-                unitEn = "",
-                stockCount = 0,
-                accentHex = 0xFF2E7D32
+            val product = resolveRecoveredProductForLine(
+                productId = line.productId.value,
+                productUnitId = line.productUnitId.value,
+                conversionToBase = line.conversionToBase.value,
+                unitPrice = line.unitPrice.value,
+                currencyMinorUnits = intent.currencyMinorUnits,
+                context = displayContext
             )
             BasketItem(
-                product = product.copy(
-                    productUnitId = line.productUnitId.value,
-                    conversionToBaseExact = line.conversionToBase.value,
-                    saleCurrencyMinorUnits = intent.currencyMinorUnits
-                ),
+                product = product,
                 quantity = line.quantity.value,
                 unitPriceExact = line.unitPrice.value,
                 taxRateId = line.taxRateId?.value,
@@ -1596,6 +1749,8 @@ class ProductionTraderRepository(
             )
         }
         val settled = intent.payment.amount.value
+        val localTender = checkNotNull(outboxRepository).loadLocalTender(companyId, actorId, deviceId,
+            intent.clientEventId, record.payloadDigest)
         return InvoiceRecord(
             id = record.clientEventId,
             invoiceNumber = 0,
@@ -1604,15 +1759,15 @@ class ProductionTraderRepository(
             subtotalExact = total,
             discountExact = BigDecimal.ZERO,
             netTotalExact = total,
-            cashReceivedExact = settled,
-            changeReturnedExact = BigDecimal.ZERO,
+            cashReceivedExact = localTender?.first?.toBigDecimal() ?: settled,
+            changeReturnedExact = localTender?.second?.toBigDecimal() ?: BigDecimal.ZERO,
             customerId = intent.customerId.value.takeUnless { it == walkInCustomerId.value },
             customerNote = "",
             cashierNameAr = actorName,
             cashierNameEn = actorName,
             isPaidInFull = intent.payment.settlementMode == "full",
             remainingDebitExact = total - settled,
-            hasLocalTenderDetails = false,
+            hasLocalTenderDetails = localTender != null,
             currency = intent.currency,
             currencyMinorUnits = intent.currencyMinorUnits,
             taxExact = taxTotal
@@ -1666,7 +1821,7 @@ class ProductionTraderRepository(
     }
 
     private fun recoverOfflineInvoice(record: OutboxRecord, event: OfflineSaleEventV2): InvoiceRecord {
-        val catalog = _productsFlow.value.associateBy { it.id }
+        val displayContext = loadRecoveryDisplayContext(record)
         val matchingLeaseMinorUnits = offlineLeaseStore.getLease(event.companyId, event.actorId, event.deviceId)
             ?.takeIf { it.leaseId == event.deviceLeaseId }
             ?.currencyMinorUnits
@@ -1683,24 +1838,16 @@ class ProductionTraderRepository(
         val items = event.lines.map { line ->
             total = total.add(line.lineTotal.value)
             taxTotal = taxTotal.add(line.taxAmount.value)
-            val product = catalog[line.productId.value] ?: Product(
-                id = line.productId.value,
-                nameAr = line.productId.value,
-                nameEn = line.productId.value,
-                category = ProductCategory.ALL,
-                barcode = "",
-                priceExact = line.unitPrice.value,
-                unitAr = "",
-                unitEn = "",
-                stockCount = 0,
-                accentHex = 0xFF2E7D32
+            val product = resolveRecoveredProductForLine(
+                productId = line.productId.value,
+                productUnitId = line.productUnitId.value,
+                conversionToBase = line.conversionToBase.value,
+                unitPrice = line.unitPrice.value,
+                currencyMinorUnits = frozenMinorUnits,
+                context = displayContext
             )
             BasketItem(
-                product = product.copy(
-                    productUnitId = line.productUnitId.value,
-                    conversionToBaseExact = line.conversionToBase.value,
-                    saleCurrencyMinorUnits = frozenMinorUnits
-                ),
+                product = product,
                 quantity = line.quantity.value,
                 unitPriceExact = line.unitPrice.value,
                 taxRateId = line.taxRateId?.value,
@@ -1804,6 +1951,22 @@ class ProductionTraderRepository(
         saleMutex.withLock {
             runCatching {
                 heldOnlineSale()?.let { publishSale(heldInvoice(it).withOutboxState(it)) }
+            }
+        }
+    }
+
+    /** Records only the operator's local cash-handling acknowledgement. No backend command. */
+    suspend fun acknowledgeRejectedSale(expectedEventId: String): Result<Unit> = withContext(ioDispatcher) {
+        saleMutex.withLock {
+            runCatching {
+                requireActiveScope()
+                val outbox = checkNotNull(outboxRepository)
+                val eventId = ClientUuid.parse(expectedEventId)
+                val record = checkNotNull(outbox.getRecord(companyId, actorId, deviceId, eventId))
+                retainedSaleIntent(record)
+                check(outbox.acknowledgeRejectedSale(companyId, actorId, deviceId, eventId))
+                requireActiveScope()
+                Unit
             }
         }
     }
@@ -2063,6 +2226,9 @@ class ProductionTraderRepository(
                 return@withContext Result.failure(SecurityException("Outbox scope rejected: ${captureResult.message}"))
             is CaptureResult.Created, is CaptureResult.Duplicate -> {
                 val record = checkNotNull(outbox.getRecord(companyId, actorId, deviceId, clientEventId))
+                if (captureResult is CaptureResult.Created) {
+                    saveInvoiceDisplayMetadata(outbox, clientEventId, record.payloadDigest, invoice)
+                }
                 val capturedTaxExact = lines.fold(BigDecimal.ZERO) { sum, line -> sum.add(line.taxAmount.value) }
                 val offlineInvoice = invoice.copy(
                     timestamp = record.event.capturedAt,
@@ -2350,7 +2516,8 @@ class ProductionTraderRepository(
             currencyMinorUnits = currencyMinorUnits,
             profile = profile,
             rawCanonicalProfileUtf8 = canonicalByteArray,
-            requireNoOtherHeldSale = true
+            requireNoOtherHeldSale = true,
+            localTender = tenderedExact.toPlainString() to changeReturnedExact.toPlainString()
         )
         when (captureResult) {
             is CaptureResult.Conflict ->
@@ -2358,6 +2525,7 @@ class ProductionTraderRepository(
             is CaptureResult.ScopeRejected ->
                 return@withContext Result.failure(SecurityException("Outbox scope rejected: ${captureResult.message}"))
             is CaptureResult.Created -> {
+                saveInvoiceDisplayMetadata(outbox, clientEventId, digest.value, invoice)
                 requireActiveScope()
                 val coordinator = syncCoordinator ?: SaleSyncCoordinatorImpl(outbox, gateway)
                 coordinator.synchronizeScope(companyId, actorId, deviceId, batchSize = 1, onlyEventId = clientEventId)
@@ -4969,6 +5137,7 @@ class ProductionTraderRepository(
             outboxRepository: OutboxRepository? = null,
             saleSyncGateway: SaleSyncGateway? = null,
             bootstrapTaxes: List<BootstrapTax> = emptyList(),
+            bootstrapUnits: List<BootstrapUnit> = emptyList(),
             offlineLeaseStore: OfflineLeaseStore = InMemoryOfflineLeaseStore()
         ): ProductionTraderRepository {
             val readTokenProvider = MerchantReadTokenProvider { reqCompanyId, retainedGen ->
@@ -5006,7 +5175,7 @@ class ProductionTraderRepository(
                 defaultWarehouse = DefaultWarehouse(id = warehouseId, code = "WH-01", name = "Main Warehouse"),
                 approvedCashAccount = ApprovedCashAccount(id = ServerUlid.parse("01JMB000000000000000000004"), code = "CASH-01", name = "Main Drawer", currency = baseCurrency),
                 walkInCustomerId = ServerUlid.parse("01JMB000000000000000000005"),
-                bootstrapUnits = emptyList(),
+                bootstrapUnits = bootstrapUnits,
                 bootstrapTaxes = bootstrapTaxes,
                 apiClient = apiClient,
                 outboxRepository = outboxRepository,

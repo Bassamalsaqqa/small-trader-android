@@ -1534,8 +1534,10 @@ private fun InvoiceReceiptDocumentCard(
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
                             }
+                            val recoveredUnit = item.product.unit(lang).trim()
+                            val unitSuffix = if (recoveredUnit.isNotEmpty()) " ($recoveredUnit)" else ""
                             Text(
-                                text = "${WesternFormatters.formatQuantity(item.quantity)} × ${WesternFormatters.formatReceiptMoneyBidi(item.unitPriceExact, txCurrency, lang)} (${item.product.unit(lang)})",
+                                text = "${WesternFormatters.formatQuantity(item.quantity)} × ${WesternFormatters.formatReceiptMoneyBidi(item.unitPriceExact, txCurrency, lang)}$unitSuffix",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(start = 14.dp)

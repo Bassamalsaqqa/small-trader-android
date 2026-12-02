@@ -144,7 +144,8 @@ fun CashPaymentScreen(
     onCompleteSale: () -> Unit,
     onCompleteCreditSale: () -> Unit = {},
     onSearchCustomers: ((String) -> Unit)? = null,
-    onCheckHeldStatus: () -> Unit = {}
+    onCheckHeldStatus: () -> Unit = {},
+    onAcknowledgeRejectedSale: () -> Unit = {}
 ) {
     val lang = state.language
     val financial = TraderTheme.financial
@@ -189,13 +190,29 @@ fun CashPaymentScreen(
                             modifier = Modifier.size(24.dp)
                         )
                         Text(
-                            text = lang.tr(
+                            text = if (state.activeReceipt?.outboxStatus == "rejected") lang.tr(
+                                "رُفض البيع — يلزم تأكيد معالجة النقد", "Sale rejected — cash handling needs acknowledgement"
+                            ) else lang.tr(
                                 "العملية قيد التحقق — يرجى الانتظار لتأكيد الدفع",
                                 "Payment pending verification — awaiting confirmation"
                             ),
                             style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
                             color = MaterialTheme.colorScheme.onTertiaryContainer
                         )
+                    }
+                    if (state.activeReceipt?.outboxStatus == "rejected") {
+                        Text(lang.tr(
+                            "رُفض البيع ولم تُصدر فاتورة. عالج النقد المستلم خارج التطبيق ثم أكد. هذا الإقرار لا يسجل دفعة أو استرداداً.",
+                            "Sale rejected; no invoice was issued. Handle any collected cash outside the app, then acknowledge. This records no payment or refund."
+                        ))
+                        Text(if (state.activeReceipt.hasLocalTenderDetails) lang.tr(
+                            "النقد المستلم: \u2066${state.activeReceipt.cashReceivedExact.toPlainString()}\u2069 — الباقي: \u2066${state.activeReceipt.changeReturnedExact.toPlainString()}\u2069",
+                            "Tender collected: \u2066${state.activeReceipt.cashReceivedExact.toPlainString()}\u2069 — change: \u2066${state.activeReceipt.changeReturnedExact.toPlainString()}\u2069"
+                        ) else lang.tr("تفاصيل النقد السابقة غير معروفة. تحقق منها بنفسك.", "Historical tender and change are unknown. Verify cash handling yourself."))
+                        Button(onClick = onAcknowledgeRejectedSale, enabled = !state.isSubmittingSale,
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("acknowledge_rejected_cash")) {
+                            Text(lang.tr("أؤكد معالجة النقد — العودة لتعديل البيع", "I have handled the cash — return to edit sale"))
+                        }
                     }
                     Button(
                         onClick = onCheckHeldStatus,

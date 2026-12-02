@@ -1177,8 +1177,14 @@ fun SimulatedBarcodeScannerSheet(
                 ) {
                     items(state.products, key = { it.id }) { product ->
                         val qtyInBasket = state.quantityInBasket(product.id)
-                        val isOutOfStock = product.isStockTracked && product.stockCount <= 0
-                        val isMaxStock = product.isStockTracked && qtyInBasket >= product.stockCountInt
+                        val avail = state.scopedAvailabilityFor(product)
+                        val unitConv = product.conversionToBaseExact.takeIf { it > java.math.BigDecimal.ZERO } ?: java.math.BigDecimal.ONE
+                        val baseDemand = state.basketBaseDemandExact(product.id)
+                        val remainingBase = avail.availableQuantityExact.subtract(baseDemand)
+                        val isOutOfStock = avail.isStockTracked && avail.availableQuantityExact <= java.math.BigDecimal.ZERO
+                        val isMaxStock = avail.isStockTracked &&
+                            avail.availableQuantityExact > java.math.BigDecimal.ZERO &&
+                            (remainingBase <= java.math.BigDecimal.ZERO || (unitConv.compareTo(java.math.BigDecimal.ONE) != 0 && remainingBase < unitConv))
 
                         Column(modifier = Modifier.fillMaxWidth()) {
                             Row(
@@ -1191,7 +1197,7 @@ fun SimulatedBarcodeScannerSheet(
                                             Color.Transparent
                                         }
                                     )
-                                    .clickable { onScanProduct(product) }
+                                    .clickable(enabled = !isOutOfStock && !isMaxStock) { onScanProduct(product) }
                                     .padding(horizontal = 12.dp, vertical = 10.dp)
                                     .testTag("scanner_preset_${product.id}"),
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1224,22 +1230,25 @@ fun SimulatedBarcodeScannerSheet(
                                             style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
-                                        Text(
-                                            text = "• ${product.unit(lang)}",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
+                                        val unitLabel = product.unit(lang).trim()
+                                        if (unitLabel.isNotEmpty()) {
+                                            Text(
+                                                text = "• $unitLabel",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
                                         Text(
                                             text = when {
-                                                !product.isStockTracked -> lang.tr("• مادة حرة", "• Custom")
+                                                !avail.isStockTracked -> lang.tr("• مادة حرة", "• Custom")
                                                 isOutOfStock -> lang.tr("• نفد المخزون", "• Out of stock")
                                                 isMaxStock -> lang.tr(
-                                                    "• الحد الأقصى (${WesternFormatters.formatInt(product.stockCount)})",
-                                                    "• Max (${WesternFormatters.formatInt(product.stockCount)})"
+                                                    "• الحد الأقصى (${WesternFormatters.formatQuantity(avail.availableQuantityExact)})",
+                                                    "• Max (${WesternFormatters.formatQuantity(avail.availableQuantityExact)})"
                                                 )
                                                 else -> lang.tr(
-                                                    "• متاح ${WesternFormatters.formatInt(product.stockCount)}",
-                                                    "• Avail ${WesternFormatters.formatInt(product.stockCount)}"
+                                                    "• متاح ${WesternFormatters.formatQuantity(avail.availableQuantityExact)}",
+                                                    "• Avail ${WesternFormatters.formatQuantity(avail.availableQuantityExact)}"
                                                 )
                                             },
                                             style = MaterialTheme.typography.bodySmall,

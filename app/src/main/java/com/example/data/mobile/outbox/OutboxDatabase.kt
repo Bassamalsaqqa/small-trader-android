@@ -124,7 +124,21 @@ abstract class OutboxDatabase : RoomDatabase() {
                 db.beginTransaction()
                 try {
                     ensureMerchantCommandsTable(db)
+                    db.execSQL("CREATE TABLE IF NOT EXISTS outbox_local_cash (company_id TEXT NOT NULL, actor_id TEXT NOT NULL, device_id TEXT NOT NULL, client_event_id TEXT NOT NULL, payload_digest TEXT NOT NULL, encrypted_payload BLOB NOT NULL, PRIMARY KEY(company_id, client_event_id))")
                     db.execSQL("CREATE TABLE IF NOT EXISTS offline_queue_revision (company_id TEXT NOT NULL, actor_id TEXT NOT NULL, device_id TEXT NOT NULL, revision INTEGER NOT NULL, PRIMARY KEY(company_id,actor_id,device_id))")
+                    db.execSQL(
+                        """
+                        CREATE TABLE IF NOT EXISTS `outbox_display_metadata` (
+                            `company_id` TEXT NOT NULL,
+                            `client_event_id` TEXT NOT NULL,
+                            `actor_id` TEXT NOT NULL,
+                            `device_id` TEXT NOT NULL,
+                            `payload_digest` TEXT NOT NULL,
+                            `encrypted_payload` BLOB NOT NULL,
+                            PRIMARY KEY(`company_id`, `client_event_id`)
+                        )
+                        """.trimIndent()
+                    )
                     for (operation in listOf("INSERT", "UPDATE", "DELETE")) {
                         val row = if (operation == "DELETE") "OLD" else "NEW"
                         db.execSQL("DROP TRIGGER IF EXISTS offline_queue_revision_${operation.lowercase()}")

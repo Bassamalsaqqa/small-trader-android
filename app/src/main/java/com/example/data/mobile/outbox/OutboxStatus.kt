@@ -20,6 +20,8 @@ enum class OutboxStatus(val wireValue: String) {
     UNKNOWN_ACK("unknown_ack"),
     CONFIRMED("confirmed"),
     CONFLICT("conflict"),
+    REJECTED("rejected"),
+    REJECTION_ACKNOWLEDGED("rejection_acknowledged"),
     AUTH_BLOCKED("auth_blocked");
 
     companion object {

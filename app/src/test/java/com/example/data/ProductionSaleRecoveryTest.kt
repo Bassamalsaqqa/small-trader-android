@@ -62,6 +62,95 @@ class ProductionSaleRecoveryTest {
     private val crypto = JvmAesGcmCryptoEngine()
 
     @Test
+    fun terminalRejectionReopensWithCashHoldAndRequiresDurableAcknowledgementBeforeNewEvent() = withFixture { server, file ->
+        val eventId = ClientUuid.random()
+        val digest = withDatabase(file) { db ->
+            val repo = repository(server, outbox(db))
+            try {
+                server.enqueue(json(catalog(null, "10.00")))
+                runBlocking { repo.refreshProducts().getOrThrow() }
+                take(server)
+                val item = repo.getProducts().single().copy(taxRateExact = BigDecimal.ZERO, taxRateId = null)
+                val sale = InvoiceRecord(id = eventId.value, invoiceNumber = 1, timestamp = "2026-12-02T08:00:00Z",
+                    items = listOf(BasketItem(item, 1)), subtotalExact = BigDecimal("10.00"), discountExact = BigDecimal.ZERO,
+                    netTotalExact = BigDecimal("10.00"), cashReceivedExact = BigDecimal("20.00"), changeReturnedExact = BigDecimal("10.00"),
+                    remainingDebitExact = BigDecimal.ZERO, customerNote = "", cashierNameAr = "Owner", cashierNameEn = "Owner",
+                    isPaidInFull = true, clientEventId = eventId.value)
+                server.enqueue(json(status(eventId.value)))
+                server.enqueue(MockResponse().setResponseCode(500))
+                val held = runBlocking { repo.recordSale(sale).getOrThrow() }
+                take(server); take(server)
+                held.salePayloadDigest!!
+            } finally { repo.close() }
+        }
+        withDatabase(file) { db ->
+            val outbox = outbox(db)
+            val repo = repository(server, outbox)
+            try {
+                val rejection = """{"company_id":"${company.value}","client_event_id":"${eventId.value}","payload_digest":"$digest","status":"parked_conflict","official_invoice":null,"conflict":{"resolution_status":"rejected"}}"""
+                server.enqueue(json(rejection))
+                val rejected = runBlocking { repo.checkHeldSaleStatus(eventId.value).getOrThrow() }
+                assertEquals("GET", take(server).method)
+                assertEquals("rejected", rejected.outboxStatus)
+                assertNull(rejected.serverInvoiceUlid)
+                assertNull(rejected.serverPaymentUlid)
+                assertTrue(runBlocking { repo.recordSale(rejected.copy(clientEventId = ClientUuid.random().value)) }.isFailure)
+            } finally { repo.close() }
+        }
+        // Pause acknowledgement at its IO dispatch boundary, then invalidate auth before completion.
+        withDatabase(file) { db ->
+            var liveScope: CurrentAuthScope? = auth
+            var paused = false
+            val pending = java.util.concurrent.ConcurrentLinkedQueue<Runnable>()
+            val dispatcher = object : kotlinx.coroutines.CoroutineDispatcher() {
+                override fun dispatch(context: kotlin.coroutines.CoroutineContext, block: Runnable) {
+                    if (paused) pending.add(block) else kotlinx.coroutines.Dispatchers.IO.dispatch(context, block)
+                }
+            }
+            val repo = repository(server, outbox(db), scopeProvider = { liveScope }, dispatcher = dispatcher)
+            val vm = TraderViewModel(repo)
+            try {
+                val held = await(vm) { it.activeReceipt?.outboxStatus == "rejected" && !it.isSubmittingSale }
+                paused = true
+                vm.acknowledgeRejectedSale()
+                ShadowLooper.idleMainLooper()
+                assertFalse(pending.isEmpty())
+                liveScope = null
+                vm.addProductToBasket(held.activeReceipt!!.items.single().product)
+                assertTrue(vm.uiState.value.isScopeInvalidated)
+                paused = false
+                while (true) (pending.poll() ?: break).run()
+                ShadowLooper.idleMainLooper()
+                assertTrue(vm.uiState.value.isScopeInvalidated)
+                assertNull(vm.uiState.value.activeReceipt)
+                assertTrue(vm.uiState.value.basket.isEmpty())
+                assertNull(vm.uiState.value.selectedCustomerId)
+                assertEquals(OutboxStatus.REJECTED, outbox(db).getRecord(company, actor, device, eventId)!!.status)
+            } finally { vm.viewModelScope.cancel(); repo.close() }
+        }
+        withDatabase(file) { db ->
+            val outbox = outbox(db)
+            val repo = repository(server, outbox)
+            val vm = TraderViewModel(repo)
+            try {
+                val restored = await(vm) { it.activeReceipt?.outboxStatus == "rejected" && !it.isSubmittingSale }
+                assertTrue(restored.isPaymentUnverifiedHold)
+                assertTrue(restored.activeReceipt!!.hasLocalTenderDetails)
+                assertEquals(0, BigDecimal("20.00").compareTo(restored.activeReceipt!!.cashReceivedExact))
+                val requestCount = server.requestCount
+                vm.acknowledgeRejectedSale()
+                val editable = await(vm) { !it.isPaymentUnverifiedHold && !it.isSubmittingSale }
+                assertEquals(TraderScreen.NEW_SALE, editable.currentScreen)
+                assertFalse(editable.currentSaleClientEventId == eventId.value)
+                assertEquals("", editable.cashInputText)
+                assertEquals(OutboxStatus.REJECTION_ACKNOWLEDGED, outbox.getRecord(company, actor, device, eventId)!!.status)
+                assertEquals(requestCount, server.requestCount)
+                assertNull(runBlocking { repo.restoreHeldSale().getOrThrow() })
+            } finally { vm.viewModelScope.cancel(); repo.close() }
+        }
+    }
+
+    @Test
     fun mixedBasketRejectsAnUnavailablePriceBeforeCaptureButAllowsConfiguredZero() = withFixture { server, file ->
         withDatabase(file) { db ->
             val repo = repository(server, outbox(db))
@@ -161,7 +250,9 @@ class ProductionSaleRecoveryTest {
                 assertEquals(digest, restored.activeReceipt?.salePayloadDigest)
                 assertEquals(0, BigDecimal("10.00").compareTo(restored.basketNetTotalExact))
                 val heldReceipt = requireNotNull(restored.activeReceipt)
-                assertFalse(heldReceipt.hasLocalTenderDetails)
+                assertTrue(heldReceipt.hasLocalTenderDetails)
+                assertEquals(0, BigDecimal("20.00").compareTo(heldReceipt.cashReceivedExact))
+                assertEquals(0, BigDecimal("10.00").compareTo(heldReceipt.changeReturnedExact))
                 assertEquals(eventId, repo.invoicesFlow.value.single().clientEventId)
                 vm.clearBasket()
                 vm.addProductToBasket(restored.basket.single().product, 2)
@@ -297,15 +388,17 @@ class ProductionSaleRecoveryTest {
                     val grandTotal = selectedLines.fold(BigDecimal.ZERO) { sum, line -> sum + line.lineTotalExact }
                     server.enqueue(json(status(eventId.value)))
                     server.enqueue(MockResponse().setResponseCode(409))
+                    server.enqueue(json(status(eventId.value)))
                     val held = runBlocking {
                         repo.recordSale(sale.copy(
                             items = selectedLines, subtotalExact = grandTotal, netTotalExact = grandTotal, remainingDebitExact = grandTotal
                         )).getOrThrow()
                     }
-                    assertEquals("conflict", held.outboxStatus)
+                    assertEquals("unknown_ack", held.outboxStatus)
                     assertEquals("GET", take(server).method)
                     val post = take(server)
                     assertEquals("POST", post.method)
+                    assertEquals("GET", take(server).method)
                     val record = outbox.getRecord(company, actor, device, eventId)!!
                     val json = StrictJsonParser.parseObject(String(record.payloadBytes, Charsets.UTF_8))
                     val lines = json.require("lines").asArray()
@@ -377,7 +470,7 @@ class ProductionSaleRecoveryTest {
                     val restored = checkNotNull(runBlocking { repo2.restoreHeldSale() }.getOrThrow())
                     assertEquals("JOD", restored.currency)
                     assertEquals(3, restored.currencyMinorUnits)
-                    assertEquals(false, restored.hasLocalTenderDetails)
+                    assertEquals(true, restored.hasLocalTenderDetails)
                     assertTrue(restored.taxExact != null && restored.taxExact!!.signum() > 0)
                     // Current business info changed to USD, while historic held receipt remains frozen in JOD
                     assertEquals("USD", repo2.getBusinessInfo().defaultCurrency)
@@ -463,14 +556,17 @@ class ProductionSaleRecoveryTest {
         outbox: OutboxRepositoryImpl,
         precision: Int = 2,
         scope: CurrentAuthScope = auth,
-        baseCurrency: String = "JOD"
+        baseCurrency: String = "JOD",
+        scopeProvider: () -> CurrentAuthScope? = { scope },
+        dispatcher: kotlinx.coroutines.CoroutineDispatcher = kotlinx.coroutines.Dispatchers.IO
     ): ProductionTraderRepository {
         val origin = "http://127.0.0.1:${server.port}"
         val transport = OkHttpTransport(origin, allowHttpLoopback = true, readTimeoutMs = 1500, callTimeoutMs = 3000)
         return ProductionTraderRepository.forTesting(
             apiClient = MobileMerchantApiClient(transport, origin) { scope.token },
             companyId = scope.companyId, actorId = scope.actorId, deviceId = scope.deviceId,
-            authScopeProvider = { scope },
+            authScopeProvider = scopeProvider,
+            ioDispatcher = dispatcher,
             merchantReadClient = MerchantReadClient(transport, origin, allowHttpLoopback = true,
                 tokenProvider = MerchantReadTokenProvider { _, _ -> scope.token }),
             baseCurrency = baseCurrency, currencyMinorUnits = precision, outboxRepository = outbox,
@@ -553,4 +649,205 @@ class ProductionSaleRecoveryTest {
           "currency":"JOD","currency_minor_units":2,"payment_status":"PAID_CASH","created_at":"2026-11-25T08:00:00Z"
         }]}
     """.trimIndent()
+
+    @Test
+    fun displayMetadata_survivesReopen_andRejectsRelabelledCiphertext() {
+        withFixture { _, file ->
+            val eventId = ClientUuid.random()
+            val digest = "sha256:" + "1".repeat(64)
+            val hint = com.example.data.mobile.outbox.HeldSaleLineDisplayMetadata(
+                product.value, productUnit.value, "شاي", "Tea", "صندوق", "BOX"
+            )
+            withDatabase(file) { db ->
+                outbox(db).saveHeldSaleDisplayMetadata(company, actor, device, eventId, digest, listOf(hint))
+            }
+            withDatabase(file) { db ->
+                val repository = outbox(db)
+                assertEquals(listOf(hint), repository.loadHeldSaleDisplayMetadata(company, actor, device, eventId, digest))
+                // Rewrite each indexed binding so the SELECT succeeds. AEAD must still reject the blob.
+                val bindings = listOf(
+                    Triple("company_id", company.value, id('Z').value),
+                    Triple("actor_id", actor.value, id('Y').value),
+                    Triple("device_id", device.value, ClientUuid.random().value),
+                    Triple("client_event_id", eventId.value, ClientUuid.random().value),
+                    Triple("payload_digest", digest, "sha256:" + "2".repeat(64))
+                )
+                bindings.forEach { (column, original, changed) ->
+                    db.openHelper.writableDatabase.execSQL("UPDATE outbox_display_metadata SET $column = ?", arrayOf(changed))
+                    assertTrue(repository.loadHeldSaleDisplayMetadata(
+                        ServerUlid.parse(if (column == "company_id") changed else company.value),
+                        ServerUlid.parse(if (column == "actor_id") changed else actor.value),
+                        ClientUuid.parse(if (column == "device_id") changed else device.value),
+                        ClientUuid.parse(if (column == "client_event_id") changed else eventId.value),
+                        if (column == "payload_digest") changed else digest
+                    ).isEmpty())
+                    db.openHelper.writableDatabase.execSQL("UPDATE outbox_display_metadata SET $column = ?", arrayOf(original))
+                    assertEquals(listOf(hint), repository.loadHeldSaleDisplayMetadata(company, actor, device, eventId, digest))
+                }
+            }
+        }
+    }
+
+    @Test
+    fun coldHeldSaleRecovery_preservesSelectedPackagingLabel_neverGuessesCatalogDefaultByProductId() {
+        val pieceUnitId = id('W')
+        val pieceProductUnitId = id('P')
+        val boxUnitId = id('B')
+        val boxProductUnitId = id('X')
+
+        fun boxDefaultCatalog(): String = """
+            {"company_id":"${company.value}","catalog_snapshot_version":"1","generated_at":"2026-11-25T08:00:00Z",
+             "has_more":false,"next_cursor":null,"products":[{
+               "id":"${product.value}","sku":"TEA-1","barcode":"625100000001","name":"Tea",
+               "unit_price":"10.000000","tax_rate_id":null,"tax_rate":null,
+               "is_tracked":true,"available_quantity":"50.000000",
+               "base_unit":{"id":"${pieceUnitId.value}","code":"pc","name":"قطعة"},
+               "default_unit":{"product_unit_id":"${boxProductUnitId.value}","unit_id":"${boxUnitId.value}",
+                               "conversion_to_base":"6.000000","sale_price":"60.000000"},
+               "units":[
+                 {"product_unit_id":"${pieceProductUnitId.value}","unit_id":"${pieceUnitId.value}","code":"pc","name":"قطعة",
+                  "conversion_to_base":"1.000000","is_base":true,"is_default_sale":false,"sale_price":"10.000000"},
+                 {"product_unit_id":"${boxProductUnitId.value}","unit_id":"${boxUnitId.value}","code":"box","name":"صندوق",
+                  "conversion_to_base":"6.000000","is_base":false,"is_default_sale":true,"sale_price":"60.000000"}
+               ]
+             }]}
+        """.trimIndent()
+
+        fun pieceDefaultCatalog(): String = """
+            {"company_id":"${company.value}","catalog_snapshot_version":"2","generated_at":"2026-11-25T09:00:00Z",
+             "has_more":false,"next_cursor":null,"products":[{
+               "id":"${product.value}","sku":"TEA-1","barcode":"625100000001","name":"Tea",
+               "unit_price":"12.000000","tax_rate_id":null,"tax_rate":null,
+               "is_tracked":true,"available_quantity":"50.000000",
+               "base_unit":{"id":"${pieceUnitId.value}","code":"pc","name":"قطعة"},
+               "default_unit":{"product_unit_id":"${pieceProductUnitId.value}","unit_id":"${pieceUnitId.value}",
+                               "conversion_to_base":"1.000000","sale_price":"12.000000"},
+               "units":[
+                 {"product_unit_id":"${pieceProductUnitId.value}","unit_id":"${pieceUnitId.value}","code":"pc","name":"قطعة",
+                  "conversion_to_base":"1.000000","is_base":true,"is_default_sale":true,"sale_price":"12.000000"}
+               ]
+             }]}
+        """.trimIndent()
+
+        withFixture { server, file ->
+            val eventId = ClientUuid.random()
+            val statusPath = "/api/mobile/v2/companies/${company.value}/offline-events/${eventId.value}/status"
+            val savedDigest = withDatabase(file) { db ->
+                val outbox = outbox(db)
+                val repo = repository(server, outbox, precision = 2, baseCurrency = "ILS")
+                try {
+                    server.enqueue(json(boxDefaultCatalog()))
+                    runBlocking { repo.refreshProducts().getOrThrow() }
+                    take(server)
+
+                    val boxProduct = repo.getProducts().single()
+                    assertEquals(boxProductUnitId.value, boxProduct.productUnitId)
+                    assertEquals("صندوق", boxProduct.unitAr)
+                    assertEquals("box", boxProduct.unitEn)
+
+                    val boxItem = BasketItem(boxProduct.copy(taxRateExact = BigDecimal.ZERO), BigDecimal.ONE)
+                    val sale = InvoiceRecord(
+                        id = eventId.value,
+                        invoiceNumber = 1,
+                        timestamp = "2026-11-25T08:00:00Z",
+                        items = listOf(boxItem),
+                        subtotalExact = BigDecimal("60.00"),
+                        discountExact = BigDecimal.ZERO,
+                        netTotalExact = BigDecimal("60.00"),
+                        cashReceivedExact = BigDecimal("60.00"),
+                        changeReturnedExact = BigDecimal.ZERO,
+                        customerNote = "",
+                        cashierNameAr = "Owner",
+                        cashierNameEn = "Owner",
+                        isPaidInFull = true,
+                        remainingDebitExact = BigDecimal.ZERO,
+                        clientEventId = eventId.value,
+                        currency = "ILS",
+                        currencyMinorUnits = 2,
+                        taxExact = BigDecimal.ZERO
+                    )
+                    server.enqueue(json(status(eventId.value)))
+                    server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST))
+                    val held = runBlocking { repo.recordSale(sale) }.getOrThrow()
+                    assertEquals(statusPath, take(server).path)
+                    assertEquals("POST", take(server).method)
+                    held.salePayloadDigest!!
+                } finally {
+                    repo.close()
+                }
+            }
+
+            // Reopen with empty catalog -> preserves scoped retained Box label
+            withDatabase(file) { db ->
+                val outbox = outbox(db)
+                val repoCold = repository(server, outbox, precision = 2, baseCurrency = "ILS")
+                try {
+                    val coldRestored = checkNotNull(runBlocking { repoCold.restoreHeldSale() }.getOrThrow())
+                    val lineProduct = coldRestored.items.single().product
+                    assertEquals(boxProductUnitId.value, lineProduct.productUnitId)
+                    assertEquals("صندوق", lineProduct.unitAr)
+                    assertEquals("box", lineProduct.unitEn)
+                } finally {
+                    repoCold.close()
+                }
+
+                // Fresh repo where catalog default already changed to Piece BEFORE restore -> STILL recovers Box label
+                val repoMismatched = repository(server, outbox, precision = 2, baseCurrency = "ILS")
+                try {
+                    server.enqueue(json(pieceDefaultCatalog()))
+                    runBlocking { repoMismatched.refreshProducts().getOrThrow() }
+                    take(server)
+                    val warmMismatched = checkNotNull(runBlocking { repoMismatched.restoreHeldSale() }.getOrThrow())
+                    assertEquals("صندوق", warmMismatched.items.single().product.unitAr)
+                    assertEquals("box", warmMismatched.items.single().product.unitEn)
+                } finally {
+                    repoMismatched.close()
+                }
+
+                // Tampering digest on display metadata fails closed -> honest unknown label, never Piece
+                db.openHelper.writableDatabase.execSQL(
+                    "UPDATE outbox_display_metadata SET payload_digest = ? WHERE company_id = ? AND client_event_id = ?",
+                    arrayOf("sha256:" + "0".repeat(64), company.value, eventId.value)
+                )
+                val repoTampered = repository(server, outbox, precision = 2, baseCurrency = "ILS")
+                try {
+                    server.enqueue(json(pieceDefaultCatalog()))
+                    runBlocking { repoTampered.refreshProducts().getOrThrow() }
+                    take(server)
+                    val tamperedHintRestored = checkNotNull(runBlocking { repoTampered.restoreHeldSale() }.getOrThrow())
+                    val tamperedProd = tamperedHintRestored.items.single().product
+                    assertEquals(boxProductUnitId.value, tamperedProd.productUnitId)
+                    assertFalse(tamperedProd.unitAr == "قطعة")
+                    assertFalse(tamperedProd.unitEn == "pc")
+                    assertTrue(tamperedProd.unitEn.contains("Unknown unit"))
+                    assertTrue(tamperedProd.unitEn.contains(boxProductUnitId.value.takeLast(6)))
+                    assertEquals(savedDigest, tamperedHintRestored.salePayloadDigest)
+                } finally {
+                    repoTampered.close()
+                }
+
+                // Removing display metadata row also refuses to guess Piece from current catalog
+                db.openHelper.writableDatabase.execSQL(
+                    "DELETE FROM outbox_display_metadata WHERE company_id = ? AND client_event_id = ?",
+                    arrayOf(company.value, eventId.value)
+                )
+                val repoUnhinted = repository(server, outbox, precision = 2, baseCurrency = "ILS")
+                try {
+                    server.enqueue(json(pieceDefaultCatalog()))
+                    runBlocking { repoUnhinted.refreshProducts().getOrThrow() }
+                    take(server)
+                    val unhintedRestored = checkNotNull(runBlocking { repoUnhinted.restoreHeldSale() }.getOrThrow())
+                    val unhintedProd = unhintedRestored.items.single().product
+                    assertEquals(boxProductUnitId.value, unhintedProd.productUnitId)
+                    assertFalse(unhintedProd.unitAr == "صندوق")
+                    assertFalse(unhintedProd.unitAr == "قطعة")
+                    assertFalse(unhintedProd.unitEn == "pc")
+                    assertTrue(unhintedProd.unitEn.contains("Unknown unit"))
+                    assertTrue(unhintedProd.unitEn.contains(boxProductUnitId.value.takeLast(6)))
+                } finally {
+                    repoUnhinted.close()
+                }
+            }
+        }
+    }
 }

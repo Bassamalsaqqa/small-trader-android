@@ -217,7 +217,8 @@ fun InvoiceReviewScreen(
                         onIncrementLine = onIncrementLine,
                         onDecrementLine = onDecrementLine,
                         onRemoveLine = onRemoveLine,
-                        isInteractionLocked = state.isResumingDraft
+                        isInteractionLocked = state.isResumingDraft,
+                        availabilityProvider = { state.scopedAvailabilityFor(it) }
                     )
                 }
 
@@ -694,7 +695,10 @@ private fun EditableInvoiceLinesSection(
     onIncrementLine: ((String) -> Unit)? = null,
     onDecrementLine: ((String) -> Unit)? = null,
     onRemoveLine: ((String) -> Unit)? = null,
-    isInteractionLocked: Boolean = false
+    isInteractionLocked: Boolean = false,
+    availabilityProvider: (Product) -> com.example.viewmodel.ScopedProductAvailability = {
+        com.example.viewmodel.ScopedProductAvailability(it.isStockTracked, it.stockCountExact)
+    }
 ) {
     val financial = TraderTheme.financial
 
@@ -768,8 +772,9 @@ private fun EditableInvoiceLinesSection(
                     val product = item.product
                     val itemConv = product.conversionToBaseExact.takeIf { it > java.math.BigDecimal.ZERO } ?: java.math.BigDecimal.ONE
                     val baseDemandForProduct = baseDemandByProduct[product.id] ?: java.math.BigDecimal.ZERO
-                    val isMaxStock = product.isStockTracked && (product.stockCountExact - baseDemandForProduct) < itemConv
-                    val stockRemainingAfterSale = (product.stockCountExact - baseDemandForProduct).coerceAtLeast(java.math.BigDecimal.ZERO)
+                    val availability = availabilityProvider(product)
+                    val isMaxStock = availability.isStockTracked && (availability.availableQuantityExact - baseDemandForProduct) < itemConv
+                    val stockRemainingAfterSale = (availability.availableQuantityExact - baseDemandForProduct).coerceAtLeast(java.math.BigDecimal.ZERO)
                     val isUniqueProductLine = (productLineCounts[product.id] ?: 0) == 1
 
                     if (index > 0) {
@@ -884,16 +889,18 @@ private fun EditableInvoiceLinesSection(
                                 ) {
                                     val unitPriceExact = if (product.priceExact != null) item.unitPriceExact else null
                                     val unitPriceDisplay = StitchBidiUtils.formatHumanMoney2dp(unitPriceExact, currency, lang)
+                                    val unitDisplay = product.unit(lang).trim()
+                                    val unitSuffix = if (unitDisplay.isNotEmpty()) " ($unitDisplay)" else ""
                                     Text(
                                         text = lang.tr(
-                                            "الكمية: ${WesternFormatters.formatInt(item.quantity)} • سعر القطعة: $unitPriceDisplay (${product.unit(lang)})",
-                                            "Qty: ${WesternFormatters.formatInt(item.quantity)} • Unit: $unitPriceDisplay (${product.unit(lang)})"
+                                            "الكمية: ${WesternFormatters.formatInt(item.quantity)} • سعر القطعة: $unitPriceDisplay$unitSuffix",
+                                            "Qty: ${WesternFormatters.formatInt(item.quantity)} • Unit: $unitPriceDisplay$unitSuffix"
                                         ),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
 
-                                    if (product.isStockTracked) {
+                                    if (availability.isStockTracked) {
                                         Text(
                                             text = if (isMaxStock) {
                                                 lang.tr(

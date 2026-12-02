@@ -123,6 +123,9 @@ class TraderViewModel(
     val uiState: StateFlow<TraderUiState> = _uiState.asStateFlow()
 
     init {
+        _uiState.update { state ->
+            state.copy(activeWarehouseScope = buildWarehouseScopeKey(state.currentSession))
+        }
         if (recoverSales != null) {
             viewModelScope.launch { restoreSaleHold(recoverSales) }
         } else {
@@ -287,6 +290,9 @@ class TraderViewModel(
         _uiState.update { state ->
             state.copy(
                 isScopeInvalidated = true,
+                activeWarehouseScope = null,
+                warehouseAvailabilityScope = null,
+                warehouseAvailabilityByProduct = emptyMap(),
                 liveHomeMetrics = null,
                 liveTreasurySummary = null,
                 liveShiftSummary = null,
@@ -516,8 +522,13 @@ class TraderViewModel(
                 (user.permissions == null || "customers.view" in user.permissions)
             val allowProductDetail = TraderNavigationPolicy.allows(user, TraderScreen.PRODUCT_DETAIL)
             val clearDemoDraftsForProd = state.currentSession.isDemoSession && !user.isDemoSession
+            val nextScope = buildWarehouseScopeKey(user)
+            val preserveAvailability = state.warehouseAvailabilityScope == nextScope
             state.copy(
                 currentSession = user,
+                activeWarehouseScope = nextScope,
+                warehouseAvailabilityScope = if (preserveAvailability) state.warehouseAvailabilityScope else null,
+                warehouseAvailabilityByProduct = if (preserveAvailability) state.warehouseAvailabilityByProduct else emptyMap(),
                 savedDrafts = if (clearDemoDraftsForProd) emptyList() else state.savedDrafts,
                 isResumingDraft = false,
                 resumingDraftId = null,
@@ -1522,12 +1533,45 @@ class TraderViewModel(
         addProductToBasket(product, BigDecimal(count))
     }
 
+    private fun buildWarehouseScopeKey(session: UserSession = _uiState.value.currentSession): ScopedWarehouseAvailabilityKey {
+        val auth = repository.currentAuthScopeSnapshot()
+        return ScopedWarehouseAvailabilityKey(
+            companyId = auth?.companyId?.value,
+            actorId = auth?.actorId?.value,
+            deviceId = auth?.deviceId?.value,
+            generation = auth?.generation,
+            sessionId = session.id,
+            isDemoSession = session.isDemoSession,
+            warehouseId = repository.activeWarehouseId()
+        )
+    }
+
+    private fun resolveScopedAvailability(state: TraderUiState, product: Product): ScopedProductAvailability {
+        val liveScope = buildWarehouseScopeKey(state.currentSession)
+        val retained = if (
+            !state.isScopeInvalidated &&
+            state.warehouseAvailabilityScope != null &&
+            state.warehouseAvailabilityScope == liveScope &&
+            (state.activeWarehouseScope == null || state.warehouseAvailabilityScope == state.activeWarehouseScope)
+        ) {
+            state.warehouseAvailabilityByProduct[product.id]
+        } else {
+            null
+        }
+        return retained ?: ScopedProductAvailability(
+            isStockTracked = product.isStockTracked,
+            availableQuantityExact = product.stockCountExact
+        )
+    }
+
     fun addProductToBasket(product: Product, count: BigDecimal) {
         if (!ensureActiveScope()) return
         if (_uiState.value.isPaymentUnverifiedHold || _uiState.value.isSubmittingSale) return
         if (count <= BigDecimal.ZERO) return
         _uiState.update { state ->
-            val productInCatalog = state.products.firstOrNull { it.id == product.id } ?: product
+            val productInCatalog = state.products.firstOrNull { it.id == product.id }
+                ?: state.productSearchResults?.firstOrNull { it.id == product.id }
+                ?: product
             if (!state.currentSession.isDemoSession && productInCatalog.priceExact == null) {
                 return@update state.copy(
                     lastScannedBannerAr = "حدد سعر البيع للصنف قبل إضافته: ${productInCatalog.nameAr}",
@@ -1537,10 +1581,11 @@ class TraderViewModel(
             }
             val existingIndex = state.basket.indexOfFirst { matchesCatalogLineEconomics(it, productInCatalog) }
             val currentBaseDemand = state.basketBaseDemandExact(productInCatalog.id)
+            val availability = resolveScopedAvailability(state, productInCatalog)
 
             // If product is stock-tracked, enforce physical inventory cap in base units
-            if (productInCatalog.isStockTracked) {
-                if (productInCatalog.stockCountExact <= BigDecimal.ZERO) {
+            if (availability.isStockTracked) {
+                if (availability.availableQuantityExact <= BigDecimal.ZERO) {
                     return@update state.copy(
                         lastScannedBannerAr = "غير متوفر (نفد المخزون): ${productInCatalog.nameAr}",
                         lastScannedBannerEn = "Out of stock: ${productInCatalog.nameEn}",
@@ -1548,11 +1593,11 @@ class TraderViewModel(
                     )
                 }
                 val unitConv = productInCatalog.conversionToBaseExact.takeIf { it > BigDecimal.ZERO } ?: BigDecimal.ONE
-                val remainingBase = productInCatalog.stockCountExact.subtract(currentBaseDemand)
+                val remainingBase = availability.availableQuantityExact.subtract(currentBaseDemand)
                 if (remainingBase <= BigDecimal.ZERO || (unitConv.compareTo(BigDecimal.ONE) != 0 && remainingBase < unitConv)) {
                     return@update state.copy(
-                        lastScannedBannerAr = "تم الوصول للحد الأقصى لمخزون: ${productInCatalog.nameAr} (${WesternFormatters.formatQuantity(productInCatalog.stockCountExact)})",
-                        lastScannedBannerEn = "Maximum available stock reached for ${productInCatalog.nameEn} (${WesternFormatters.formatQuantity(productInCatalog.stockCountExact)})",
+                        lastScannedBannerAr = "تم الوصول للحد الأقصى لمخزون: ${productInCatalog.nameAr} (${WesternFormatters.formatQuantity(availability.availableQuantityExact)})",
+                        lastScannedBannerEn = "Maximum available stock reached for ${productInCatalog.nameEn} (${WesternFormatters.formatQuantity(availability.availableQuantityExact)})",
                         isBannerError = true
                     )
                 }
@@ -1564,24 +1609,68 @@ class TraderViewModel(
                 val allowedCount = maxAddableByStock.coerceAtMost(count)
                 if (allowedCount <= BigDecimal.ZERO) return@update state
 
+                val scopedProduct = productInCatalog.copy(
+                    isStockTracked = availability.isStockTracked,
+                    stockCountExact = availability.availableQuantityExact,
+                    stockCount = availability.availableQuantityExact.toInt()
+                )
                 val updatedBasket = if (existingIndex >= 0) {
                     state.basket.mapIndexed { idx, item ->
-                        if (idx == existingIndex) item.copy(quantity = item.quantity + allowedCount, precomputedLineTotalExact = null) else item
+                        if (idx == existingIndex) {
+                            item.copy(
+                                product = item.product.copy(
+                                    isStockTracked = availability.isStockTracked,
+                                    stockCountExact = availability.availableQuantityExact,
+                                    stockCount = availability.availableQuantityExact.toInt()
+                                ),
+                                quantity = item.quantity + allowedCount,
+                                precomputedLineTotalExact = null
+                            )
+                        } else {
+                            item
+                        }
                     }
                 } else {
-                    state.basket + BasketItem(product = productInCatalog, quantity = allowedCount)
+                    state.basket + BasketItem(product = scopedProduct, quantity = allowedCount)
                 }
-                state.copy(basket = updatedBasket)
+                state.copy(
+                    basket = updatedBasket,
+                    lastScannedBannerAr = if (state.isBannerError) null else state.lastScannedBannerAr,
+                    lastScannedBannerEn = if (state.isBannerError) null else state.lastScannedBannerEn,
+                    isBannerError = false
+                )
             } else {
                 // Non-stock line (custom item): permissible addition without stock caps
+                val scopedProduct = productInCatalog.copy(
+                    isStockTracked = false,
+                    stockCountExact = availability.availableQuantityExact,
+                    stockCount = availability.availableQuantityExact.toInt()
+                )
                 val updatedBasket = if (existingIndex >= 0) {
                     state.basket.mapIndexed { idx, item ->
-                        if (idx == existingIndex) item.copy(quantity = item.quantity + count, precomputedLineTotalExact = null) else item
+                        if (idx == existingIndex) {
+                            item.copy(
+                                product = item.product.copy(
+                                    isStockTracked = false,
+                                    stockCountExact = availability.availableQuantityExact,
+                                    stockCount = availability.availableQuantityExact.toInt()
+                                ),
+                                quantity = item.quantity + count,
+                                precomputedLineTotalExact = null
+                            )
+                        } else {
+                            item
+                        }
                     }
                 } else {
-                    state.basket + BasketItem(product = productInCatalog, quantity = count)
+                    state.basket + BasketItem(product = scopedProduct, quantity = count)
                 }
-                state.copy(basket = updatedBasket)
+                state.copy(
+                    basket = updatedBasket,
+                    lastScannedBannerAr = if (state.isBannerError) null else state.lastScannedBannerAr,
+                    lastScannedBannerEn = if (state.isBannerError) null else state.lastScannedBannerEn,
+                    isBannerError = false
+                )
             }
         }
     }
@@ -1593,9 +1682,10 @@ class TraderViewModel(
             val targetIndex = state.basket.indexOfFirst { it.lineId == lineId }
             if (targetIndex < 0) return@update state
             val targetItem = state.basket[targetIndex]
-            val isTracked = targetItem.product.isStockTracked
+            val avail = resolveScopedAvailability(state, targetItem.product)
+            val isTracked = avail.isStockTracked
             if (isTracked) {
-                val stockBase = targetItem.product.stockCountExact
+                val stockBase = avail.availableQuantityExact
                 if (stockBase <= BigDecimal.ZERO) {
                     return@update state.copy(
                         lastScannedBannerAr = "غير متوفر (نفد المخزون): ${targetItem.product.nameAr}",
@@ -1616,14 +1706,48 @@ class TraderViewModel(
                 val allowed = if (unitConv.compareTo(BigDecimal.ONE) == 0) remainingBase.coerceAtMost(BigDecimal.ONE) else BigDecimal.ONE
                 if (allowed <= BigDecimal.ZERO) return@update state
                 val updated = state.basket.mapIndexed { idx, item ->
-                    if (idx == targetIndex) item.copy(quantity = item.quantity + allowed, precomputedLineTotalExact = null) else item
+                    if (idx == targetIndex) {
+                        item.copy(
+                            product = item.product.copy(
+                                isStockTracked = avail.isStockTracked,
+                                stockCountExact = avail.availableQuantityExact,
+                                stockCount = avail.availableQuantityExact.toInt()
+                            ),
+                            quantity = item.quantity + allowed,
+                            precomputedLineTotalExact = null
+                        )
+                    } else {
+                        item
+                    }
                 }
-                state.copy(basket = updated)
+                state.copy(
+                    basket = updated,
+                    lastScannedBannerAr = if (state.isBannerError) null else state.lastScannedBannerAr,
+                    lastScannedBannerEn = if (state.isBannerError) null else state.lastScannedBannerEn,
+                    isBannerError = false
+                )
             } else {
                 val updated = state.basket.mapIndexed { idx, item ->
-                    if (idx == targetIndex) item.copy(quantity = item.quantity + BigDecimal.ONE, precomputedLineTotalExact = null) else item
+                    if (idx == targetIndex) {
+                        item.copy(
+                            product = item.product.copy(
+                                isStockTracked = false,
+                                stockCountExact = avail.availableQuantityExact,
+                                stockCount = avail.availableQuantityExact.toInt()
+                            ),
+                            quantity = item.quantity + BigDecimal.ONE,
+                            precomputedLineTotalExact = null
+                        )
+                    } else {
+                        item
+                    }
                 }
-                state.copy(basket = updated)
+                state.copy(
+                    basket = updated,
+                    lastScannedBannerAr = if (state.isBannerError) null else state.lastScannedBannerAr,
+                    lastScannedBannerEn = if (state.isBannerError) null else state.lastScannedBannerEn,
+                    isBannerError = false
+                )
             }
         }
     }
@@ -1754,17 +1878,22 @@ class TraderViewModel(
     }
 
     fun simulateBarcodeScan(product: Product) {
+        if (!ensureActiveScope()) return
         val currentState = _uiState.value
-        val productInCatalog = currentState.products.firstOrNull { it.id == product.id } ?: product
+        if (currentState.isPaymentUnverifiedHold || currentState.isSubmittingSale) return
+        val productInCatalog = currentState.products.firstOrNull { it.id == product.id }
+            ?: currentState.productSearchResults?.firstOrNull { it.id == product.id }
+            ?: product
         if (!currentState.currentSession.isDemoSession && productInCatalog.priceExact == null) {
             addProductToBasket(productInCatalog, 1)
             return
         }
+        val availability = resolveScopedAvailability(currentState, productInCatalog)
         val currentBaseDemand = currentState.basketBaseDemandExact(productInCatalog.id)
         val unitConv = productInCatalog.conversionToBaseExact.takeIf { it > BigDecimal.ZERO } ?: BigDecimal.ONE
-        val remainingBase = productInCatalog.stockCountExact.subtract(currentBaseDemand)
+        val remainingBase = availability.availableQuantityExact.subtract(currentBaseDemand)
 
-        if (productInCatalog.isStockTracked && productInCatalog.stockCountExact <= BigDecimal.ZERO) {
+        if (availability.isStockTracked && availability.availableQuantityExact <= BigDecimal.ZERO) {
             showBanner(
                 ar = "غير متوفر (نفد المخزون): ${productInCatalog.nameAr}",
                 en = "Out of stock: ${productInCatalog.nameEn}",
@@ -1773,22 +1902,34 @@ class TraderViewModel(
             return
         }
 
-        if (productInCatalog.isStockTracked && (remainingBase <= BigDecimal.ZERO || (unitConv.compareTo(BigDecimal.ONE) != 0 && remainingBase < unitConv))) {
+        if (availability.isStockTracked && (remainingBase <= BigDecimal.ZERO || (unitConv.compareTo(BigDecimal.ONE) != 0 && remainingBase < unitConv))) {
             showBanner(
-                ar = "تم الوصول للحد الأقصى لمخزون: ${productInCatalog.nameAr} (${WesternFormatters.formatQuantity(productInCatalog.stockCountExact)})",
-                en = "Maximum available stock reached for ${productInCatalog.nameEn} (${WesternFormatters.formatQuantity(productInCatalog.stockCountExact)})",
+                ar = "تم الوصول للحد الأقصى لمخزون: ${productInCatalog.nameAr} (${WesternFormatters.formatQuantity(availability.availableQuantityExact)})",
+                en = "Maximum available stock reached for ${productInCatalog.nameEn} (${WesternFormatters.formatQuantity(availability.availableQuantityExact)})",
                 isError = true
             )
             return
         }
 
+        val demandBefore = currentBaseDemand
         addProductToBasket(productInCatalog, 1)
-        val newQty = _uiState.value.quantityInBasket(productInCatalog.id)
-        val priceFormatted = WesternFormatters.formatIls(productInCatalog.priceIls)
-        if (newQty > 1) {
+        val afterState = _uiState.value
+        if (afterState.isBannerError || afterState.basketBaseDemandExact(productInCatalog.id) <= demandBefore) {
+            return
+        }
+        val matchingLine = afterState.basket.lastOrNull { matchesCatalogLineEconomics(it, productInCatalog) }
+        val newQty = matchingLine?.quantity ?: afterState.quantityInBasketExact(productInCatalog.id)
+        val newQtyText = WesternFormatters.formatQuantity(newQty)
+        val currencyCode = afterState.businessInfo.defaultCurrency
+        val priceFormatted = if (productInCatalog.priceExact != null) {
+            StitchBidiUtils.formatHumanMoney2dp(productInCatalog.priceExact, currencyCode, afterState.language)
+        } else {
+            afterState.language.tr("بدون سعر", "Unpriced")
+        }
+        if (newQty > BigDecimal.ONE) {
             showBanner(
-                ar = "تم مسح (×${WesternFormatters.formatInt(newQty)} في السلة): ${productInCatalog.nameAr} ($priceFormatted)",
-                en = "Scanned (×${WesternFormatters.formatInt(newQty)} in basket): ${productInCatalog.nameEn} ($priceFormatted)",
+                ar = "تم مسح (×$newQtyText في السلة): ${productInCatalog.nameAr} ($priceFormatted)",
+                en = "Scanned (×$newQtyText in basket): ${productInCatalog.nameEn} ($priceFormatted)",
                 isError = false
             )
         } else {
@@ -1802,19 +1943,29 @@ class TraderViewModel(
     }
 
     fun simulateRandomBarcodeScan() {
+        if (!ensureActiveScope()) return
         val state = _uiState.value
+        if (state.isPaymentUnverifiedHold || state.isSubmittingSale) return
         val catalog = state.products
         if (catalog.isEmpty()) return
-        val available = catalog.filter { !it.isStockTracked || state.basketBaseDemandExact(it.id) < it.stockCountExact }
+        val available = catalog.filter { product ->
+            val avail = resolveScopedAvailability(state, product)
+            val conv = product.conversionToBaseExact.takeIf { it > BigDecimal.ZERO } ?: BigDecimal.ONE
+            !avail.isStockTracked || state.basketBaseDemandExact(product.id).add(conv) <= avail.availableQuantityExact
+        }
         val chosen = (available.ifEmpty { catalog }).random()
         simulateBarcodeScan(chosen)
     }
 
     fun submitManualBarcode(): Boolean {
-        val code = WesternFormatters.sanitizeWesternDigits(_uiState.value.manualBarcodeInput.trim())
+        if (!ensureActiveScope()) return false
+        val state = _uiState.value
+        val code = WesternFormatters.sanitizeWesternDigits(state.manualBarcodeInput.trim())
         if (code.isEmpty()) return false
-        val matched = _uiState.value.products.firstOrNull {
-            it.barcode == code || it.barcode.endsWith(code)
+        val candidates = (state.products + state.productSearchResults.orEmpty() + state.basket.map { it.product })
+            .distinctBy { it.id }
+        val matched = candidates.firstOrNull {
+            it.barcode.isNotBlank() && (it.barcode == code || it.barcode.endsWith(code))
         }
         return if (matched != null) {
             simulateBarcodeScan(matched)
@@ -2309,8 +2460,8 @@ class TraderViewModel(
                 currentScreen = TraderScreen.CASH_PAYMENT,
                 isSubmittingSale = false,
                 isActionBusy = false,
-                checkoutErrorAr = "تعذر تأكيد حالة البيع. تحقق من حالة الدفع.",
-                checkoutErrorEn = "Sale confirmation is unavailable. Check payment status."
+                checkoutErrorAr = if (invoice?.outboxStatus == "rejected") "رُفض البيع. يلزم تأكيد معالجة النقد." else "تعذر تأكيد حالة البيع. تحقق من حالة الدفع.",
+                checkoutErrorEn = if (invoice?.outboxStatus == "rejected") "Sale rejected. Cash handling needs acknowledgement." else "Sale confirmation is unavailable. Check payment status."
             )
         }
     }
@@ -2335,6 +2486,32 @@ class TraderViewModel(
             )
         }
         return false
+    }
+
+    fun acknowledgeRejectedSale() {
+        if (!ensureActiveScope()) return
+        val state = _uiState.value
+        if (!state.isPaymentUnverifiedHold || state.isSubmittingSale || state.activeReceipt?.outboxStatus != "rejected") return
+        val eventId = state.activeReceipt.clientEventId ?: return
+        val production = recoverSales ?: return
+        val authScope = repository.currentAuthScopeSnapshot()
+        if (!_uiState.compareAndSet(state, state.copy(isSubmittingSale = true))) return
+        viewModelScope.launch {
+            val acknowledged = production.acknowledgeRejectedSale(eventId).isSuccess
+            if (!ensureActiveScope()) return@launch
+            _uiState.update { current ->
+                if (current.isScopeInvalidated || repository.currentAuthScopeSnapshot() != authScope ||
+                    current.currentSession != state.currentSession || current.saleSessionId != state.saleSessionId ||
+                    current.currentSaleClientEventId != state.currentSaleClientEventId ||
+                    current.activeReceipt != state.activeReceipt || !current.isPaymentUnverifiedHold || !current.isSubmittingSale
+                ) current
+                else if (acknowledged) current.copy(activeReceipt = null, isPaymentUnverifiedHold = false,
+                    isSubmittingSale = false, isActionBusy = false, currentScreen = TraderScreen.NEW_SALE, cashInputText = "",
+                    currentSaleClientEventId = java.util.UUID.randomUUID().toString(),
+                    saleSessionId = current.saleSessionId + 1, checkoutErrorAr = null, checkoutErrorEn = null)
+                else current.copy(isSubmittingSale = false, isActionBusy = false)
+            }
+        }
     }
 
     fun checkHeldSaleStatus() {
@@ -2374,6 +2551,7 @@ class TraderViewModel(
                 receiptShareCount = 0,
                 receiptCopyCount = 0,
                 lastSharedReceiptText = null,
+                warehouseAvailabilityByProduct = deductConfirmedSaleFromRetainedAvailability(current, receipt.items),
                 basket = emptyList(),
                 currentSaleClientEventId = java.util.UUID.randomUUID().toString(),
                 saleSessionId = current.saleSessionId + 1,
@@ -2435,6 +2613,33 @@ class TraderViewModel(
         }
     }
 
+    private fun deductConfirmedSaleFromRetainedAvailability(
+        state: TraderUiState,
+        soldItems: List<BasketItem>
+    ): Map<String, ScopedProductAvailability> {
+        if (state.warehouseAvailabilityByProduct.isEmpty() || soldItems.isEmpty()) {
+            return state.warehouseAvailabilityByProduct
+        }
+        val soldDemandByProduct = mutableMapOf<String, BigDecimal>()
+        for (item in soldItems) {
+            val conv = item.product.conversionToBaseExact.takeIf { it > BigDecimal.ZERO } ?: BigDecimal.ONE
+            val demand = item.quantity.multiply(conv)
+            soldDemandByProduct[item.product.id] =
+                (soldDemandByProduct[item.product.id] ?: BigDecimal.ZERO).add(demand)
+        }
+        return state.warehouseAvailabilityByProduct.mapValues { (productId, avail) ->
+            val soldDemand = soldDemandByProduct[productId]
+            if (soldDemand == null || !avail.isStockTracked) {
+                avail
+            } else {
+                avail.copy(
+                    availableQuantityExact = avail.availableQuantityExact.subtract(soldDemand)
+                        .coerceAtLeast(BigDecimal.ZERO)
+                )
+            }
+        }
+    }
+
     private fun showOfflineCompletedSale(receipt: InvoiceRecord) {
         syncFromRepository()
         _uiState.update { current ->
@@ -2448,6 +2653,7 @@ class TraderViewModel(
                 receiptShareCount = 0,
                 receiptCopyCount = 0,
                 lastSharedReceiptText = null,
+                warehouseAvailabilityByProduct = deductConfirmedSaleFromRetainedAvailability(current, receipt.items),
                 basket = emptyList(),
                 currentSaleClientEventId = java.util.UUID.randomUUID().toString(),
                 saleSessionId = current.saleSessionId + 1,
@@ -4941,8 +5147,21 @@ class TraderViewModel(
                         return Result.failure(IllegalStateException("Draft resume discarded due to concurrent state change"))
                     }
                 } else {
+                    val retainedAvailability = batch.productsById.mapValues { (_, freshItem) ->
+                        ScopedProductAvailability(
+                            isStockTracked = freshItem.isTracked,
+                            availableQuantityExact = freshItem.availableQuantity.value
+                        )
+                    }
+                    val resolvedWarehouseScope = buildWarehouseScopeKey(current.currentSession).copy(
+                        companyId = batch.companyId.value,
+                        warehouseId = batch.warehouseId.value
+                    )
                     val committedState = current.copy(
                         basket = restoredItems,
+                        activeWarehouseScope = resolvedWarehouseScope,
+                        warehouseAvailabilityScope = resolvedWarehouseScope,
+                        warehouseAvailabilityByProduct = retainedAvailability,
                         saleSessionId = current.saleSessionId + 1,
                         savedDrafts = current.savedDrafts.filterNot { it.id == capture.draftId },
                         selectedCustomerId = capture.draft.customerId,
