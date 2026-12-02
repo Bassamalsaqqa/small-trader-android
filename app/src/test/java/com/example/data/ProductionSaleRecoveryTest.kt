@@ -97,8 +97,8 @@ class ProductionSaleRecoveryTest {
                 assertTrue(runBlocking { repo.recordSale(rejected.copy(clientEventId = ClientUuid.random().value)) }.isFailure)
             } finally { repo.close() }
         }
-        // Pause acknowledgement at its IO dispatch boundary, then invalidate auth before completion.
-        withDatabase(file) { db ->
+        // Invalidate auth at each recovery operation's IO dispatch boundary.
+        for (checkStatus in listOf(false, true)) withDatabase(file) { db ->
             var liveScope: CurrentAuthScope? = auth
             var paused = false
             val pending = java.util.concurrent.ConcurrentLinkedQueue<Runnable>()
@@ -112,7 +112,7 @@ class ProductionSaleRecoveryTest {
             try {
                 val held = await(vm) { it.activeReceipt?.outboxStatus == "rejected" && !it.isSubmittingSale }
                 paused = true
-                vm.acknowledgeRejectedSale()
+                if (checkStatus) vm.checkHeldSaleStatus() else vm.acknowledgeRejectedSale()
                 ShadowLooper.idleMainLooper()
                 assertFalse(pending.isEmpty())
                 liveScope = null

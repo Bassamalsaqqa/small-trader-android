@@ -2470,7 +2470,15 @@ class TraderViewModel(
         production: ProductionTraderRepository,
         keepDraftWhenEmpty: Boolean = false
     ): Boolean {
+        val captured = _uiState.value
+        val authScope = repository.currentAuthScopeSnapshot()
         val restored = production.restoreHeldSale()
+        if (!ensureActiveScope()) return true
+        val current = _uiState.value
+        if (current.isScopeInvalidated || repository.currentAuthScopeSnapshot() != authScope ||
+            current.currentSession != captured.currentSession || current.saleSessionId != captured.saleSessionId ||
+            current.currentSaleClientEventId != captured.currentSaleClientEventId || current.activeReceipt != captured.activeReceipt
+        ) return true
         val invoice = restored.getOrNull()
         if (invoice != null || restored.isFailure) {
             showHeldSale(invoice)
@@ -2515,6 +2523,8 @@ class TraderViewModel(
     }
 
     fun checkHeldSaleStatus() {
+        if (!ensureActiveScope()) return
+        val authScope = repository.currentAuthScopeSnapshot()
         val state = _uiState.value
         if (!state.isPaymentUnverifiedHold || state.isSubmittingSale) return
         val receipt = state.activeReceipt
@@ -2529,6 +2539,15 @@ class TraderViewModel(
             val checked = if (recoverSales != null) {
                 eventId?.let { recoverSales.checkHeldSaleStatus(it).getOrNull() }
             } else repository.getInvoices().firstOrNull { isInvoiceCanonicallyConfirmed(it, eventId) }
+            if (!ensureActiveScope()) return@launch
+            val current = _uiState.value
+            if (current.isScopeInvalidated || repository.currentAuthScopeSnapshot() != authScope ||
+                current.currentSession != state.currentSession || current.saleSessionId != state.saleSessionId ||
+                current.currentSaleClientEventId != state.currentSaleClientEventId ||
+                current.activeReceipt?.clientEventId != receipt.clientEventId ||
+                current.activeReceipt?.salePayloadDigest != receipt.salePayloadDigest ||
+                !current.isPaymentUnverifiedHold || !current.isSubmittingSale
+            ) return@launch
             if (checked == null || !isInvoiceCanonicallyConfirmed(checked, eventId)) {
                 showHeldSale(checked ?: receipt)
                 return@launch

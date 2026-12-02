@@ -2,14 +2,16 @@
 
 declare(strict_types=1);
 
+require_once __DIR__.'/source.php';
+
 $root = realpath((string) getenv('PAIRED_BACKEND_ROOT'));
 $rawSha = getenv('PAIRED_BACKEND_SHA');
 $sha = $rawSha;
 if (!$root || !is_string($sha) || preg_match('/\A[0-9a-f]{40}\z/', $sha) !== 1) {
     throw new RuntimeException('PAIRED_BACKEND_SHA must be an explicit 40-character lowercase git commit SHA.');
 }
-$head = trim((string) shell_exec('git -C '.escapeshellarg($root).' rev-parse HEAD'));
-if ($head !== $sha || trim((string) shell_exec('git -C '.escapeshellarg($root).' status --porcelain --untracked-files=no')) !== '') {
+$head = pairedGitOutput($root, 'rev-parse HEAD');
+if ($head !== $sha || pairedGitOutput($root, 'status --porcelain --untracked-files=no') !== '') {
     throw new RuntimeException('Backend source pin or tracked cleanliness mismatch in fixture setup.');
 }
 

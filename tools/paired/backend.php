@@ -2,6 +2,8 @@
 
 declare(strict_types=1);
 
+require_once __DIR__.'/source.php';
+
 // Test support only. No framework boot or socket without explicit slot assignment.
 $root = realpath((string) getenv('PAIRED_BACKEND_ROOT'));
 $rawSha = getenv('PAIRED_BACKEND_SHA');
@@ -12,8 +14,8 @@ if (!is_string($sha) || preg_match('/\A[0-9a-f]{40}\z/', $sha) !== 1) {
 if (!$root || getenv('PAIRED_OWNED_SLOT') !== '3342' || getenv('PAIRED_EXECUTE') !== 'synthetic-only') {
     throw new RuntimeException('Assign owned slot 3342 and explicit synthetic-only execution first.');
 }
-$head = trim((string) shell_exec('git -C '.escapeshellarg($root).' rev-parse HEAD'));
-if ($head !== $sha || trim((string) shell_exec('git -C '.escapeshellarg($root).' status --porcelain --untracked-files=no')) !== '') {
+$head = pairedGitOutput($root, 'rev-parse HEAD');
+if ($head !== $sha || pairedGitOutput($root, 'status --porcelain --untracked-files=no') !== '') {
     throw new RuntimeException('Backend source pin or tracked cleanliness mismatch.');
 }
 $android = dirname(__DIR__, 2);
@@ -21,8 +23,8 @@ $androidSha = getenv('PAIRED_ANDROID_SHA');
 if (!is_string($androidSha) || preg_match('/\A[0-9a-f]{40}\z/', $androidSha) !== 1) {
     throw new RuntimeException('PAIRED_ANDROID_SHA must be an explicit 40-character lowercase git commit SHA.');
 }
-$androidHead = trim((string) shell_exec('git -C '.escapeshellarg($android).' rev-parse HEAD'));
-if ($androidHead !== $androidSha || trim((string) shell_exec('git -C '.escapeshellarg($android).' status --porcelain --untracked-files=no')) !== '') {
+$androidHead = pairedGitOutput($android, 'rev-parse HEAD');
+if ($androidHead !== $androidSha || pairedGitOutput($android, 'status --porcelain --untracked-files=no') !== '') {
     throw new RuntimeException('Android source pin or tracked cleanliness mismatch.');
 }
 require $root.'/vendor/autoload.php';
