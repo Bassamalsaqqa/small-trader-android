@@ -1,5 +1,6 @@
 package com.example
 
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -44,7 +45,8 @@ class CatalogBasketAmountRegressionTest {
         compose.onNodeWithTag("product_basket_total_${product.id}", useUnmergedTree = true)
             .assertIsDisplayed().assertTextContains("27.22", substring = true)
         compose.onNodeWithTag("qty_product_${product.id}", useUnmergedTree = true)
-            .assertTextContains("3.5", substring = true)
+            .assertTextContains("2 lines", substring = true)
+        compose.onNodeWithTag("dec_product_${product.id}", useUnmergedTree = true).assertIsNotEnabled()
     }
 
     @Test
@@ -63,6 +65,22 @@ class CatalogBasketAmountRegressionTest {
             product, BigDecimal.ONE, unitPriceExact = BigDecimal("40.00"),
             precomputedLineTotalExact = BigDecimal("17.25")
         )))
+        compose.onNodeWithTag("product_basket_total_${product.id}", useUnmergedTree = true)
+            .assertIsDisplayed().assertTextContains("17.25", substring = true)
+    }
+
+    @Test
+    fun unresolvedTaxAndMissingPriceDoNotPresentConfirmedAmounts() {
+        val unresolved = product.copy(priceExact = null, taxRateExact = null)
+        render(AppLanguage.EN, listOf(BasketItem(unresolved, BigDecimal.ONE)))
+        compose.onNodeWithTag("product_basket_total_${product.id}", useUnmergedTree = true)
+            .assertIsDisplayed().assertTextContains("Price or tax pending", substring = true)
+    }
+
+    @Test
+    fun storedTotalRemainsVisibleEvenWhenCurrentTaxIsUnavailable() {
+        render(AppLanguage.AR, listOf(BasketItem(product.copy(taxRateExact = null), BigDecimal.ONE,
+            precomputedLineTotalExact = BigDecimal("17.25"))))
         compose.onNodeWithTag("product_basket_total_${product.id}", useUnmergedTree = true)
             .assertIsDisplayed().assertTextContains("17.25", substring = true)
     }

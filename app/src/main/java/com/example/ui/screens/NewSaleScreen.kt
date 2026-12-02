@@ -386,6 +386,9 @@ private fun PosCatalogResultsBody(
                     lang = lang,
                     isDarkTheme = state.isDarkTheme,
                     quantityInBasket = qtyInBasket,
+                    selectedLineCount = selectedLines.size,
+                    hasMixedPackaging = selectedLines.map { it.product.productUnitId to it.product.conversionToBaseExact }.distinct().size > 1,
+                    hasPendingAmount = selectedLines.any { it.precomputedLineTotalExact == null && (it.product.priceExact == null || !it.hasResolvedTax) },
                     baseDemandExact = selectedLines.fold(BigDecimal.ZERO) { total, item ->
                         total + item.quantity.multiply(item.product.conversionToBaseExact)
                     },
@@ -905,6 +908,9 @@ private fun ProductSaleCatalogRow(
     lang: AppLanguage,
     isDarkTheme: Boolean,
     quantityInBasket: BigDecimal,
+    selectedLineCount: Int,
+    hasMixedPackaging: Boolean,
+    hasPendingAmount: Boolean,
     baseDemandExact: BigDecimal,
     basketTotalExact: BigDecimal,
     currencyCode: String,
@@ -981,7 +987,8 @@ private fun ProductSaleCatalogRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text(
-                            text = StitchBidiUtils.formatHumanMoney2dp(basketTotalExact, currencyCode, lang),
+                            text = if (hasPendingAmount) lang.tr("السعر أو الضريبة قيد التحديد", "Price or tax pending")
+                                else StitchBidiUtils.formatHumanMoney2dp(basketTotalExact, currencyCode, lang),
                             modifier = Modifier.testTag("product_basket_total_${product.id}"),
                             style = MaterialTheme.typography.bodyMedium.copy(
                                 textDirection = TextDirection.Ltr
@@ -1143,6 +1150,7 @@ private fun ProductSaleCatalogRow(
                     ) {
                         IconButton(
                             onClick = onDecrement,
+                            enabled = !hasMixedPackaging,
                             modifier = Modifier
                                 .size(48.dp)
                                 .testTag("dec_product_${product.id}")
@@ -1153,7 +1161,7 @@ private fun ProductSaleCatalogRow(
                                 } else {
                                     Icons.Default.Remove
                                 },
-                                contentDescription = lang.tr("إنقاص", "Decrease"),
+                                contentDescription = if (hasMixedPackaging) lang.tr("عدّل كميات الوحدات في السلة", "Edit packaging quantities in basket") else lang.tr("إنقاص", "Decrease"),
                                 tint = if (quantityInBasket <= BigDecimal.ONE) {
                                     MaterialTheme.colorScheme.error
                                 } else {
@@ -1164,7 +1172,8 @@ private fun ProductSaleCatalogRow(
                         }
 
                         Text(
-                            text = WesternFormatters.formatInt(quantityInBasket),
+                            text = if (hasMixedPackaging) lang.tr("${selectedLineCount} أسطر", "${selectedLineCount} lines")
+                                else WesternFormatters.formatQuantity(quantityInBasket),
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.primary,
