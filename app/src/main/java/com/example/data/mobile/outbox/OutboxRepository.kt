@@ -1422,15 +1422,19 @@ class OutboxRepositoryImpl(
 
     override fun loadLocalTender(companyId: ServerUlid, actorId: ServerUlid, deviceId: ClientUuid,
         clientEventId: ClientUuid, digest: String): Pair<String, String>? {
-        database.openHelper.readableDatabase.query(
-            "SELECT encrypted_payload FROM outbox_local_cash WHERE company_id=? AND actor_id=? AND device_id=? AND client_event_id=? AND payload_digest=?",
-            arrayOf(companyId.value, actorId.value, deviceId.value, clientEventId.value, digest)).use { cursor ->
-            if (!cursor.moveToFirst()) return null
-            val text = String(payloadCipher.decryptScopedMetadata(companyId.value, actorId.value, deviceId.value,
-                clientEventId.value, "local-cash:1:$digest", cursor.getBlob(0)), StandardCharsets.UTF_8).split('\n')
-            require(text.size == 2)
-            require(text.all { java.math.BigDecimal(it).signum() >= 0 })
-            return text[0] to text[1]
+        return try {
+            database.openHelper.readableDatabase.query(
+                "SELECT encrypted_payload FROM outbox_local_cash WHERE company_id=? AND actor_id=? AND device_id=? AND client_event_id=? AND payload_digest=?",
+                arrayOf(companyId.value, actorId.value, deviceId.value, clientEventId.value, digest)).use { cursor ->
+                if (!cursor.moveToFirst()) return null
+                val text = String(payloadCipher.decryptScopedMetadata(companyId.value, actorId.value, deviceId.value,
+                    clientEventId.value, "local-cash:1:$digest", cursor.getBlob(0)), StandardCharsets.UTF_8).split('\n')
+                require(text.size == 2)
+                require(text.all { java.math.BigDecimal(it).signum() >= 0 })
+                text[0] to text[1]
+            }
+        } catch (_: Exception) {
+            null
         }
     }
 

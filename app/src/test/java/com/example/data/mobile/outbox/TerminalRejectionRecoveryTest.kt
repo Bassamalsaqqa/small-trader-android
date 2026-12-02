@@ -151,6 +151,15 @@ class TerminalRejectionRecoveryTest {
             capture(repo, p, cash = false)
             capture(repo, p, cash = true)
             assertNull(repo.loadLocalTender(company, actor, device, event, p.computePayloadDigest().value))
+            val corruptEvent = ClientUuid.random()
+            val corruptProfile = createProfile("full", "58.000000").copy(clientEventId = corruptEvent)
+            capture(repo, corruptProfile, cash = true)
+            val corruptDigest = corruptProfile.computePayloadDigest().value
+            db.openHelper.writableDatabase.execSQL(
+                "UPDATE outbox_local_cash SET encrypted_payload = ? WHERE client_event_id = ?",
+                arrayOf<Any>(byteArrayOf(0x01, 0x02, 0x03, 0x04), corruptEvent.value)
+            )
+            assertNull(repo.loadLocalTender(company, actor, device, corruptEvent, corruptDigest))
         } finally { db.close() }
     }
 

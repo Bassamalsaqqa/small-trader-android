@@ -92,6 +92,7 @@ class ProductionSaleRecoveryTest {
                 val rejected = runBlocking { repo.checkHeldSaleStatus(eventId.value).getOrThrow() }
                 assertEquals("GET", take(server).method)
                 assertEquals("rejected", rejected.outboxStatus)
+                assertEquals("rejected", repo.invoicesFlow.value.firstOrNull { it.clientEventId == eventId.value }?.outboxStatus)
                 assertNull(rejected.serverInvoiceUlid)
                 assertNull(rejected.serverPaymentUlid)
                 assertTrue(runBlocking { repo.recordSale(rejected.copy(clientEventId = ClientUuid.random().value)) }.isFailure)
@@ -145,7 +146,9 @@ class ProductionSaleRecoveryTest {
                 assertEquals("", editable.cashInputText)
                 assertEquals(OutboxStatus.REJECTION_ACKNOWLEDGED, outbox.getRecord(company, actor, device, eventId)!!.status)
                 assertEquals(requestCount, server.requestCount)
+                assertFalse(repo.invoicesFlow.value.any { it.clientEventId == eventId.value })
                 assertNull(runBlocking { repo.restoreHeldSale().getOrThrow() })
+                assertTrue(runBlocking { repo.recordSale(restored.activeReceipt!!) }.isFailure)
             } finally { vm.viewModelScope.cancel(); repo.close() }
         }
     }

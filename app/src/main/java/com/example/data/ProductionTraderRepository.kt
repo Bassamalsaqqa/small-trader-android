@@ -1965,6 +1965,7 @@ class ProductionTraderRepository(
                 val record = checkNotNull(outbox.getRecord(companyId, actorId, deviceId, eventId))
                 retainedSaleIntent(record)
                 check(outbox.acknowledgeRejectedSale(companyId, actorId, deviceId, eventId))
+                _invoicesFlow.update { invoices -> invoices.filterNot { it.clientEventId == eventId.value } }
                 requireActiveScope()
                 Unit
             }
@@ -1980,7 +1981,7 @@ class ProductionTraderRepository(
                 val record = checkNotNull(outbox.getRecord(companyId, actorId, deviceId, eventId))
                 val intent = retainedSaleIntent(record)
                 val invoice = heldInvoice(record)
-                if (outbox.isQueueLocked(companyId, actorId, deviceId)) return@runCatching invoice.withOutboxState(record)
+                if (outbox.isQueueLocked(companyId, actorId, deviceId)) return@runCatching publishSale(invoice.withOutboxState(record))
                 val coordinator = syncCoordinator ?: SaleSyncCoordinatorImpl(outbox, checkNotNull(saleSyncGateway))
                 val outcome = coordinator.reconcileOnlineSaleStatus(record, intent) { requireActiveScope() }
                 val current = checkNotNull(outbox.getRecord(companyId, actorId, deviceId, eventId))
@@ -1991,7 +1992,7 @@ class ProductionTraderRepository(
                 )) else {
                     // A check can clear a hold only when its own authenticated lookup verifies the result.
                     require(current.status != OutboxStatus.CONFIRMED) { "Could not verify the held sale" }
-                    receipt
+                    publishSale(receipt)
                 }
             }
         }
@@ -2506,6 +2507,9 @@ class ProductionTraderRepository(
             if (existing.payloadDigest != digest.value) {
                 return@withContext Result.failure(IllegalStateException("Sale payload differs from the retained event"))
             }
+            if (existing.status == OutboxStatus.REJECTION_ACKNOWLEDGED) {
+                return@withContext Result.failure(IllegalStateException("Rejected sale has already been acknowledged; submit a new event"))
+            }
             return@withContext Result.success(publishSale(invoice.withOutboxState(existing)))
         }
 
@@ -2603,7 +2607,12 @@ class ProductionTraderRepository(
 
                     saleMutex.withLock {
                         val currentLocal = _invoicesFlow.value
-                        val pending = currentLocal.filter { it.clientEventId != null && it.outboxStatus != "CONFIRMED" }
+                        val pending = currentLocal.filter {
+                            it.clientEventId != null &&
+                                it.outboxStatus != "CONFIRMED" &&
+                                it.outboxStatus != OutboxStatus.REJECTED.wireValue &&
+                                it.outboxStatus != OutboxStatus.REJECTION_ACKNOWLEDGED.wireValue
+                        }
                         val mergedList = pending + mergeServerInvoices(serverList, currentLocal)
                         _invoicesFlow.value = mergedList
                         Result.success(mergedList)

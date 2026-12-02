@@ -20,6 +20,7 @@ import com.example.data.mobile.readclient.http.OkHttpTransport
 import com.example.data.mobile.session.*
 import com.example.data.mobile.sync.HttpSaleSyncGateway
 import com.example.data.mobile.sync.SyncDiagnostics
+import com.example.data.mobile.sync.SyncStatusOutcome
 import com.example.model.*
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
@@ -105,11 +106,14 @@ class PairedProductionSaleTest {
     private fun invoiceFor(
         items: List<BasketItem>,
         minorUnits: Int,
-        timestamp: String = Instant.now().toString()
+        timestamp: String = Instant.now().toString(),
+        cashReceivedExact: BigDecimal? = null,
+        changeReturnedExact: BigDecimal = BigDecimal.ZERO
     ): InvoiceRecord {
         val total = items.fold(BigDecimal.ZERO) { sum, item ->
             sum.add(item.calculateLine(minorUnits).lineTotal.value)
         }
+        val tendered = cashReceivedExact ?: total
         val event = ClientUuid.random().value
         return InvoiceRecord(
             id = event,
@@ -120,8 +124,8 @@ class PairedProductionSaleTest {
             subtotalExact = total,
             discountExact = BigDecimal.ZERO,
             netTotalExact = total,
-            cashReceivedExact = total,
-            changeReturnedExact = BigDecimal.ZERO,
+            cashReceivedExact = tendered,
+            changeReturnedExact = changeReturnedExact,
             customerNote = "",
             cashierNameAr = "",
             cashierNameEn = "",
@@ -149,10 +153,12 @@ class PairedProductionSaleTest {
         val secondDevice = ClientUuid.parse(handoff.require("second_device").asString())
         val otherDevice = ClientUuid.parse(handoff.require("other_device").asString())
         val revokedDevice = ClientUuid.parse(handoff.require("revoked_device").asString())
+        val managerDevice = ClientUuid.parse(handoff.require("manager_device").asString())
         val foreignCompany = ServerUlid.parse(handoff.require("foreign_company").asString())
 
         val upstream = OkHttpTransport(origin, allowHttpLoopback = true)
         var dropOnlineCommitReply = false
+        var dropOnlineRequestBeforeServer = false
         var dropOfflineCommitReply = false
         var retainedOnlineCommit: TransportRequest? = null
         var retainedOfflineCommit: TransportRequest? = null
@@ -199,6 +205,10 @@ class PairedProductionSaleTest {
 
         val transport = object : ReadClientTransport {
             override fun execute(request: TransportRequest): TransportResponse {
+                if (request.method == HttpMethod.POST && request.path.endsWith("/sales/online-cash") && dropOnlineRequestBeforeServer) {
+                    dropOnlineRequestBeforeServer = false
+                    throw HttpTransportException(HttpTransportException.CATEGORY_TIMEOUT, "Qualifier simulated pre-delivery timeout")
+                }
                 val response = upstream.execute(request)
                 val exchange = RecordedHttpExchange(request.method, request.path, response.statusCode, response.body)
                 observedExchanges.add(exchange)
@@ -242,6 +252,8 @@ class PairedProductionSaleTest {
 
         var ilsCompany: ServerUlid? = null
         var ilsOnlineEventId: ClientUuid? = null
+        var ilsOnlineRejectedEventId: ClientUuid? = null
+        var ilsOnlineRejectProductId: ServerUlid? = null
         var ilsLeaseId: ClientUuid? = null
         var ilsProductId: ServerUlid? = null
         var ilsProductUnitId: ServerUlid? = null
@@ -252,6 +264,59 @@ class PairedProductionSaleTest {
         var ilsExclusiveTaxId: ServerUlid? = null
         var ilsMinorUnits: Int = 2
         var ilsOffline1Id: String? = null
+
+        suspend fun openScopedSessionRepo(
+            login: AuthLoginSuccessResponse,
+            scopedDevice: ClientUuid,
+            targetCompany: ServerUlid,
+            prefix: String
+        ): Triple<File, OutboxDatabase, Pair<OutboxRepositoryImpl, ProductionTraderRepository>> {
+            val bootstrap = requireSuccess(client.getBootstrap(login.token, targetCompany))
+            val dbFile = File(context.filesDir, "$prefix-${ClientUuid.random().value}.db")
+            val db = OutboxDatabase.buildDatabase(context, dbFile.absolutePath, allowMainThreadQueries = true)
+            val authScope = CurrentAuthScope(targetCompany, login.actor.id, scopedDevice, login.token, 1L)
+            val leaseStore = SqliteOfflineLeaseStore(crypto, bootIdentity = { "paired-jvm-boot" }) {
+                db.openHelper.writableDatabase
+            }
+            val outbox = OutboxRepositoryImpl(
+                database = db,
+                payloadCipher = OutboxPayloadCipher(crypto),
+                requireLeaseAuthorization = true,
+                leaseAuthority = { l, e -> leaseStore.authorizesCapture(l, e) }
+            )
+            val repo = ProductionTraderRepository.fromReadReady(
+                readReady = StaffAuthState.ReadReady(
+                    session = StaffSessionRecord(
+                        token = login.token,
+                        actorUlid = login.actor.id,
+                        deviceUuid = scopedDevice,
+                        passwordEpoch = login.actor.passwordEpoch,
+                        expiresAt = login.expiresAt,
+                        selectedCompanyId = targetCompany,
+                        roleLabel = bootstrap.staff.role,
+                        actorName = bootstrap.staff.name,
+                        actorEmail = login.actor.email,
+                        createdAt = Instant.now().toString()
+                    ),
+                    bootstrap = bootstrap
+                ),
+                outboxRepository = outbox,
+                transport = transport,
+                baseOrigin = origin,
+                commandStore = InMemoryMerchantCommandStore(),
+                authScopeProvider = { authScope },
+                merchantReadClient = MerchantReadClient(
+                    transport = transport,
+                    baseOrigin = origin,
+                    allowHttpLoopback = true,
+                    tokenProvider = MerchantReadTokenProvider { reqCompany, _ ->
+                        if (reqCompany == targetCompany) login.token else null
+                    }
+                ),
+                offlineLeaseStore = leaseStore
+            ).also { it.isOfflineSalesCapabilityEnabled = true }
+            return Triple(dbFile, db, outbox to repo)
+        }
 
         try {
             val fixtures = handoff.require("fixtures").asArray()
@@ -697,6 +762,332 @@ class PairedProductionSaleTest {
                                         it.body.contains("STALE_TAX")
                                 }
                             )
+
+                            // 8) Online cash definitive terminal rejection, state repair + replay, altered-digest, restart recovery & unknown tender semantics
+                            val onlineRejectId = requireNotNull(fixture.optionalString("online_reject_product"))
+                            ilsOnlineRejectProductId = ServerUlid.parse(onlineRejectId)
+                            val onlineRejectProduct = products.single { it.id == onlineRejectId }
+
+                            // 8a. Online sale qty 2.0 > 1.0 stock with over-tender (50.00 / change 26.80) -> definitive rejection
+                            val rejLine = BasketItem(
+                                product = onlineRejectProduct,
+                                quantity = BigDecimal("2.0"),
+                                unitPriceExact = BigDecimal("10.00"),
+                                taxRateId = exclTax.id.value,
+                                taxRateExact = exclTax.rate.value,
+                                isTaxInclusive = false
+                            )
+                            val rejInvoice = invoiceFor(
+                                items = listOf(rejLine),
+                                minorUnits = cmu,
+                                cashReceivedExact = BigDecimal("50.00"),
+                                changeReturnedExact = BigDecimal("26.80")
+                            )
+                            val rejEventId = ClientUuid.parse(requireNotNull(rejInvoice.clientEventId))
+                            ilsOnlineRejectedEventId = rejEventId
+                            observedExchanges.clear()
+                            val rejResult = repo.recordSale(rejInvoice).getOrThrow()
+                            assertEquals("rejected", rejResult.outboxStatus)
+                            assertNull(rejResult.serverInvoiceUlid)
+                            assertNull(rejResult.serverPaymentUlid)
+                            assertTrue(rejResult.hasLocalTenderDetails)
+                            assertEquals(0, BigDecimal("50.00").compareTo(rejResult.cashReceivedExact))
+                            assertEquals(0, BigDecimal("26.80").compareTo(rejResult.changeReturnedExact))
+                            assertTrue(
+                                observedExchanges.any {
+                                    it.method == HttpMethod.POST &&
+                                        it.path.endsWith("/sales/online-cash") &&
+                                        it.statusCode == 409 &&
+                                        it.body.contains("CONFLICT")
+                                }
+                            )
+                            assertTrue(
+                                observedExchanges.any {
+                                    it.method == HttpMethod.GET &&
+                                        it.path.endsWith("/offline-events/${rejEventId.value}/status") &&
+                                        it.statusCode == 200 &&
+                                        it.body.contains("parked_conflict") &&
+                                        it.body.contains("INSUFFICIENT_STOCK") &&
+                                        it.body.contains("rejected")
+                                }
+                            )
+                            val rejRecord = requireNotNull(outbox.getRecord(company, auth.actorId, device, rejEventId))
+                            assertEquals(OutboxStatus.REJECTED, rejRecord.status)
+                            assertNull(rejRecord.deliveryState.invoiceUlid)
+                            assertNull(rejRecord.deliveryState.paymentUlid)
+                            assertEquals("50.00" to "26.80", outbox.loadLocalTender(company, auth.actorId, device, rejEventId, rejRecord.payloadDigest))
+                            val origRejPost = requireNotNull(retainedOnlineCommit)
+
+                            // New event is blocked while terminal rejection is unacknowledged
+                            val blockedNewWhileHeld = repo.recordSale(
+                                invoiceFor(
+                                    listOf(BasketItem(product, BigDecimal("1.0"), BigDecimal("10.00"), exclTax.id.value, exclTax.rate.value, false)),
+                                    cmu
+                                )
+                            )
+                            assertTrue(blockedNewWhileHeld.isFailure)
+
+                            // Altered payload on same client_event_id is rejected locally without mutating retained bytes
+                            val alteredLocal = repo.recordSale(
+                                invoiceFor(
+                                    listOf(BasketItem(onlineRejectProduct, BigDecimal("1.0"), BigDecimal("10.00"), exclTax.id.value, exclTax.rate.value, false)),
+                                    cmu
+                                ).copy(id = rejEventId.value, clientEventId = rejEventId.value)
+                            )
+                            assertTrue(alteredLocal.isFailure)
+                            assertEquals(rejRecord.payloadDigest, outbox.getRecord(company, auth.actorId, device, rejEventId)!!.payloadDigest)
+
+                            // Restart while rejected restores hold + over-tender cash details
+                            repo.close(); db.close()
+                            db = open(); repo = buildRepository()
+                            val rejOutboxRestarted = OutboxRepositoryImpl(db, payloadCipher = OutboxPayloadCipher(crypto))
+                            val restoredRej = requireNotNull(repo.restoreHeldSale().getOrThrow())
+                            assertEquals(rejEventId.value, restoredRej.clientEventId)
+                            assertEquals("rejected", restoredRej.outboxStatus)
+                            assertNull(restoredRej.serverInvoiceUlid)
+                            assertNull(restoredRej.serverPaymentUlid)
+                            assertTrue(restoredRej.hasLocalTenderDetails)
+                            assertEquals(0, BigDecimal("50.00").compareTo(restoredRej.cashReceivedExact))
+                            assertEquals(0, BigDecimal("26.80").compareTo(restoredRej.changeReturnedExact))
+
+                            // 8b. State repair via Manager HTTP stock adjustment (+5.0 -> 6.0 stock), exact replay stays rejected
+                            val managerLogin = loginRealStaff(
+                                client,
+                                managerDevice,
+                                credentials.require("manager_email").asString(),
+                                credentials.require("manager_password").asString()
+                            )
+                            val (mgrDbFile, mgrDb, mgrPair) = openScopedSessionRepo(
+                                managerLogin,
+                                managerDevice,
+                                company,
+                                "paired-mgr-repair"
+                            )
+                            val (_, mgrRepo) = mgrPair
+                            try {
+                                val mgrSession = UserSession(
+                                    id = managerLogin.actor.id.value,
+                                    name = mgrRepo.actorName,
+                                    username = managerLogin.actor.email,
+                                    role = UserRole.MANAGER,
+                                    branchNameAr = "الفرع الرئيسي",
+                                    branchNameEn = "Main Branch",
+                                    isDemoSession = false,
+                                    deviceSessionName = managerDevice.value
+                                )
+                                val adjMovement = mgrRepo.adjustProductStockExact(
+                                    productId = onlineRejectId,
+                                    deltaExact = BigDecimal("5.000000"),
+                                    reason = "Paired state repair after terminal rejection",
+                                    operator = mgrSession
+                                ).getOrThrow()
+                                assertEquals(0, BigDecimal("5.000000").compareTo(adjMovement.deltaExact))
+                                assertEquals(0, BigDecimal("6.000000").compareTo(requireNotNull(adjMovement.resultingStockExact)))
+                            } finally {
+                                mgrRepo.close()
+                                mgrDb.close()
+                                context.deleteDatabase(mgrDbFile.absolutePath)
+                                requireSuccess(client.authLogout(managerLogin.token, AuthLogoutRequest(managerDevice)))
+                            }
+
+                            // Exact HTTP replay after restock remains 409 CONFLICT; status lookup remains rejected with null IDs
+                            val exactReplayAfterRepair = upstream.execute(origRejPost)
+                            assertEquals(409, exactReplayAfterRepair.statusCode)
+                            val recheckedAfterRepair = repo.checkHeldSaleStatus(rejEventId.value).getOrThrow()
+                            assertEquals("rejected", recheckedAfterRepair.outboxStatus)
+                            assertNull(recheckedAfterRepair.serverInvoiceUlid)
+                            assertNull(recheckedAfterRepair.serverPaymentUlid)
+
+                            // Altered-digest HTTP replay returns 409 CONFLICT without altering server status/digest
+                            val origRejIntent = OnlineSaleIntentProfile.fromStrictJson(
+                                StrictJsonParser.parseObject(String(rejRecord.payloadBytes, StandardCharsets.UTF_8))
+                            )
+                            val alteredIntent = origRejIntent.copy(
+                                lines = listOf(origRejIntent.lines.single().copy(quantity = PositiveDecimalQuantity("1.000000"))),
+                                payment = origRejIntent.payment.copy(amount = MoneyAmount("11.600000"))
+                            )
+                            val alteredReplayHttp = upstream.execute(origRejPost.copy(body = alteredIntent.toWireRequestJson()))
+                            assertEquals(409, alteredReplayHttp.statusCode)
+                            val statusAfterAltered = upstream.execute(
+                                TransportRequest(
+                                    method = HttpMethod.GET,
+                                    path = "/api/mobile/v2/companies/${company.value}/offline-events/${rejEventId.value}/status",
+                                    baseOrigin = origin,
+                                    headers = mapOf("Accept" to "application/json", "Authorization" to "Bearer $primaryToken")
+                                )
+                            )
+                            assertEquals(200, statusAfterAltered.statusCode)
+                            val statusAfterObj = StrictJsonParser.parseObject(statusAfterAltered.body)
+                            assertEquals("parked_conflict", statusAfterObj.require("status").asString())
+                            assertEquals(rejRecord.payloadDigest, statusAfterObj.require("payload_digest").asString())
+                            assertTrue(statusAfterObj.require("official_invoice") is StrictJsonNull)
+
+                            // Altered-digest local record vs server response in checkHeldSaleStatus preserves UNKNOWN_ACK hold
+                            val (altDbFile, altDb, altPair) = openScopedSessionRepo(
+                                primaryLogin,
+                                device,
+                                company,
+                                "paired-alt-digest"
+                            )
+                            val (altOutbox, altRepo) = altPair
+                            try {
+                                assertTrue(
+                                    altOutbox.captureOnlineSaleIntent(
+                                        companyId = company,
+                                        actorId = auth.actorId,
+                                        deviceId = device,
+                                        currencyMinorUnits = cmu,
+                                        profile = alteredIntent
+                                    ) is CaptureResult.Created
+                                )
+                                val altClaim = altOutbox.claimNextBatch(company, auth.actorId, device, 1, 30_000L, rejEventId)
+                                assertTrue(altOutbox.recordTimeout(company, auth.actorId, device, rejEventId, altClaim.claimToken, SyncDiagnostics.TRANSIENT_TIMEOUT))
+                                val altChecked = altRepo.checkHeldSaleStatus(rejEventId.value).getOrThrow()
+                                assertEquals("unknown_ack", altChecked.outboxStatus)
+                                assertNull(altChecked.serverInvoiceUlid)
+                                assertEquals(rejEventId.value, altRepo.restoreHeldSale().getOrThrow()?.clientEventId)
+                            } finally {
+                                altRepo.close()
+                                altDb.close()
+                                context.deleteDatabase(altDbFile.absolutePath)
+                            }
+
+                            // 8c. Local acknowledgement executes zero HTTP requests, then intentional corrected new event succeeds
+                            val httpBeforeAck = allExchanges.size
+                            repo.acknowledgeRejectedSale(rejEventId.value).getOrThrow()
+                            assertEquals(httpBeforeAck, allExchanges.size)
+                            assertEquals(OutboxStatus.REJECTION_ACKNOWLEDGED, rejOutboxRestarted.getRecord(company, auth.actorId, device, rejEventId)!!.status)
+                            assertNull(repo.restoreHeldSale().getOrThrow())
+                            assertFalse(repo.invoicesFlow.value.any { it.clientEventId == rejEventId.value })
+                            assertTrue(repo.recordSale(restoredRej).isFailure)
+
+                            repo.prepareOfflineCatalog(2, 30) {}.getOrThrow()
+                            val refreshedOnlineRejectProduct = repo.getProducts().single { it.id == onlineRejectId }
+                            val corrInvoice = invoiceFor(
+                                items = listOf(
+                                    BasketItem(
+                                        product = refreshedOnlineRejectProduct,
+                                        quantity = BigDecimal("2.0"),
+                                        unitPriceExact = BigDecimal("10.00"),
+                                        taxRateId = exclTax.id.value,
+                                        taxRateExact = exclTax.rate.value,
+                                        isTaxInclusive = false
+                                    )
+                                ),
+                                minorUnits = cmu,
+                                cashReceivedExact = BigDecimal("50.00"),
+                                changeReturnedExact = BigDecimal("26.80")
+                            )
+                            val corrPosted = repo.recordSale(corrInvoice).getOrThrow()
+                            assertEquals("CONFIRMED", corrPosted.outboxStatus)
+                            assertNotNull(corrPosted.serverInvoiceUlid)
+                            assertNotNull(corrPosted.serverPaymentUlid)
+                            assertNotEquals(corrPosted.serverInvoiceUlid, corrPosted.serverPaymentUlid)
+                            assertTrue(corrPosted.hasLocalTenderDetails)
+                            assertEquals(0, BigDecimal("50.00").compareTo(corrPosted.cashReceivedExact))
+                            assertEquals(0, BigDecimal("26.80").compareTo(corrPosted.changeReturnedExact))
+                            assertOnlineWireTotals(requireNotNull(corrPosted.clientEventId), "23.200000")
+
+                            // 8d. Pre-upgrade CONFLICT online intent (missing localTender) -> restart -> GET status-only -> REJECTED with unknown tender/change + corrupt local_cash fail-closed
+                            val oldConfEventId = ClientUuid.random()
+                            val oldConfProfile = OnlineSaleIntentProfile(
+                                actorId = auth.actorId,
+                                clientEventId = oldConfEventId,
+                                companyId = company,
+                                currency = bootstrap.baseCurrency,
+                                currencyMinorUnits = cmu,
+                                customerId = bootstrap.walkInCustomerId,
+                                deviceId = device,
+                                lines = listOf(
+                                    OnlineSaleIntentLine(
+                                        productId = ServerUlid.parse(onlineRejectId),
+                                        productUnitId = ServerUlid.parse(requireNotNull(onlineRejectProduct.productUnitId)),
+                                        conversionToBase = PositiveDecimalQuantity("1.000000"),
+                                        quantity = PositiveDecimalQuantity("10.000000"),
+                                        unitPrice = MoneyAmount("10.000000"),
+                                        taxRateId = exclTax.id,
+                                        taxRate = exclTax.rate,
+                                        taxInclusive = false
+                                    )
+                                ),
+                                payment = OnlineSaleIntentPayment("full", "cash", bootstrap.approvedCashAccount.id, MoneyAmount("116.000000")),
+                                warehouseId = bootstrap.defaultWarehouse.id
+                            )
+                            val activeOutbox = OutboxRepositoryImpl(db, payloadCipher = OutboxPayloadCipher(crypto))
+                            assertTrue(
+                                activeOutbox.captureOnlineSaleIntent(
+                                    companyId = company,
+                                    actorId = auth.actorId,
+                                    deviceId = device,
+                                    currencyMinorUnits = cmu,
+                                    profile = oldConfProfile,
+                                    localTender = null
+                                ) is CaptureResult.Created
+                            )
+                            val oldClaim = activeOutbox.claimNextBatch(company, auth.actorId, device, 1, 30_000L, oldConfEventId)
+                            assertTrue(activeOutbox.markClaimConflict(company, auth.actorId, device, oldConfEventId, oldClaim.claimToken, SyncDiagnostics.BUSINESS_CONFLICT))
+                            val oldConfPost = upstream.execute(
+                                TransportRequest(
+                                    method = HttpMethod.POST,
+                                    path = "/api/mobile/v2/companies/${company.value}/sales/online-cash",
+                                    baseOrigin = origin,
+                                    headers = mapOf(
+                                        "Accept" to "application/json",
+                                        "Content-Type" to "application/json; charset=utf-8",
+                                        "Authorization" to "Bearer $primaryToken"
+                                    ),
+                                    body = oldConfProfile.toWireRequestJson()
+                                )
+                            )
+                            assertEquals(409, oldConfPost.statusCode)
+
+                            // Restart DB/repo -> restores old CONFLICT without HTTP and with unknown local tender
+                            repo.close(); db.close()
+                            db = open(); repo = buildRepository()
+                            val httpBeforeOldRestore = allExchanges.size
+                            val restoredOldConf = requireNotNull(repo.restoreHeldSale().getOrThrow())
+                            assertEquals(httpBeforeOldRestore, allExchanges.size)
+                            assertEquals(oldConfEventId.value, restoredOldConf.clientEventId)
+                            assertEquals("conflict", restoredOldConf.outboxStatus)
+                            assertFalse(restoredOldConf.hasLocalTenderDetails)
+                            assertNull(restoredOldConf.serverInvoiceUlid)
+                            assertNull(restoredOldConf.serverPaymentUlid)
+                            assertTrue(repo.recordSale(invoiceFor(listOf(BasketItem(product, BigDecimal("1.0"), BigDecimal("10.00"), exclTax.id.value, exclTax.rate.value, false)), cmu)).isFailure)
+
+                            // Status check reconciles old CONFLICT via GET /status ONLY (zero POST) -> REJECTED with hasLocalTenderDetails = false
+                            observedExchanges.clear()
+                            val reconciledOld = repo.checkHeldSaleStatus(oldConfEventId.value).getOrThrow()
+                            assertEquals(1, observedExchanges.count { it.method == HttpMethod.GET && it.path.endsWith("/offline-events/${oldConfEventId.value}/status") })
+                            assertTrue(observedExchanges.none { it.method == HttpMethod.POST })
+                            assertEquals("rejected", reconciledOld.outboxStatus)
+                            assertFalse(reconciledOld.hasLocalTenderDetails)
+                            assertNull(reconciledOld.serverInvoiceUlid)
+                            assertNull(reconciledOld.serverPaymentUlid)
+
+                            // Corrupted outbox_local_cash ciphertext fails closed to hasLocalTenderDetails = false across restart
+                            db.openHelper.writableDatabase.execSQL(
+                                "INSERT INTO outbox_local_cash (company_id, actor_id, device_id, client_event_id, payload_digest, encrypted_payload) VALUES (?, ?, ?, ?, ?, ?)",
+                                arrayOf<Any>(company.value, auth.actorId.value, device.value, oldConfEventId.value, oldConfProfile.computePayloadDigest().value, byteArrayOf(0x01, 0x02, 0x03))
+                            )
+                            repo.close(); db.close()
+                            db = open(); repo = buildRepository()
+                            val restoredCorrupt = requireNotNull(repo.restoreHeldSale().getOrThrow())
+                            assertEquals("rejected", restoredCorrupt.outboxStatus)
+                            assertFalse(restoredCorrupt.hasLocalTenderDetails)
+
+                            val httpBeforeOldAck = allExchanges.size
+                            repo.acknowledgeRejectedSale(oldConfEventId.value).getOrThrow()
+                            assertEquals(httpBeforeOldAck, allExchanges.size)
+                            assertNull(repo.restoreHeldSale().getOrThrow())
+
+                            // Offline conflicts remain untouched in CONFLICT alongside acknowledged online rejections; server history excludes rejected entries
+                            val outboxEnd = OutboxRepositoryImpl(db, payloadCipher = OutboxPayloadCipher(crypto))
+                            assertEquals(OutboxStatus.CONFLICT, outboxEnd.getRecord(company, auth.actorId, device, stockEventId)!!.status)
+                            assertEquals(OutboxStatus.CONFLICT, outboxEnd.getRecord(company, auth.actorId, device, staleTaxEventId)!!.status)
+                            assertEquals(2, repo.getRejectedCashSales().size)
+                            val serverHistory = repo.refreshInvoices().getOrThrow()
+                            assertEquals(6, serverHistory.size)
+                            assertFalse(serverHistory.any { it.clientEventId == rejEventId.value || it.clientEventId == oldConfEventId.value })
                         }
 
                         "jod_inclusive" -> {
@@ -812,6 +1203,8 @@ class PairedProductionSaleTest {
             // -----------------------------------------------------------------
             val targetCompany = requireNotNull(ilsCompany)
             val targetOnlineEvent = requireNotNull(ilsOnlineEventId)
+            val targetRejectedEvent = requireNotNull(ilsOnlineRejectedEventId)
+            val targetRejectProductId = requireNotNull(ilsOnlineRejectProductId)
             val targetLeaseId = requireNotNull(ilsLeaseId)
             val targetProductId = requireNotNull(ilsProductId)
             val targetProductUnitId = requireNotNull(ilsProductUnitId)
@@ -882,6 +1275,15 @@ class PairedProductionSaleTest {
                 )
             )
             assertEquals(403, foreignStatusResp.statusCode)
+            val foreignGatewayOutcome = HttpSaleSyncGateway(transport, origin) { primaryToken }.checkStatus(
+                companyId = foreignCompany,
+                actorId = primaryLogin.actor.id,
+                deviceId = device,
+                clientEventId = targetRejectedEvent,
+                payloadDigest = PayloadDigest.fromBytes(byteArrayOf(0)),
+                expectedIntent = null
+            )
+            assertTrue(foreignGatewayOutcome is SyncStatusOutcome.MembershipDenied && foreignGatewayOutcome.membershipRevoked)
 
             // Helper to build a signed OfflineSaleEventV2 wire intake body for cross-actor / cross-device probes
             fun offlineIntakeWire(actor: ServerUlid, dev: ClientUuid, leaseId: ClientUuid): String {
@@ -959,6 +1361,44 @@ class PairedProductionSaleTest {
                     )
                 )
                 assertEquals(403, crossActorStatus.statusCode)
+                val crossActorRejectedStatus = upstream.execute(
+                    TransportRequest(
+                        method = HttpMethod.GET,
+                        path = "/api/mobile/v2/companies/${targetCompany.value}/offline-events/${targetRejectedEvent.value}/status",
+                        baseOrigin = origin,
+                        headers = mapOf("Accept" to "application/json", "Authorization" to "Bearer ${otherLogin.token}")
+                    )
+                )
+                assertEquals(403, crossActorRejectedStatus.statusCode)
+
+                // Foreign mismatch hold through real ProductionTraderRepository + HttpSaleSyncGateway
+                val (otherDbFile, otherDb, otherPair) = openScopedSessionRepo(
+                    otherLogin,
+                    otherDevice,
+                    targetCompany,
+                    "paired-other-hold"
+                )
+                val (otherOutbox, otherRepo) = otherPair
+                try {
+                    otherRepo.prepareOfflineCatalog(2, 30) {}.getOrThrow()
+                    val otherProd = otherRepo.getProducts().single { it.id == targetProductId.value }
+                    val foreignHold = otherRepo.recordSale(
+                        invoiceFor(
+                            listOf(BasketItem(otherProd, BigDecimal("1.0"), BigDecimal("10.00"), targetTaxId.value, BigDecimal("16.00"), false)),
+                            ilsMinorUnits
+                        ).copy(id = targetRejectedEvent.value, clientEventId = targetRejectedEvent.value)
+                    ).getOrThrow()
+                    assertEquals("conflict", foreignHold.outboxStatus)
+                    assertNull(foreignHold.serverInvoiceUlid)
+                    assertNotNull(otherRepo.restoreHeldSale().getOrThrow())
+                    assertEquals("conflict", otherRepo.checkHeldSaleStatus(targetRejectedEvent.value).getOrThrow().outboxStatus)
+                    assertTrue(otherRepo.acknowledgeRejectedSale(targetRejectedEvent.value).isFailure)
+                    assertEquals(OutboxStatus.CONFLICT, otherOutbox.getRecord(targetCompany, otherLogin.actor.id, otherDevice, targetRejectedEvent)!!.status)
+                } finally {
+                    otherRepo.close()
+                    otherDb.close()
+                    context.deleteDatabase(otherDbFile.absolutePath)
+                }
 
                 val crossActorOnlineRetry = upstream.execute(
                     TransportRequest(
@@ -1032,6 +1472,15 @@ class PairedProductionSaleTest {
                 )
             )
             assertEquals(403, crossDeviceStatus.statusCode)
+            val crossDeviceRejectedStatus = executeRawRecorded(
+                TransportRequest(
+                    method = HttpMethod.GET,
+                    path = "/api/mobile/v2/companies/${targetCompany.value}/offline-events/${targetRejectedEvent.value}/status",
+                    baseOrigin = origin,
+                    headers = mapOf("Accept" to "application/json", "Authorization" to "Bearer ${secondLogin.token}")
+                )
+            )
+            assertEquals(403, crossDeviceRejectedStatus.statusCode)
 
             val crossDeviceOffline = executeRawRecorded(
                 TransportRequest(
@@ -1099,6 +1548,34 @@ class PairedProductionSaleTest {
                 val secondLease = secondRepo.acquireOfflineSaleLease().getOrThrow()
                 val exclTax = secondBootstrap.taxes.single { it.id == requireNotNull(secondLease.taxRateId) }
                 val prod = secondRepo.getProducts().single { it.id == targetProductId.value }
+                val secRejectProd = secondRepo.getProducts().single { it.id == targetRejectProductId.value }
+
+                // Unknown online status hold via pre-delivery timeout + GET /status returning unknown (zero auto-POST)
+                dropOnlineRequestBeforeServer = true
+                val secUnknown = secondRepo.recordSale(
+                    invoiceFor(
+                        listOf(BasketItem(secRejectProd, BigDecimal("2.0"), BigDecimal("10.00"), exclTax.id.value, exclTax.rate.value, false)),
+                        secondRepo.currencyMinorUnits
+                    )
+                ).getOrThrow()
+                val secUnknownId = ClientUuid.parse(requireNotNull(secUnknown.clientEventId))
+                assertEquals("unknown_ack", secUnknown.outboxStatus)
+                assertNull(secUnknown.serverInvoiceUlid)
+                observedExchanges.clear()
+                val secUnknownCheck = secondRepo.checkHeldSaleStatus(secUnknownId.value).getOrThrow()
+                assertEquals(1, observedExchanges.count { it.method == HttpMethod.GET && it.path.endsWith("/offline-events/${secUnknownId.value}/status") && it.statusCode == 200 })
+                assertTrue(observedExchanges.none { it.method == HttpMethod.POST })
+                assertEquals("unknown_ack", secUnknownCheck.outboxStatus)
+                assertEquals(secUnknownId.value, secondRepo.restoreHeldSale().getOrThrow()?.clientEventId)
+                assertTrue(
+                    secondRepo.recordSale(
+                        invoiceFor(
+                            listOf(BasketItem(prod, BigDecimal("1.0"), BigDecimal("10.00"), exclTax.id.value, exclTax.rate.value, false)),
+                            secondRepo.currencyMinorUnits
+                        )
+                    ).isFailure
+                )
+
                 secondRepo.isNetworkOffline = true
                 val retainedLocal = secondRepo.recordSale(
                     invoiceFor(
@@ -1111,6 +1588,12 @@ class PairedProductionSaleTest {
 
                 requireSuccess(client.authLogout(secondLogin.token, AuthLogoutRequest(secondDevice)))
                 secondRepo.isNetworkOffline = false
+                val authDeniedOnline = secondRepo.checkHeldSaleStatus(secUnknownId.value).getOrThrow()
+                assertEquals("auth_blocked", authDeniedOnline.outboxStatus)
+                assertTrue(secondOutbox.isQueueLocked(targetCompany, secondLogin.actor.id, secondDevice))
+                assertEquals("auth_blocked", secondRepo.restoreHeldSale().getOrThrow()?.outboxStatus)
+                assertTrue(secondRepo.acknowledgeRejectedSale(secUnknownId.value).isFailure)
+
                 val revokedSync = secondRepo.syncOfflineSales().getOrThrow()
                 assertTrue(revokedSync.authBlocked)
                 assertEquals(0, revokedSync.confirmedCount)
@@ -1181,6 +1664,20 @@ class PairedProductionSaleTest {
                 val devLease = devRepo.acquireOfflineSaleLease().getOrThrow()
                 val exclTax = devBootstrap.taxes.single { it.id == requireNotNull(devLease.taxRateId) }
                 val prod = devRepo.getProducts().single { it.id == targetProductId.value }
+                val devRejectProd = devRepo.getProducts().single { it.id == targetRejectProductId.value }
+
+                // Record an online terminal rejection BEFORE device revocation, then verify auth-lock blocks local acknowledgement
+                val devRejSale = devRepo.recordSale(
+                    invoiceFor(
+                        listOf(BasketItem(devRejectProd, BigDecimal("8.0"), BigDecimal("10.00"), exclTax.id.value, exclTax.rate.value, false)),
+                        devRepo.currencyMinorUnits
+                    )
+                ).getOrThrow()
+                val devRejId = ClientUuid.parse(requireNotNull(devRejSale.clientEventId))
+                assertEquals("rejected", devRejSale.outboxStatus)
+                assertNull(devRejSale.serverInvoiceUlid)
+                assertNull(devRejSale.serverPaymentUlid)
+
                 devRepo.isNetworkOffline = true
                 val devCaptured = devRepo.recordSale(
                     invoiceFor(
@@ -1210,6 +1707,11 @@ class PairedProductionSaleTest {
                 assertEquals(OutboxStatus.AUTH_BLOCKED, afterDevRevoke.status)
                 assertEquals(beforeDevRevoke.payloadDigest, afterDevRevoke.payloadDigest)
                 assertArrayEquals(beforeDevRevoke.payloadBytes, afterDevRevoke.payloadBytes)
+                observedExchanges.clear()
+                assertEquals("rejected", devRepo.restoreHeldSale().getOrThrow()?.outboxStatus)
+                assertEquals("rejected", devRepo.checkHeldSaleStatus(devRejId.value).getOrThrow().outboxStatus)
+                assertTrue(observedExchanges.isEmpty())
+                assertTrue(devRepo.acknowledgeRejectedSale(devRejId.value).isFailure)
 
                 // Revoked device login is rejected with 401
                 val revChal = requireSuccess(client.authChallenge(AuthChallengeRequest(revokedDevice, "paired-test", "android")))
