@@ -136,7 +136,7 @@ class PairedProductionSaleTest {
         assumeTrue("NOT RUN: owned paired financial slot has not been assigned", !path.isNullOrBlank())
         val handoff = privateJson(requireNotNull(path))
         val rawExpectedBackend = System.getenv("PAIRED_BACKEND_SHA")
-        val expectedBackend = rawExpectedBackend ?: "220f5c78fcedcbd2b045d0e9100317a11da07504"
+        val expectedBackend = requireNotNull(rawExpectedBackend) { "Explicit backend SHA required" }
         require(Regex("^[0-9a-f]{40}$").matches(expectedBackend)) {
             "PAIRED_BACKEND_SHA must be an explicit 40-character lowercase git commit SHA"
         }

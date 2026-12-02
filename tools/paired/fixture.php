@@ -3,9 +3,8 @@
 declare(strict_types=1);
 
 $root = realpath((string) getenv('PAIRED_BACKEND_ROOT'));
-$defaultSha = '220f5c78fcedcbd2b045d0e9100317a11da07504';
 $rawSha = getenv('PAIRED_BACKEND_SHA');
-$sha = $rawSha === false ? $defaultSha : $rawSha;
+$sha = $rawSha;
 if (!$root || !is_string($sha) || preg_match('/\A[0-9a-f]{40}\z/', $sha) !== 1) {
     throw new RuntimeException('PAIRED_BACKEND_SHA must be an explicit 40-character lowercase git commit SHA.');
 }

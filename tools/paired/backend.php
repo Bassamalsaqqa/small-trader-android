@@ -4,9 +4,8 @@ declare(strict_types=1);
 
 // Test support only. No framework boot or socket without explicit slot assignment.
 $root = realpath((string) getenv('PAIRED_BACKEND_ROOT'));
-$defaultSha = '220f5c78fcedcbd2b045d0e9100317a11da07504';
 $rawSha = getenv('PAIRED_BACKEND_SHA');
-$sha = $rawSha === false ? $defaultSha : $rawSha;
+$sha = $rawSha;
 if (!is_string($sha) || preg_match('/\A[0-9a-f]{40}\z/', $sha) !== 1) {
     throw new RuntimeException('PAIRED_BACKEND_SHA must be an explicit 40-character lowercase git commit SHA.');
 }
@@ -16,6 +15,15 @@ if (!$root || getenv('PAIRED_OWNED_SLOT') !== '3342' || getenv('PAIRED_EXECUTE')
 $head = trim((string) shell_exec('git -C '.escapeshellarg($root).' rev-parse HEAD'));
 if ($head !== $sha || trim((string) shell_exec('git -C '.escapeshellarg($root).' status --porcelain --untracked-files=no')) !== '') {
     throw new RuntimeException('Backend source pin or tracked cleanliness mismatch.');
+}
+$android = dirname(__DIR__, 2);
+$androidSha = getenv('PAIRED_ANDROID_SHA');
+if (!is_string($androidSha) || preg_match('/\A[0-9a-f]{40}\z/', $androidSha) !== 1) {
+    throw new RuntimeException('PAIRED_ANDROID_SHA must be an explicit 40-character lowercase git commit SHA.');
+}
+$androidHead = trim((string) shell_exec('git -C '.escapeshellarg($android).' rev-parse HEAD'));
+if ($androidHead !== $androidSha || trim((string) shell_exec('git -C '.escapeshellarg($android).' status --porcelain --untracked-files=no')) !== '') {
+    throw new RuntimeException('Android source pin or tracked cleanliness mismatch.');
 }
 require $root.'/vendor/autoload.php';
 use Tests\Support\DisposableMariaDbSchema;
@@ -49,6 +57,7 @@ try {
         'PAIRED_PRIVATE_DIR' => $dir,
         'PAIRED_BACKEND_ROOT' => $root,
         'PAIRED_BACKEND_SHA' => $sha,
+        'PAIRED_ANDROID_SHA' => $androidSha,
     ];
     $fixture = new Process([PHP_BINARY, __DIR__.'/fixture.php'], $root, $env);
     $fixture->setTimeout(120)->mustRun();
@@ -72,6 +81,7 @@ try {
     $gradleEnv = array_filter([
         'SMALL_TRADER_FINANCIAL_PILOT_HANDOFF' => $dir.'/handoff.json',
         'PAIRED_BACKEND_SHA' => $sha,
+        'PAIRED_ANDROID_SHA' => $androidSha,
         'JAVA_HOME' => getenv('JAVA_HOME') ?: null,
         'ANDROID_HOME' => getenv('ANDROID_HOME') ?: null,
         'JAVA_TOOL_OPTIONS' => '-XX:ActiveProcessorCount=1 -XX:CICompilerCount=2 -XX:TieredStopAtLevel=1 -XX:+UseSerialGC -Xss512k',
@@ -80,7 +90,8 @@ try {
     $gradleCommand = [
         $android.'/gradlew', '--offline', '--no-daemon', '--max-workers=1',
         '-Dorg.gradle.workers.max=1', '-Dorg.gradle.parallel=false',
-        '-Dorg.gradle.jvmargs=-Xmx1536m -XX:+UseSerialGC -Dfile.encoding=UTF-8',
+        '-Dorg.gradle.jvmargs=-Xmx1536m -XX:ActiveProcessorCount=1 -XX:CICompilerCount=2 -XX:+UseSerialGC -Xss512k -Dfile.encoding=UTF-8',
+        '-Pkotlin.compiler.execution.strategy=in-process',
         ':app:testDebugUnitTest', '--tests', 'com.example.data.PairedProductionSaleTest',
     ];
     if (is_executable('/usr/bin/taskset')) {
@@ -103,6 +114,7 @@ try {
     file_put_contents($dir.'/verify.log', $verify->getOutput().$verify->getErrorOutput());
     fwrite(STDOUT, "verify.php exit: {$verifyExit}".PHP_EOL);
     if (!$verify->isSuccessful()) { throw new RuntimeException("Paired verification failed (exit {$verifyExit}); private diagnostics retained."); }
+    file_put_contents($dir.'/source-pins.json', json_encode(['backend' => $sha, 'android' => $androidSha], JSON_PRETTY_PRINT | JSON_THROW_ON_ERROR));
     $succeeded = true;
     fwrite(STDOUT, "Paired repository smoke and six reconciliations passed.\n");
 } finally {
