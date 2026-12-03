@@ -34,6 +34,11 @@ use Symfony\Component\Process\Process;
 umask(0077);
 $dir = sys_get_temp_dir().'/paired-'.bin2hex(random_bytes(12));
 mkdir($dir, 0700);
+$writeArtifact = static function (string $name, string $contents) use ($dir): void {
+    if (file_put_contents($dir.'/'.$name, $contents) !== strlen($contents)) {
+        throw new RuntimeException('Unable to preserve complete paired evidence.');
+    }
+};
 $schema = null;
 $server = null;
 $succeeded = false;
@@ -94,12 +99,13 @@ try {
         'GRADLE_OPTS' => '-Xmx512m -Dorg.gradle.daemon=false',
     ], static fn ($value): bool => is_string($value) && $value !== '');
     $gradleCommand = [
-        $android.'/gradlew', '--offline', '--no-build-cache', '--rerun-tasks', '--no-daemon', '--no-configuration-cache', '--no-watch-fs', '--max-workers=1',
+        $android.'/gradlew', '--offline', '--no-build-cache', '--no-daemon', '--no-configuration-cache', '--no-watch-fs', '--max-workers=1',
         '-Dorg.gradle.workers.max=1', '-Dorg.gradle.parallel=false',
         '-Dorg.gradle.jvmargs=-Xmx1536m -XX:ActiveProcessorCount=1 -XX:+UseSerialGC -XX:-TieredCompilation -XX:CICompilerCount=1 -Xss512k -Dfile.encoding=UTF-8',
         '-Pkotlin.compiler.execution.strategy=in-process',
         '-Psmalltrader.lowThreadTests=true',
-        ':app:testDebugUnitTest', '--tests', 'com.example.data.PairedProductionSaleTest',
+        // Force fresh test execution without rebuilding unchanged compilation dependencies.
+        ':app:testDebugUnitTest', '--rerun', '--tests', 'com.example.data.PairedProductionSaleTest',
     ];
     if (is_executable('/usr/bin/taskset')) {
         array_unshift($gradleCommand, '/usr/bin/taskset', '-c', '0,1');
@@ -108,10 +114,12 @@ try {
     // Keep private test diagnostics private: never stream HTTP payloads, credentials or intents.
     $test->setTimeout(600)->run();
     $testExit = $test->getExitCode() ?? 1;
-    file_put_contents($dir.'/gradle.log', $test->getOutput().$test->getErrorOutput());
+    $writeArtifact('gradle.log', $test->getOutput().$test->getErrorOutput());
     $junitSource = $android.'/app/build/test-results/testDebugUnitTest/TEST-com.example.data.PairedProductionSaleTest.xml';
     if (is_file($junitSource) && !is_link($junitSource)) {
-        @copy($junitSource, $dir.'/junit.xml');
+        if (!copy($junitSource, $dir.'/junit.xml')) {
+            throw new RuntimeException('Unable to preserve paired JUnit evidence.');
+        }
     }
     fwrite(STDOUT, "PairedProductionSaleTest exit: {$testExit}".PHP_EOL);
     if (!$test->isSuccessful()) { throw new RuntimeException("Paired test failed (exit {$testExit}); private diagnostics retained."); }
@@ -123,7 +131,7 @@ try {
     $verify = new Process([PHP_BINARY, __DIR__.'/verify.php'], $root, $env);
     $verify->setTimeout(120)->run();
     $verifyExit = $verify->getExitCode() ?? 1;
-    file_put_contents($dir.'/verify.log', $verify->getOutput().$verify->getErrorOutput());
+    $writeArtifact('verify.log', $verify->getOutput().$verify->getErrorOutput());
     fwrite(STDOUT, "verify.php exit: {$verifyExit}".PHP_EOL);
     if (!$verify->isSuccessful()) { throw new RuntimeException("Paired verification failed (exit {$verifyExit}); private diagnostics retained."); }
     $proof = json_decode($verify->getOutput(), true, flags: JSON_THROW_ON_ERROR);
@@ -135,7 +143,7 @@ try {
     if (($proof['foreign_company']['six_reconciliations_healthy'] ?? null) !== true || count($proof['reconciliations'] ?? []) !== 6) {
         throw new RuntimeException('Verifier did not produce complete reconciliation evidence.');
     }
-    file_put_contents($dir.'/source-pins.json', json_encode(['backend' => $sha, 'android' => $androidSha], JSON_PRETTY_PRINT | JSON_THROW_ON_ERROR));
+    $writeArtifact('source-pins.json', json_encode(['backend' => $sha, 'android' => $androidSha], JSON_PRETTY_PRINT | JSON_THROW_ON_ERROR));
     $succeeded = true;
     fwrite(STDOUT, "Paired repository smoke and six reconciliations passed.\n");
 } finally {
