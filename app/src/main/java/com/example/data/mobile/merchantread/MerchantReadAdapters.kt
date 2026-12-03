@@ -151,7 +151,8 @@ object MerchantReadAdapter {
             taxExact = serverItem.tax,
             serverPaidExact = authoritativePaid,
             serverReturnedExact = authoritativeReturned,
-            serverPaymentStatus = serverItem.paymentStatus
+            serverPaymentStatus = serverItem.paymentStatus,
+            serverLifecycleStatus = serverItem.status
         )
     }
 

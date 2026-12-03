@@ -1840,6 +1840,22 @@ class LiveSurfacesIntegrationUiTest {
     }
 
     @Test
+    fun zeroTotalDraftFallback_requiresExplicitVoidLifecycle() {
+        val draft = InvoiceRecord(
+            id = "draft-zero", invoiceNumber = 1, timestamp = "2026-12-03",
+            items = emptyList(), subtotalExact = BigDecimal.ZERO,
+            discountExact = BigDecimal.ZERO, netTotalExact = BigDecimal.ZERO,
+            cashReceivedExact = BigDecimal.ZERO, changeReturnedExact = BigDecimal.ZERO,
+            customerNote = "", cashierNameAr = "", cashierNameEn = "",
+            serverPaidExact = BigDecimal.ZERO, serverReturnedExact = BigDecimal.ZERO,
+            serverPaymentStatus = "ON_CREDIT", serverLifecycleStatus = "draft"
+        )
+        assertEquals(false, com.example.ui.screens.resolveReceiptAmounts(draft, null).isVoid)
+        assertEquals(false, com.example.ui.screens.resolveReceiptAmounts(draft.copy(serverLifecycleStatus = null), null).isVoid)
+        assertEquals(true, com.example.ui.screens.resolveReceiptAmounts(draft.copy(serverLifecycleStatus = "void"), null).isVoid)
+    }
+
+    @Test
     fun receiptAndHistory_partiallyPaidAndPartiallyReturned_detailUnavailableFallback_rendersAndSharesTruthfully() {
         val partialReturned = InvoiceRecord(
             id = "01JCV8X9M2NQW3TYZ4R5S67801",

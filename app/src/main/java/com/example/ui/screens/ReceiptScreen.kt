@@ -2181,8 +2181,7 @@ internal fun resolveReceiptAmounts(
     val remaining = liveDetail?.remainingDebitExact ?: receipt.remainingDebitExact
     val hasReturns = returned != null && returned.signum() > 0
     val hasRemaining = remaining.signum() > 0
-    val isVoid = liveDetail?.status == "void" ||
-        (liveDetail == null && receipt.serverPaymentStatus == "ON_CREDIT" && !hasRemaining && paid.signum() <= 0 && !hasReturns)
+    val isVoid = (liveDetail?.status ?: receipt.serverLifecycleStatus) == "void"
 
     val settlementKind = when {
         isVoid -> ReceiptSettlementKind.ON_CREDIT

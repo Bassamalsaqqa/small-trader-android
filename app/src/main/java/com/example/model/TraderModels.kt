@@ -403,9 +403,11 @@ data class InvoiceRecord(
     val taxExact: BigDecimal? = null,
     val serverPaidExact: BigDecimal? = null,
     val serverReturnedExact: BigDecimal? = null,
-    val serverPaymentStatus: String? = null
+    val serverPaymentStatus: String? = null,
+    val serverLifecycleStatus: String? = null
 ) {
     init {
+        require(serverLifecycleStatus == null || serverLifecycleStatus in setOf("draft", "posted", "void"))
         if (serverPaidExact != null) {
             require(serverPaidExact.compareTo(BigDecimal.ZERO) >= 0) {
                 "serverPaidExact must be non-negative, got $serverPaidExact"

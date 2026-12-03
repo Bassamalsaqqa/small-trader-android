@@ -1067,9 +1067,7 @@ fun RecentInvoiceRow(
     val returnedAmount = invoice.serverReturnedExact
     val hasReturns = returnedAmount != null && returnedAmount.signum() > 0
     val status = invoice.paymentStatus
-    val isVoidRecord = status == InvoicePaymentStatus.ON_CREDIT &&
-        invoice.remainingDebitExact.signum() <= 0 &&
-        invoice.serverPaymentStatus == "ON_CREDIT"
+    val isVoidRecord = invoice.serverLifecycleStatus == "void"
     val statusTone = when (status) {
         InvoicePaymentStatus.PAID_CASH, InvoicePaymentStatus.PAID -> StitchBadgeTone.SUCCESS
         InvoicePaymentStatus.PARTIAL -> StitchBadgeTone.WARNING
