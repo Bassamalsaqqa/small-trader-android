@@ -101,6 +101,7 @@ import com.example.ui.components.StitchBidiUtils
 import com.example.ui.components.StitchCard
 import com.example.ui.theme.MonoFontFamily
 import com.example.ui.theme.TraderTheme
+import com.example.viewmodel.ScopedProductAvailability
 import com.example.viewmodel.TraderUiState
 
 /**
@@ -377,11 +378,20 @@ private fun PosCatalogResultsBody(
             items(state.filteredProducts, key = { it.id }) { product ->
                 val selectedLines = basketByProduct[product.id].orEmpty()
                 val qtyInBasket = selectedLines.fold(BigDecimal.ZERO) { total, item -> total + item.quantity }
+                val availability = state.scopedAvailabilityFor(product)
                 ProductSaleCatalogRow(
                     product = product,
+                    isStockTracked = availability.isStockTracked,
+                    availableStockExact = availability.availableQuantityExact,
                     lang = lang,
                     isDarkTheme = state.isDarkTheme,
                     quantityInBasket = qtyInBasket,
+                    selectedLineCount = selectedLines.size,
+                    hasMixedPackaging = selectedLines.map { it.product.productUnitId to it.product.conversionToBaseExact }.distinct().size > 1,
+                    hasPendingAmount = selectedLines.any {
+                        it.precomputedLineTotalExact == null &&
+                            (it.product.priceExact == null || (it.product.saleCurrencyMinorUnits != null && !it.hasResolvedTax))
+                    },
                     baseDemandExact = selectedLines.fold(BigDecimal.ZERO) { total, item ->
                         total + item.quantity.multiply(item.product.conversionToBaseExact)
                     },
@@ -896,9 +906,14 @@ private fun ZeroResultCatalogState(
 @Composable
 private fun ProductSaleCatalogRow(
     product: Product,
+    isStockTracked: Boolean = product.isStockTracked,
+    availableStockExact: BigDecimal = product.stockCountExact,
     lang: AppLanguage,
     isDarkTheme: Boolean,
     quantityInBasket: BigDecimal,
+    selectedLineCount: Int,
+    hasMixedPackaging: Boolean,
+    hasPendingAmount: Boolean,
     baseDemandExact: BigDecimal,
     basketTotalExact: BigDecimal,
     currencyCode: String,
@@ -907,12 +922,17 @@ private fun ProductSaleCatalogRow(
     onDecrement: () -> Unit
 ) {
     val financial = TraderTheme.financial
+    val availability = ScopedProductAvailability(
+        isStockTracked = isStockTracked,
+        availableQuantityExact = availableStockExact
+    )
     val isSelected = quantityInBasket > BigDecimal.ZERO
     val stepConversion = product.conversionToBaseExact.takeIf { it > BigDecimal.ZERO } ?: BigDecimal.ONE
-    val isOutOfStock = product.isStockTracked && product.stockCountExact <= BigDecimal.ZERO
-    val isMaxStockReached = product.isStockTracked &&
-        product.stockCountExact > BigDecimal.ZERO &&
-        (baseDemandExact + stepConversion) > product.stockCountExact
+    val isOutOfStock = availability.isStockTracked && availability.availableQuantityExact <= BigDecimal.ZERO
+    val isMaxStockReached = availability.isStockTracked &&
+        availability.availableQuantityExact > BigDecimal.ZERO &&
+        (baseDemandExact + stepConversion) > availability.availableQuantityExact
+    val canAddCatalogUnit = !isOutOfStock && !isMaxStockReached
 
     val cardBorder = if (isSelected) {
         BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f))
@@ -933,7 +953,7 @@ private fun ProductSaleCatalogRow(
         modifier = Modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = 64.dp)
-            .clickable(enabled = !isOutOfStock) { onAdd() }
+            .clickable(enabled = canAddCatalogUnit) { onAdd() }
             .testTag("product_card_${product.id}")
     ) {
         Row(
@@ -970,7 +990,8 @@ private fun ProductSaleCatalogRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text(
-                            text = StitchBidiUtils.formatHumanMoney2dp(basketTotalExact, currencyCode, lang),
+                            text = if (hasPendingAmount) lang.tr("السعر أو الضريبة قيد التحديد", "Price or tax pending")
+                                else StitchBidiUtils.formatHumanMoney2dp(basketTotalExact, currencyCode, lang),
                             modifier = Modifier.testTag("product_basket_total_${product.id}"),
                             style = MaterialTheme.typography.bodyMedium.copy(
                                 textDirection = TextDirection.Ltr
@@ -984,8 +1005,8 @@ private fun ProductSaleCatalogRow(
                         if (isMaxStockReached) {
                             StitchBadge(
                                 text = lang.tr(
-                                    "الحد الأقصى (${WesternFormatters.formatInt(product.stockCount)})",
-                                    "Max (${WesternFormatters.formatInt(product.stockCount)})"
+                                    "الحد الأقصى (${WesternFormatters.formatQuantity(availability.availableQuantityExact)})",
+                                    "Max (${WesternFormatters.formatQuantity(availability.availableQuantityExact)})"
                                 ),
                                 tone = StitchBadgeTone.WARNING
                             )
@@ -997,13 +1018,16 @@ private fun ProductSaleCatalogRow(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Text(
-                            text = product.unit(lang),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(
-                                alpha = if (isOutOfStock) 0.6f else 0.85f
+                        val unitLabel = product.unit(lang).trim()
+                        if (unitLabel.isNotEmpty()) {
+                            Text(
+                                text = unitLabel,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(
+                                    alpha = if (isOutOfStock) 0.6f else 0.85f
+                                )
                             )
-                        )
+                        }
 
                         if (showBarcode && product.barcode.isNotBlank()) {
                             Text(
@@ -1021,16 +1045,27 @@ private fun ProductSaleCatalogRow(
                                     tone = StitchBadgeTone.DANGER
                                 )
                             }
-                            product.isStockTracked && product.stockCountInt in 1..4 -> {
+                            isMaxStockReached -> {
                                 StitchBadge(
                                     text = lang.tr(
-                                        "متبقي ${WesternFormatters.formatInt(product.stockCount)}",
-                                        "Only ${WesternFormatters.formatInt(product.stockCount)} left"
+                                        "الحد الأقصى (${WesternFormatters.formatQuantity(availability.availableQuantityExact)})",
+                                        "Max (${WesternFormatters.formatQuantity(availability.availableQuantityExact)})"
                                     ),
                                     tone = StitchBadgeTone.WARNING
                                 )
                             }
-                            !product.isStockTracked -> {
+                            availability.isStockTracked &&
+                                availability.availableQuantityExact > BigDecimal.ZERO &&
+                                availability.availableQuantityExact < BigDecimal("5") -> {
+                                StitchBadge(
+                                    text = lang.tr(
+                                        "متبقي ${WesternFormatters.formatQuantity(availability.availableQuantityExact)}",
+                                        "Only ${WesternFormatters.formatQuantity(availability.availableQuantityExact)} left"
+                                    ),
+                                    tone = StitchBadgeTone.WARNING
+                                )
+                            }
+                            !availability.isStockTracked -> {
                                 Text(
                                     text = lang.tr("• خدمة", "• Service"),
                                     style = MaterialTheme.typography.labelSmall,
@@ -1072,10 +1107,26 @@ private fun ProductSaleCatalogRow(
                         // 48dp tactile (+) Add trigger
                         Surface(
                             onClick = onAdd,
+                            enabled = canAddCatalogUnit,
                             shape = RoundedCornerShape(10.dp),
-                            color = MaterialTheme.colorScheme.primaryContainer,
-                            contentColor = MaterialTheme.colorScheme.primary,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+                            color = if (canAddCatalogUnit) {
+                                MaterialTheme.colorScheme.primaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant
+                            },
+                            contentColor = if (canAddCatalogUnit) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                            },
+                            border = BorderStroke(
+                                1.dp,
+                                if (canAddCatalogUnit) {
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)
+                                } else {
+                                    MaterialTheme.colorScheme.outlineVariant
+                                }
+                            ),
                             modifier = Modifier
                                 .size(48.dp)
                                 .testTag("add_product_${product.id}")
@@ -1102,6 +1153,7 @@ private fun ProductSaleCatalogRow(
                     ) {
                         IconButton(
                             onClick = onDecrement,
+                            enabled = !hasMixedPackaging,
                             modifier = Modifier
                                 .size(48.dp)
                                 .testTag("dec_product_${product.id}")
@@ -1112,7 +1164,7 @@ private fun ProductSaleCatalogRow(
                                 } else {
                                     Icons.Default.Remove
                                 },
-                                contentDescription = lang.tr("إنقاص", "Decrease"),
+                                contentDescription = if (hasMixedPackaging) lang.tr("عدّل كميات الوحدات في السلة", "Edit packaging quantities in basket") else lang.tr("إنقاص", "Decrease"),
                                 tint = if (quantityInBasket <= BigDecimal.ONE) {
                                     MaterialTheme.colorScheme.error
                                 } else {
@@ -1123,7 +1175,8 @@ private fun ProductSaleCatalogRow(
                         }
 
                         Text(
-                            text = WesternFormatters.formatInt(quantityInBasket),
+                            text = if (hasMixedPackaging) lang.tr("${selectedLineCount} أسطر", "${selectedLineCount} lines")
+                                else WesternFormatters.formatQuantity(quantityInBasket),
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.primary,
@@ -1372,8 +1425,9 @@ private fun BasketStickyBottomSheet(
                         items(state.basket, key = { "basket_${it.lineId}" }) { item ->
                             val itemConv = item.product.conversionToBaseExact.takeIf { it > BigDecimal.ZERO } ?: BigDecimal.ONE
                             val baseDemandForProduct = baseDemandByProduct[item.product.id] ?: BigDecimal.ZERO
-                            val atMaxStock = item.product.isStockTracked &&
-                                (item.product.stockCountExact - baseDemandForProduct) < itemConv
+                            val availability = state.scopedAvailabilityFor(item.product)
+                            val atMaxStock = availability.isStockTracked &&
+                                (availability.availableQuantityExact - baseDemandForProduct) < itemConv
                             val tagKey = if ((productLineCounts[item.product.id] ?: 0) == 1) item.product.id else item.lineId
                             Row(
                                 modifier = Modifier
@@ -1913,8 +1967,9 @@ private fun WidePersistentCartPane(
                 items(state.basket, key = { it.lineId }) { item ->
                     val itemConv = item.product.conversionToBaseExact.takeIf { it > BigDecimal.ZERO } ?: BigDecimal.ONE
                     val baseDemandForProduct = baseDemandByProduct[item.product.id] ?: BigDecimal.ZERO
-                    val atMaxStock = item.product.isStockTracked &&
-                        (item.product.stockCountExact - baseDemandForProduct) < itemConv
+                    val availability = state.scopedAvailabilityFor(item.product)
+                    val atMaxStock = availability.isStockTracked &&
+                        (availability.availableQuantityExact - baseDemandForProduct) < itemConv
                     val tagKey = if ((productLineCounts[item.product.id] ?: 0) == 1) item.product.id else item.lineId
 
                     Surface(

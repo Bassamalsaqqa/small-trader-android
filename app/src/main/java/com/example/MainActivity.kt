@@ -308,7 +308,8 @@ fun SmallTraderApp(
                                 onCompleteSale = { traderViewModel.completeCashSale(asCreditDebt = false) },
                                 onCompleteCreditSale = { traderViewModel.completeCashSale(asCreditDebt = true) },
                                 onSearchCustomers = traderViewModel::searchCustomers,
-                                onCheckHeldStatus = traderViewModel::checkHeldSaleStatus
+                                onCheckHeldStatus = traderViewModel::checkHeldSaleStatus,
+                                onAcknowledgeRejectedSale = traderViewModel::acknowledgeRejectedSale
                             )
                         }
 

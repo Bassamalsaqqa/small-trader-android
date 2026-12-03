@@ -68,6 +68,70 @@ class HttpSaleSyncGatewayTest {
         )
     }
 
+    private fun rejected(profile: OnlineSaleIntentProfile) = """{"company_id":"${company.value}","client_event_id":"${event.value}","status":"parked_conflict","payload_digest":"${profile.computePayloadDigest().value}","official_invoice":null,"conflict":{"resolution_status":"rejected","conflict_reason":"untrusted server prose"}}"""
+
+    @Test fun rejectionRequiresExactRetainedIntentAndExplicitNullInvoice() {
+        val profile = createProfile("full", "58.000000")
+        val hash = profile.computePayloadDigest()
+        val valid = rejected(profile)
+        assertTrue(gateway(valid).checkStatus(company, actor, device, event, hash, profile) is SyncStatusOutcome.Rejected)
+        assertTrue(gateway(valid).checkStatus(company, actor, device, event, hash) is SyncStatusOutcome.TransientUnknown)
+        for (invalid in listOf(
+            valid.replace(company.value, actor.value), valid.replace(event.value, device.value),
+            valid.replace(hash.value, "sha256:" + "0".repeat(64)),
+            valid.replace("\"official_invoice\":null,", ""),
+            valid.replace("\"official_invoice\":null", "\"official_invoice\":{}"),
+            valid.replace("\"payload_digest\":\"${hash.value}\",", ""),
+            valid.replace("\"rejected\"", "\"unresolved\"")
+        )) assertTrue(gateway(invalid).checkStatus(company, actor, device, event, hash, profile) is SyncStatusOutcome.TransientUnknown)
+    }
+
+    @Test fun timeoutAfter409KeepsHoldAndOffline409DoesNotQueryStatus() {
+        val p = createProfile("full", "58.000000")
+        var calls = 0
+        val gateway = HttpSaleSyncGateway(object : ReadClientTransport {
+            override fun execute(request: TransportRequest): TransportResponse {
+                calls++
+                if (calls == 1) return TransportResponse(409, body = "{}")
+                throw com.example.data.mobile.readclient.http.HttpTransportException(
+                    com.example.data.mobile.readclient.http.HttpTransportException.CATEGORY_TIMEOUT, "timeout")
+            }
+        }, "https://example.com") { "token" }
+        assertTrue(gateway.submitSale(company, actor, device, event, p.computePayloadDigest(), CanonicalJsonSerializer.serialize(p).toByteArray()) is SyncSubmitOutcome.TransientUnknown)
+        assertEquals(2, calls)
+        calls = 0
+        val offline = com.example.data.mobile.outbox.OutboxTestFixtures.loadGoldenIntakeRequestV2().event
+        assertTrue(gateway.submitSale(offline.companyId, offline.actorId, offline.deviceId, offline.clientEventId,
+            offline.computePayloadDigest(), CanonicalJsonSerializer.serialize(offline).toByteArray()) is SyncSubmitOutcome.BusinessConflict)
+        assertEquals(1, calls)
+    }
+
+    @Test fun online409AlwaysLooksUpStatusAndKeepsUnverifiedOutcomesUnresolved() {
+        val profile = createProfile("full", "58.000000")
+        for ((code, response, expected) in listOf(
+            Triple(200, rejected(profile), "rejected"),
+            Triple(200, body(hash = profile.computePayloadDigest().value), "posted"),
+            Triple(200, """{"company_id":"${company.value}","client_event_id":"${event.value}","status":"unknown"}""", "unknown"),
+            Triple(200, "{}", "unknown"), Triple(401, "{}", "auth"), Triple(503, "{}", "unknown")
+        )) {
+            val requests = mutableListOf<TransportRequest>()
+            val gateway = HttpSaleSyncGateway(object : ReadClientTransport {
+                override fun execute(request: TransportRequest): TransportResponse {
+                    requests += request
+                    return if (requests.size == 1) TransportResponse(409, body = "{}") else TransportResponse(code, body = response)
+                }
+            }, "https://example.com") { "token" }
+            val result = gateway.submitSale(company, actor, device, event, profile.computePayloadDigest(), CanonicalJsonSerializer.serialize(profile).toByteArray())
+            assertEquals(listOf(HttpMethod.POST, HttpMethod.GET), requests.map { it.method })
+            when (expected) {
+                "rejected" -> assertTrue(result is SyncSubmitOutcome.Rejected)
+                "posted" -> assertTrue(result is SyncSubmitOutcome.Posted)
+                "auth" -> assertTrue(result is SyncSubmitOutcome.AuthDenied)
+                else -> assertTrue(result is SyncSubmitOutcome.TransientUnknown)
+            }
+        }
+    }
+
     @Test
     fun acceptsOnlyMatchingPersistedReceipt() {
         assertTrue(gateway(body()).checkStatus(company, actor, device, event, digest) is SyncStatusOutcome.Posted)

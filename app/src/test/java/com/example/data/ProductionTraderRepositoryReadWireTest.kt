@@ -1044,4 +1044,282 @@ class ProductionTraderRepositoryReadWireTest {
         assertTrue(repo.productsFlow.value.isEmpty())
         assertEquals(List(2) { "/api/mobile/v1/companies/${companyId.value}/products" }, transport.requests.map { it.path })
     }
+
+    @Test
+    fun refreshInvoices_acceptsBackendExactAndReturnedFields_andRejectsDriftWithoutWipingState() = runBlocking {
+        val transport = QueueMockTransport()
+        val (repo, _) = createRepository(transport)
+
+        // Response 1: Real e087b2d6 payload shape + exact 6dp fractional invoice + legacy invoice without new fields
+        transport.responseQueue += TransportResponse(
+            statusCode = 200,
+            headers = mapOf("Content-Type" to "application/json"),
+            body = """
+                {
+                    "company_id": "${companyId.value}",
+                    "count": 3,
+                    "has_more": false,
+                    "next_cursor": null,
+                    "invoices": [
+                        {
+                            "id": "01M8W8H38K63S888KG0KZAYRP1",
+                            "invoice_number": "INV-2026-0001",
+                            "status": "posted",
+                            "customer_id": "01JCV8X9M2NQW3TYZ4R5S6789C",
+                            "customer_name": "Paired Real Customer",
+                            "date": "2026-12-02",
+                            "subtotal": "20.00",
+                            "discount": "0.00",
+                            "tax": "3.20",
+                            "total": "23.20",
+                            "paid": "23.20",
+                            "returned": "0.00",
+                            "total_exact": "23.200000",
+                            "paid_exact": "23.200000",
+                            "returned_exact": "0",
+                            "remaining_exact": "0",
+                            "remaining": "0.00",
+                            "currency": "ILS",
+                            "currency_minor_units": 2,
+                            "payment_status": "PAID_CASH",
+                            "created_at": "2026-12-02T12:00:00Z"
+                        },
+                        {
+                            "id": "01M8W8H38K63S888KG0KZAYRP2",
+                            "invoice_number": "INV-2026-0002",
+                            "status": "posted",
+                            "customer_id": "01JCV8X9M2NQW3TYZ4R5S6789C",
+                            "customer_name": "Exact Six-Dp Customer",
+                            "date": "2026-12-02",
+                            "subtotal": "23.20",
+                            "discount": "0.00",
+                            "tax": "0.00",
+                            "total": "23.20",
+                            "paid": "10.00",
+                            "returned": "0.00",
+                            "total_exact": "23.204000",
+                            "paid_exact": "10.002000",
+                            "returned_exact": "0",
+                            "remaining_exact": "13.202000",
+                            "remaining": "13.20",
+                            "currency": "ILS",
+                            "currency_minor_units": 2,
+                            "payment_status": "PARTIAL",
+                            "created_at": "2026-12-02T12:05:00Z"
+                        },
+                        {
+                            "id": "01M8W8H38K63S888KG0KZAYRP3",
+                            "invoice_number": "INV-LEGACY-0003",
+                            "status": "posted",
+                            "customer_id": "01JCV8X9M2NQW3TYZ4R5S6789C",
+                            "customer_name": "Legacy Customer",
+                            "date": "2026-11-19",
+                            "subtotal": "50.00",
+                            "discount": "0.00",
+                            "tax": "0.00",
+                            "total": "50.00",
+                            "paid": "50.00",
+                            "remaining": "0.00",
+                            "currency": "ILS",
+                            "currency_minor_units": 2,
+                            "payment_status": "PAID_CASH",
+                            "created_at": "2026-11-19T10:00:00Z"
+                        }
+                    ]
+                }
+            """.trimIndent()
+        )
+
+        val refreshOk = repo.refreshInvoices(SalesInvoicesQuery(limit = 50))
+        assertTrue("Expected refreshInvoices success, got $refreshOk", refreshOk.isSuccess)
+        assertEquals(3, repo.serverInvoicesFlow.value.size)
+        assertEquals(3, repo.invoicesFlow.value.size)
+
+        val sixDpDomain = repo.invoicesFlow.value[1]
+        assertEquals(BigDecimal("23.204000"), sixDpDomain.netTotalExact)
+        assertEquals(BigDecimal("10.002000"), sixDpDomain.cashReceivedExact)
+        assertEquals(BigDecimal("13.202000"), sixDpDomain.remainingDebitExact)
+
+        val sixDpLive = com.example.data.mobile.merchantread.MerchantReadAdapter.toLiveInvoiceRecord(repo.serverInvoicesFlow.value[1])
+        assertEquals(BigDecimal("0"), sixDpLive.returnedExact)
+        val legacyLive = com.example.data.mobile.merchantread.MerchantReadAdapter.toLiveInvoiceRecord(repo.serverInvoicesFlow.value[2])
+        assertNull(legacyLive.returnedExact)
+        assertEquals(BigDecimal("50.00"), legacyLive.totalExact)
+
+        // Response 2: Unknown drift field must still fail closed and keep previously loaded invoices intact
+        transport.responseQueue += TransportResponse(
+            statusCode = 200,
+            headers = mapOf("Content-Type" to "application/json"),
+            body = """
+                {
+                    "company_id": "${companyId.value}",
+                    "count": 1,
+                    "has_more": false,
+                    "next_cursor": null,
+                    "invoices": [
+                        {
+                            "id": "01M8W8H38K63S888KG0KZAYRP4",
+                            "invoice_number": "INV-DRIFT-0004",
+                            "status": "posted",
+                            "customer_id": "01JCV8X9M2NQW3TYZ4R5S6789C",
+                            "customer_name": "Drifted",
+                            "date": "2026-12-02",
+                            "subtotal": "10.00",
+                            "discount": "0.00",
+                            "tax": "0.00",
+                            "total": "10.00",
+                            "paid": "10.00",
+                            "remaining": "0.00",
+                            "unexpected_drift": "disallowed",
+                            "currency": "ILS",
+                            "currency_minor_units": 2,
+                            "payment_status": "PAID_CASH",
+                            "created_at": null
+                        }
+                    ]
+                }
+            """.trimIndent()
+        )
+
+        val refreshFail = repo.refreshInvoices(SalesInvoicesQuery(limit = 50))
+        assertTrue(refreshFail.isFailure)
+        assertTrue(refreshFail.exceptionOrNull()?.message?.contains("Schema validation error") == true)
+        assertEquals(3, repo.invoicesFlow.value.size)
+    }
+
+    @Test
+    fun testRefreshInvoices_PreservesServerPaidReturnedPaymentStatusAndLegacyFallback() = runBlocking {
+        val transport = QueueMockTransport()
+        val (repo, _) = createRepository(transport)
+
+        transport.responseQueue += TransportResponse(
+            statusCode = 200,
+            headers = mapOf("Content-Type" to "application/json"),
+            body = """
+                {
+                    "company_id": "${companyId.value}",
+                    "count": 4,
+                    "has_more": false,
+                    "next_cursor": null,
+                    "invoices": [
+                        {
+                            "id": "01M8W8H38K63S888KG0KZAYRP5",
+                            "invoice_number": "INV-2026-0005",
+                            "status": "posted",
+                            "customer_id": "${customerId.value}",
+                            "customer_name": "Partial Return Customer",
+                            "date": "2026-12-02",
+                            "subtotal": "100.01",
+                            "discount": "0.00",
+                            "tax": "0.00",
+                            "total": "100.01",
+                            "paid": "40.00",
+                            "returned": "10.00",
+                            "total_exact": "100.006000",
+                            "paid_exact": "40.004000",
+                            "returned_exact": "10.002000",
+                            "remaining_exact": "50.000000",
+                            "remaining": "50.00",
+                            "currency": "ILS",
+                            "currency_minor_units": 2,
+                            "payment_status": "PARTIAL",
+                            "created_at": "2026-12-02T12:10:00Z"
+                        },
+                        {
+                            "id": "01M8W8H38K63S888KG0KZAYRP6",
+                            "invoice_number": "INV-2026-0006",
+                            "status": "posted",
+                            "customer_id": "${customerId.value}",
+                            "customer_name": "Fully Returned Unpaid",
+                            "date": "2026-12-02",
+                            "subtotal": "100.00",
+                            "discount": "0.00",
+                            "tax": "0.00",
+                            "total": "100.00",
+                            "paid": "0.00",
+                            "returned": "100.00",
+                            "total_exact": "100.000000",
+                            "paid_exact": "0",
+                            "returned_exact": "100.000000",
+                            "remaining_exact": "0",
+                            "remaining": "0.00",
+                            "currency": "ILS",
+                            "currency_minor_units": 2,
+                            "payment_status": "PAID",
+                            "created_at": "2026-12-02T12:15:00Z"
+                        },
+                        {
+                            "id": "01M8W8H38K63S888KG0KZAYRP7",
+                            "invoice_number": "INV-2026-0007",
+                            "status": "posted",
+                            "customer_id": "${customerId.value}",
+                            "customer_name": "Paid Non Cash",
+                            "date": "2026-12-02",
+                            "subtotal": "80.00",
+                            "discount": "0.00",
+                            "tax": "0.00",
+                            "total": "80.00",
+                            "paid": "80.00",
+                            "returned": "0.00",
+                            "total_exact": "80.000000",
+                            "paid_exact": "80.000000",
+                            "returned_exact": "0",
+                            "remaining_exact": "0",
+                            "remaining": "0.00",
+                            "currency": "ILS",
+                            "currency_minor_units": 2,
+                            "payment_status": "PAID",
+                            "created_at": "2026-12-02T12:20:00Z"
+                        },
+                        {
+                            "id": "01M8W8H38K63S888KG0KZAYRP8",
+                            "invoice_number": "INV-2026-0008",
+                            "status": "posted",
+                            "customer_id": "${customerId.value}",
+                            "customer_name": "Legacy Intermediate",
+                            "date": "2026-11-19",
+                            "subtotal": "100.00",
+                            "discount": "0.00",
+                            "tax": "0.00",
+                            "total": "100.00",
+                            "paid": "20.00",
+                            "total_exact": "100.000000",
+                            "paid_exact": "20.000000",
+                            "remaining_exact": "50.000000",
+                            "remaining": "50.00",
+                            "currency": "ILS",
+                            "currency_minor_units": 2,
+                            "payment_status": "PARTIAL",
+                            "created_at": null
+                        }
+                    ]
+                }
+            """.trimIndent()
+        )
+
+        val refreshRes = repo.refreshInvoices(SalesInvoicesQuery(limit = 50))
+        assertTrue("Expected refreshInvoices success, got $refreshRes", refreshRes.isSuccess)
+        val invoices = repo.invoicesFlow.value
+        assertEquals(4, invoices.size)
+
+        val partialRet = invoices[0]
+        assertEquals(BigDecimal("40.004000"), partialRet.settledPaidExact)
+        assertEquals(BigDecimal("10.002000"), partialRet.serverReturnedExact)
+        assertEquals(BigDecimal("50.000000"), partialRet.remainingDebitExact)
+        assertEquals(com.example.model.InvoicePaymentStatus.PARTIAL, partialRet.paymentStatus)
+
+        val fullReturnUnpaid = invoices[1]
+        assertEquals(BigDecimal("0"), fullReturnUnpaid.settledPaidExact)
+        assertEquals(BigDecimal("100.000000"), fullReturnUnpaid.serverReturnedExact)
+        assertEquals(com.example.model.InvoicePaymentStatus.SETTLED, fullReturnUnpaid.paymentStatus)
+
+        val paidNonCash = invoices[2]
+        assertEquals(BigDecimal("80.000000"), paidNonCash.settledPaidExact)
+        assertEquals(com.example.model.InvoicePaymentStatus.PAID, paidNonCash.paymentStatus)
+
+        val intermediate = invoices[3]
+        assertEquals(BigDecimal("20.000000"), intermediate.settledPaidExact)
+        assertNull(intermediate.serverReturnedExact)
+        assertEquals(com.example.model.InvoicePaymentStatus.PARTIAL, intermediate.paymentStatus)
+    }
 }

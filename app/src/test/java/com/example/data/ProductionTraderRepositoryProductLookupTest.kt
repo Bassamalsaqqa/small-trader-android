@@ -132,7 +132,8 @@ class ProductionTraderRepositoryProductLookupTest {
 
     private fun createRepo(
         generationProvider: () -> Long? = { 1L },
-        leaseStore: InMemoryOfflineLeaseStore = InMemoryOfflineLeaseStore()
+        leaseStore: InMemoryOfflineLeaseStore = InMemoryOfflineLeaseStore(),
+        bootstrapUnits: List<com.example.data.mobile.readclient.BootstrapUnit> = emptyList()
     ): ProductionTraderRepository {
         val transport = OkHttpTransport(baseOrigin, allowHttpLoopback = true)
         val apiClient = MobileMerchantApiClient(transport, baseOrigin) { validToken }
@@ -142,6 +143,7 @@ class ProductionTraderRepositoryProductLookupTest {
             actorId = actorId,
             deviceId = deviceId,
             warehouseId = warehouseId,
+            bootstrapUnits = bootstrapUnits,
             authScopeProvider = {
                 val gen = generationProvider() ?: return@forTesting null
                 CurrentAuthScope(
@@ -333,5 +335,147 @@ class ProductionTraderRepositoryProductLookupTest {
         lookupJob.cancel()
         lookupJob.join()
         assertTrue("Coroutine cancellation must propagate CancellationException", caughtCancellation)
+    }
+
+    @Test
+    fun catalogMappingUsesSelectedDefaultSalePackagingLabelInsteadOfBaseUnit() = runBlocking {
+        val prodId = "01JCV8X9M6A1B2C3D4E5F60199"
+        val baseUnitId = "01JCV8X9MBV4W5X6Y7Z8012345"
+        val boxUnitId = "01JCV8X9MC6789ABCDEFGHJKMN"
+        val s = server!!
+        s.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """
+                {
+                  "company_id": "${companyId.value}",
+                  "catalog_snapshot_version": "snap-pkg-1",
+                  "generated_at": "2026-12-01T10:00:00Z",
+                  "next_cursor": null,
+                  "has_more": false,
+                  "products": [
+                    {
+                      "id": "$prodId",
+                      "sku": "PKG-BOX",
+                      "barcode": null,
+                      "name": "Boxed Tea",
+                      "unit_price": "10.000000",
+                      "tax_rate": null,
+                      "tax_rate_id": null,
+                      "is_tracked": true,
+                      "available_quantity": "24.000000",
+                      "base_unit": {
+                        "id": "$baseUnitId",
+                        "code": "PCS",
+                        "name": "قطعة"
+                      },
+                      "default_unit": {
+                        "unit_id": "$boxUnitId",
+                        "product_unit_id": "$boxUnitId",
+                        "conversion_to_base": "6.000000",
+                        "sale_price": "58.000000"
+                      },
+                      "units": [
+                        {
+                          "product_unit_id": "$baseUnitId",
+                          "unit_id": "$baseUnitId",
+                          "code": "PCS",
+                          "name": "قطعة",
+                          "conversion_to_base": "1.000000",
+                          "is_base": true,
+                          "is_default_sale": false,
+                          "sale_price": "10.000000"
+                        },
+                        {
+                          "product_unit_id": "$boxUnitId",
+                          "unit_id": "$boxUnitId",
+                          "code": "BOX",
+                          "name": "صندوق",
+                          "conversion_to_base": "6.000000",
+                          "is_base": false,
+                          "is_default_sale": true,
+                          "sale_price": "58.000000"
+                        }
+                      ]
+                    }
+                  ]
+                }
+                """.trimIndent()
+            )
+        )
+        val repo = createRepo()
+        repo.refreshProducts().getOrThrow()
+        val mapped = repo.getProducts().single()
+        assertEquals(boxUnitId, mapped.productUnitId)
+        assertEquals(0, BigDecimal("6.000000").compareTo(mapped.conversionToBaseExact))
+        assertEquals(0, BigDecimal("58.000000").compareTo(mapped.priceExact!!))
+        assertEquals("صندوق", mapped.unitAr)
+        assertEquals("BOX", mapped.unitEn)
+    }
+
+    @Test
+    fun catalogMappingWithoutUnitsNeverGuessesBaseUnitForDifferentDefaultUnitId() = runBlocking {
+        val prodId = "01JCV8X9M6A1B2C3D4E5F60200"
+        val baseUnitId = "01JCV8X9MBV4W5X6Y7Z8012345"
+        val boxUnitId = "01JCV8X9MC6789ABCDEFGHJKMN"
+        val body = """
+            {
+              "company_id": "${companyId.value}",
+              "catalog_snapshot_version": "snap-pkg-2",
+              "generated_at": "2026-12-01T10:00:00Z",
+              "next_cursor": null,
+              "has_more": false,
+              "products": [
+                {
+                  "id": "$prodId",
+                  "sku": "PKG-NOUNITS",
+                  "barcode": null,
+                  "name": "Boxed Juice",
+                  "unit_price": "5.000000",
+                  "tax_rate": null,
+                  "tax_rate_id": null,
+                  "is_tracked": true,
+                  "available_quantity": "12.000000",
+                  "base_unit": {
+                    "id": "$baseUnitId",
+                    "code": "PCS",
+                    "name": "قطعة"
+                  },
+                  "default_unit": {
+                    "unit_id": "$boxUnitId",
+                    "product_unit_id": "$boxUnitId",
+                    "conversion_to_base": "6.000000",
+                    "sale_price": "28.000000"
+                  },
+                  "units": []
+                }
+              ]
+            }
+        """.trimIndent()
+        val s = server!!
+        s.enqueue(MockResponse().setResponseCode(200).setBody(body))
+        s.enqueue(MockResponse().setResponseCode(200).setBody(body))
+
+        val repoNoBootstrap = createRepo(bootstrapUnits = emptyList())
+        repoNoBootstrap.refreshProducts().getOrThrow()
+        val blankUnitProduct = repoNoBootstrap.getProducts().single()
+        assertEquals("", blankUnitProduct.unitAr)
+        assertEquals("", blankUnitProduct.unitEn)
+
+        val repoWithBootstrap = createRepo(
+            bootstrapUnits = listOf(
+                com.example.data.mobile.readclient.BootstrapUnit(
+                    id = ServerUlid.parse(boxUnitId),
+                    code = "BOX",
+                    name = "صندوق",
+                    symbol = null,
+                    allowsFraction = false,
+                    decimalPlaces = 0
+                )
+            )
+        )
+        repoWithBootstrap.refreshProducts().getOrThrow()
+        val resolvedFromBootstrap = repoWithBootstrap.getProducts().single()
+        assertEquals("صندوق", resolvedFromBootstrap.unitAr)
+        assertEquals("BOX", resolvedFromBootstrap.unitEn)
     }
 }

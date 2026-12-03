@@ -116,7 +116,8 @@ interface OutboxRepository {
         currencyMinorUnits: Int,
         profile: OnlineSaleIntentProfile,
         rawCanonicalProfileUtf8: ByteArray? = null,
-        requireNoOtherHeldSale: Boolean = false
+        requireNoOtherHeldSale: Boolean = false,
+        localTender: Pair<String, String>? = null
     ): CaptureResult
 
     /**
@@ -272,6 +273,18 @@ interface OutboxRepository {
     /**
      * Retrieves all records within the specified tenant/user/device scope.
      */
+    fun recordVerifiedRejection(
+        companyId: ServerUlid, actorId: ServerUlid, deviceId: ClientUuid,
+        receipt: com.example.data.mobile.sync.ServerSaleRejection, claimToken: String? = null
+    ): Boolean = false
+
+    /** Local cash handling acknowledgement only; never a payment or refund command. */
+    fun acknowledgeRejectedSale(companyId: ServerUlid, actorId: ServerUlid, deviceId: ClientUuid,
+        clientEventId: ClientUuid): Boolean = false
+
+    fun loadLocalTender(companyId: ServerUlid, actorId: ServerUlid, deviceId: ClientUuid,
+        clientEventId: ClientUuid, digest: String): Pair<String, String>? = null
+
     fun oldestHeldOnlineSale(companyId: ServerUlid, actorId: ServerUlid, deviceId: ClientUuid): OutboxRecord?
 
     fun confirmedInvoiceMappings(
@@ -319,7 +332,33 @@ interface OutboxRepository {
         deviceId: ClientUuid,
         deviceLeaseId: ClientUuid
     ): Pair<Int, BigDecimal>
+
+    fun saveHeldSaleDisplayMetadata(
+        companyId: ServerUlid,
+        actorId: ServerUlid,
+        deviceId: ClientUuid,
+        clientEventId: ClientUuid,
+        payloadDigest: String,
+        lines: List<HeldSaleLineDisplayMetadata>
+    ) {}
+
+    fun loadHeldSaleDisplayMetadata(
+        companyId: ServerUlid,
+        actorId: ServerUlid,
+        deviceId: ClientUuid,
+        clientEventId: ClientUuid,
+        payloadDigest: String
+    ): List<HeldSaleLineDisplayMetadata> = emptyList()
 }
+
+data class HeldSaleLineDisplayMetadata(
+    val productId: String,
+    val productUnitId: String,
+    val nameAr: String,
+    val nameEn: String,
+    val unitAr: String,
+    val unitEn: String
+)
 
 class OutboxRepositoryImpl(
     private val database: OutboxDatabase,
@@ -488,7 +527,8 @@ class OutboxRepositoryImpl(
         currencyMinorUnits: Int,
         profile: OnlineSaleIntentProfile,
         rawCanonicalProfileUtf8: ByteArray?,
-        requireNoOtherHeldSale: Boolean
+        requireNoOtherHeldSale: Boolean,
+        localTender: Pair<String, String>?
     ): CaptureResult {
         // Guard 1: Scope parameters MUST match profile identity BEFORE write
         require(companyId == profile.companyId) {
@@ -525,21 +565,30 @@ class OutboxRepositoryImpl(
             "Canonical bytes digest ($byteDigest) does not match profile digest ($computedDigest) for event ${profile.clientEventId}"
         }
 
-        return executeCaptureTransaction(
-            companyIdStr = profile.companyId.value,
-            actorIdStr = profile.actorId.value,
-            deviceIdStr = profile.deviceId.value,
-            deviceLeaseIdStr = null, // No fabricated offline lease!
-            clientEventIdStr = profile.clientEventId.value,
-            capturedAtStr = java.text.SimpleDateFormat("yyyy-MM-dd\'T\'HH:mm:ss.SSS\'Z\'", java.util.Locale.ROOT).apply {
-                timeZone = java.util.TimeZone.getTimeZone("UTC")
-            }.format(java.util.Date(clock())),
-            eventVersion = 2,
-            payloadDigestStr = computedDigest.value,
-            canonicalBytes = canonicalBytes,
-            currencyMinorUnits = profile.currencyMinorUnits,
-            requireNoOtherHeldSale = requireNoOtherHeldSale
-        )
+        return database.runInTransaction<CaptureResult> {
+            val result = executeCaptureTransaction(
+                companyIdStr = profile.companyId.value,
+                actorIdStr = profile.actorId.value,
+                deviceIdStr = profile.deviceId.value,
+                deviceLeaseIdStr = null, // No fabricated offline lease!
+                clientEventIdStr = profile.clientEventId.value,
+                capturedAtStr = java.text.SimpleDateFormat("yyyy-MM-dd\'T\'HH:mm:ss.SSS\'Z\'", java.util.Locale.ROOT).apply {
+                    timeZone = java.util.TimeZone.getTimeZone("UTC")
+                }.format(java.util.Date(clock())),
+                eventVersion = 2,
+                payloadDigestStr = computedDigest.value,
+                canonicalBytes = canonicalBytes,
+                currencyMinorUnits = profile.currencyMinorUnits,
+                requireNoOtherHeldSale = requireNoOtherHeldSale
+            )
+            if (result is CaptureResult.Created && localTender != null) {
+                require(BigDecimal(localTender.first).subtract(BigDecimal(localTender.second)).compareTo(profile.payment.amount.value) == 0) {
+                    "Local cash details do not match retained settlement"
+                }
+                saveLocalTender(companyId, actorId, deviceId, profile.clientEventId, computedDigest.value, localTender.first, localTender.second)
+            }
+            result
+        }
     }
 
     override fun captureSaleV2(
@@ -755,7 +804,7 @@ class OutboxRepositoryImpl(
                 } else {
                     // Altered payload / version conflict:
                     // Terminal immutability check: if existing record is CONFIRMED, it CANNOT be demoted to CONFLICT!
-                    if (existingState.status == OutboxStatus.CONFIRMED.wireValue) {
+                    if (existingState.status in setOf(OutboxStatus.CONFIRMED.wireValue, OutboxStatus.REJECTED.wireValue, OutboxStatus.REJECTION_ACKNOWLEDGED.wireValue)) {
                         CaptureResult.Conflict(
                             clientEventId = clientEventIdStr,
                             existingDigest = existingEvent.payloadDigest,
@@ -1176,6 +1225,12 @@ class OutboxRepositoryImpl(
                 null
             }
 
+            if (profile != null && (event.deviceLeaseId != null || profile.companyId != companyId ||
+                profile.actorId != actorId || profile.deviceId != deviceId || profile.clientEventId != clientEventId ||
+                profile.computePayloadDigest() != payloadDigest || PayloadDigest.fromBytes(event.payloadBytes) != payloadDigest)) {
+                throw InvalidAcknowledgementException("Stored online intent scope mismatch")
+            }
+
             if (paymentUlid == null) {
                 if (profile == null || profile.payment.settlementMode != "unpaid") {
                     throw InvalidAcknowledgementException(
@@ -1197,8 +1252,9 @@ class OutboxRepositoryImpl(
                 throw InvalidAcknowledgementException("Scope mismatch on reconciliation")
             }
 
-            if (state.status == OutboxStatus.CONFLICT.wireValue) {
-                throw InvalidAcknowledgementException("Cannot reconcile an event in CONFLICT state")
+            if (state.status in setOf(OutboxStatus.REJECTED.wireValue, OutboxStatus.REJECTION_ACKNOWLEDGED.wireValue) ||
+                (state.status == OutboxStatus.CONFLICT.wireValue && profile == null)) {
+                throw InvalidAcknowledgementException("Cannot reconcile this terminal event")
             }
 
             if (state.status == OutboxStatus.CONFIRMED.wireValue) {
@@ -1220,7 +1276,7 @@ class OutboxRepositoryImpl(
             val allowPending = profile != null
             if (state.status != OutboxStatus.IN_FLIGHT.wireValue &&
                 state.status != OutboxStatus.UNKNOWN_ACK.wireValue &&
-                !(allowPending && state.status == OutboxStatus.PENDING.wireValue)
+                !(allowPending && state.status in setOf(OutboxStatus.PENDING.wireValue, OutboxStatus.CONFLICT.wireValue))
             ) {
                 throw InvalidAcknowledgementException("Cannot reconcile confirmation for record in state '${state.status}'")
             }
@@ -1312,6 +1368,74 @@ class OutboxRepositoryImpl(
             deviceId = deviceId.value,
             clientEventId = clientEventId.value
         )?.let { decryptRecord(it) }
+    }
+
+    override fun recordVerifiedRejection(
+        companyId: ServerUlid, actorId: ServerUlid, deviceId: ClientUuid,
+        receipt: com.example.data.mobile.sync.ServerSaleRejection, claimToken: String?
+    ): Boolean = database.runInTransaction<Boolean> {
+        if (receipt.companyId != companyId || isQueueLocked(companyId, actorId, deviceId)) return@runInTransaction false
+        val record = getRecord(companyId, actorId, deviceId, receipt.clientEventId) ?: return@runInTransaction false
+        if (record.eventVersion != 2 || record.event.deviceLeaseId != null ||
+            record.payloadDigest != receipt.payloadDigest.value ||
+            PayloadDigest.fromBytes(record.payloadBytes) != receipt.payloadDigest) return@runInTransaction false
+        val profile = OnlineSaleIntentProfile.fromStrictJson(StrictJsonParser.parseObject(String(record.payloadBytes, StandardCharsets.UTF_8)))
+        if (profile.companyId != companyId || profile.actorId != actorId || profile.deviceId != deviceId ||
+            profile.clientEventId != receipt.clientEventId || profile.computePayloadDigest() != receipt.payloadDigest) return@runInTransaction false
+        val state = record.deliveryState
+        if (record.status == OutboxStatus.REJECTED || record.status == OutboxStatus.REJECTION_ACKNOWLEDGED) return@runInTransaction claimToken == null
+        if (state.invoiceUlid != null || state.paymentUlid != null || state.serverUlid != null || state.serverAcknowledgedAt != null) return@runInTransaction false
+        if (claimToken != null) {
+            if (record.status != OutboxStatus.IN_FLIGHT || state.claimToken != claimToken ||
+                (state.claimExpiresAt ?: 0L) <= clock()) return@runInTransaction false
+        } else if (record.status !in setOf(OutboxStatus.PENDING, OutboxStatus.UNKNOWN_ACK, OutboxStatus.CONFLICT)) return@runInTransaction false
+        database.openHelper.writableDatabase.execSQL(
+            "UPDATE outbox_delivery_states SET status='rejected', claim_token=NULL, claim_expires_at=NULL, error_message='ONLINE_SALE_REJECTED', updated_at=? WHERE company_id=? AND actor_id=? AND device_id=? AND client_event_id=?",
+            arrayOf<Any>(clock(), companyId.value, actorId.value, deviceId.value, receipt.clientEventId.value))
+        true
+    }
+
+    override fun acknowledgeRejectedSale(companyId: ServerUlid, actorId: ServerUlid, deviceId: ClientUuid,
+        clientEventId: ClientUuid): Boolean = database.runInTransaction<Boolean> {
+        if (isQueueLocked(companyId, actorId, deviceId)) return@runInTransaction false
+        val record = getRecord(companyId, actorId, deviceId, clientEventId) ?: return@runInTransaction false
+        if (record.status != OutboxStatus.REJECTED) return@runInTransaction false
+        database.openHelper.writableDatabase.execSQL(
+            "UPDATE outbox_delivery_states SET status='rejection_acknowledged', error_message='LOCAL_CASH_HANDLING_ACKNOWLEDGED', updated_at=? WHERE company_id=? AND actor_id=? AND device_id=? AND client_event_id=? AND status='rejected'",
+            arrayOf<Any>(clock(), companyId.value, actorId.value, deviceId.value, clientEventId.value))
+        true
+    }
+
+    private fun saveLocalTender(companyId: ServerUlid, actorId: ServerUlid, deviceId: ClientUuid,
+        clientEventId: ClientUuid, digest: String, tender: String, change: String) {
+        database.runInTransaction {
+            val record = requireNotNull(getRecord(companyId, actorId, deviceId, clientEventId))
+            require(record.payloadDigest == digest)
+            require(java.math.BigDecimal(tender).signum() >= 0 && java.math.BigDecimal(change).signum() >= 0)
+            val blob = payloadCipher.encryptScopedMetadata(companyId.value, actorId.value, deviceId.value,
+                clientEventId.value, "local-cash:1:$digest", "$tender\n$change".toByteArray(StandardCharsets.UTF_8))
+            database.openHelper.writableDatabase.execSQL(
+                "INSERT OR IGNORE INTO outbox_local_cash (company_id, actor_id, device_id, client_event_id, payload_digest, encrypted_payload) VALUES (?, ?, ?, ?, ?, ?)",
+                arrayOf<Any>(companyId.value, actorId.value, deviceId.value, clientEventId.value, digest, blob))
+        }
+    }
+
+    override fun loadLocalTender(companyId: ServerUlid, actorId: ServerUlid, deviceId: ClientUuid,
+        clientEventId: ClientUuid, digest: String): Pair<String, String>? {
+        return try {
+            database.openHelper.readableDatabase.query(
+                "SELECT encrypted_payload FROM outbox_local_cash WHERE company_id=? AND actor_id=? AND device_id=? AND client_event_id=? AND payload_digest=?",
+                arrayOf(companyId.value, actorId.value, deviceId.value, clientEventId.value, digest)).use { cursor ->
+                if (!cursor.moveToFirst()) return null
+                val text = String(payloadCipher.decryptScopedMetadata(companyId.value, actorId.value, deviceId.value,
+                    clientEventId.value, "local-cash:1:$digest", cursor.getBlob(0)), StandardCharsets.UTF_8).split('\n')
+                require(text.size == 2)
+                require(text.all { java.math.BigDecimal(it).signum() >= 0 })
+                text[0] to text[1]
+            }
+        } catch (_: Exception) {
+            null
+        }
     }
 
     override fun oldestHeldOnlineSale(
@@ -1466,5 +1590,130 @@ class OutboxRepositoryImpl(
             } while (ids.size == 100)
             count to total
         }
+    }
+
+    override fun saveHeldSaleDisplayMetadata(
+        companyId: ServerUlid,
+        actorId: ServerUlid,
+        deviceId: ClientUuid,
+        clientEventId: ClientUuid,
+        payloadDigest: String,
+        lines: List<HeldSaleLineDisplayMetadata>
+    ) {
+        if (lines.isEmpty()) return
+        try {
+            val plain = java.io.ByteArrayOutputStream().also { baos ->
+                java.io.DataOutputStream(baos).use { dos ->
+                    fun writeStr(value: String) {
+                        val b = value.toByteArray(StandardCharsets.UTF_8)
+                        dos.writeInt(b.size)
+                        dos.write(b)
+                    }
+                    dos.writeInt(lines.size)
+                    for (line in lines) {
+                        writeStr(line.productId)
+                        writeStr(line.productUnitId)
+                        writeStr(line.nameAr)
+                        writeStr(line.nameEn)
+                        writeStr(line.unitAr)
+                        writeStr(line.unitEn)
+                    }
+                }
+            }.toByteArray()
+            val encrypted = payloadCipher.encryptScopedMetadata(
+                companyId = companyId.value,
+                actorId = actorId.value,
+                deviceId = deviceId.value,
+                clientEventId = clientEventId.value,
+                payloadDigest = payloadDigest,
+                plaintext = plain
+            )
+            database.openHelper.writableDatabase.execSQL(
+                """
+                INSERT OR REPLACE INTO outbox_display_metadata
+                    (company_id, client_event_id, actor_id, device_id, payload_digest, encrypted_payload)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """.trimIndent(),
+                arrayOf<Any>(
+                    companyId.value,
+                    clientEventId.value,
+                    actorId.value,
+                    deviceId.value,
+                    payloadDigest,
+                    encrypted
+                )
+            )
+        } catch (_: Exception) {
+            // Never compromise canonical outbox persistence if optional display hint encryption fails.
+        }
+    }
+
+    override fun loadHeldSaleDisplayMetadata(
+        companyId: ServerUlid,
+        actorId: ServerUlid,
+        deviceId: ClientUuid,
+        clientEventId: ClientUuid,
+        payloadDigest: String
+    ): List<HeldSaleLineDisplayMetadata> {
+        return try {
+        val encrypted = database.openHelper.writableDatabase.query(
+            """
+            SELECT encrypted_payload
+            FROM outbox_display_metadata
+            WHERE company_id = ?
+              AND client_event_id = ?
+              AND actor_id = ?
+              AND device_id = ?
+              AND payload_digest = ?
+            LIMIT 1
+            """.trimIndent(),
+            arrayOf(
+                companyId.value,
+                clientEventId.value,
+                actorId.value,
+                deviceId.value,
+                payloadDigest
+            )
+        ).use { cursor ->
+            if (cursor.moveToFirst()) cursor.getBlob(0) else null
+        } ?: return emptyList()
+
+        val plain = payloadCipher.decryptScopedMetadata(
+            companyId = companyId.value,
+            actorId = actorId.value,
+            deviceId = deviceId.value,
+            clientEventId = clientEventId.value,
+            payloadDigest = payloadDigest,
+            encryptedPayload = encrypted
+        )
+        java.io.DataInputStream(java.io.ByteArrayInputStream(plain)).use { dis ->
+            fun readStr(): String {
+                val len = dis.readInt()
+                require(len in 0..4096) { "Invalid display hint string length" }
+                val bytes = ByteArray(len)
+                dis.readFully(bytes)
+                return String(bytes, StandardCharsets.UTF_8)
+            }
+            val count = dis.readInt()
+            require(count in 0..500) { "Invalid display hint count" }
+            val result = ArrayList<HeldSaleLineDisplayMetadata>(count)
+            repeat(count) {
+                result.add(
+                    HeldSaleLineDisplayMetadata(
+                        productId = readStr(),
+                        productUnitId = readStr(),
+                        nameAr = readStr(),
+                        nameEn = readStr(),
+                        unitAr = readStr(),
+                        unitEn = readStr()
+                    )
+                )
+            }
+            require(dis.available() == 0) { "Trailing bytes in display metadata" }
+            result
+        }
+    } catch (_: Exception) {
+        emptyList()
+    }
     }
 }

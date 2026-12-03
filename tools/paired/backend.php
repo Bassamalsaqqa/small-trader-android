@@ -2,20 +2,30 @@
 
 declare(strict_types=1);
 
+require_once __DIR__.'/source.php';
+
 // Test support only. No framework boot or socket without explicit slot assignment.
 $root = realpath((string) getenv('PAIRED_BACKEND_ROOT'));
-$defaultSha = '220f5c78fcedcbd2b045d0e9100317a11da07504';
 $rawSha = getenv('PAIRED_BACKEND_SHA');
-$sha = $rawSha === false ? $defaultSha : $rawSha;
+$sha = $rawSha;
 if (!is_string($sha) || preg_match('/\A[0-9a-f]{40}\z/', $sha) !== 1) {
     throw new RuntimeException('PAIRED_BACKEND_SHA must be an explicit 40-character lowercase git commit SHA.');
 }
 if (!$root || getenv('PAIRED_OWNED_SLOT') !== '3342' || getenv('PAIRED_EXECUTE') !== 'synthetic-only') {
     throw new RuntimeException('Assign owned slot 3342 and explicit synthetic-only execution first.');
 }
-$head = trim((string) shell_exec('git -C '.escapeshellarg($root).' rev-parse HEAD'));
-if ($head !== $sha || trim((string) shell_exec('git -C '.escapeshellarg($root).' status --porcelain --untracked-files=no')) !== '') {
+$head = pairedGitOutput($root, 'rev-parse HEAD');
+if ($head !== $sha || pairedGitOutput($root, 'status --porcelain --untracked-files=no') !== '') {
     throw new RuntimeException('Backend source pin or tracked cleanliness mismatch.');
+}
+$android = dirname(__DIR__, 2);
+$androidSha = getenv('PAIRED_ANDROID_SHA');
+if (!is_string($androidSha) || preg_match('/\A[0-9a-f]{40}\z/', $androidSha) !== 1) {
+    throw new RuntimeException('PAIRED_ANDROID_SHA must be an explicit 40-character lowercase git commit SHA.');
+}
+$androidHead = pairedGitOutput($android, 'rev-parse HEAD');
+if ($androidHead !== $androidSha || pairedGitOutput($android, 'status --porcelain --untracked-files=no') !== '') {
+    throw new RuntimeException('Android source pin or tracked cleanliness mismatch.');
 }
 require $root.'/vendor/autoload.php';
 use Tests\Support\DisposableMariaDbSchema;
@@ -24,6 +34,11 @@ use Symfony\Component\Process\Process;
 umask(0077);
 $dir = sys_get_temp_dir().'/paired-'.bin2hex(random_bytes(12));
 mkdir($dir, 0700);
+$writeArtifact = static function (string $name, string $contents) use ($dir): void {
+    if (file_put_contents($dir.'/'.$name, $contents) !== strlen($contents)) {
+        throw new RuntimeException('Unable to preserve complete paired evidence.');
+    }
+};
 $schema = null;
 $server = null;
 $succeeded = false;
@@ -49,6 +64,7 @@ try {
         'PAIRED_PRIVATE_DIR' => $dir,
         'PAIRED_BACKEND_ROOT' => $root,
         'PAIRED_BACKEND_SHA' => $sha,
+        'PAIRED_ANDROID_SHA' => $androidSha,
     ];
     $fixture = new Process([PHP_BINARY, __DIR__.'/fixture.php'], $root, $env);
     $fixture->setTimeout(120)->mustRun();
@@ -69,19 +85,27 @@ try {
     }
     if (!$ready) { throw new RuntimeException('Owned listener readiness timeout.'); }
     $android = dirname(__DIR__, 2);
+    $junitSource = $android.'/app/build/test-results/testDebugUnitTest/TEST-com.example.data.PairedProductionSaleTest.xml';
+    if (is_file($junitSource) && !unlink($junitSource)) {
+        throw new RuntimeException('Cannot remove stale paired test evidence.');
+    }
     $gradleEnv = array_filter([
         'SMALL_TRADER_FINANCIAL_PILOT_HANDOFF' => $dir.'/handoff.json',
         'PAIRED_BACKEND_SHA' => $sha,
+        'PAIRED_ANDROID_SHA' => $androidSha,
         'JAVA_HOME' => getenv('JAVA_HOME') ?: null,
         'ANDROID_HOME' => getenv('ANDROID_HOME') ?: null,
-        'JAVA_TOOL_OPTIONS' => '-XX:ActiveProcessorCount=1 -XX:CICompilerCount=2 -XX:TieredStopAtLevel=1 -XX:+UseSerialGC -Xss512k',
-        'GRADLE_OPTS' => '-Xmx1536m -Dorg.gradle.daemon=false',
+        'JAVA_TOOL_OPTIONS' => '-XX:ActiveProcessorCount=1 -XX:+UseSerialGC -XX:-TieredCompilation -XX:CICompilerCount=1 -Xss512k',
+        'GRADLE_OPTS' => '-Xmx512m -Dorg.gradle.daemon=false',
     ], static fn ($value): bool => is_string($value) && $value !== '');
     $gradleCommand = [
-        $android.'/gradlew', '--offline', '--no-daemon', '--max-workers=1',
+        $android.'/gradlew', '--offline', '--no-build-cache', '--no-daemon', '--no-configuration-cache', '--no-watch-fs', '--max-workers=1',
         '-Dorg.gradle.workers.max=1', '-Dorg.gradle.parallel=false',
-        '-Dorg.gradle.jvmargs=-Xmx1536m -XX:+UseSerialGC -Dfile.encoding=UTF-8',
-        ':app:testDebugUnitTest', '--tests', 'com.example.data.PairedProductionSaleTest',
+        '-Dorg.gradle.jvmargs=-Xmx1536m -XX:ActiveProcessorCount=1 -XX:+UseSerialGC -XX:-TieredCompilation -XX:CICompilerCount=1 -Xss512k -Dfile.encoding=UTF-8',
+        '-Pkotlin.compiler.execution.strategy=in-process',
+        '-Psmalltrader.lowThreadTests=true',
+        // Force fresh test execution without rebuilding unchanged compilation dependencies.
+        ':app:testDebugUnitTest', '--rerun', '--tests', 'com.example.data.PairedProductionSaleTest',
     ];
     if (is_executable('/usr/bin/taskset')) {
         array_unshift($gradleCommand, '/usr/bin/taskset', '-c', '0,1');
@@ -90,19 +114,36 @@ try {
     // Keep private test diagnostics private: never stream HTTP payloads, credentials or intents.
     $test->setTimeout(600)->run();
     $testExit = $test->getExitCode() ?? 1;
-    file_put_contents($dir.'/gradle.log', $test->getOutput().$test->getErrorOutput());
+    $writeArtifact('gradle.log', $test->getOutput().$test->getErrorOutput());
     $junitSource = $android.'/app/build/test-results/testDebugUnitTest/TEST-com.example.data.PairedProductionSaleTest.xml';
     if (is_file($junitSource) && !is_link($junitSource)) {
-        @copy($junitSource, $dir.'/junit.xml');
+        if (!copy($junitSource, $dir.'/junit.xml')) {
+            throw new RuntimeException('Unable to preserve paired JUnit evidence.');
+        }
     }
     fwrite(STDOUT, "PairedProductionSaleTest exit: {$testExit}".PHP_EOL);
     if (!$test->isSuccessful()) { throw new RuntimeException("Paired test failed (exit {$testExit}); private diagnostics retained."); }
+    if (!is_file($dir.'/junit.xml')) { throw new RuntimeException('Paired JUnit evidence is missing.'); }
+    $junit = simplexml_load_file($dir.'/junit.xml');
+    if ($junit === false || (int) $junit['tests'] !== 1 || (int) $junit['skipped'] !== 0 || (int) $junit['failures'] !== 0 || (int) $junit['errors'] !== 0) {
+        throw new RuntimeException('Paired JUnit must prove exactly one executed passing scenario.');
+    }
     $verify = new Process([PHP_BINARY, __DIR__.'/verify.php'], $root, $env);
     $verify->setTimeout(120)->run();
     $verifyExit = $verify->getExitCode() ?? 1;
-    file_put_contents($dir.'/verify.log', $verify->getOutput().$verify->getErrorOutput());
+    $writeArtifact('verify.log', $verify->getOutput().$verify->getErrorOutput());
     fwrite(STDOUT, "verify.php exit: {$verifyExit}".PHP_EOL);
     if (!$verify->isSuccessful()) { throw new RuntimeException("Paired verification failed (exit {$verifyExit}); private diagnostics retained."); }
+    $proof = json_decode($verify->getOutput(), true, flags: JSON_THROW_ON_ERROR);
+    foreach (['ils_exclusive', 'jod_inclusive', 'ils_notax'] as $fixtureKey) {
+        if (($proof['fixtures'][$fixtureKey]['six_reconciliations_healthy'] ?? null) !== true) {
+            throw new RuntimeException('Verifier did not produce complete healthy fixture evidence.');
+        }
+    }
+    if (($proof['foreign_company']['six_reconciliations_healthy'] ?? null) !== true || count($proof['reconciliations'] ?? []) !== 6) {
+        throw new RuntimeException('Verifier did not produce complete reconciliation evidence.');
+    }
+    $writeArtifact('source-pins.json', json_encode(['backend' => $sha, 'android' => $androidSha], JSON_PRETTY_PRINT | JSON_THROW_ON_ERROR));
     $succeeded = true;
     fwrite(STDOUT, "Paired repository smoke and six reconciliations passed.\n");
 } finally {
