@@ -8,6 +8,10 @@ Synthetic-only paired verification connecting the Android client (`ProductionTra
 - `tools/paired/backend.php` requires an explicit 40-character `PAIRED_BACKEND_SHA` and a clean tracked backend checkout. There is no implicit current-source fallback. The runner also requires an explicit `PAIRED_ANDROID_SHA` and clean tracked Android source. Pin both repositories in every result; successful runs retain `source-pins.json` alongside private test evidence.
 - Code-10 release qualification and live read-only bootstrap/parser checks are distinct from this synthetic financial harness. Exact combined performance-backend/code-10 pairing remains pending.
 
+## Fresh execution and failure evidence
+
+The runner disables Gradle build-cache reuse and reruns tasks for each financial proof. It deletes the previous paired JUnit file, then requires exactly one executed scenario with no skips/failures/errors. Fixture and verifier CLI exceptions exit nonzero even after Laravel installs its console exception handler. The runner also requires parseable verifier JSON containing healthy fixture and foreign-company results and all six reconciliations; exit zero alone is insufficient. These checks deliberately cost a fresh build rather than accepting cached economic-test evidence.
+
 ## Invariants
 
 - **Owned disposable MariaDB slot (`3342`):** Requires `PAIRED_OWNED_SLOT=3342`, `PAIRED_EXECUTE=synthetic-only`, `PHASE8_ALLOW_DISPOSABLE_DB=1`, `PHASE8_TEST_DB_HOST=127.0.0.1`, `PHASE8_TEST_DB_PORT=3342`. `boot.php` verifies `Tests\Support\EnforcesDisposableDatabaseOwnership` on every PHP request.

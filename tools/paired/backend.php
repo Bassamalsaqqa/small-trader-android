@@ -80,6 +80,10 @@ try {
     }
     if (!$ready) { throw new RuntimeException('Owned listener readiness timeout.'); }
     $android = dirname(__DIR__, 2);
+    $junitSource = $android.'/app/build/test-results/testDebugUnitTest/TEST-com.example.data.PairedProductionSaleTest.xml';
+    if (is_file($junitSource) && !unlink($junitSource)) {
+        throw new RuntimeException('Cannot remove stale paired test evidence.');
+    }
     $gradleEnv = array_filter([
         'SMALL_TRADER_FINANCIAL_PILOT_HANDOFF' => $dir.'/handoff.json',
         'PAIRED_BACKEND_SHA' => $sha,
@@ -90,7 +94,7 @@ try {
         'GRADLE_OPTS' => '-Xmx512m -Dorg.gradle.daemon=false',
     ], static fn ($value): bool => is_string($value) && $value !== '');
     $gradleCommand = [
-        $android.'/gradlew', '--offline', '--no-daemon', '--no-configuration-cache', '--no-watch-fs', '--max-workers=1',
+        $android.'/gradlew', '--offline', '--no-build-cache', '--rerun-tasks', '--no-daemon', '--no-configuration-cache', '--no-watch-fs', '--max-workers=1',
         '-Dorg.gradle.workers.max=1', '-Dorg.gradle.parallel=false',
         '-Dorg.gradle.jvmargs=-Xmx1536m -XX:ActiveProcessorCount=1 -XX:+UseSerialGC -XX:-TieredCompilation -XX:CICompilerCount=1 -Xss512k -Dfile.encoding=UTF-8',
         '-Pkotlin.compiler.execution.strategy=in-process',
@@ -111,12 +115,26 @@ try {
     }
     fwrite(STDOUT, "PairedProductionSaleTest exit: {$testExit}".PHP_EOL);
     if (!$test->isSuccessful()) { throw new RuntimeException("Paired test failed (exit {$testExit}); private diagnostics retained."); }
+    if (!is_file($dir.'/junit.xml')) { throw new RuntimeException('Paired JUnit evidence is missing.'); }
+    $junit = simplexml_load_file($dir.'/junit.xml');
+    if ($junit === false || (int) $junit['tests'] !== 1 || (int) $junit['skipped'] !== 0 || (int) $junit['failures'] !== 0 || (int) $junit['errors'] !== 0) {
+        throw new RuntimeException('Paired JUnit must prove exactly one executed passing scenario.');
+    }
     $verify = new Process([PHP_BINARY, __DIR__.'/verify.php'], $root, $env);
     $verify->setTimeout(120)->run();
     $verifyExit = $verify->getExitCode() ?? 1;
     file_put_contents($dir.'/verify.log', $verify->getOutput().$verify->getErrorOutput());
     fwrite(STDOUT, "verify.php exit: {$verifyExit}".PHP_EOL);
     if (!$verify->isSuccessful()) { throw new RuntimeException("Paired verification failed (exit {$verifyExit}); private diagnostics retained."); }
+    $proof = json_decode($verify->getOutput(), true, flags: JSON_THROW_ON_ERROR);
+    foreach (['ils_exclusive', 'jod_inclusive', 'ils_notax'] as $fixtureKey) {
+        if (($proof['fixtures'][$fixtureKey]['six_reconciliations_healthy'] ?? null) !== true) {
+            throw new RuntimeException('Verifier did not produce complete healthy fixture evidence.');
+        }
+    }
+    if (($proof['foreign_company']['six_reconciliations_healthy'] ?? null) !== true || count($proof['reconciliations'] ?? []) !== 6) {
+        throw new RuntimeException('Verifier did not produce complete reconciliation evidence.');
+    }
     file_put_contents($dir.'/source-pins.json', json_encode(['backend' => $sha, 'android' => $androidSha], JSON_PRETTY_PRINT | JSON_THROW_ON_ERROR));
     $succeeded = true;
     fwrite(STDOUT, "Paired repository smoke and six reconciliations passed.\n");

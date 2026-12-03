@@ -16,6 +16,12 @@ if ($head !== $sha || pairedGitOutput($root, 'status --porcelain --untracked-fil
 }
 
 require __DIR__.'/boot.php';
+
+// Laravel console exception rendering must never turn a failed proof into exit 0.
+set_exception_handler(static function (Throwable $error): never {
+    fwrite(STDERR, "Paired fixture failed (".get_class($error).").\n");
+    exit(1);
+});
 use App\Actions\Company\CreateCompanyAction;
 use App\Actions\Inventory\PostOpeningStockAction;
 use App\Actions\Sales\SaveTaxRateAction;

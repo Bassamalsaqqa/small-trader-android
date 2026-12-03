@@ -3,6 +3,12 @@
 declare(strict_types=1);
 
 require __DIR__.'/boot.php';
+
+// Laravel console exception rendering must never turn a failed proof into exit 0.
+set_exception_handler(static function (Throwable $error): never {
+    fwrite(STDERR, "Paired verification failed (".get_class($error).").\n");
+    exit(1);
+});
 use App\Models\{
     Company,
     CompanyMobileSetting,
