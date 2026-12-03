@@ -186,18 +186,36 @@ fun ReceiptScreen(
     val linkedCustomer = remember(receipt.customerId, state.customers) {
         receipt.customerId?.let { cid -> state.customers.firstOrNull { it.id == cid } }
     }
-    val liveDetail = if (state.selectedInvoiceDetail != null &&
-        (state.selectedInvoiceDetail.id == receipt.id ||
-         state.selectedInvoiceDetail.serverInvoiceUlid == receipt.serverInvoiceUlid ||
-         state.selectedInvoiceDetail.id == receipt.serverInvoiceUlid)) {
-        state.selectedInvoiceDetail
-    } else null
+    val liveDetail = matchingReceiptDetail(receipt, state.selectedInvoiceDetail)
     val detailLines = liveDetail?.thermalReceipt?.lines?.takeIf { it.isNotEmpty() } ?: liveDetail?.lines ?: emptyList()
     val isPendingSync = receipt.outboxStatus != null || (receipt.serverInvoiceUlid == null && !state.currentSession.isDemoSession)
     val amounts = remember(receipt, liveDetail) { resolveReceiptAmounts(receipt, liveDetail) }
     val displayCurrency = amounts.txCurrency
     val displayNetTotal = WesternFormatters.formatReceiptMoneyBidi(amounts.netTotalExact, displayCurrency, lang)
     val displayRemainingDebit = WesternFormatters.formatReceiptMoneyBidi(amounts.remainingDueExact, displayCurrency, lang)
+
+    if (!amounts.canIssueDocument) {
+        Column(
+            modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
+                .verticalScroll(scrollState).padding(16.dp).testTag("receipt_unissued_document"),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Text(
+                text = amounts.unissuedLabel(lang).orEmpty(),
+                style = MaterialTheme.typography.titleLarge,
+                modifier = Modifier.testTag("receipt_lifecycle_status")
+            )
+            Text(liveDetail?.invoiceNumber ?: receipt.serverInvoiceNumber
+                ?: receipt.localReceiptNumber ?: StitchBidiUtils.formatInvoiceCode(receipt.invoiceNumber))
+            Text("${lang.tr("الإجمالي", "Total")}: $displayNetTotal")
+            Text(lang.tr("الإيصال والمشاركة والطباعة غير متاحة قبل تأكيد الترحيل.",
+                "Receipt, sharing and printing are unavailable until posting is confirmed."))
+            OutlinedButton(onClick = onBackToHome, modifier = Modifier.heightIn(min = 48.dp)) {
+                Text(lang.tr("العودة للرئيسية", "Back to Home"))
+            }
+        }
+        return
+    }
 
     Column(
         modifier = Modifier
@@ -1600,6 +1618,7 @@ private fun InvoiceReceiptDocumentCard(
     modifier: Modifier = Modifier
 ) {
     val amounts = remember(receipt, liveDetail) { resolveReceiptAmounts(receipt, liveDetail) }
+    if (!amounts.canIssueDocument) return
     val txCurrency = amounts.txCurrency
     val currTag = WesternFormatters.formatReceiptCurrencyTag(txCurrency, lang)
     val isPaidFull = amounts.isPaidInFull
@@ -2141,7 +2160,8 @@ internal enum class ReceiptSettlementKind {
     SETTLED_BY_RETURN,
     SETTLED_NO_PAYMENT,
     PARTIAL,
-    ON_CREDIT
+    ON_CREDIT,
+    UNISSUED
 }
 
 internal data class ResolvedReceiptAmounts(
@@ -2152,6 +2172,7 @@ internal data class ResolvedReceiptAmounts(
     val isPartial: Boolean,
     val hasReturns: Boolean,
     val isVoid: Boolean,
+    val documentLifecycle: ReceiptDocumentLifecycle,
     val subtotalExact: BigDecimal,
     val discountExact: BigDecimal,
     val taxExact: BigDecimal?,
@@ -2159,7 +2180,25 @@ internal data class ResolvedReceiptAmounts(
     val paidExact: BigDecimal,
     val returnedExact: BigDecimal?,
     val remainingDueExact: BigDecimal
-)
+) {
+    val canIssueDocument: Boolean get() = documentLifecycle == ReceiptDocumentLifecycle.LOCAL ||
+        documentLifecycle == ReceiptDocumentLifecycle.POSTED || documentLifecycle == ReceiptDocumentLifecycle.VOID
+
+    fun unissuedLabel(lang: AppLanguage): String? = when (documentLifecycle) {
+        ReceiptDocumentLifecycle.DRAFT -> lang.tr("مسودة فاتورة — غير مرحّلة", "Draft invoice — not posted")
+        ReceiptDocumentLifecycle.UNKNOWN -> lang.tr("حالة الفاتورة غير متاحة", "Invoice status unavailable")
+        else -> null
+    }
+}
+
+internal enum class ReceiptDocumentLifecycle { LOCAL, DRAFT, POSTED, VOID, UNKNOWN }
+
+internal fun matchingReceiptDetail(receipt: InvoiceRecord, detail: LiveInvoiceRecord?): LiveInvoiceRecord? =
+    detail?.takeIf {
+        it.id == receipt.id || it.id == receipt.serverInvoiceUlid ||
+            (it.serverInvoiceUlid != null && (it.serverInvoiceUlid == receipt.id ||
+                it.serverInvoiceUlid == receipt.serverInvoiceUlid))
+    }
 
 internal fun canShowDirectLocalCashTender(
     receipt: InvoiceRecord,
@@ -2181,9 +2220,18 @@ internal fun resolveReceiptAmounts(
     val remaining = liveDetail?.remainingDebitExact ?: receipt.remainingDebitExact
     val hasReturns = returned != null && returned.signum() > 0
     val hasRemaining = remaining.signum() > 0
-    val isVoid = (liveDetail?.status ?: receipt.serverLifecycleStatus) == "void"
+    val lifecycle = when (liveDetail?.status ?: receipt.serverLifecycleStatus) {
+        "draft" -> ReceiptDocumentLifecycle.DRAFT
+        "posted" -> ReceiptDocumentLifecycle.POSTED
+        "void" -> ReceiptDocumentLifecycle.VOID
+        else -> if (liveDetail != null || receipt.serverInvoiceUlid != null || receipt.serverPaymentStatus != null) {
+            ReceiptDocumentLifecycle.UNKNOWN
+        } else ReceiptDocumentLifecycle.LOCAL
+    }
+    val isVoid = lifecycle == ReceiptDocumentLifecycle.VOID
 
     val settlementKind = when {
+        lifecycle == ReceiptDocumentLifecycle.DRAFT || lifecycle == ReceiptDocumentLifecycle.UNKNOWN -> ReceiptSettlementKind.UNISSUED
         isVoid -> ReceiptSettlementKind.ON_CREDIT
         liveDetail != null -> when {
             !hasRemaining && liveDetail.isPaidInFull -> when {
@@ -2228,6 +2276,7 @@ internal fun resolveReceiptAmounts(
         isPartial = isPartial,
         hasReturns = hasReturns,
         isVoid = isVoid,
+        documentLifecycle = lifecycle,
         subtotalExact = liveDetail?.subtotalExact ?: receipt.subtotalExact,
         discountExact = liveDetail?.discountExact ?: receipt.discountExact,
         taxExact = liveDetail?.taxExact ?: receipt.taxExact,
@@ -2245,6 +2294,7 @@ private fun buildPlainTextDocument(
     liveDetail: LiveInvoiceRecord? = null
 ): String {
     val amounts = resolveReceiptAmounts(receipt, liveDetail)
+    if (!amounts.canIssueDocument) return ""
     val txCurrency = amounts.txCurrency
     val unavailCurrency = lang.tr("العملة غير متاحة", "Currency unavailable")
     fun fmtMoney(amount: BigDecimal?): String = WesternFormatters.formatReceiptMoney(

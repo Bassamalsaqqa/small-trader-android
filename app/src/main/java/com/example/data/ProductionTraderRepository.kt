@@ -1915,6 +1915,8 @@ class ProductionTraderRepository(
             serverInvoiceUlid = delivery.invoiceUlid,
             serverPaymentUlid = delivery.paymentUlid,
             serverPostedAt = delivery.serverAcknowledgedAt,
+            // Confirmed outbox delivery is explicit canonical posting evidence, unlike Home summaries.
+            serverLifecycleStatus = if (record.status == OutboxStatus.CONFIRMED) "posted" else serverLifecycleStatus,
             outboxStatus = if (record.status == OutboxStatus.CONFIRMED) "CONFIRMED" else record.status.wireValue,
             localReceiptNumber = resolvedLocalReceipt,
             currency = resolvedCurrency,

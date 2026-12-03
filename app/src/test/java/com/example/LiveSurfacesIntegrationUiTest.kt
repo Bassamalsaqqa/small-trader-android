@@ -294,6 +294,7 @@ class LiveSurfacesIntegrationUiTest {
 
         // Historical local record with empty basket
         val invoice = InvoiceRecord(
+            serverLifecycleStatus = "posted",
             id = invoiceUlid,
             invoiceNumber = 99,
             timestamp = "2026-11-19 10:30",
@@ -328,7 +329,7 @@ class LiveSurfacesIntegrationUiTest {
         val liveDetail = LiveInvoiceRecord(
             id = invoiceUlid,
             invoiceNumber = "INV-2026-0099",
-            status = "ISSUED",
+            status = "posted",
             paymentStatus = "PAID_CASH",
             customerId = customerUlid,
             customerName = "Al-Quds Mart",
@@ -401,6 +402,7 @@ class LiveSurfacesIntegrationUiTest {
         val customerUlid = "01ARZ3NDEKTSV4RRFFQ69G5FC1"
 
         val invoice = InvoiceRecord(
+            serverLifecycleStatus = "posted",
             id = invoiceUlid,
             invoiceNumber = 100,
             timestamp = "2026-11-19 11:00",
@@ -435,7 +437,7 @@ class LiveSurfacesIntegrationUiTest {
         val liveDetail = LiveInvoiceRecord(
             id = invoiceUlid,
             invoiceNumber = "INV-2026-0100",
-            status = "ISSUED",
+            status = "posted",
             paymentStatus = "ON_CREDIT",
             customerId = customerUlid,
             customerName = "Al-Quds Mart",
@@ -1111,6 +1113,7 @@ class LiveSurfacesIntegrationUiTest {
     @Test
     fun receiptScreen_confirmedJodWithTaxDiscountAndSmallPositiveChange_rendersExact2dpAcrossScreenPrintAndShare() {
         val invoice = InvoiceRecord(
+            serverLifecycleStatus = "posted",
             id = "01JCV8X9M2NQW3TYZ4R5S6789J",
             invoiceNumber = 204,
             timestamp = "2026-11-25 12:00",
@@ -1234,6 +1237,7 @@ class LiveSurfacesIntegrationUiTest {
     @Test
     fun receiptScreen_confirmedJodWithoutLocalTenderDetails_showsPaidInJod_andMarksTenderChangeUnavailable() {
         val invoice = InvoiceRecord(
+            serverLifecycleStatus = "posted",
             id = "01JCV8X9M2NQW3TYZ4R5S6789K",
             invoiceNumber = 305,
             timestamp = "2026-11-25 13:15",
@@ -1518,6 +1522,7 @@ class LiveSurfacesIntegrationUiTest {
     @Test
     fun receiptScreen_settledNonCashCreditOrigin_rendersPaidInFullAcrossBannerCompactThermalCopyAndShare() {
         val settledCreditOrigin = InvoiceRecord(
+            serverLifecycleStatus = "posted",
             id = "inv-credit-settled-1",
             invoiceNumber = 601,
             timestamp = "2026-11-25 14:15",
@@ -1647,6 +1652,7 @@ class LiveSurfacesIntegrationUiTest {
     @Test
     fun receiptScreen_partialPayment_and_unpaidStates_renderCoherentlyAcrossCardsAndShare() {
         val partial = InvoiceRecord(
+            serverLifecycleStatus = "posted",
             id = "inv-partial-602",
             invoiceNumber = 602,
             timestamp = "2026-11-25 14:30",
@@ -1769,6 +1775,7 @@ class LiveSurfacesIntegrationUiTest {
             saleCurrencyMinorUnits = null
         )
         val recovered = InvoiceRecord(
+            serverLifecycleStatus = "posted",
             id = "inv-recovered-3dp",
             invoiceNumber = 604,
             timestamp = "2026-11-25 15:00",
@@ -1858,6 +1865,7 @@ class LiveSurfacesIntegrationUiTest {
     @Test
     fun receiptAndHistory_partiallyPaidAndPartiallyReturned_detailUnavailableFallback_rendersAndSharesTruthfully() {
         val partialReturned = InvoiceRecord(
+            serverLifecycleStatus = "posted",
             id = "01JCV8X9M2NQW3TYZ4R5S67801",
             invoiceNumber = 701,
             timestamp = "2026-12-02 10:00",
@@ -1953,6 +1961,7 @@ class LiveSurfacesIntegrationUiTest {
     @Test
     fun receiptAndHistory_fullyReturnedUnpaidSettled_detailUnavailableAndLive_neverInfersPaidOrCash() {
         val fullyReturnedUnpaid = InvoiceRecord(
+            serverLifecycleStatus = "posted",
             id = "01JCV8X9M2NQW3TYZ4R5S67802",
             invoiceNumber = 702,
             timestamp = "2026-12-02 10:30",
@@ -2070,6 +2079,7 @@ class LiveSurfacesIntegrationUiTest {
     @Test
     fun historyAndHome_paidNonCashVsPaidCash_intermediateNullReturned_andLocalOverTender() {
         val paidNonCash = InvoiceRecord(
+            serverLifecycleStatus = "posted",
             id = "01JCV8X9M2NQW3TYZ4R5S67803",
             invoiceNumber = 703,
             timestamp = "2026-12-02 11:00",
@@ -2094,6 +2104,7 @@ class LiveSurfacesIntegrationUiTest {
             serverPaymentStatus = "PAID"
         )
         val localOverTenderMerged = InvoiceRecord(
+            serverLifecycleStatus = "posted",
             id = "01JCV8X9M2NQW3TYZ4R5S67804",
             invoiceNumber = 704,
             timestamp = "2026-12-02 11:15",
@@ -2118,6 +2129,7 @@ class LiveSurfacesIntegrationUiTest {
             serverPaymentStatus = "PAID_CASH"
         )
         val intermediatePartialNoReturn = InvoiceRecord(
+            serverLifecycleStatus = "posted",
             id = "01JCV8X9M2NQW3TYZ4R5S67805",
             invoiceNumber = 705,
             timestamp = "2026-12-02 11:30",
@@ -2142,6 +2154,7 @@ class LiveSurfacesIntegrationUiTest {
             serverPaymentStatus = "PARTIAL"
         )
         val fullyReturned = InvoiceRecord(
+            serverLifecycleStatus = "posted",
             id = "01JCV8X9M2NQW3TYZ4R5S67806",
             invoiceNumber = 706,
             timestamp = "2026-12-02 11:45",
@@ -2187,7 +2200,7 @@ class LiveSurfacesIntegrationUiTest {
         assertTrue(intermediateShare.contains("Balance Due on Account: 50.00 JOD"))
         assertFalse(intermediateShare.contains("Returned:"))
 
-        // RecentLiveInvoiceRow / HomeRecentInvoice conversion preserves PAID vs PAID_CASH vs Settled(0 paid)
+        // Home summaries preserve money but cannot establish invoice lifecycle or issue evidence.
         val homeSettledNoPay = HomeRecentInvoice(
             id = ServerUlid.parse("01JCV8X9M2NQW3TYZ4R5S67807"),
             invoiceNumber = "INV-707",
@@ -2201,10 +2214,8 @@ class LiveSurfacesIntegrationUiTest {
         )
         val homeDomain = MerchantReadAdapter.toDomainInvoiceRecord(homeSettledNoPay)
         val homeShare = vm.formatReceiptShareText(homeDomain)
-        assertTrue(homeShare.contains("Settled Without Payment"))
-        assertTrue(homeShare.contains("Paid: 0.00 JOD"))
-        assertTrue(homeShare.contains("Returned: Unavailable"))
-        assertFalse(homeShare.contains("Paid: 100.00 JOD"))
+        assertEquals("", homeShare)
+        assertFalse(com.example.ui.screens.resolveReceiptAmounts(homeDomain, null).isVoid)
 
         // InvoicesHistoryScreen totals & filters
         val historyState = TraderUiState(

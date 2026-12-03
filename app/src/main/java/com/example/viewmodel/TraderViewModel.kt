@@ -4292,6 +4292,19 @@ class TraderViewModel(
     fun simulateThermalPrint() {
         val state = _uiState.value
         val activeReceipt = state.activeReceipt ?: state.invoices.firstOrNull() ?: return
+        val detail = com.example.ui.screens.matchingReceiptDetail(activeReceipt, state.selectedInvoiceDetail)
+        val amounts = com.example.ui.screens.resolveReceiptAmounts(activeReceipt, detail)
+        if (!amounts.canIssueDocument) {
+            _uiState.update {
+                it.copy(
+                    printerStatus = PrinterStatus.ERROR,
+                    printProgressFraction = 0f,
+                    printProgressStepAr = "الطباعة غير متاحة قبل تأكيد ترحيل الفاتورة.",
+                    printProgressStepEn = "Printing is unavailable until invoice posting is confirmed."
+                )
+            }
+            return
+        }
         val printer = state.connectedPrinter
 
         printJob?.cancel()
@@ -4334,10 +4347,9 @@ class TraderViewModel(
         val state = _uiState.value
         val lang = state.language
         val business = state.businessInfo
-        val matchingDetail = (overrideDetail ?: state.selectedInvoiceDetail)?.takeIf {
-            target.serverInvoiceUlid == it.id || target.id == it.id
-        }
+        val matchingDetail = com.example.ui.screens.matchingReceiptDetail(target, overrideDetail ?: state.selectedInvoiceDetail)
         val amounts = com.example.ui.screens.resolveReceiptAmounts(target, matchingDetail)
+        if (!amounts.canIssueDocument) return ""
         val txCurrency = amounts.txCurrency
         val unavailCurrency = lang.tr("العملة غير متاحة", "Currency unavailable")
         fun fmtMoney(amount: BigDecimal?): String = WesternFormatters.formatReceiptMoney(

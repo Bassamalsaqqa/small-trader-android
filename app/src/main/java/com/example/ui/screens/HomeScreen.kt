@@ -1068,13 +1068,14 @@ fun RecentInvoiceRow(
     val hasReturns = returnedAmount != null && returnedAmount.signum() > 0
     val status = invoice.paymentStatus
     val isVoidRecord = invoice.serverLifecycleStatus == "void"
-    val statusTone = when (status) {
+    val unissuedLabel = resolveReceiptAmounts(invoice, null).unissuedLabel(lang)
+    val statusTone = if (unissuedLabel != null) StitchBadgeTone.NEUTRAL else when (status) {
         InvoicePaymentStatus.PAID_CASH, InvoicePaymentStatus.PAID -> StitchBadgeTone.SUCCESS
         InvoicePaymentStatus.PARTIAL -> StitchBadgeTone.WARNING
         InvoicePaymentStatus.SETTLED -> StitchBadgeTone.NEUTRAL
         InvoicePaymentStatus.ON_CREDIT -> if (isVoidRecord) StitchBadgeTone.NEUTRAL else StitchBadgeTone.DANGER
     }
-    val statusLabel = when (status) {
+    val statusLabel = unissuedLabel ?: when (status) {
         InvoicePaymentStatus.PAID_CASH -> lang.tr("مدفوع نقداً", "Paid Cash")
         InvoicePaymentStatus.PAID -> lang.tr("مدفوع", "Paid")
         InvoicePaymentStatus.PARTIAL -> lang.tr("سداد جزئي", "Partial")
@@ -1099,7 +1100,7 @@ fun RecentInvoiceRow(
     val retStr = returnedAmount?.takeIf { it.signum() > 0 }?.let {
         WesternFormatters.formatReceiptMoneyBidi(it, txCurrency, lang)
     }
-    val subtitle = when (status) {
+    val subtitle = if (unissuedLabel != null) customerTitle else when (status) {
         InvoicePaymentStatus.PARTIAL -> if (retStr != null) {
             lang.tr("مسدد $paidStr • مرتجع $retStr • متبقي $remStr", "Paid $paidStr • Ret $retStr • Due $remStr")
         } else {
@@ -1212,25 +1213,9 @@ fun RecentLiveInvoiceRow(
     lang: AppLanguage,
     onClick: () -> Unit
 ) {
-    val isVoid = invoice.paymentStatus == "ON_CREDIT" && invoice.isPaidInFull && invoice.paid.signum() <= 0
-    val isSettledNoPay = invoice.isPaidInFull && invoice.paid.signum() <= 0 && !isVoid
-    val isPaidCash = invoice.isPaidInFull && invoice.paymentStatus == "PAID_CASH" && invoice.paid.signum() > 0
-    val isPaidNonCash = invoice.isPaidInFull && !isPaidCash && invoice.paid.signum() > 0
-    val isPartial = invoice.paymentStatus == "PARTIAL" || (!invoice.isPaidInFull && invoice.paid > java.math.BigDecimal.ZERO)
-    val statusTone = when {
-        isPaidCash || isPaidNonCash -> StitchBadgeTone.SUCCESS
-        isPartial -> StitchBadgeTone.WARNING
-        isSettledNoPay || isVoid -> StitchBadgeTone.NEUTRAL
-        else -> StitchBadgeTone.DANGER
-    }
-    val statusLabel = when {
-        isPaidCash -> lang.tr("نقداً", "Cash")
-        isPaidNonCash -> lang.tr("مدفوع", "Paid")
-        isSettledNoPay -> lang.tr("مسواة", "Settled")
-        isVoid -> lang.tr("ملغاة", "Void")
-        isPartial -> lang.tr("سداد جزئي", "Partial")
-        else -> lang.tr("ذمة", "Credit")
-    }
+    // The Home summary contract has payment amounts but no document lifecycle.
+    val statusTone = StitchBadgeTone.NEUTRAL
+    val statusLabel = lang.tr("حالة الفاتورة غير متاحة", "Invoice status unavailable")
 
     Surface(
         onClick = onClick,
