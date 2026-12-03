@@ -46,6 +46,17 @@ import javax.crypto.SecretKey
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class PairedProductionSaleTest {
+    private fun assertUnavailableEventStatus(response: TransportResponse, company: ServerUlid, event: ClientUuid) {
+        assertEquals(200, response.statusCode)
+        val body = StrictJsonParser.parseObject(response.body)
+        assertEquals(company.value, body.require("company_id").asString())
+        assertEquals(event.value, body.require("client_event_id").asString())
+        assertEquals("unknown", body.require("status").asString())
+        for (key in listOf("payload_digest", "official_invoice", "conflict")) {
+            assertTrue("Unavailable event must carry no $key proof", body.require(key) is StrictJsonNull)
+        }
+    }
+
     private data class RecordedHttpExchange(
         val method: HttpMethod,
         val path: String,
@@ -1353,7 +1364,7 @@ class PairedProductionSaleTest {
                     )
                 }
 
-                // B. Cross-actor denial (otherStaff on same ILS company & otherDevice)
+                // B. Cross-actor opaque status; submission authority stays denied.
                 val otherLogin = loginRealStaff(
                     client,
                     otherDevice,
@@ -1369,7 +1380,7 @@ class PairedProductionSaleTest {
                             headers = mapOf("Accept" to "application/json", "Authorization" to "Bearer ${otherLogin.token}")
                         )
                     )
-                    assertEquals(403, crossActorStatus.statusCode)
+                    assertUnavailableEventStatus(crossActorStatus, targetCompany, targetOnlineEvent)
                     val crossActorRejectedStatus = upstream.execute(
                         TransportRequest(
                             method = HttpMethod.GET,
@@ -1378,7 +1389,7 @@ class PairedProductionSaleTest {
                             headers = mapOf("Accept" to "application/json", "Authorization" to "Bearer ${otherLogin.token}")
                         )
                     )
-                    assertEquals(403, crossActorRejectedStatus.statusCode)
+                    assertUnavailableEventStatus(crossActorRejectedStatus, targetCompany, targetRejectedEvent)
 
                     // Foreign mismatch hold through real ProductionTraderRepository + HttpSaleSyncGateway
                     val (otherDbFile, otherDb, otherPair) = openScopedSessionRepo(
@@ -1400,7 +1411,15 @@ class PairedProductionSaleTest {
                         assertEquals("conflict", foreignHold.outboxStatus)
                         assertNull(foreignHold.serverInvoiceUlid)
                         assertNotNull(otherRepo.restoreHeldSale().getOrThrow())
+                        val beforeStatus = otherOutbox.getRecord(targetCompany, otherLogin.actor.id, otherDevice, targetRejectedEvent)!!
+                        val retainedBytes = beforeStatus.payloadBytes.copyOf()
+                        val postsBeforeStatus = observedExchanges.count { it.method == HttpMethod.POST }
                         assertEquals("conflict", otherRepo.checkHeldSaleStatus(targetRejectedEvent.value).getOrThrow().outboxStatus)
+                        assertEquals(postsBeforeStatus, observedExchanges.count { it.method == HttpMethod.POST })
+                        val afterStatus = otherOutbox.getRecord(targetCompany, otherLogin.actor.id, otherDevice, targetRejectedEvent)!!
+                        assertArrayEquals(retainedBytes, afterStatus.payloadBytes)
+                        assertEquals(beforeStatus.payloadDigest, afterStatus.payloadDigest)
+                        assertNotNull(otherRepo.restoreHeldSale().getOrThrow())
                         assertTrue(otherRepo.acknowledgeRejectedSale(targetRejectedEvent.value).isFailure)
                         assertEquals(OutboxStatus.CONFLICT, otherOutbox.getRecord(targetCompany, otherLogin.actor.id, otherDevice, targetRejectedEvent)!!.status)
                     } finally {
@@ -1465,7 +1484,7 @@ class PairedProductionSaleTest {
                     requireSuccess(client.authLogout(otherLogin.token, AuthLogoutRequest(otherDevice)))
                 }
 
-                // C. Cross-device denial + Token Revocation (logout) with local cash retained
+                // C. Cross-device opaque status + Token Revocation with local cash retained
                 val secondLogin = loginRealStaff(
                     client,
                     secondDevice,
@@ -1480,7 +1499,7 @@ class PairedProductionSaleTest {
                         headers = mapOf("Accept" to "application/json", "Authorization" to "Bearer ${secondLogin.token}")
                     )
                 )
-                assertEquals(403, crossDeviceStatus.statusCode)
+                assertUnavailableEventStatus(crossDeviceStatus, targetCompany, targetOnlineEvent)
                 val crossDeviceRejectedStatus = executeRawRecorded(
                     TransportRequest(
                         method = HttpMethod.GET,
@@ -1489,7 +1508,7 @@ class PairedProductionSaleTest {
                         headers = mapOf("Accept" to "application/json", "Authorization" to "Bearer ${secondLogin.token}")
                     )
                 )
-                assertEquals(403, crossDeviceRejectedStatus.statusCode)
+                assertUnavailableEventStatus(crossDeviceRejectedStatus, targetCompany, targetRejectedEvent)
 
                 val crossDeviceOffline = executeRawRecorded(
                     TransportRequest(
