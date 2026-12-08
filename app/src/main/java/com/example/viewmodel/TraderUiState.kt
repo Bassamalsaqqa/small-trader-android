@@ -296,7 +296,10 @@ data class TraderUiState(
             if (isScopeInvalidated) return emptyList()
             val currentQuery = searchQuery
             val rawCategory = selectedCategory
-            val currentCategory = if (!currentSession.isDemoSession && rawCategory !in visibleProductCategories) {
+            val currentCategory = if (!currentSession.isDemoSession &&
+                rawCategory != ProductCategory.ALL &&
+                rawCategory !in visibleProductCategories
+            ) {
                 ProductCategory.ALL
             } else {
                 rawCategory
