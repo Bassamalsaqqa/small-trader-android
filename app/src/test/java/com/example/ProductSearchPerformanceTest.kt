@@ -10,6 +10,7 @@ import com.example.viewmodel.TraderUiState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assume
 import org.junit.Test
 import java.math.BigDecimal
 import java.util.LinkedList
@@ -27,6 +28,16 @@ import java.util.Random
  * 4. Repeatable JVM Timing: Benchmarks the actual shared ProductSearch primitive and repository API.
  */
 class ProductSearchPerformanceTest {
+
+    companion object {
+        const val ENV_BENCHMARK_ENABLED = "PRODUCT_SEARCH_BENCHMARK_ENABLED"
+        const val PROPERTY_BENCHMARK_ENABLED = "productSearch.benchmark.enabled"
+
+        fun isBenchmarkEnabled(): Boolean {
+            return System.getenv(ENV_BENCHMARK_ENABLED)?.trim()?.toBoolean() == true ||
+                System.getProperty(PROPERTY_BENCHMARK_ENABLED)?.trim()?.toBoolean() == true
+        }
+    }
 
     private fun generate10kProducts(): List<Product> {
         val categories = ProductCategory.entries.filter { it != ProductCategory.ALL }
@@ -776,34 +787,88 @@ class ProductSearchPerformanceTest {
         assertEquals(0, invalidated.allCategoriesMatchCount)
     }
 
+    private fun generateNonRepeatingProducts(count: Int): List<Product> {
+        val cats = ProductCategory.entries.filter { it != ProductCategory.ALL }
+        val list = ArrayList<Product>(count)
+        for (i in 0 until count) {
+            val cat = cats[i % cats.size]
+            val codeHex = Integer.toString(i + 0x10000, 36)
+            list.add(
+                Product(
+                    id = "nr_$i",
+                    nameAr = "صنف فريد رقم $i كود $codeHex",
+                    nameEn = "Unique Item $i Code $codeHex",
+                    category = cat,
+                    barcode = String.format(Locale.US, "629%010d", i + 100000),
+                    priceExact = BigDecimal("12.50"),
+                    costExact = BigDecimal("9.00"),
+                    unitAr = "قطعة",
+                    unitEn = "pcs",
+                    stockCount = 10,
+                    minStockThreshold = 2,
+                    accentHex = 0xFF255FD6,
+                    sku = "SK$codeHex"
+                )
+            )
+        }
+        return list
+    }
+
+    private fun buildNonRepeatingQuerySpecs(dataset: List<Product>): List<Pair<String, String>> {
+        val size = dataset.size
+        val rareBarcode = dataset[size - 1].barcode
+        val rareSku = dataset[size / 2].sku ?: ""
+        val rareNameCode = "Code ${Integer.toString((size * 3 / 4) + 0x10000, 36)}"
+        val rareArabicItem = "رقم ${size - 2}"
+        val fewHitBarcodePrefix = "629000010002" // matches 100020..100029 (10 hits across all dataset sizes >= 30)
+        return listOf(
+            "absent_ascii" to "zzz_no_match",
+            "absent_ar" to "غيرموجود_999",
+            "rare_barcode" to rareBarcode,
+            "rare_sku" to rareSku,
+            "rare_name_en" to rareNameCode,
+            "rare_name_ar" to rareArabicItem,
+            "few_hit_prefix" to fewHitBarcodePrefix,
+            "many_hit_sku_prefix" to "sk",
+            "many_hit_ar" to "فريد",
+            "many_hit_1char" to "a"
+        )
+    }
+
+    @Test
+    fun search_nonRepeatingCatalog_exactParityWithOriginal257313fOracle() {
+        for (size in listOf(30, 50, 250)) {
+            val dataset = generateNonRepeatingProducts(size)
+            val querySpecs = buildNonRepeatingQuerySpecs(dataset)
+            for ((label, q) in querySpecs) {
+                for (category in listOf(ProductCategory.ALL, ProductCategory.PANTRY)) {
+                    val expected = baseline257313fSearch(dataset, q, category = category)
+                    val actual = ProductSearch.search(dataset, q, category = category)
+                    assertEquals(
+                        "Non-repeating parity mismatch size=$size cat=$category label=$label q='$q'",
+                        expected.map { it.id },
+                        actual.map { it.id }
+                    )
+                    val expectedCount = baseline257313fCountMatches(dataset, q, category = category)
+                    val actualCount = ProductSearch.countMatches(dataset, q, category = category)
+                    assertEquals(
+                        "Non-repeating countMatches mismatch size=$size cat=$category label=$label q='$q'",
+                        expectedCount,
+                        actualCount
+                    )
+                }
+            }
+        }
+    }
+
     @Test
     fun benchmark_perQuery_absentRareFewHit_and_nonRepeatingRealistic_withMemory() {
-        fun generateNonRepeating(count: Int): List<Product> {
-            val cats = ProductCategory.entries.filter { it != ProductCategory.ALL }
-            val list = ArrayList<Product>(count)
-            for (i in 0 until count) {
-                val cat = cats[i % cats.size]
-                val codeHex = Integer.toString(i + 0x10000, 36)
-                list.add(
-                    Product(
-                        id = "nr_$i",
-                        nameAr = "صنف فريد رقم $i كود $codeHex",
-                        nameEn = "Unique Item $i Code $codeHex",
-                        category = cat,
-                        barcode = String.format(Locale.US, "629%010d", i + 100000),
-                        priceExact = BigDecimal("12.50"),
-                        costExact = BigDecimal("9.00"),
-                        unitAr = "قطعة",
-                        unitEn = "pcs",
-                        stockCount = 10,
-                        minStockThreshold = 2,
-                        accentHex = 0xFF255FD6,
-                        sku = "SK$codeHex"
-                    )
-                )
-            }
-            return list
-        }
+        Assume.assumeTrue(
+            "ProductSearch scale/heap benchmark is opt-in. Run with $ENV_BENCHMARK_ENABLED=true " +
+                "./gradlew :app:testDebugUnitTest --tests \"com.example.ProductSearchPerformanceTest.benchmark_perQuery_absentRareFewHit_and_nonRepeatingRealistic_withMemory\" " +
+                "(direct JVM runner property: -D$PROPERTY_BENCHMARK_ENABLED=true).",
+            isBenchmarkEnabled()
+        )
 
         fun usedHeapBytes(): Long {
             val rt = Runtime.getRuntime()
@@ -823,24 +888,8 @@ class ProductSearchPerformanceTest {
         val sizes = listOf(30, 50, 10_000, 50_000)
         for (sizeIdx in sizes.indices) {
             val size = sizes[sizeIdx]
-            val dataset = generateNonRepeating(size)
-            val rareBarcode = dataset[size - 1].barcode
-            val rareSku = dataset[size / 2].sku ?: ""
-            val rareNameCode = "Code ${Integer.toString((size * 3 / 4) + 0x10000, 36)}"
-            val rareArabicItem = "رقم ${size - 2}"
-            val fewHitBarcodePrefix = "629000010002" // matches 100020..100029 (10 hits across all dataset sizes)
-            val querySpecs = listOf(
-                "absent_ascii" to "zzz_no_match",
-                "absent_ar" to "غيرموجود_999",
-                "rare_barcode" to rareBarcode,
-                "rare_sku" to rareSku,
-                "rare_name_en" to rareNameCode,
-                "rare_name_ar" to rareArabicItem,
-                "few_hit_prefix" to fewHitBarcodePrefix,
-                "many_hit_sku_prefix" to "sk",
-                "many_hit_ar" to "فريد",
-                "many_hit_1char" to "a"
-            )
+            val dataset = generateNonRepeatingProducts(size)
+            val querySpecs = buildNonRepeatingQuerySpecs(dataset)
             val hitCounts = querySpecs.map { (_, q) -> baseline257313fCountMatches(dataset, q) }
 
             // Cold single-pass in-process measurement before this size's warmup loop, with balanced 50/50 baseline/candidate order.
