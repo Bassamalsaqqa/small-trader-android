@@ -112,7 +112,18 @@ try {
     }
     $test = new Process($gradleCommand, $android, $gradleEnv);
     // Keep private test diagnostics private: never stream HTTP payloads, credentials or intents.
-    $test->setTimeout(600)->run();
+    $test->setTimeout(600)->start();
+    // The phone reads the posted row before the independent owner reverses it.
+    while ($test->isRunning()) {
+        $test->checkTimeout();
+        if (is_file($dir.'/reverse.request') && !is_file($dir.'/reverse.done')) {
+            $reverse = new Process([PHP_BINARY, __DIR__.'/reverse-expense.php'], $root, $env);
+            $reverse->setTimeout(20)->mustRun();
+            $writeArtifact('reverse.done', 'reversed');
+        }
+        usleep(100000);
+    }
+    $test->wait();
     $testExit = $test->getExitCode() ?? 1;
     $writeArtifact('gradle.log', $test->getOutput().$test->getErrorOutput());
     $junitSource = $android.'/app/build/test-results/testDebugUnitTest/TEST-com.example.data.PairedProductionSaleTest.xml';
@@ -147,6 +158,7 @@ try {
     $succeeded = true;
     fwrite(STDOUT, "Paired repository smoke and six reconciliations passed.\n");
 } finally {
+    if (isset($test) && $test->isRunning()) { $test->stop(2); }
     if ($server !== null) { $server->stop(2); }
     if ($schema !== null) { $schema->drop(); }
     $cleanup = getenv('PAIRED_CLEANUP_PRIVATE');

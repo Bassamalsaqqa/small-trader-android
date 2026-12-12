@@ -881,7 +881,7 @@ class PairedProductionSaleTest {
                                     val (_, mgrRepo) = mgrPair
                                     try {
                                         // Exercise the same on-demand reads as the live expense screen.
-                                        mgrRepo.loadExpenseCategories().getOrThrow()
+                                        val utilities = mgrRepo.loadExpenseCategories().getOrThrow().single { it.code == "PAIR-UTIL" }
                                         mgrRepo.refreshExpenses().getOrThrow()
                                         assertTrue(mgrRepo.getExpenses().isEmpty())
                                         val mgrSession = UserSession(
@@ -897,9 +897,39 @@ class PairedProductionSaleTest {
                                         mgrRepo.refreshProducts().getOrThrow()
                                         val product = requireNotNull(mgrRepo.findProductById(onlineRejectId))
                                         val price = requireNotNull(product.priceExact)
-                                        // Exercise the guarded PUT without changing the fixture's economic intent.
+                                        val changed = price + BigDecimal("1.25")
+                                        mgrRepo.updateProductPrice(onlineRejectId, changed, mgrSession).getOrThrow()
+                                        val stale = MobileMerchantApiClient(transport, origin) { managerLogin.token }
+                                            .changeSalePrice(company, ServerUlid.parse(onlineRejectId),
+                                                ServerUlid.parse(requireNotNull(product.productUnitId)), price, price + BigDecimal.ONE)
+                                        assertEquals(409, (stale.exceptionOrNull() as? HttpTransportException)?.httpStatusCode)
+                                        mgrRepo.refreshProducts().getOrThrow()
+                                        assertEquals(0, changed.compareTo(requireNotNull(mgrRepo.findProductById(onlineRejectId)?.priceExact)))
+                                        // Other sale vectors use the original catalog price.
                                         mgrRepo.updateProductPrice(onlineRejectId, price, mgrSession).getOrThrow()
-                                        assertEquals(price, mgrRepo.findProductById(onlineRejectId)?.priceExact?.setScale(price.scale()))
+
+                                        val expense = mgrRepo.recordExpense("Water bill", ExpenseCategory.OTHER,
+                                            BigDecimal("4.25"), mgrSession, utilities.id, ClientUuid.random().value).getOrThrow()
+                                        suspend fun checkHistory(reversed: Boolean) {
+                                            mgrRepo.refreshExpenses().getOrThrow()
+                                            val row = mgrRepo.getExpenses().single()
+                                            assertEquals(expense.id, row.id)
+                                            assertEquals("Water bill", row.titleEn)
+                                            assertEquals(0, row.amountExact.compareTo(BigDecimal("4.25")))
+                                            assertEquals("ILS", row.currency)
+                                            assertFalse(row.voucherNumber.isNullOrBlank())
+                                            assertEquals(expense.voucherNumber, row.voucherNumber)
+                                            assertEquals("Water", row.categoryLabel(AppLanguage.EN))
+                                            assertEquals("مياه", row.categoryLabel(AppLanguage.AR))
+                                            assertEquals(reversed, row.reversed)
+                                        }
+                                        checkHistory(false)
+                                        val dir = requireNotNull(File(path).parentFile)
+                                        check(File(dir, "reverse.request").createNewFile())
+                                        withTimeout(30000) {
+                                            while (!File(dir, "reverse.done").exists()) delay(50)
+                                        }
+                                        checkHistory(true)
                                         val adjMovement = mgrRepo.adjustProductStockExact(
                                             productId = onlineRejectId,
                                             deltaExact = BigDecimal("5.000000"),

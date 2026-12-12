@@ -1113,6 +1113,7 @@ class ProductionTraderRepository(
                     id, field("date"), title, title, ExpenseCategory.OTHER,
                     BigDecimal(fields["amount"]?.asString() ?: field("amount_ils")),
                     field("paid_from"), currency, field("category_name"),
+                    categoryNameEn = fields["category_name_en"]?.asString(),
                     voucherNumber = fields["expense_number"]?.asString(),
                     reversed = fields["status"]?.asString() == "reversed"
                 )
@@ -4491,6 +4492,7 @@ class ProductionTraderRepository(
             amountExact = officialAmount,
             currency = snapshot.properties["currency"]?.asString() ?: baseCurrency,
             categoryName = snapshot.properties["category_name"]?.asString(),
+            categoryNameEn = snapshot.properties["category_name_en"]?.asString(),
             voucherNumber = snapshot.properties["expense_number"]?.asString()
         )
         _expensesFlow.update { rows -> if (rows.any { it.id == entry.id }) rows else listOf(entry) + rows }

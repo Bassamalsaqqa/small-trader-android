@@ -1140,8 +1140,14 @@ data class ExpenseEntry(
     val currency: String = "ILS",
     val categoryName: String? = null,
     val voucherNumber: String? = null,
-    val reversed: Boolean = false
+    val reversed: Boolean = false,
+    val categoryNameEn: String? = null
 ) {
+    fun categoryLabel(lang: AppLanguage): String =
+        lang.tr(categoryName.orEmpty(), categoryNameEn.orEmpty()).ifBlank {
+            categoryName.orEmpty().ifBlank { categoryNameEn.orEmpty().ifBlank { category.label(lang) } }
+        }
+
     constructor(
         id: String,
         date: String,

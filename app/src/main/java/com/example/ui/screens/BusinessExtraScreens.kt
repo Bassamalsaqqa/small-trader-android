@@ -101,7 +101,6 @@ import com.example.model.AppLanguage
 import com.example.model.ExpenseCategory
 import com.example.model.Product
 import com.example.model.TraderScreen
-import com.example.model.ExpenseEntry
 import com.example.viewmodel.ReadStatus
 import com.example.model.UserRole
 import com.example.model.UserSession
@@ -151,21 +150,20 @@ fun ExpensesScreen(
     val canManageExpenses = state.currentSession.canRecordExpense()
     val demo = state.currentSession.isDemoSession
     val status = state.readStatusFor(TraderScreen.EXPENSES)
-    fun ExpenseEntry.categoryLabel() = categoryName ?: category.label(lang)
 
     var searchQuery by rememberSaveable { mutableStateOf("") }
-    var selectedCategory by remember { mutableStateOf<String?>(null) }
+    var selectedCategory by remember(lang) { mutableStateOf<String?>(null) }
 
     val filteredExpenses = remember(state.expenses, searchQuery, selectedCategory, lang) {
         val q = searchQuery.trim().lowercase()
         state.expenses.filter { exp ->
-            val matchesCat = selectedCategory == null || exp.categoryLabel() == selectedCategory
+            val matchesCat = selectedCategory == null || exp.categoryLabel(lang) == selectedCategory
             if (!matchesCat) return@filter false
             if (q.isEmpty()) return@filter true
             exp.titleAr.lowercase().contains(q) ||
                 exp.titleEn.lowercase().contains(q) ||
-                exp.categoryLabel().lowercase().contains(q) ||
-                exp.category.labelEn.lowercase().contains(q) ||
+                exp.categoryLabel(lang).lowercase().contains(q) ||
+                exp.categoryLabel(if (lang == AppLanguage.AR) AppLanguage.EN else AppLanguage.AR).lowercase().contains(q) ||
                 exp.date.contains(q)
         }
     }
@@ -498,7 +496,7 @@ fun ExpensesScreen(
                         modifier = Modifier.heightIn(min = 48.dp)
                     )
                     val categories = if (demo) ExpenseCategory.entries.map { it.label(lang) }
-                        else state.expenses.map { it.categoryLabel() }.distinct()
+                        else state.expenses.map { it.categoryLabel(lang) }.distinct()
                     categories.forEach { label ->
                         FilterChip(
                             selected = selectedCategory == label,
@@ -645,7 +643,7 @@ fun ExpensesScreen(
                                             color = MaterialTheme.colorScheme.surfaceVariant
                                         ) {
                                             Text(
-                                                text = expense.categoryLabel(),
+                                                text = expense.categoryLabel(lang),
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                 maxLines = 1,

@@ -29,6 +29,7 @@ import com.example.data.mobile.readclient.ReadClientTransport
 import com.example.data.mobile.readclient.TransportRequest
 import com.example.data.mobile.readclient.TransportResponse
 import com.example.data.mobile.session.JvmAesGcmCryptoEngine
+import com.example.model.TraderScreen
 import com.example.model.ExpenseCategory
 import com.example.model.Product
 import com.example.model.ProductCategory
@@ -942,7 +943,8 @@ class NativeMerchantWritesQualificationTest {
 
         assertEquals(serverCategoryId, repo.loadExpenseCategories().getOrThrow().single().id)
         repo.refreshExpenses().getOrThrow()
-        assertEquals("Transportation", repo.getExpenses().single().categoryName)
+        assertEquals("Transportation", repo.getExpenses().single().categoryLabel(com.example.model.AppLanguage.EN))
+        assertEquals("Transportation", repo.getExpenses().single().categoryLabel(com.example.model.AppLanguage.AR))
         assertEquals("45.251000", repo.getExpenses().single().amountExact.toPlainString())
         assertTrue(repo.getExpenses().single().reversed)
         // 9A: Record expense matches server category ULID
@@ -1356,6 +1358,7 @@ class NativeMerchantWritesQualificationTest {
         val testDispatcher = kotlinx.coroutines.test.UnconfinedTestDispatcher()
         Dispatchers.setMain(testDispatcher)
         try {
+            var historyReads = 0
             var failNextCall = true
             val commandStore = InMemoryMerchantCommandStore()
             val transport = object : ReadClientTransport {
@@ -1379,6 +1382,12 @@ class NativeMerchantWritesQualificationTest {
                         request.method == HttpMethod.GET && request.path.contains("/expenses/categories") -> {
                             TransportResponse(200, body = """{"company_id":"${companyId.value}","categories":[{"id":"01JMBCAT000000000000000001","code":"TRANSPORT","name_ar":"نقل","name_en":"Transport"}]}""")
                         }
+                        request.method == HttpMethod.GET && request.path.endsWith("/expenses") -> {
+                            val status = if (++historyReads == 1) "posted" else "reversed"
+                            TransportResponse(200, body = """{"company_id":"${companyId.value}","expenses":[{
+                                "id":"01JMBEXP000000000000000001","date":"2026-11-19","title":"Water","currency":"ILS",
+                                "amount":"4.250000","paid_from":"Till","category_name":"مياه","category_name_en":"Water","status":"$status"}]}""")
+                        }
                         else -> TransportResponse(200, body = "{}")
                     }
                 }
@@ -1395,6 +1404,14 @@ class NativeMerchantWritesQualificationTest {
             )
 
             val vm = TraderViewModel(repo)
+            repeat(2) { visit ->
+                vm.loadScreen(TraderScreen.EXPENSES)
+                kotlinx.coroutines.withTimeout(5000) {
+                    while (vm.uiState.value.readStatus[TraderScreen.EXPENSES] == com.example.viewmodel.ReadStatus.LOADING) kotlinx.coroutines.delay(1)
+                }
+                assertEquals(visit + 1, historyReads)
+                assertEquals(visit == 1, vm.uiState.value.expenses.single().reversed)
+            }
             vm.openAddExpenseDialog(true)
             kotlinx.coroutines.withTimeout(5000) {
                 while (vm.uiState.value.expenseCategoryStatus == com.example.viewmodel.ReadStatus.LOADING) kotlinx.coroutines.delay(1)

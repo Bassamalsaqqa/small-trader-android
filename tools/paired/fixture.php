@@ -81,6 +81,8 @@ $assignManagerMember = static function (Company $company, User $member): void {
         'money.receipt.view',
         'inventory.stock.view',
         'inventory.stock.adjust',
+        'money.expense.view',
+        'money.expense.manage',
     ]);
 };
 
@@ -140,6 +142,18 @@ foreach ($specs as $spec) {
         $assignSalesMember($company, $otherStaff);
         $assignSalesMember($company, $deviceStaff);
         $assignManagerMember($company, $managerStaff);
+        $parent = LedgerAccount::where('company_id', $company->id)->where('system_key', 'operating_expense_parent')->firstOrFail();
+        $ledger = LedgerAccount::firstOrCreate([
+            'company_id' => $company->id, 'parent_id' => $parent->id, 'account_type' => LedgerAccount::TYPE_EXPENSE,
+            'is_control' => false, 'active' => true,
+        ], [
+            'code' => '6010', 'name_ar' => 'مصاريف تشغيلية', 'name_en' => 'Operating expenses',
+            'normal_balance' => LedgerAccount::BALANCE_DEBIT, 'is_system' => false,
+        ]);
+        app(App\Actions\Expenses\CreateExpenseCategoryAction::class)->execute($company, $owner, [
+            'code' => 'PAIR-UTIL', 'name_ar' => 'مياه', 'name_en' => 'Water', 'ledger_account_id' => $ledger->id,
+        ]);
+
     }
 
     $customer = app(CustomerCatalogService::class)->save($company, $owner, [

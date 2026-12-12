@@ -1269,7 +1269,9 @@ class TraderViewModel(
         val state = _uiState.value
         if (state.currentSession.isDemoSession) return
         val previous = state.readStatus[screen]
-        if (previous != null && !(retry && previous == ReadStatus.FAILED)) return
+        // A new visit may follow a post or reversal from another client. Keep cached rows visible.
+        if (previous == ReadStatus.LOADING) return
+        if (screen != TraderScreen.EXPENSES && previous != null && !(retry && previous == ReadStatus.FAILED)) return
         _uiState.update { it.copy(readStatus = it.readStatus + (screen to ReadStatus.LOADING)) }
         viewModelScope.launch {
             val result = when (screen) {
