@@ -24,14 +24,14 @@ fun MerchantAction.allowed(user: UserSession): Boolean {
             MerchantAction.PRODUCT -> "inventory.product.manage"
             MerchantAction.CUSTOMER -> "customers.manage"
             MerchantAction.SUPPLIER -> "vendors.manage"
-            MerchantAction.EXPENSE -> "money.expense.manage"
+            MerchantAction.EXPENSE -> return user.canRecordExpense()
         }
         return permission in permissions
     }
     return when (this) {
     MerchantAction.PURCHASE, MerchantAction.PAY, MerchantAction.SUPPLIER -> user.canManageSuppliers()
     MerchantAction.PRODUCT -> user.canManageInventory()
-    MerchantAction.EXPENSE -> user.canManageExpenses()
+    MerchantAction.EXPENSE -> user.canRecordExpense()
     else -> true
 }
 

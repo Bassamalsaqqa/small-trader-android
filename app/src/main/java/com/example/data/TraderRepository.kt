@@ -29,6 +29,7 @@ import com.example.data.mobile.merchantread.SalesInvoiceListItem
 import com.example.data.mobile.merchantread.SalesInvoicesQuery
 import com.example.data.mobile.merchantread.ShiftSummaryReportResponse
 import com.example.data.mobile.merchantread.TreasuryReportResponse
+import com.example.data.mobile.readclient.ProductLookupBatchResult
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -51,6 +52,11 @@ import java.util.UUID
 interface TraderRepository {
     fun getCurrentSession(): UserSession
     fun getBusinessInfo(): BusinessInfo
+    fun isScopeActive(): Boolean = true
+    fun activeWarehouseId(): String? = null
+    fun activeWarehouseName(): String? = null
+    fun currentAuthScopeSnapshot(): CurrentAuthScope? = null
+    fun activeCurrencyMinorUnits(): Int? = null
 
     // Reactive StateFlow domain streams
     val productsFlow: StateFlow<List<Product>>
@@ -71,7 +77,9 @@ interface TraderRepository {
     fun searchProducts(query: String, category: ProductCategory = ProductCategory.ALL, limit: Int = 30): List<Product>
     suspend fun searchProductsOnServer(query: String, limit: Int = 30): Result<List<Product>> = Result.success(searchProducts(query, ProductCategory.ALL, limit))
     fun findProductById(id: String): Product?
-    suspend fun updateProductPrice(productId: String, newPriceIls: Double, operator: UserSession): Result<Unit>
+    suspend fun updateProductPrice(productId: String, newPriceIls: Double, operator: UserSession): Result<Unit> =
+        updateProductPrice(productId, BigDecimal.valueOf(newPriceIls), operator)
+    suspend fun updateProductPrice(productId: String, newPriceIls: BigDecimal, operator: UserSession): Result<Unit>
     suspend fun adjustProductStock(productId: String, adjustment: Int, reason: String, operator: UserSession): Result<StockMovement>
     suspend fun adjustProductStock(productId: String, adjustment: Int, reason: String, operator: UserSession, operationId: String): Result<StockMovement> =
         adjustProductStock(productId, adjustment, reason, operator)
@@ -147,8 +155,17 @@ interface TraderRepository {
         updateCreditLimit: Boolean = false
     ): Result<Customer>
     suspend fun updateCustomer(customerId: String, name: String, phone: String, address: String, creditLimitIls: Double): Result<Customer>
-    suspend fun searchCustomers(query: String): Result<List<Customer>> =
-        Result.success(getCustomers().filter { it.nameAr.contains(query, ignoreCase = true) || it.nameEn.contains(query, ignoreCase = true) || (it.phone?.contains(query) ?: false) })
+    suspend fun searchCustomers(query: String): Result<List<Customer>> {
+        val q = ProductSearch.normalize(query)
+        if (q.isEmpty()) return Result.success(getCustomers())
+        return Result.success(getCustomers().filter {
+            ProductSearch.normalize(it.nameAr).contains(q) ||
+                ProductSearch.normalize(it.nameEn).contains(q) ||
+                (it.code?.lowercase()?.contains(q) ?: false) ||
+                (it.phone?.replace("-", "")?.contains(q.replace("-", "")) ?: false) ||
+                (it.phone?.contains(q) ?: false)
+        })
+    }
     suspend fun getCustomerDetail(customerId: String): Result<Customer> =
         getCustomers().firstOrNull { it.id == customerId }?.let { Result.success(it) }
             ?: Result.failure(NoSuchElementException("Customer not found: "))
@@ -233,6 +250,8 @@ interface TraderRepository {
 
     // Expenses
     fun getExpenses(): List<ExpenseEntry>
+    suspend fun refreshExpenses(): Result<Unit> = Result.success(Unit)
+    suspend fun loadExpenseCategories(): Result<List<ServerExpenseCategory>> = Result.success(getServerExpenseCategories())
     fun getServerExpenseCategories(): List<ServerExpenseCategory> = emptyList()
     suspend fun recordExpense(
         title: String,
@@ -251,6 +270,15 @@ interface TraderRepository {
         title: String,
         category: ExpenseCategory,
         amountIls: Double,
+        operator: UserSession,
+        categoryId: String?,
+        operationId: String
+    ): Result<ExpenseEntry> = recordExpense(title, category, BigDecimal.valueOf(amountIls), operator, categoryId, operationId)
+
+    suspend fun recordExpense(
+        title: String,
+        category: ExpenseCategory,
+        amountIls: BigDecimal,
         operator: UserSession,
         categoryId: String?,
         operationId: String
@@ -310,6 +338,12 @@ interface TraderRepository {
         limit: Int = 50
     ): Result<ProductHistoryResponse> =
         Result.failure(UnsupportedOperationException("Product stock history read not supported in this repository mode"))
+
+    suspend fun lookupProductsByIds(
+        productIds: List<String>,
+        warehouseId: String?
+    ): Result<ProductLookupBatchResult> =
+        Result.failure(UnsupportedOperationException("Exact-ID warehouse product lookup not supported in this repository mode"))
 }
 
 data class RecordedGrnOperation(
@@ -549,16 +583,16 @@ class OfflineDemoTraderRepository(
         }
     }
 
-    override suspend fun updateProductPrice(productId: String, newPriceIls: Double, operator: UserSession): Result<Unit> {
+    override suspend fun updateProductPrice(productId: String, newPriceIls: BigDecimal, operator: UserSession): Result<Unit> {
         if (!operator.canManageInventory()) {
             return Result.failure(SecurityException("غير مصرح: تعديل الأسعار متاح للمالك والمدير فقط | Permission denied: Price update requires Owner or Manager"))
         }
-        if (newPriceIls <= 0.0) {
+        if (newPriceIls <= BigDecimal.ZERO) {
             return Result.failure(IllegalArgumentException("Price must be greater than zero."))
         }
         val idx = products.indexOfFirst { it.id == productId }
         if (idx == -1) return Result.failure(NoSuchElementException("Product not found: $productId"))
-        products[idx] = products[idx].copy(priceExact = BigDecimal(newPriceIls.toString()).setScale(2, RoundingMode.HALF_UP))
+        products[idx] = products[idx].copy(priceExact = newPriceIls.setScale(2, RoundingMode.HALF_UP))
         _productsFlow.value = products.toList()
         return Result.success(Unit)
     }
@@ -956,14 +990,17 @@ class OfflineDemoTraderRepository(
     override suspend fun refreshSuppliers(): Result<Unit> = Result.success(Unit)
 
     override suspend fun searchSuppliers(query: String): Result<List<Supplier>> {
-        val q = query.trim().lowercase()
+        val q = ProductSearch.normalize(query)
         return Result.success(
-            if (q.isBlank()) suppliers.toList()
+            if (q.isEmpty()) suppliers.toList()
             else suppliers.filter {
-                it.nameAr.lowercase().contains(q) ||
-                it.nameEn.lowercase().contains(q) ||
-                (it.companyAr ?: "").lowercase().contains(q) ||
-                (it.phone ?: "").contains(q)
+                ProductSearch.normalize(it.nameAr).contains(q) ||
+                ProductSearch.normalize(it.nameEn).contains(q) ||
+                ProductSearch.normalize(it.companyAr ?: "").contains(q) ||
+                ProductSearch.normalize(it.companyEn ?: "").contains(q) ||
+                (it.code?.lowercase()?.contains(q) ?: false) ||
+                (it.phone?.replace("-", "")?.contains(q.replace("-", "")) ?: false) ||
+                (it.phone?.contains(q) ?: false)
             }
         )
     }
@@ -1606,30 +1643,15 @@ class OfflineDemoTraderRepository(
     override suspend fun recordExpense(
         title: String,
         category: ExpenseCategory,
-        amountIls: Double,
-        operator: UserSession
-    ): Result<ExpenseEntry> = recordExpense(title, category, amountIls, operator, null, "")
-
-    override suspend fun recordExpense(
-        title: String,
-        category: ExpenseCategory,
-        amountIls: Double,
-        operator: UserSession,
-        categoryId: String?
-    ): Result<ExpenseEntry> = recordExpense(title, category, amountIls, operator, categoryId, "")
-
-    override suspend fun recordExpense(
-        title: String,
-        category: ExpenseCategory,
-        amountIls: Double,
+        amountIls: BigDecimal,
         operator: UserSession,
         categoryId: String?,
         operationId: String
     ): Result<ExpenseEntry> {
-        if (!operator.canManageExpenses()) {
+        if (!operator.canRecordExpense()) {
             return Result.failure(SecurityException("غير مصرح: تسجيل المصروفات متاح للمالك والمدير فقط | Permission denied: Expense recording requires Owner or Manager"))
         }
-        if (amountIls <= 0.0 || title.isBlank()) {
+        if (amountIls <= BigDecimal.ZERO || title.isBlank()) {
             return Result.failure(IllegalArgumentException("Invalid expense entry details."))
         }
         val exp = ExpenseEntry(
@@ -1638,7 +1660,7 @@ class OfflineDemoTraderRepository(
             titleAr = title.trim(),
             titleEn = title.trim(),
             category = category,
-            amountIls = BigDecimal(amountIls.toString()).setScale(2, RoundingMode.HALF_UP).toDouble()
+            amountExact = amountIls.setScale(2, RoundingMode.HALF_UP)
         )
         expenses.add(0, exp)
         _expensesFlow.value = expenses.toList()

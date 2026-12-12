@@ -86,7 +86,7 @@ class NativeVisualEvidenceTest {
 
     private val outputDir: File
         get() {
-            val configured = System.getenv("TRADER_VISUAL_OUTPUT_DIR") ?: "round2/validation/native-renders-v03"
+            val configured = System.getenv("TRADER_VISUAL_OUTPUT_DIR") ?: return File("build/native-renders")
             val direct = File(configured)
             return if (direct.isAbsolute) direct
             else if (File("..", "round2").exists()) File("..", configured)

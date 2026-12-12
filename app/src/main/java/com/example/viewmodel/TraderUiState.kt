@@ -60,9 +60,14 @@ data class TraderUiState(
     val liveInvoicesNextCursor: String? = null,
     val isLiveInvoicesLoading: Boolean = false,
     val selectedCustomerStatement: com.example.data.mobile.merchantread.LiveCustomerStatement? = null,
+    val isLoadingCustomerStatement: Boolean = false,
+    val customerStatementError: String? = null,
     val selectedProductHistory: com.example.data.mobile.merchantread.LiveStockMovementHistory? = null,
+    val isLoadingProductHistory: Boolean = false,
+    val productHistoryError: String? = null,
     val selectedInvoiceDetail: com.example.data.mobile.merchantread.LiveInvoiceRecord? = null,
     val readStatus: Map<TraderScreen, ReadStatus> = emptyMap(),
+    val isScopeInvalidated: Boolean = false,
 
     val language: AppLanguage = AppLanguage.AR,
     val isDarkTheme: Boolean = false,
@@ -101,7 +106,13 @@ data class TraderUiState(
 
     // Active Basket, Saved Drafts & POS
     val basket: List<BasketItem> = emptyList(),
-    val savedDrafts: List<SaleDraft> = SampleCatalog.initialSaleDrafts(SampleCatalog.initialProducts),
+    val savedDrafts: List<SaleDraft> = emptyList(),
+    val isResumingDraft: Boolean = false,
+    val resumingGeneration: Long? = null,
+    val resumingDraftId: String? = null,
+    val activeWarehouseScope: ScopedWarehouseAvailabilityKey? = null,
+    val warehouseAvailabilityScope: ScopedWarehouseAvailabilityKey? = null,
+    val warehouseAvailabilityByProduct: Map<String, ScopedProductAvailability> = emptyMap(),
     val discountPreset: DiscountPreset = DiscountPreset.NONE,
     val customDiscountText: String = "",
     val customerNote: String = "",
@@ -167,6 +178,10 @@ data class TraderUiState(
     val lastCustomerPaymentMessageEn: String? = null,
     val activeCustomerCreateDraft: com.example.data.mobile.contract.StrictJsonObject? = null,
     val isCustomerCreateRecovering: Boolean = false,
+    val activeCustomerPaymentDraft: com.example.data.mobile.contract.StrictJsonObject? = null,
+    val isCustomerPaymentRecovering: Boolean = false,
+    val isCustomerPaymentSubmitting: Boolean = false,
+    val customerPaymentError: String? = null,
     val customerSettlementTargets: List<SettlementTarget> = emptyList(),
     val isLoadingCustomerSettlementTargets: Boolean = false,
     val customerSettlementTargetsError: String? = null,
@@ -182,6 +197,10 @@ data class TraderUiState(
     val supplierSearchError: String? = null,
     val activeSupplierCreateDraft: com.example.data.mobile.contract.StrictJsonObject? = null,
     val isSupplierCreateRecovering: Boolean = false,
+    val activeSupplierPaymentDraft: com.example.data.mobile.contract.StrictJsonObject? = null,
+    val isSupplierPaymentRecovering: Boolean = false,
+    val isSupplierPaymentSubmitting: Boolean = false,
+    val supplierPaymentError: String? = null,
     val supplierSettlementTargets: List<SettlementTarget> = emptyList(),
     val isLoadingSupplierSettlementTargets: Boolean = false,
     val supplierSettlementTargetsError: String? = null,
@@ -196,6 +215,7 @@ data class TraderUiState(
 
     // Expenses
     val expenses: List<ExpenseEntry> = emptyList(),
+    val expenseCategoryStatus: ReadStatus? = null,
     val serverExpenseCategories: List<com.example.model.ServerExpenseCategory> = emptyList(),
     val lastExpenseActionMessageAr: String? = null,
     val lastExpenseActionMessageEn: String? = null,
@@ -235,6 +255,32 @@ data class TraderUiState(
         return ProductSearch.computeScore(product, normalizedQuery) > 0
     }
 
+    val visibleProductCategories: List<ProductCategory>
+        get() {
+            if (currentSession.isDemoSession) return ProductCategory.entries
+            val nonAllPresent = buildSet {
+                products.forEach { if (it.category != ProductCategory.ALL) add(it.category) }
+                productSearchResults?.forEach { if (it.category != ProductCategory.ALL) add(it.category) }
+            }
+            return ProductCategory.entries.filter { it == ProductCategory.ALL || it in nonAllPresent }
+        }
+
+    private fun effectiveProductSearchSource(currentQuery: String): List<Product> {
+        if (isScopeInvalidated) return emptyList()
+        val trimmedCurrent = currentQuery.trim()
+        if (trimmedCurrent.isBlank()) return products
+        val committedQuery = productSearchQuery.trim()
+        val serverResults = productSearchResults
+        return when {
+            serverResults != null && committedQuery.equals(trimmedCurrent, ignoreCase = true) -> serverResults
+            isSearchingProducts && serverResults != null && committedQuery.isNotEmpty() &&
+                (trimmedCurrent.startsWith(committedQuery, ignoreCase = true) ||
+                    committedQuery.startsWith(trimmedCurrent, ignoreCase = true)) ->
+                (products + serverResults).distinctBy { it.id }
+            else -> products
+        }
+    }
+
     @Volatile
     private var cachedFilteredQuery: String? = null
     @Volatile
@@ -242,22 +288,27 @@ data class TraderUiState(
     @Volatile
     private var cachedFilteredProductsRef: List<Product>? = null
     @Volatile
+    private var cachedFilteredScopeInvalidated: Boolean = false
+    @Volatile
     private var cachedFilteredResult: List<Product>? = null
 
     val filteredProducts: List<Product>
         get() {
+            if (isScopeInvalidated) return emptyList()
             val currentQuery = searchQuery
-            val currentCategory = selectedCategory
-            val sourceProducts = if (currentQuery.isNotBlank() &&
-                productSearchQuery.trim().equals(currentQuery.trim(), ignoreCase = true) &&
-                productSearchResults != null
+            val rawCategory = selectedCategory
+            val currentCategory = if (!currentSession.isDemoSession &&
+                rawCategory != ProductCategory.ALL &&
+                rawCategory !in visibleProductCategories
             ) {
-                productSearchResults!!
+                ProductCategory.ALL
             } else {
-                products
+                rawCategory
             }
+            val sourceProducts = effectiveProductSearchSource(currentQuery)
             val cachedResult = cachedFilteredResult
             if (cachedResult != null &&
+                !cachedFilteredScopeInvalidated &&
                 cachedFilteredQuery == currentQuery &&
                 cachedFilteredCategory == currentCategory &&
                 cachedFilteredProductsRef === sourceProducts
@@ -274,6 +325,7 @@ data class TraderUiState(
             cachedFilteredQuery = currentQuery
             cachedFilteredCategory = currentCategory
             cachedFilteredProductsRef = sourceProducts
+            cachedFilteredScopeInvalidated = isScopeInvalidated
             cachedFilteredResult = result
             return result
         }
@@ -283,21 +335,18 @@ data class TraderUiState(
     @Volatile
     private var cachedCountProductsRef: List<Product>? = null
     @Volatile
+    private var cachedCountScopeInvalidated: Boolean = false
+    @Volatile
     private var cachedCountResult: Int? = null
 
     val allCategoriesMatchCount: Int
         get() {
+            if (isScopeInvalidated) return 0
             val currentQuery = searchQuery
-            val sourceProducts = if (currentQuery.isNotBlank() &&
-                productSearchQuery.trim().equals(currentQuery.trim(), ignoreCase = true) &&
-                productSearchResults != null
-            ) {
-                productSearchResults!!
-            } else {
-                products
-            }
+            val sourceProducts = effectiveProductSearchSource(currentQuery)
             val cachedCount = cachedCountResult
             if (cachedCount != null &&
+                !cachedCountScopeInvalidated &&
                 cachedCountQuery == currentQuery &&
                 cachedCountProductsRef === sourceProducts
             ) {
@@ -311,6 +360,7 @@ data class TraderUiState(
             )
             cachedCountQuery = currentQuery
             cachedCountProductsRef = sourceProducts
+            cachedCountScopeInvalidated = isScopeInvalidated
             cachedCountResult = count
             return count
         }
@@ -507,8 +557,8 @@ data class TraderUiState(
         get() = if (todayInvoiceCount == 0) 0.0 else todaySalesTotalIls / todayInvoiceCount
 
     val totalExpensesIls: Double
-        get() = expenses.fold(BigDecimal.ZERO) { acc, exp ->
-            acc.add(BigDecimal(exp.amountIls.toString()))
+        get() = expenses.filter { !it.reversed && it.currency == "ILS" }.fold(BigDecimal.ZERO) { acc, exp ->
+            acc.add(exp.amountExact)
         }.setScale(2, RoundingMode.HALF_UP).toDouble()
 
     // Physical cash drawer reflects only net cash physically collected or disbursed in this shift
@@ -537,8 +587,8 @@ data class TraderUiState(
 
     val shiftExpensesIls: Double
         get() = expenses
-            .filter { it.date.startsWith(todayDate) && it.amountIls > 0.0 }
-            .fold(BigDecimal.ZERO) { acc, exp -> acc.add(BigDecimal(exp.amountIls.toString())) }
+            .filter { !it.reversed && it.currency == "ILS" && it.date.startsWith(todayDate) && it.amountExact.signum() > 0 }
+            .fold(BigDecimal.ZERO) { acc, exp -> acc.add(exp.amountExact) }
             .setScale(2, RoundingMode.HALF_UP).toDouble()
 
     val historicalExpensesIls: Double
@@ -631,6 +681,30 @@ data class TraderUiState(
         return values.filterNotNull().filter { it.signum() == sign }
             .fold(BigDecimal.ZERO) { sum, value -> sum.add(value.abs()) }.toDouble()
     }
+    private fun directoryTotalExact(values: List<BigDecimal?>, sign: Int): BigDecimal? {
+        if (values.any { it == null }) return null
+        return values.filterNotNull().filter { it.signum() == sign }
+            .fold(BigDecimal.ZERO) { sum, value -> sum.add(value.abs()) }
+    }
+    val totalCustomerDebtsExact: BigDecimal?
+        get() = if (customersHasMore) null else directoryTotalExact(customers.map { it.balanceExact }, 1)
+    val totalCustomerAdvancesExact: BigDecimal?
+        get() = if (customersHasMore) null else directoryTotalExact(customers.map { it.balanceExact }, -1)
+    val totalSupplierPayablesExact: BigDecimal?
+        get() = if (suppliersHasMore) null else directoryTotalExact(suppliers.map { it.balanceOwedExact }, 1)
+    val totalSupplierAdvancesExact: BigDecimal?
+        get() {
+            if (suppliersHasMore) return null
+            val effectiveAdvances = suppliers.map { s ->
+                when {
+                    s.advancesExact != null -> s.advancesExact
+                    s.balanceOwedExact != null && s.balanceOwedExact < BigDecimal.ZERO -> s.balanceOwedExact.abs()
+                    s.balanceOwedExact != null -> BigDecimal.ZERO
+                    else -> null
+                }
+            }
+            return directoryTotalExact(effectiveAdvances, 1)
+        }
     val totalCustomerDebtsIls: Double get() = directoryTotal(customers.map { it.balanceExact }, 1)
     val totalCustomerAdvancesIls: Double get() = directoryTotal(customers.map { it.balanceExact }, -1)
     val totalSupplierPayablesIls: Double
@@ -668,10 +742,40 @@ data class TraderUiState(
         get() = currentScreen in CHECKOUT_FLOW_DESTINATIONS
 
     fun quantityInBasket(productId: String): Int =
-        basket.firstOrNull { it.product.id == productId }?.quantity?.toInt() ?: 0
+        quantityInBasketExact(productId).toInt()
 
     fun quantityInBasketExact(productId: String): BigDecimal =
-        basket.firstOrNull { it.product.id == productId }?.quantity ?: BigDecimal.ZERO
+        basket.filter { it.product.id == productId }
+            .fold(BigDecimal.ZERO) { acc, item -> acc.add(item.quantity) }
+
+    fun basketBaseDemandExact(productId: String): BigDecimal =
+        basket.filter { it.product.id == productId }
+            .fold(BigDecimal.ZERO) { acc, item ->
+                acc.add(item.quantity.multiply(item.product.conversionToBaseExact))
+            }
+
+    /**
+     * Authoritative stock visibility/cap for [product] in the currently active scope and warehouse.
+     * Prefers retained exact-ID lookup availability when scope, session, generation, and warehouse match;
+     * otherwise falls back safely to the [product]'s own tracked stock metadata.
+     */
+    fun scopedAvailabilityFor(product: Product): ScopedProductAvailability {
+        val retained = if (
+            !isScopeInvalidated &&
+            warehouseAvailabilityScope != null &&
+            (activeWarehouseScope == null || warehouseAvailabilityScope == activeWarehouseScope) &&
+            warehouseAvailabilityScope.sessionId == currentSession.id &&
+            warehouseAvailabilityScope.isDemoSession == currentSession.isDemoSession
+        ) {
+            warehouseAvailabilityByProduct[product.id]
+        } else {
+            null
+        }
+        return retained ?: ScopedProductAvailability(
+            isStockTracked = product.isStockTracked,
+            availableQuantityExact = product.stockCountExact
+        )
+    }
 
     fun supplierActionMessage(lang: AppLanguage): String =
         if (lang == AppLanguage.AR) lastSupplierActionMessageAr.orEmpty() else lastSupplierActionMessageEn.orEmpty()
@@ -705,4 +809,19 @@ data class TraderUiState(
         fun normalizeForSearch(raw: String): String = ProductSearch.normalize(raw)
     }
 }
+
+data class ScopedWarehouseAvailabilityKey(
+    val companyId: String?,
+    val actorId: String?,
+    val deviceId: String?,
+    val generation: Long?,
+    val sessionId: String,
+    val isDemoSession: Boolean,
+    val warehouseId: String?
+)
+
+data class ScopedProductAvailability(
+    val isStockTracked: Boolean,
+    val availableQuantityExact: BigDecimal
+)
 

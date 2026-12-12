@@ -7,6 +7,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -215,6 +216,51 @@ class ReadClientGoldenParityTest {
         assertNull(p2.taxRate)
         assertNull(p2.taxRateId)
         assertEquals("520.500000", p2.availableQuantity.toPlainString())
+    }
+
+    @Test
+    fun testGoldenProductLookupParity() {
+        val lookupFile = File(locateFixturesDir(), "golden-product-lookup.json")
+        assertTrue("golden-product-lookup.json must exist", lookupFile.exists())
+        val lookupRoot = StrictJsonParser.parse(lookupFile.readText(Charsets.UTF_8)).asObject()
+
+        val lookup = ProductLookupResponse.fromStrictJson(lookupRoot)
+        assertEquals(ServerUlid.parse("01JCV8X9M2NQW3TYZ4R5S6789A"), lookup.companyId)
+        assertEquals("2026-12-01T10:00:00Z", lookup.generatedAt)
+        assertEquals(ProductLookupContext.MODE_EXACT_IDS, lookup.lookupContext.mode)
+        assertEquals(ProductLookupContext.SCHEMA_VERSION_1, lookup.lookupContext.schemaVersion)
+        assertEquals(ServerUlid.parse("01JCV8X9M9A2B3C4D5E6F7G8H9"), lookup.lookupContext.warehouseId)
+        assertEquals(
+            listOf(
+                ServerUlid.parse("01JCV8X9M6A1B2C3D4E5F6G7H8"),
+                ServerUlid.parse("01JCV8X9M7J2K3M4N5P6Q7R8S9"),
+                ServerUlid.parse("01JCV8X9M8ZZZZZZZZZZZZZZZZ")
+            ),
+            lookup.lookupContext.requestedIds
+        )
+        assertEquals(2, lookup.products.size)
+
+        val p1 = lookup.products[0]
+        assertEquals("42.000000", p1.availableQuantity.toPlainString())
+        assertEquals(2, p1.units.size)
+        assertEquals("BTL", p1.units[0].code)
+        assertEquals("BOX", p1.units[1].code)
+        assertEquals("12.000000", p1.units[1].conversionToBase.toPlainString())
+        assertEquals("290.000000", p1.units[1].salePrice?.toPlainString())
+
+        val p2 = lookup.products[1]
+        assertEquals("110.500000", p2.availableQuantity.toPlainString())
+        assertNull(p2.barcode)
+
+        // Envelope separation: legacy catalog parser rejects lookup, lookup parser rejects legacy catalog
+        val catalogFile = File(locateFixturesDir(), "golden-product-catalog.json")
+        val catalogRoot = StrictJsonParser.parse(catalogFile.readText(Charsets.UTF_8)).asObject()
+        assertThrows(com.example.data.mobile.contract.CanonicalSerializationException::class.java) {
+            ProductCatalogResponse.fromStrictJson(lookupRoot)
+        }
+        assertThrows(com.example.data.mobile.contract.CanonicalSerializationException::class.java) {
+            ProductLookupResponse.fromStrictJson(catalogRoot)
+        }
     }
 
     @Test

@@ -13,11 +13,25 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.performScrollToNode
+import com.example.data.CurrentAuthScope
 import com.example.data.OfflineDemoTraderRepository
+import com.example.data.TraderRepository
+import com.example.data.mobile.contract.ClientUuid
+import com.example.data.mobile.contract.MoneyAmount
+import com.example.data.mobile.contract.NonnegativeDecimalQuantity
+import com.example.data.mobile.contract.PositiveDecimalQuantity
+import com.example.data.mobile.contract.ServerUlid
+import com.example.data.mobile.readclient.ProductBaseUnit
+import com.example.data.mobile.readclient.ProductCatalogItem
+import com.example.data.mobile.readclient.ProductDefaultUnit
+import com.example.data.mobile.readclient.ProductLookupBatchResult
+import com.example.data.mobile.readclient.ProductPackagingUnit
 import com.example.model.DiscountPreset
+import com.example.model.Product
 import com.example.model.TraderScreen
 import com.example.model.UserRole
 import com.example.model.UserSession
+import kotlinx.coroutines.runBlocking
 import java.math.BigDecimal
 import com.example.ui.screens.CashPaymentScreen
 import com.example.ui.screens.InvoiceReviewScreen
@@ -435,23 +449,15 @@ class MerchantCheckoutTest {
         composeTestRule.onNodeWithTag("proceed_to_cash_payment_button").assertIsEnabled()
     }
 
-    @Test
-    fun invoiceReviewScreen_productionSession_restoredDraftWithDiscount_showsActionableRecoveryAndBlocksPayment() {
-        val repo = OfflineDemoTraderRepository()
-        val viewModel = TraderViewModel(repo)
-        val product = viewModel.uiState.value.products.first { it.id == "p_olive_oil" }
-        viewModel.addProductToBasket(product, 2) // 40.00 ILS subtotal
-
-        // Apply discount in basket, then save as draft
-        viewModel.selectDiscountPreset(DiscountPreset.PERCENT_10) // 10% on 76.00 = 7.60 ILS discount
-        assertEquals(7.60, viewModel.uiState.value.calculatedDiscountIls, 0.001)
-        val saved = viewModel.saveCurrentBasketAsDraft()
-        assertTrue("Draft must be saved", saved)
-        val draftId = viewModel.uiState.value.savedDrafts.first().id
-
-        // Switch to authenticated production session
+    private fun createProductionDraftRecoverySetup(): Pair<TraderViewModel, Product> {
+        val companyUlid = ServerUlid("01ARZ3NDEKTSV4RRFFQ69G5C01")
+        val actorUlid = ServerUlid("01ARZ3NDEKTSV4RRFFQ69G5A01")
+        val warehouseUlid = ServerUlid("01ARZ3NDEKTSV4RRFFQ69G5W01")
+        val productUlid = ServerUlid("01ARZ3NDEKTSV4RRFFQ69G5P01")
+        val unitUlid = ServerUlid("01ARZ3NDEKTSV4RRFFQ69G5D01")
+        val productUnitUlid = ServerUlid("01ARZ3NDEKTSV4RRFFQ69G5M01")
         val prodSession = UserSession(
-            id = "user_prod_cashier",
+            id = actorUlid.value,
             name = "كاشير مؤهل",
             username = "cashier",
             role = UserRole.CASHIER,
@@ -460,11 +466,84 @@ class MerchantCheckoutTest {
             isDemoSession = false,
             permissions = setOf("pos.sale")
         )
-        viewModel.switchUserSession(prodSession)
-        assertFalse("Must be production session", viewModel.uiState.value.currentSession.isDemoSession)
+        val demo = OfflineDemoTraderRepository()
+        val template = demo.getProducts().first { it.id == "p_olive_oil" }
+        val prodProduct = template.copy(
+            id = productUlid.value,
+            productUnitId = productUnitUlid.value,
+            conversionToBaseExact = BigDecimal.ONE,
+            warehouseName = "Main Warehouse"
+        )
+        val lookupItem = ProductCatalogItem(
+            id = productUlid,
+            sku = prodProduct.sku ?: "SKU-OLIVE",
+            barcode = prodProduct.barcode,
+            name = prodProduct.nameEn,
+            unitPrice = MoneyAmount(prodProduct.priceExact?.toPlainString() ?: "38.00"),
+            taxRate = null,
+            taxRateId = null,
+            isTracked = prodProduct.isStockTracked,
+            availableQuantity = NonnegativeDecimalQuantity(prodProduct.stockCountExact),
+            baseUnit = ProductBaseUnit(unitUlid, "EA", prodProduct.unitAr),
+            defaultUnit = ProductDefaultUnit(unitUlid, productUnitUlid, PositiveDecimalQuantity(BigDecimal.ONE), MoneyAmount("38.00")),
+            units = listOf(
+                ProductPackagingUnit(
+                    productUnitId = productUnitUlid,
+                    unitId = unitUlid,
+                    code = prodProduct.unitEn,
+                    name = prodProduct.unitAr,
+                    conversionToBase = PositiveDecimalQuantity(BigDecimal.ONE),
+                    isBase = true,
+                    isDefaultSale = true,
+                    salePrice = MoneyAmount("38.00")
+                )
+            )
+        )
+        val repo = object : TraderRepository by demo {
+            override fun getCurrentSession(): UserSession = prodSession
+            override fun activeWarehouseId(): String = warehouseUlid.value
+            override fun activeWarehouseName(): String = "Main Warehouse"
+            override fun currentAuthScopeSnapshot(): CurrentAuthScope = CurrentAuthScope(
+                companyId = companyUlid,
+                actorId = actorUlid,
+                deviceId = ClientUuid("550e8400-e29b-41d4-a716-446655440000"),
+                token = "prod-test-token",
+                generation = 1L
+            )
+            override suspend fun lookupProductsByIds(
+                productIds: List<String>,
+                warehouseId: String?
+            ): Result<ProductLookupBatchResult> = Result.success(
+                ProductLookupBatchResult(
+                    companyId = companyUlid,
+                    warehouseId = ServerUlid(warehouseId ?: warehouseUlid.value),
+                    requestedIds = productIds.distinct().map { ServerUlid(it) },
+                    productsById = productIds.distinct()
+                        .filter { it == productUlid.value }
+                        .associateWith { lookupItem }
+                )
+            )
+        }
+        val viewModel = TraderViewModel(repo)
+        return viewModel to prodProduct
+    }
 
-        // Resume saved draft in production session
-        val resumed = viewModel.resumeSaleDraft(draftId)
+    @Test
+    fun invoiceReviewScreen_productionSession_restoredDraftWithDiscount_showsActionableRecoveryAndBlocksPayment() {
+        val (viewModel, product) = createProductionDraftRecoverySetup()
+        viewModel.addProductToBasket(product, 2) // 76.00 ILS subtotal
+
+        // Apply discount in basket, then save as draft
+        viewModel.selectDiscountPreset(DiscountPreset.PERCENT_10) // 10% on 76.00 = 7.60 ILS discount
+        assertEquals(7.60, viewModel.uiState.value.calculatedDiscountIls, 0.001)
+        val saved = viewModel.saveCurrentBasketAsDraft()
+        assertTrue("Draft must be saved", saved)
+        val draftId = viewModel.uiState.value.savedDrafts.first().id
+        assertFalse("Must be production session", viewModel.uiState.value.currentSession.isDemoSession)
+        viewModel.clearBasket()
+
+        // Resume saved draft asynchronously in production session using fresh lookup
+        val resumed = runBlocking { viewModel.resumeSaleDraftAsync(draftId).isSuccess }
         assertTrue("Draft must resume successfully", resumed)
 
         // Verify draft was restored intact with its original discount (NOT silently zeroed)
@@ -559,36 +638,22 @@ class MerchantCheckoutTest {
 
     @Test
     fun invoiceReviewScreen_productionSession_restoredDraftWithFractionalCentDiscount_showsActionableRecoveryAndBlocksPayment() {
-        val repo = OfflineDemoTraderRepository()
-        val viewModel = TraderViewModel(repo)
-        val product = viewModel.uiState.value.products.first { it.id == "p_olive_oil" }
+        val (viewModel, product) = createProductionDraftRecoverySetup()
         viewModel.addProductToBasket(product, 1)
 
-        // The demo keeps cent rounding while the draft preserves the original input.
+        // Fractional discount input is preserved exactly on saved draft.
         viewModel.updateCustomDiscountText("0.001")
-        assertEquals(0, viewModel.uiState.value.calculatedDiscountExact.signum())
+        assertEquals(0, BigDecimal("0.001").compareTo(viewModel.uiState.value.calculatedDiscountExact))
         assertEquals("0.001", viewModel.uiState.value.customDiscountText)
 
         val saved = viewModel.saveCurrentBasketAsDraft()
         assertTrue("Draft must be saved", saved)
         val draftId = viewModel.uiState.value.savedDrafts.first().id
-
-        // Switch to authenticated production session
-        val prodSession = UserSession(
-            id = "user_prod_cashier",
-            name = "كاشير مؤهل",
-            username = "cashier",
-            role = UserRole.CASHIER,
-            branchNameAr = "الفرع",
-            branchNameEn = "Branch",
-            isDemoSession = false,
-            permissions = setOf("pos.sale")
-        )
-        viewModel.switchUserSession(prodSession)
         assertFalse("Must be production session", viewModel.uiState.value.currentSession.isDemoSession)
+        viewModel.clearBasket()
 
-        // Resume saved draft in production session
-        val resumed = viewModel.resumeSaleDraft(draftId)
+        // Resume saved draft asynchronously in production session using fresh lookup
+        val resumed = runBlocking { viewModel.resumeSaleDraftAsync(draftId).isSuccess }
         assertTrue("Draft must resume successfully", resumed)
 
         // Verify draft was restored intact with its original fractional discount

@@ -1,7 +1,11 @@
 package com.example.ui.screens
 
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
+import com.example.data.mobile.contract.StrictJsonArray
+import com.example.data.mobile.contract.StrictJsonObject
+import com.example.data.mobile.contract.toNullableBigDecimal
 import com.example.data.mobile.contract.toNullableString
 
 import java.math.BigDecimal
@@ -21,6 +25,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -35,6 +40,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.draw.clip
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ReceiptLong
@@ -101,6 +107,8 @@ import com.example.ui.components.StitchBadge
 import com.example.ui.components.StitchBadgeTone
 import com.example.ui.components.StitchBidiUtils
 import com.example.ui.components.StitchCard
+import com.example.ui.navigation.MerchantAction
+import com.example.ui.navigation.allowed
 import com.example.ui.theme.MonoFontFamily
 import com.example.ui.theme.TraderTheme
 import com.example.viewmodel.TraderUiState
@@ -225,8 +233,14 @@ fun CustomersScreen(
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
+                                val dirCurrency = state.businessInfo.defaultCurrency
+                                val debtsExact = state.totalCustomerDebtsExact
                                 Text(
-                                    text = if (state.totalCustomerDebtsIls.isNaN()) lang.tr("غير متاح", "Unavailable") else StitchBidiUtils.formatIls(state.totalCustomerDebtsIls),
+                                    text = when {
+                                        state.customersHasMore -> lang.tr("غير متاح (دليل جزئي)", "Unavailable (partial)")
+                                        debtsExact == null -> lang.tr("غير متاح", "Unavailable")
+                                        else -> StitchBidiUtils.formatHumanMoney2dp(debtsExact, dirCurrency, lang)
+                                    },
                                     style = MaterialTheme.typography.titleLarge.copy(
                                         fontWeight = FontWeight.Bold
                                     ),
@@ -241,12 +255,18 @@ fun CustomersScreen(
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
+                                val dirCurrency = state.businessInfo.defaultCurrency
+                                val advExact = state.totalCustomerAdvancesExact
                                 Text(
-                                    text = if (state.totalCustomerAdvancesIls.isNaN()) lang.tr("غير متاح", "Unavailable") else StitchBidiUtils.formatIls(state.totalCustomerAdvancesIls),
+                                    text = when {
+                                        state.customersHasMore -> lang.tr("غير متاح (دليل جزئي)", "Unavailable (partial)")
+                                        advExact == null -> lang.tr("غير متاح", "Unavailable")
+                                        else -> StitchBidiUtils.formatHumanMoney2dp(advExact, dirCurrency, lang)
+                                    },
                                     style = MaterialTheme.typography.titleLarge.copy(
                                         fontWeight = FontWeight.Bold
                                     ),
-                                    color = if (!state.totalCustomerAdvancesIls.isNaN() && state.totalCustomerAdvancesIls > 0.005) {
+                                    color = if (advExact != null && advExact > BigDecimal.ZERO) {
                                         financial.income
                                     } else {
                                         MaterialTheme.colorScheme.onSurfaceVariant
@@ -643,6 +663,7 @@ fun CustomersScreen(
                 }
             }
         } else {
+            val canCollectPayment = MerchantAction.COLLECT.allowed(state.currentSession)
             LazyColumn(
                 modifier = Modifier
                     .weight(1f)
@@ -655,8 +676,9 @@ fun CustomersScreen(
                     CustomerDirectoryRow(
                         customer = customer,
                         lang = lang,
+                        currency = state.businessInfo.defaultCurrency,
                         onClick = { onCustomerClick(customer) },
-                        onQuickCollect = if (onQuickCollectPayment != null && customer.balanceIls > 0.005) {
+                        onQuickCollect = if (onQuickCollectPayment != null && canCollectPayment && customer.balanceExact != null && customer.balanceExact > BigDecimal.ZERO) {
                             { onQuickCollectPayment(customer) }
                         } else null
                     )
@@ -674,12 +696,14 @@ fun CustomersScreen(
 private fun CustomerDirectoryRow(
     customer: Customer,
     lang: AppLanguage,
+    currency: String = "ILS",
     onClick: () -> Unit,
     onQuickCollect: (() -> Unit)?
 ) {
     val financial = TraderTheme.financial
-    val isDebtor = customer.balanceIls > 0.005
-    val isAdvance = customer.balanceIls < -0.005
+    val balExact = customer.balanceExact
+    val isDebtor = balExact != null && balExact > BigDecimal.ZERO
+    val isAdvance = balExact != null && balExact < BigDecimal.ZERO
 
     val amountColor = when {
         isDebtor -> financial.debit
@@ -694,17 +718,17 @@ private fun CustomerDirectoryRow(
     }
 
     val statusLabel = when {
-        customer.balanceExact == null -> lang.tr("الرصيد غير متاح", "Balance unavailable")
+        balExact == null -> lang.tr("الرصيد غير متاح", "Balance unavailable")
         isDebtor -> lang.tr("عليه دين", "Owes Store")
         isAdvance -> lang.tr("له رصيد مقدم", "In Credit")
         else -> lang.tr("خالص", "Settled")
     }
 
     val displayedAmount = when {
-        customer.balanceExact == null -> lang.tr("غير متاح", "Unavailable")
-        isDebtor -> StitchBidiUtils.formatIls(customer.balanceIls)
-        isAdvance -> StitchBidiUtils.formatIls(-customer.balanceIls)
-        else -> StitchBidiUtils.formatIls(0.0)
+        balExact == null -> lang.tr("غير متاح", "Unavailable")
+        isDebtor -> StitchBidiUtils.formatHumanMoney2dp(balExact, currency, lang)
+        isAdvance -> StitchBidiUtils.formatHumanMoney2dp(balExact.abs(), currency, lang)
+        else -> StitchBidiUtils.formatHumanMoney2dp(BigDecimal.ZERO, currency, lang)
     }
 
     Surface(
@@ -851,12 +875,13 @@ fun CustomerDetailScreen(
     onUpdateCustomer: ((customerId: String, name: String, phone: String, address: String, creditLimitIls: Double) -> Unit)? = null,
     onUpdateCustomerWithResult: ((customerId: String, name: String, phone: String, address: String, creditLimitIls: Double, onComplete: (Boolean) -> Unit) -> Unit)? = null,
     onUpdateCustomerWithDetails: ((customerId: String, name: String, phone: String, address: String, updatePhone: Boolean, updateAddress: Boolean, updateCreditLimit: Boolean, creditLimit: BigDecimal?, onComplete: (Boolean) -> Unit) -> Unit)? = null,
-    onFormatStatementText: ((String) -> String)? = null
+    onFormatStatementText: ((String) -> String)? = null,
+    onRetryStatement: ((String) -> Unit)? = null
 ) {
     val lang = state.language
     val financial = TraderTheme.financial
     val customerId = state.selectedCustomerForDetail?.id ?: return
-    val customer = state.customers.firstOrNull { it.id == customerId } ?: return
+    val customer = state.customers.firstOrNull { it.id == customerId } ?: state.selectedCustomerForDetail ?: return
     val transactions = remember(state.customerTransactions, customer.id) {
         state.customerTransactions.filter { it.customerId == customer.id }
     }
@@ -867,14 +892,28 @@ fun CustomerDetailScreen(
     val liveStatement = if (!isDemo && state.selectedCustomerStatement?.customerId == customer.id) {
         state.selectedCustomerStatement
     } else null
-    val isStatementLoading = !isDemo && liveStatement == null
+    val statementError = if (!isDemo && liveStatement == null) state.customerStatementError else null
+    val isStatementLoading = !isDemo && liveStatement == null && (state.isLoadingCustomerStatement || statementError == null)
 
-    val isDebtor = customer.balanceIls > 0.005
-    val isAdvance = customer.balanceIls < -0.005
-    val availableCreditIls = max(0.0, customer.creditLimitIls - max(0.0, customer.balanceIls))
-    val creditUsagePercent = if (customer.balanceExact != null && customer.creditLimitIls > 0.0) {
-        (max(0.0, customer.balanceIls) / customer.creditLimitIls).coerceIn(0.0, 1.0).toFloat()
-    } else 0f
+    val currency = state.businessInfo.defaultCurrency
+    val balExact = customer.balanceExact
+    val isDebtor = balExact != null && balExact > BigDecimal.ZERO
+    val isAdvance = balExact != null && balExact < BigDecimal.ZERO
+    val limitExact = customer.creditLimitExact
+    val availableCreditExact: BigDecimal? = if (limitExact != null && balExact != null) {
+        limitExact.subtract(balExact.coerceAtLeast(BigDecimal.ZERO)).coerceAtLeast(BigDecimal.ZERO)
+    } else {
+        null
+    }
+    val creditUsagePercent = when {
+        limitExact != null && limitExact > BigDecimal.ZERO && balExact != null ->
+            balExact.coerceAtLeast(BigDecimal.ZERO)
+                .divide(limitExact, 4, RoundingMode.HALF_UP)
+                .toFloat()
+                .coerceIn(0f, 1f)
+        limitExact != null && balExact != null && balExact > BigDecimal.ZERO -> 1f
+        else -> 0f
+    }
 
     val feedbackMessage = lang.tr(
         state.lastCustomerPaymentMessageAr ?: "",
@@ -1030,6 +1069,59 @@ fun CustomerDetailScreen(
                             )
                         }
                     }
+                } else if (!isDemo && statementError != null) {
+                    val localizedStatementError = if (statementError.contains(" | ")) {
+                        lang.tr(statementError.substringBefore(" | "), statementError.substringAfter(" | "))
+                    } else {
+                        lang.tr(
+                            "تعذر تحميل كشف حساب الزبون. يرجى المحاولة مرة أخرى.",
+                            "Could not load customer statement. Please try again."
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.25f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.4f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("customer_statement_error")
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(16.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Warning,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(28.dp)
+                            )
+                            Text(
+                                text = localizedStatementError,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.error,
+                                textAlign = TextAlign.Center
+                            )
+                            if (onRetryStatement != null) {
+                                OutlinedButton(
+                                    onClick = { onRetryStatement(customer.id) },
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("customer_statement_retry_button")
+                                ) {
+                                    Text(
+                                        text = lang.tr("إعادة المحاولة", "Retry"),
+                                        color = MaterialTheme.colorScheme.error,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                        }
+                    }
                 } else if (liveStatement != null) {
                     Column(
                         modifier = Modifier.fillMaxWidth(),
@@ -1038,7 +1130,7 @@ fun CustomerDetailScreen(
                         liveStatement.currencies.forEach { (currCode, currSummary) ->
                             val isDebtorLive = currSummary.closingBalance.compareTo(BigDecimal.ZERO) > 0
                             val isAdvanceLive = currSummary.closingBalance.compareTo(BigDecimal.ZERO) < 0
-                            val formattedBalance = "${WesternFormatters.formatExactOrPlain(currSummary.closingBalance.abs())} $currCode"
+                            val formattedBalance = StitchBidiUtils.formatHumanMoney2dp(currSummary.closingBalance.abs(), currCode, lang)
 
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
@@ -1100,12 +1192,12 @@ fun CustomerDetailScreen(
                                         horizontalArrangement = Arrangement.SpaceBetween
                                     ) {
                                         Text(
-                                            text = "${lang.tr("إجمالي المدين:", "Total Debits:")} ${WesternFormatters.formatExactOrPlain(currSummary.totalDebits)} $currCode",
+                                            text = "${lang.tr("إجمالي المدين:", "Total Debits:")} ${StitchBidiUtils.formatHumanMoney2dp(currSummary.totalDebits, currCode, lang)}",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                         Text(
-                                            text = "${lang.tr("إجمالي الدائن:", "Total Credits:")} ${WesternFormatters.formatExactOrPlain(currSummary.totalCredits)} $currCode",
+                                            text = "${lang.tr("إجمالي الدائن:", "Total Credits:")} ${StitchBidiUtils.formatHumanMoney2dp(currSummary.totalCredits, currCode, lang)}",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = financial.income
                                         )
@@ -1160,8 +1252,9 @@ fun CustomerDetailScreen(
                                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                                         color = MaterialTheme.colorScheme.primary
                                     )
+                                    val advanceStr = StitchBidiUtils.formatHumanMoney2dp(balExact!!.abs(), currency, lang)
                                     Text(
-                                        text = StitchBidiUtils.formatIls(-customer.balanceIls),
+                                        text = advanceStr,
                                         style = MaterialTheme.typography.displayLarge.copy(
                                             fontWeight = FontWeight.ExtraBold
                                         ),
@@ -1170,8 +1263,8 @@ fun CustomerDetailScreen(
                                     )
                                     Text(
                                         text = lang.tr(
-                                            "له بذمتنا ${StitchBidiUtils.formatIls(-customer.balanceIls)}",
-                                            "Store holds ${StitchBidiUtils.formatIls(-customer.balanceIls)} (prepaid credit balance)"
+                                            "له بذمتنا $advanceStr",
+                                            "Store holds $advanceStr (prepaid credit balance)"
                                         ),
                                         style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
                                         color = MaterialTheme.colorScheme.onSurface
@@ -1181,7 +1274,7 @@ fun CustomerDetailScreen(
                         }
                     }
                 } else {
-                    // ST-34: Outstanding Debt (185.00 ₪) or Settled
+                    // ST-34: Outstanding Debt or Settled
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = MaterialTheme.colorScheme.surface,
@@ -1207,19 +1300,19 @@ fun CustomerDetailScreen(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                                 StitchBadge(
-                                    text = if (customer.balanceExact == null) lang.tr("غير متاح", "Unavailable") else if (isDebtor) lang.tr("ذمة قائمة", "Outstanding Debt") else lang.tr("حساب خالص", "Settled"),
-                                    tone = if (customer.balanceExact == null) StitchBadgeTone.NEUTRAL else if (isDebtor) StitchBadgeTone.DANGER else StitchBadgeTone.SUCCESS,
+                                    text = if (balExact == null) lang.tr("غير متاح", "Unavailable") else if (isDebtor) lang.tr("ذمة قائمة", "Outstanding Debt") else lang.tr("حساب خالص", "Settled"),
+                                    tone = if (balExact == null) StitchBadgeTone.NEUTRAL else if (isDebtor) StitchBadgeTone.DANGER else StitchBadgeTone.SUCCESS,
                                     shape = RoundedCornerShape(8.dp)
                                 )
                             }
 
                             // Big Outstanding Debt Amount
                             Text(
-                                text = if (customer.balanceExact == null) lang.tr("غير متاح", "Unavailable") else StitchBidiUtils.formatIls(customer.balanceIls),
+                                text = if (balExact == null) lang.tr("غير متاح", "Unavailable") else StitchBidiUtils.formatHumanMoney2dp(balExact, currency, lang),
                                 style = MaterialTheme.typography.displayLarge.copy(
                                     fontWeight = FontWeight.Bold
                                 ),
-                                color = if (customer.balanceExact == null) MaterialTheme.colorScheme.onSurfaceVariant else if (isDebtor) financial.debit else MaterialTheme.colorScheme.onSurface,
+                                color = if (balExact == null) MaterialTheme.colorScheme.onSurfaceVariant else if (isDebtor) financial.debit else MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier.testTag("customer_detail_balance_value")
                             )
 
@@ -1235,27 +1328,36 @@ fun CustomerDetailScreen(
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
                                     Text(
-                                        text = "${lang.tr("سقف الائتمان:", "Credit Limit:")} ${if (customer.creditLimitExact != null) StitchBidiUtils.formatIls(customer.creditLimitExact) else lang.tr("غير محدد", "Not set")}",
+                                        text = "${lang.tr("سقف الائتمان:", "Credit Limit:")} ${if (limitExact != null) StitchBidiUtils.formatHumanMoney2dp(limitExact, currency, lang) else lang.tr("غير محدد", "Not set")}",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                     Text(
-                                        text = "${lang.tr("المتبقي المسموح:", "Available:")} ${StitchBidiUtils.formatIls(availableCreditIls)}",
+                                        text = "${lang.tr("المتبقي المسموح:", "Available:")} ${
+                                            when {
+                                                limitExact == null -> lang.tr("غير محدد", "Not set")
+                                                availableCreditExact == null -> lang.tr("غير متاح", "Unavailable")
+                                                else -> StitchBidiUtils.formatHumanMoney2dp(availableCreditExact, currency, lang)
+                                            }
+                                        }",
                                         style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-                                        color = financial.income
+                                        color = if (availableCreditExact != null) financial.income else MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
-                                // Tactile Progress Bar
-                                Surface(
-                                    shape = RoundedCornerShape(4.dp),
-                                    color = MaterialTheme.colorScheme.surfaceVariant,
+                                // Tactile Progress Bar (plain Box track avoids Surface propagateMinConstraints forcing 100% fill width)
+                                Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .height(6.dp)
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                                        .testTag("customer_detail_credit_usage_track")
                                 ) {
                                     Box(
                                         modifier = Modifier
                                             .fillMaxWidth(creditUsagePercent)
+                                            .fillMaxHeight()
+                                            .testTag("customer_detail_credit_usage_fill")
                                             .background(
                                                 if (creditUsagePercent > 0.85f) financial.debit
                                                 else MaterialTheme.colorScheme.primary
@@ -1274,25 +1376,27 @@ fun CustomerDetailScreen(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Button(
-                        onClick = onOpenPaymentDialog,
-                        shape = RoundedCornerShape(10.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.primary,
-                            contentColor = MaterialTheme.colorScheme.onPrimary
-                        ),
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp)
-                            .testTag("collect_payment_button")
-                    ) {
-                        Icon(Icons.Default.Payments, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = if (isDebtor) lang.tr("قبض دفعة", "Collect Payment")
-                            else lang.tr("تسجيل دفعة أمانة", "Record Deposit"),
-                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
-                        )
+                    if (MerchantAction.COLLECT.allowed(state.currentSession)) {
+                        Button(
+                            onClick = onOpenPaymentDialog,
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("collect_payment_button")
+                        ) {
+                            Icon(Icons.Default.Payments, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = if (isDebtor) lang.tr("قبض دفعة", "Collect Payment")
+                                else lang.tr("تسجيل دفعة أمانة", "Record Deposit"),
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+                            )
+                        }
                     }
 
                     OutlinedButton(
@@ -1378,7 +1482,11 @@ fun CustomerDetailScreen(
                         )
                         val entryCount = if (!isDemo && liveStatement != null) {
                             liveStatement.currencies.values.sumOf { it.entries.size }
-                        } else transactions.size
+                        } else if (isDemo) {
+                            transactions.size
+                        } else {
+                            0
+                        }
                         StitchBadge(
                             text = "${WesternFormatters.formatInt(entryCount)} ${lang.tr("حركة", "entries")}",
                             tone = StitchBadgeTone.NEUTRAL,
@@ -1392,6 +1500,47 @@ fun CustomerDetailScreen(
                 item {
                     Box(modifier = Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
                         CircularProgressIndicator(modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
+                    }
+                }
+            } else if (!isDemo && statementError != null) {
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.35f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(14.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = lang.tr(
+                                    "تعذر تحميل سجل الحركات من الخادم",
+                                    "Could not load transaction history"
+                                ),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (onRetryStatement != null) {
+                                TextButton(
+                                    onClick = { onRetryStatement(customer.id) },
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("customer_statement_history_retry_button")
+                                ) {
+                                    Text(
+                                        text = lang.tr("إعادة المحاولة", "Retry"),
+                                        color = MaterialTheme.colorScheme.error,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             } else if (!isDemo && liveStatement != null) {
@@ -1447,7 +1596,7 @@ fun CustomerDetailScreen(
                                 Column(horizontalAlignment = Alignment.End) {
                                     if (entry.debit.compareTo(BigDecimal.ZERO) > 0) {
                                         Text(
-                                            text = "+${WesternFormatters.formatExactOrPlain(entry.debit)} ${entryCurrency}",
+                                            text = "+${StitchBidiUtils.formatHumanMoney2dp(entry.debit, entryCurrency, lang)}",
                                             style = MaterialTheme.typography.bodyMedium.copy(
                                                 fontWeight = FontWeight.Bold,
                                                 fontFamily = MonoFontFamily
@@ -1457,7 +1606,7 @@ fun CustomerDetailScreen(
                                     }
                                     if (entry.credit.compareTo(BigDecimal.ZERO) > 0) {
                                         Text(
-                                            text = "-${WesternFormatters.formatExactOrPlain(entry.credit)} ${entryCurrency}",
+                                            text = "-${StitchBidiUtils.formatHumanMoney2dp(entry.credit, entryCurrency, lang)}",
                                             style = MaterialTheme.typography.bodyMedium.copy(
                                                 fontWeight = FontWeight.Bold,
                                                 fontFamily = MonoFontFamily
@@ -1466,7 +1615,7 @@ fun CustomerDetailScreen(
                                         )
                                     }
                                     Text(
-                                        text = "${lang.tr("الرصيد:", "Bal:")} ${WesternFormatters.formatExactOrPlain(entry.balance)} ${entryCurrency}",
+                                        text = "${lang.tr("الرصيد:", "Bal:")} ${StitchBidiUtils.formatHumanMoney2dp(entry.balance, entryCurrency, lang)}",
                                         style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -1514,6 +1663,7 @@ fun CustomerDetailScreen(
     if (isEditCustomerOpen && (onUpdateCustomerWithDetails != null || onUpdateCustomerWithResult != null || onUpdateCustomer != null)) {
         EditCustomerDialog(
             customer = customer,
+            currency = currency,
             lang = lang,
             onDismiss = { isEditCustomerOpen = false },
             onConfirmUpdate = { name, phone, address, upPhone, upAddr, upLimit, limitExact, limitIls ->
@@ -1536,8 +1686,8 @@ fun CustomerDetailScreen(
     if (isStatementPreviewOpen) {
         val statementText = onFormatStatementText?.invoke(customer.id) ?: buildString {
             appendLine("${lang.tr("كشف حساب الزبون:", "Customer Statement:")} ${customer.name(lang)}")
-            val balStr = if (customer.balanceExact != null && !customer.balanceIls.isNaN()) {
-                StitchBidiUtils.formatIls(customer.balanceIls)
+            val balStr = if (balExact != null) {
+                StitchBidiUtils.formatHumanMoney2dp(balExact, currency, lang)
             } else {
                 lang.tr("غير متاح (يرجى تحديث الكشف)", "Unavailable (refresh statement)")
             }
@@ -1555,6 +1705,7 @@ fun CustomerDetailScreen(
 @Composable
 private fun EditCustomerDialog(
     customer: Customer,
+    currency: String = "ILS",
     lang: AppLanguage,
     onDismiss: () -> Unit,
     onConfirmUpdate: (
@@ -1680,7 +1831,10 @@ private fun EditCustomerDialog(
                             .filter { ch -> ch.isDigit() || ch == '.' }
                         limitModified = true
                     },
-                    label = { Text(lang.tr("سقف الدين المسموح (₪)", "Credit Limit (₪)")) },
+                    label = {
+                        val currencyTag = WesternFormatters.formatReceiptCurrencyTag(currency, lang)
+                        Text(lang.tr("سقف الدين المسموح ($currencyTag)", "Credit Limit ($currencyTag)"))
+                    },
                     placeholder = {
                         if (customer.creditLimitExact == null) {
                             Text(lang.tr("غير محدد — اتركه فارغاً للإبقاء عليه", "Not set — leave blank to keep unchanged"))
@@ -1834,22 +1988,25 @@ private fun CustomerStatementRow(
     onOpenInvoice: (() -> Unit)?
 ) {
     val financial = TraderTheme.financial
-    val isCreditPurchase = tx.debitIls > 0.005 && tx.creditIls <= 0.005
-    val isPaidInvoice = tx.debitIls > 0.005 && tx.creditIls >= tx.debitIls - 0.005
-    val isPaymentCollection = tx.creditIls > 0.005 && tx.debitIls <= 0.005
+    val isCreditPurchase = tx.debitExact > BigDecimal.ZERO && tx.creditExact <= BigDecimal.ZERO
+    val isPaidInvoice = tx.debitExact > BigDecimal.ZERO && tx.creditExact >= tx.debitExact
+    val isPaymentCollection = tx.creditExact > BigDecimal.ZERO && tx.debitExact <= BigDecimal.ZERO
 
-    val runningBal = tx.runningBalanceIls
+    val runningBal = tx.runningBalanceExact
     val runningBalLabel = when {
-        runningBal == null -> "—"
-        runningBal > 0.005 -> lang.tr(
-            "الرصيد بعدها: عليه ${StitchBidiUtils.formatIls(runningBal)}",
-            "Balance after: Owes ${StitchBidiUtils.formatIls(runningBal)}"
+        runningBal == null -> lang.tr("الرصيد بعدها: غير متاح", "Balance after: Unavailable")
+        runningBal > BigDecimal.ZERO -> lang.tr(
+            "الرصيد بعدها: عليه ${StitchBidiUtils.formatHumanMoney2dp(runningBal, tx.currency, lang)}",
+            "Balance after: Owes ${StitchBidiUtils.formatHumanMoney2dp(runningBal, tx.currency, lang)}"
         )
-        runningBal < -0.005 -> lang.tr(
-            "الرصيد بعدها: له ${StitchBidiUtils.formatIls(-runningBal)}",
-            "Balance after: In credit ${StitchBidiUtils.formatIls(-runningBal)}"
+        runningBal < BigDecimal.ZERO -> lang.tr(
+            "الرصيد بعدها: له ${StitchBidiUtils.formatHumanMoney2dp(runningBal.abs(), tx.currency, lang)}",
+            "Balance after: In credit ${StitchBidiUtils.formatHumanMoney2dp(runningBal.abs(), tx.currency, lang)}"
         )
-        else -> lang.tr("الرصيد بعدها: خالص (0.00 ₪)", "Balance after: Settled (0.00 ₪)")
+        else -> lang.tr(
+            "الرصيد بعدها: خالص (${StitchBidiUtils.formatHumanMoney2dp(BigDecimal.ZERO, tx.currency, lang)})",
+            "Balance after: Settled (${StitchBidiUtils.formatHumanMoney2dp(BigDecimal.ZERO, tx.currency, lang)})"
+        )
     }
 
     Surface(
@@ -1903,7 +2060,7 @@ private fun CustomerStatementRow(
                     when {
                         isCreditPurchase -> {
                             Text(
-                                text = "+ ${StitchBidiUtils.formatIls(tx.debitIls)}",
+                                text = "+ ${StitchBidiUtils.formatHumanMoney2dp(tx.debitExact, tx.currency, lang)}",
                                 style = MaterialTheme.typography.titleMedium.copy(
                                     fontWeight = FontWeight.Bold
                                 ),
@@ -1917,7 +2074,7 @@ private fun CustomerStatementRow(
                         }
                         isPaymentCollection -> {
                             Text(
-                                text = "- ${StitchBidiUtils.formatIls(tx.creditIls)}",
+                                text = "- ${StitchBidiUtils.formatHumanMoney2dp(tx.creditExact, tx.currency, lang)}",
                                 style = MaterialTheme.typography.titleMedium.copy(
                                     fontWeight = FontWeight.Bold
                                 ),
@@ -1931,7 +2088,7 @@ private fun CustomerStatementRow(
                         }
                         isPaidInvoice -> {
                             Text(
-                                text = StitchBidiUtils.formatIls(tx.debitIls),
+                                text = StitchBidiUtils.formatHumanMoney2dp(tx.debitExact, tx.currency, lang),
                                 style = MaterialTheme.typography.titleMedium.copy(
                                     fontWeight = FontWeight.Bold
                                 ),
@@ -1944,18 +2101,18 @@ private fun CustomerStatementRow(
                             )
                         }
                         else -> {
-                            if (tx.debitIls > 0) {
+                            if (tx.debitExact > BigDecimal.ZERO) {
                                 Text(
-                                    text = "+ ${StitchBidiUtils.formatIls(tx.debitIls)}",
+                                    text = "+ ${StitchBidiUtils.formatHumanMoney2dp(tx.debitExact, tx.currency, lang)}",
                                     style = MaterialTheme.typography.titleMedium.copy(
                                         fontWeight = FontWeight.Bold
                                     ),
                                     color = financial.debit
                                 )
                             }
-                            if (tx.creditIls > 0) {
+                            if (tx.creditExact > BigDecimal.ZERO) {
                                 Text(
-                                    text = "- ${StitchBidiUtils.formatIls(tx.creditIls)}",
+                                    text = "- ${StitchBidiUtils.formatHumanMoney2dp(tx.creditExact, tx.currency, lang)}",
                                     style = MaterialTheme.typography.titleMedium.copy(
                                         fontWeight = FontWeight.Bold
                                     ),
@@ -2012,6 +2169,34 @@ private fun CustomerStatementRow(
  * - Single prominent confirmation CTA: "تأكيد قبض [X] ₪ وإيداعها بالصندوق"
  * - Idempotency preserved: Uses stable operationId to protect against double-tap submits.
  */
+internal fun extractDraftPaymentValues(
+    initialDraft: StrictJsonObject?,
+    minorUnits: Int
+): Triple<String, String, Map<String, String>>? {
+    if (initialDraft == null) return null
+    val rawAmt = initialDraft.properties["amount"].toNullableBigDecimal(minorUnits)
+    val amtText = rawAmt?.let {
+        PaymentDecimalConsistency.cashEntryText(it, minorUnits) ?: it.stripTrailingZeros().toPlainString()
+    } ?: ""
+    val noteText = initialDraft.properties["notes"].toNullableString()
+        ?: initialDraft.properties["note"].toNullableString()
+        ?: ""
+    val allocMap = linkedMapOf<String, String>()
+    val allocArr = initialDraft.properties["allocations"] as? StrictJsonArray
+    if (allocArr != null) {
+        for (el in allocArr.elements) {
+            val obj = el as? StrictJsonObject ?: continue
+            val tType = obj.properties["target_type"].toNullableString() ?: continue
+            val tId = obj.properties["target_id"].toNullableString() ?: continue
+            val aBd = obj.properties["amount"].toNullableBigDecimal(6) ?: continue
+            val aText = PaymentDecimalConsistency.cashEntryText(aBd, minorUnits)
+                ?: aBd.stripTrailingZeros().toPlainString()
+            allocMap["$tType:$tId"] = aText
+        }
+    }
+    return Triple(amtText, noteText, allocMap)
+}
+
 @Composable
 fun CustomerPaymentCollectionDialog(
     customer: Customer,
@@ -2019,6 +2204,7 @@ fun CustomerPaymentCollectionDialog(
     onDismiss: () -> Unit,
     onConfirmPayment: ((customerId: String, amountIls: Double, note: String, paymentId: String) -> Unit)? = null,
     onConfirmPaymentExact: ((customerId: String, amount: BigDecimal, note: String, paymentId: String, allocations: List<PaymentAllocationInput>) -> Unit)? = null,
+    onConfirmPaymentExactWithResult: ((customerId: String, amount: BigDecimal, note: String, paymentId: String, allocations: List<PaymentAllocationInput>, onComplete: (Result<CustomerTransaction>) -> Unit) -> Unit)? = null,
     settlementTargets: List<SettlementTarget> = emptyList(),
     isLoadingTargets: Boolean = false,
     targetsError: String? = null,
@@ -2026,7 +2212,12 @@ fun CustomerPaymentCollectionDialog(
     onLoadMoreTargets: (() -> Unit)? = null,
     onRetryTargets: (() -> Unit)? = null,
     currency: String = "ILS",
-    minorUnits: Int = 2
+    minorUnits: Int = 2,
+    operationId: String? = null,
+    initialDraft: StrictJsonObject? = null,
+    isRecovering: Boolean = false,
+    isSubmitting: Boolean = false,
+    inlineError: String? = null
 ) {
     val financial = TraderTheme.financial
     val initialAmt = if ((customer.balanceExact ?: BigDecimal.ZERO) > BigDecimal.ZERO) {
@@ -2034,13 +2225,49 @@ fun CustomerPaymentCollectionDialog(
     } else {
         ""
     }
-    var payAmountText by rememberSaveable(customer.id) { mutableStateOf(initialAmt) }
-    var payNoteText by rememberSaveable(customer.id) { mutableStateOf("") }
-    // Deterministic operation ID per dialog session to prevent duplicate processing
-    val operationId = rememberSaveable(customer.id) { "cpay_${customer.id}_${System.currentTimeMillis()}" }
+    val draftCustomerId = initialDraft?.properties?.get("customer_id").toNullableString()
+    val isBlockedByOtherDraft = isRecovering && !draftCustomerId.isNullOrBlank() && draftCustomerId != customer.id
+    val isRecoveringCurrentCustomer = isRecovering && (draftCustomerId.isNullOrBlank() || draftCustomerId == customer.id)
+    val restoredDraft = remember(initialDraft, isRecoveringCurrentCustomer, minorUnits) {
+        if (isRecoveringCurrentCustomer) extractDraftPaymentValues(initialDraft, minorUnits) else null
+    }
+
+    var payAmountText by rememberSaveable(customer.id) { mutableStateOf(restoredDraft?.first ?: initialAmt) }
+    var payNoteText by rememberSaveable(customer.id) { mutableStateOf(restoredDraft?.second ?: "") }
+    var localSubmitting by rememberSaveable(customer.id) { mutableStateOf(false) }
+    var localInlineError by rememberSaveable(customer.id) { mutableStateOf<String?>(null) }
+    val localFallbackOperationId = rememberSaveable(customer.id) { "cpay_${customer.id}_${System.currentTimeMillis()}" }
+    val effectiveOperationId = if (!operationId.isNullOrBlank()) operationId else localFallbackOperationId
+    val effectiveSubmitting = isSubmitting || localSubmitting
+
+    LaunchedEffect(Unit) {
+        if (inlineError == null) {
+            localInlineError = null
+        }
+    }
+
+    LaunchedEffect(inlineError) {
+        if (inlineError != null) {
+            localInlineError = inlineError
+        }
+    }
+    val displayedInlineError = localInlineError ?: inlineError
 
     // Map of targetKey ("${targetType}:${targetId}") -> allocation amount text
-    val selectedAllocations = remember { mutableStateMapOf<String, String>() }
+    val selectedAllocations = remember {
+        mutableStateMapOf<String, String>().apply {
+            restoredDraft?.third?.let { putAll(it) }
+        }
+    }
+
+    LaunchedEffect(isRecoveringCurrentCustomer, restoredDraft) {
+        if (isRecoveringCurrentCustomer && restoredDraft != null) {
+            payAmountText = restoredDraft.first
+            payNoteText = restoredDraft.second
+            selectedAllocations.clear()
+            selectedAllocations.putAll(restoredDraft.third)
+        }
+    }
 
     val totalAllocatedExact = remember(selectedAllocations.toMap()) {
         selectedAllocations.values.fold(BigDecimal.ZERO) { acc, s ->
@@ -2080,7 +2307,11 @@ fun CustomerPaymentCollectionDialog(
     }
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = {
+            if (!effectiveSubmitting) {
+                onDismiss()
+            }
+        },
         shape = RoundedCornerShape(12.dp),
         title = {
             Text(
@@ -2099,6 +2330,71 @@ fun CustomerPaymentCollectionDialog(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                if (isRecoveringCurrentCustomer) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.tertiaryContainer,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("customer_pay_recovery_banner")
+                    ) {
+                        Text(
+                            text = lang.tr(
+                                "توجد عملية قبض غير مؤكدة بنفس المعرّف. تم استعادة البيانات الأصلية للتحقق من حالة الخادم دون تكرار القيد.",
+                                "Recovering unverified collection with same operation key. Confirm to verify receipt status without duplicate posting."
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer,
+                            modifier = Modifier.padding(8.dp)
+                        )
+                    }
+                } else if (isBlockedByOtherDraft) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("customer_pay_blocked_banner")
+                    ) {
+                        Text(
+                            text = lang.tr(
+                                "توجد عملية قبض غير محسومة لزبون آخر. يجب إتمامها أو التحقق من حالتها أولاً قبل بدء دفعة جديدة.",
+                                "Another customer payment has an unresolved status. Resolve or verify that payment before starting a new one."
+                            ),
+                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.padding(8.dp)
+                        )
+                    }
+                }
+                if (displayedInlineError != null) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .semantics(mergeDescendants = true) { }
+                            .testTag("customer_pay_inline_error")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.Warning,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = displayedInlineError,
+                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onErrorContainer
+                            )
+                        }
+                    }
+                }
                 // Notice: Unapplied advance payment banner or Allocated settlement summary
                 if (!hasAllocations) {
                     Surface(
@@ -2151,8 +2447,8 @@ fun CustomerPaymentCollectionDialog(
                                 )
                                 Text(
                                     text = lang.tr(
-                                        "إجمالي المخصص للفواتير والذمم: ${StitchBidiUtils.formatCurrency(totalAllocatedExact, currency)}",
-                                        "Total allocated to targets: ${StitchBidiUtils.formatCurrency(totalAllocatedExact, currency)}"
+                                        "إجمالي المخصص للفواتير والذمم: ${StitchBidiUtils.formatHumanMoney2dp(totalAllocatedExact, currency, lang)}",
+                                        "Total allocated to targets: ${StitchBidiUtils.formatHumanMoney2dp(totalAllocatedExact, currency, lang)}"
                                     ),
                                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                                     color = if (isOverAllocated) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onPrimaryContainer
@@ -2161,8 +2457,8 @@ fun CustomerPaymentCollectionDialog(
                             if (unallocatedSurplus > BigDecimal.ZERO) {
                                 Text(
                                     text = lang.tr(
-                                        "المتبقي كدفعة مقدمة غير مخصصة: ${StitchBidiUtils.formatCurrency(unallocatedSurplus, currency)}",
-                                        "Unallocated advance remainder: ${StitchBidiUtils.formatCurrency(unallocatedSurplus, currency)}"
+                                        "المتبقي كدفعة مقدمة غير مخصصة: ${StitchBidiUtils.formatHumanMoney2dp(unallocatedSurplus, currency, lang)}",
+                                        "Unallocated advance remainder: ${StitchBidiUtils.formatHumanMoney2dp(unallocatedSurplus, currency, lang)}"
                                     ),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onPrimaryContainer
@@ -2201,15 +2497,15 @@ fun CustomerPaymentCollectionDialog(
                             text = when {
                                 customer.balanceExact == null -> lang.tr("الرصيد غير متاح", "Balance unavailable")
                                 customer.balanceExact > BigDecimal.ZERO -> lang.tr(
-                                    "الدين الحالي عليه (ذمة قائمة): ${StitchBidiUtils.formatCurrency(customer.balanceExact, currency)}",
-                                    "Current outstanding debt: ${StitchBidiUtils.formatCurrency(customer.balanceExact, currency)}"
+                                    "الدين الحالي عليه (ذمة قائمة): ${StitchBidiUtils.formatHumanMoney2dp(customer.balanceExact, currency, lang)}",
+                                    "Current outstanding debt: ${StitchBidiUtils.formatHumanMoney2dp(customer.balanceExact, currency, lang)}"
                                 )
                                 customer.balanceExact < BigDecimal.ZERO -> lang.tr(
-                                    "له رصيد مقدم حالياً: ${StitchBidiUtils.formatCurrency(customer.balanceExact.negate(), currency)}",
-                                    "Current advance credit: ${StitchBidiUtils.formatCurrency(customer.balanceExact.negate(), currency)}"
+                                    "له رصيد مقدم حالياً: ${StitchBidiUtils.formatHumanMoney2dp(customer.balanceExact.negate(), currency, lang)}",
+                                    "Current advance credit: ${StitchBidiUtils.formatHumanMoney2dp(customer.balanceExact.negate(), currency, lang)}"
                                 )
                                 else -> {
-                                    val zeroStr = StitchBidiUtils.formatCurrency(BigDecimal.ZERO, currency)
+                                    val zeroStr = StitchBidiUtils.formatHumanMoney2dp(BigDecimal.ZERO, currency, lang)
                                     lang.tr(
                                         "رصيد الحساب الحالي: خالص ($zeroStr)",
                                         "Current balance: Settled ($zeroStr)"
@@ -2252,6 +2548,7 @@ fun CustomerPaymentCollectionDialog(
                                 if (hasAllocations) {
                                     TextButton(
                                         onClick = { selectedAllocations.clear() },
+                                        enabled = !effectiveSubmitting && !isRecovering,
                                         modifier = Modifier.heightIn(min = 32.dp).testTag("clear_customer_allocations_button")
                                     ) {
                                         Text(
@@ -2363,7 +2660,9 @@ fun CustomerPaymentCollectionDialog(
                                             ) {
                                                 Checkbox(
                                                     checked = isChecked,
+                                                    enabled = !effectiveSubmitting && !isRecovering,
                                                     onCheckedChange = { checked ->
+                                                        localInlineError = null
                                                         if (checked) {
                                                             val targetStr = PaymentDecimalConsistency.cashEntryText(target.remainingAmountExact, minorUnits)
                                                             selectedAllocations[key] = targetStr.orEmpty()
@@ -2405,8 +2704,8 @@ fun CustomerPaymentCollectionDialog(
                                                     }
                                                     Text(
                                                         text = lang.tr(
-                                                            "المتبقي: ${StitchBidiUtils.formatCurrency(target.remainingAmountExact, currency)}",
-                                                            "Remaining: ${StitchBidiUtils.formatCurrency(target.remainingAmountExact, currency)}"
+                                                            "المتبقي: ${StitchBidiUtils.formatHumanMoney2dp(target.remainingAmountExact, target.currency, lang)}",
+                                                            "Remaining: ${StitchBidiUtils.formatHumanMoney2dp(target.remainingAmountExact, target.currency, lang)}"
                                                         ),
                                                         style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold)
                                                     )
@@ -2414,18 +2713,43 @@ fun CustomerPaymentCollectionDialog(
                                             }
 
                                             if (isChecked) {
+                                                val targetCurrencyTag = WesternFormatters.formatReceiptCurrencyTag(target.currency, lang)
                                                 SelectAllNumericOutlinedTextField(
                                                     value = selectedAllocations[key] ?: "",
                                                     onValueChange = { newVal ->
+                                                        localInlineError = null
                                                         val sanitized = WesternFormatters.sanitizeWesternDigits(newVal)
                                                         selectedAllocations[key] = sanitized
                                                     },
-                                                    label = { Text(lang.tr("المخصص $currencySymbolOrCode", "Alloc $currencySymbolOrCode"), style = MaterialTheme.typography.labelSmall) },
+                                                    enabled = !effectiveSubmitting && !isRecovering,
+                                                    label = { Text(lang.tr("المخصص $targetCurrencyTag", "Alloc $targetCurrencyTag"), style = MaterialTheme.typography.labelSmall) },
                                                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                                     singleLine = true,
                                                     shape = RoundedCornerShape(8.dp),
                                                     textStyle = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold, textDirection = TextDirection.Ltr),
                                                     modifier = Modifier.width(115.dp).testTag("target_allocation_input_${target.targetType}_${target.targetId}")
+                                                )
+                                            }
+                                        }
+                                        if (isChecked) {
+                                            val allocText = selectedAllocations[key].orEmpty()
+                                            val requiresManual2dp = PaymentDecimalConsistency.cashEntryText(target.remainingAmountExact, minorUnits) == null
+                                            val parsedAlloc = allocText.toBigDecimalOrNull()
+                                            val isAllocValid = parsedAlloc != null &&
+                                                parsedAlloc > BigDecimal.ZERO &&
+                                                PaymentDecimalConsistency.fitsCashEntry(parsedAlloc, minorUnits)
+                                            if (requiresManual2dp && !isAllocValid) {
+                                                Text(
+                                                    text = lang.tr(
+                                                        "أدخل مبلغ التخصيص بخانتين عشريتين (المتبقي الدقيق لا يُعبَّأ تلقائياً)",
+                                                        "Enter allocation at 2 decimals (exact remaining cannot auto-fill)"
+                                                    ),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = financial.warning,
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(start = 12.dp)
+                                                        .testTag("target_2dp_hint_${target.targetType}_${target.targetId}")
                                                 )
                                             }
                                         }
@@ -2451,7 +2775,11 @@ fun CustomerPaymentCollectionDialog(
                 // Cash Amount Input (Large readable field with Western numbers)
                 SelectAllNumericOutlinedTextField(
                     value = payAmountText,
-                    onValueChange = { payAmountText = WesternFormatters.sanitizeWesternDigits(it) },
+                    onValueChange = {
+                        payAmountText = WesternFormatters.sanitizeWesternDigits(it)
+                        localInlineError = null
+                    },
+                    enabled = !effectiveSubmitting && !isRecovering,
                     label = { Text(lang.tr("المبلغ المقبوض نقداً ($currencySymbolOrCode) *", "Cash Collected ($currencySymbolOrCode) *")) },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
@@ -2489,13 +2817,16 @@ fun CustomerPaymentCollectionDialog(
                             Box(contentAlignment = Alignment.Center, modifier = Modifier.heightIn(min = 48.dp)) {
                                 FilterChip(
                                     selected = payAmountText == totalAllocatedStr,
-                                    enabled = totalAllocatedStr != null,
-                                    onClick = { totalAllocatedStr?.let { payAmountText = it } },
+                                    enabled = !effectiveSubmitting && !isRecovering && totalAllocatedStr != null,
+                                    onClick = {
+                                        localInlineError = null
+                                        totalAllocatedStr?.let { payAmountText = it }
+                                    },
                                     label = {
                                         Text(
                                             text = lang.tr(
-                                                "مجموع المخصص (${StitchBidiUtils.formatCurrency(totalAllocatedExact, currency)})",
-                                                "Total Alloc (${StitchBidiUtils.formatCurrency(totalAllocatedExact, currency)})"
+                                                "مجموع المخصص (${StitchBidiUtils.formatHumanMoney2dp(totalAllocatedExact, currency, lang)})",
+                                                "Total Alloc (${StitchBidiUtils.formatHumanMoney2dp(totalAllocatedExact, currency, lang)})"
                                             ),
                                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
                                         )
@@ -2515,14 +2846,17 @@ fun CustomerPaymentCollectionDialog(
                         item {
                             Box(contentAlignment = Alignment.Center, modifier = Modifier.heightIn(min = 48.dp)) {
                                 FilterChip(
-                                    selected = payAmountText == fullStr || (enteredAmountExact != null && enteredAmountExact == customer.balanceExact),
-                                    enabled = fullStr != null,
-                                    onClick = { fullStr?.let { payAmountText = it } },
+                                    selected = (fullStr != null && payAmountText == fullStr) || (enteredAmountExact != null && enteredAmountExact == customer.balanceExact),
+                                    enabled = !effectiveSubmitting && !isRecovering && fullStr != null,
+                                    onClick = {
+                                        localInlineError = null
+                                        fullStr?.let { payAmountText = it }
+                                    },
                                     label = {
                                         Text(
                                             text = lang.tr(
-                                                "كامل الدين (${StitchBidiUtils.formatCurrency(customer.balanceExact!!, currency)})",
-                                                "Full Debt (${StitchBidiUtils.formatCurrency(customer.balanceExact!!, currency)})"
+                                                "كامل الدين (${StitchBidiUtils.formatHumanMoney2dp(customer.balanceExact!!, currency, lang)})",
+                                                "Full Debt (${StitchBidiUtils.formatHumanMoney2dp(customer.balanceExact!!, currency, lang)})"
                                             ),
                                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
                                         )
@@ -2541,7 +2875,11 @@ fun CustomerPaymentCollectionDialog(
                         Box(contentAlignment = Alignment.Center, modifier = Modifier.heightIn(min = 48.dp)) {
                             FilterChip(
                                 selected = payAmountText == preset.toString(),
-                                onClick = { payAmountText = preset.toString() },
+                                enabled = !effectiveSubmitting && !isRecovering,
+                                onClick = {
+                                    localInlineError = null
+                                    payAmountText = preset.toString()
+                                },
                                 label = { Text("$preset $currencySymbolOrCode") },
                                 shape = RoundedCornerShape(10.dp),
                                 colors = FilterChipDefaults.filterChipColors(
@@ -2551,6 +2889,23 @@ fun CustomerPaymentCollectionDialog(
                             )
                         }
                     }
+                }
+
+                val debtBalanceExact = customer.balanceExact
+                if (debtBalanceExact != null && debtBalanceExact > BigDecimal.ZERO &&
+                    PaymentDecimalConsistency.cashEntryText(debtBalanceExact, minorUnits) == null
+                ) {
+                    Text(
+                        text = lang.tr(
+                            "خيار «كامل الدين» غير متاح لأن الرصيد الدقيق (${StitchBidiUtils.formatHumanMoney2dp(debtBalanceExact, currency, lang)}) لا يُمثَّل بخانتين عشريتين للإدخال النقدي.",
+                            "Full Debt shortcut is unavailable because exact debt (${StitchBidiUtils.formatHumanMoney2dp(debtBalanceExact, currency, lang)}) cannot be entered at 2 decimals."
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("customer_full_debt_unrepresentable_note")
+                    )
                 }
 
                 // Projected Balance & Cash Drawer Status Banner (ST-35 Breakdown)
@@ -2583,21 +2938,21 @@ fun CustomerPaymentCollectionDialog(
                                     customer.balanceExact == null || projectedBalance == null -> lang.tr("الرصيد غير متاح", "Balance unavailable")
                                     projectedBalance > BigDecimal.ZERO -> if (hasAllocations) {
                                         lang.tr(
-                                            "الرصيد الدفتري المتبقي بعد القبض: ${StitchBidiUtils.formatCurrency(projectedBalance, currency)}",
-                                            "Remaining ledger balance after payment: ${StitchBidiUtils.formatCurrency(projectedBalance, currency)}"
+                                            "الرصيد الدفتري المتبقي بعد القبض: ${StitchBidiUtils.formatHumanMoney2dp(projectedBalance, currency, lang)}",
+                                            "Remaining ledger balance after payment: ${StitchBidiUtils.formatHumanMoney2dp(projectedBalance, currency, lang)}"
                                         )
                                     } else {
                                         lang.tr(
-                                            "الرصيد الدفتري المتبقي بعد القبض: ${StitchBidiUtils.formatCurrency(projectedBalance, currency)} (دفعة غير مخصصة)",
-                                            "Remaining ledger balance after payment: ${StitchBidiUtils.formatCurrency(projectedBalance, currency)} (Unapplied advance)"
+                                            "الرصيد الدفتري المتبقي بعد القبض: ${StitchBidiUtils.formatHumanMoney2dp(projectedBalance, currency, lang)} (دفعة غير مخصصة)",
+                                            "Remaining ledger balance after payment: ${StitchBidiUtils.formatHumanMoney2dp(projectedBalance, currency, lang)} (Unapplied advance)"
                                         )
                                     }
                                     projectedBalance < BigDecimal.ZERO -> lang.tr(
-                                        "الرصيد الدفتري بعد القبض: يصبح له رصيد مقدم (أمانة) ${StitchBidiUtils.formatCurrency(projectedBalance.negate(), currency)}",
-                                        "After collection: Customer advance credit of ${StitchBidiUtils.formatCurrency(projectedBalance.negate(), currency)}"
+                                        "الرصيد الدفتري بعد القبض: يصبح له رصيد مقدم (أمانة) ${StitchBidiUtils.formatHumanMoney2dp(projectedBalance.negate(), currency, lang)}",
+                                        "After collection: Customer advance credit of ${StitchBidiUtils.formatHumanMoney2dp(projectedBalance.negate(), currency, lang)}"
                                     )
                                     else -> {
-                                        val zeroStr = StitchBidiUtils.formatCurrency(BigDecimal.ZERO, currency)
+                                        val zeroStr = StitchBidiUtils.formatHumanMoney2dp(BigDecimal.ZERO, currency, lang)
                                         if (hasAllocations) {
                                             lang.tr(
                                                 "الرصيد الدفتري بعد القبض: رصيد خالص ($zeroStr)",
@@ -2646,6 +3001,7 @@ fun CustomerPaymentCollectionDialog(
                 OutlinedTextField(
                     value = payNoteText,
                     onValueChange = { payNoteText = it },
+                    enabled = !effectiveSubmitting && !isRecovering,
                     label = { Text(lang.tr("البيان / ملاحظة السند (اختياري)", "Note (Optional)")) },
                     placeholder = { Text(lang.tr("مثال: دفعة نقدية على الحساب", "e.g. Cash payment on account")) },
                     singleLine = true,
@@ -2659,32 +3015,44 @@ fun CustomerPaymentCollectionDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    val allocInputs = selectedAllocations.mapNotNull { (key, text) ->
-                        val amt = text.toBigDecimalOrNull() ?: return@mapNotNull null
-                        if (amt <= BigDecimal.ZERO) return@mapNotNull null
-                        val parts = key.split(":", limit = 2)
-                        if (parts.size == 2) {
-                            val scaledAmt = if (amt.scale() < minorUnits) {
-                                amt.setScale(minorUnits, RoundingMode.UNNECESSARY)
-                            } else {
-                                amt
+                    if (!effectiveSubmitting && !isBlockedByOtherDraft) {
+                        val allocInputs = selectedAllocations.mapNotNull { (key, text) ->
+                            val amt = text.toBigDecimalOrNull() ?: return@mapNotNull null
+                            if (amt <= BigDecimal.ZERO) return@mapNotNull null
+                            val parts = key.split(":", limit = 2)
+                            if (parts.size == 2) {
+                                val scaledAmt = if (amt.scale() < minorUnits) {
+                                    amt.setScale(minorUnits, RoundingMode.UNNECESSARY)
+                                } else {
+                                    amt
+                                }
+                                PaymentAllocationInput(parts[0], parts[1], scaledAmt)
+                            } else null
+                        }
+                        val finalAmount = if (validEnteredAmountExact.scale() < minorUnits) {
+                            validEnteredAmountExact.setScale(minorUnits, RoundingMode.UNNECESSARY)
+                        } else {
+                            validEnteredAmountExact
+                        }
+                        if (onConfirmPaymentExactWithResult != null) {
+                            localSubmitting = true
+                            localInlineError = null
+                            onConfirmPaymentExactWithResult(customer.id, finalAmount, payNoteText, effectiveOperationId, allocInputs) { res ->
+                                localSubmitting = false
+                                if (res.isFailure) {
+                                    localInlineError = res.exceptionOrNull()?.message
+                                }
                             }
-                            PaymentAllocationInput(parts[0], parts[1], scaledAmt)
-                        } else null
-                    }
-                    val finalAmount = if (validEnteredAmountExact.scale() < minorUnits) {
-                        validEnteredAmountExact.setScale(minorUnits, RoundingMode.UNNECESSARY)
-                    } else {
-                        validEnteredAmountExact
-                    }
-                    if (onConfirmPaymentExact != null) {
-                        onConfirmPaymentExact(customer.id, finalAmount, payNoteText, operationId, allocInputs)
-                    } else {
-                        onConfirmPayment?.invoke(customer.id, finalAmount.toDouble(), payNoteText, operationId)
+                        } else if (onConfirmPaymentExact != null) {
+                            onConfirmPaymentExact(customer.id, finalAmount, payNoteText, effectiveOperationId, allocInputs)
+                        } else {
+                            onConfirmPayment?.invoke(customer.id, finalAmount.toDouble(), payNoteText, effectiveOperationId)
+                        }
                     }
                 },
-                enabled = validEnteredAmountExact > BigDecimal.ZERO && !isOverAllocated && isAmountPrecisionValid && areAllocationsValid &&
-                    (onConfirmPaymentExact != null || onConfirmPayment != null),
+                enabled = !effectiveSubmitting && !isBlockedByOtherDraft &&
+                    validEnteredAmountExact > BigDecimal.ZERO && !isOverAllocated && isAmountPrecisionValid && areAllocationsValid &&
+                    (onConfirmPaymentExactWithResult != null || onConfirmPaymentExact != null || onConfirmPayment != null),
                 shape = RoundedCornerShape(10.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = MaterialTheme.colorScheme.primary,
@@ -2695,20 +3063,20 @@ fun CustomerPaymentCollectionDialog(
                     .testTag("confirm_customer_payment_button")
             ) {
                 Text(
-                    text = if (validEnteredAmountExact > BigDecimal.ZERO) {
-                        if (hasAllocations) {
+                    text = when {
+                        isRecoveringCurrentCustomer -> lang.tr("التحقق من حالة السند", "Verify Status & Retry")
+                        validEnteredAmountExact > BigDecimal.ZERO -> if (hasAllocations) {
                             lang.tr(
-                                "تأكيد قبض ${StitchBidiUtils.formatCurrency(validEnteredAmountExact, currency)} (مخصص ${StitchBidiUtils.formatCurrency(totalAllocatedExact, currency)})",
-                                "Confirm ${StitchBidiUtils.formatCurrency(validEnteredAmountExact, currency)} (${StitchBidiUtils.formatCurrency(totalAllocatedExact, currency)} allocated)"
+                                "تأكيد قبض ${StitchBidiUtils.formatHumanMoney2dp(validEnteredAmountExact, currency, lang)} (مخصص ${StitchBidiUtils.formatHumanMoney2dp(totalAllocatedExact, currency, lang)})",
+                                "Confirm ${StitchBidiUtils.formatHumanMoney2dp(validEnteredAmountExact, currency, lang)} (${StitchBidiUtils.formatHumanMoney2dp(totalAllocatedExact, currency, lang)} allocated)"
                             )
                         } else {
                             lang.tr(
-                                "تأكيد قبض ${StitchBidiUtils.formatCurrency(validEnteredAmountExact, currency)} وإيداعها بالصندوق",
-                                "Confirm ${StitchBidiUtils.formatCurrency(validEnteredAmountExact, currency)} Collection"
+                                "تأكيد قبض ${StitchBidiUtils.formatHumanMoney2dp(validEnteredAmountExact, currency, lang)} وإيداعها بالصندوق",
+                                "Confirm ${StitchBidiUtils.formatHumanMoney2dp(validEnteredAmountExact, currency, lang)} Collection"
                             )
                         }
-                    } else {
-                        lang.tr("تأكيد القبض بالصندوق", "Confirm Collection")
+                        else -> lang.tr("تأكيد القبض بالصندوق", "Confirm Collection")
                     },
                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
                 )
@@ -2716,7 +3084,8 @@ fun CustomerPaymentCollectionDialog(
         },
         dismissButton = {
             TextButton(
-                onClick = onDismiss,
+                onClick = { if (!effectiveSubmitting) onDismiss() },
+                enabled = !effectiveSubmitting,
                 modifier = Modifier.heightIn(min = 48.dp)
             ) {
                 Text(lang.tr("إلغاء", "Cancel"))

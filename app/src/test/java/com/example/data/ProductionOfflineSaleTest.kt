@@ -359,6 +359,9 @@ class ProductionOfflineSaleTest {
                 assertEquals(OutboxStatus.CONFIRMED, recordConfirmed.status)
                 assertEquals(invoiceUlid.value, recordConfirmed.deliveryState.invoiceUlid)
                 assertEquals(paymentUlid.value, recordConfirmed.deliveryState.paymentUlid)
+                val confirmedReceipt = repo.getInvoices().single { it.clientEventId == eventId }
+                assertEquals("posted", confirmedReceipt.serverLifecycleStatus)
+                assertTrue(com.example.ui.screens.resolveReceiptAmounts(confirmedReceipt, null).canIssueDocument)
                 assertEquals(0, repo.getPendingOfflineSalesCount())
             } finally {
                 repo.close()

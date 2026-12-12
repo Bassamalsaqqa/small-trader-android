@@ -66,10 +66,14 @@ data class UserSession(
     val permissions: Set<String>? = null
 ) {
     fun branch(lang: AppLanguage): String = lang.tr(branchNameAr, branchNameEn)
+    fun canViewCost(): Boolean = permissions?.contains("inventory.cost.view") ?: canManageInventory()
+    fun canAdjustStock(): Boolean = permissions?.contains("inventory.stock.adjust") ?: canManageInventory()
+    fun canEditProducts(): Boolean = permissions?.contains("inventory.product.manage") ?: canManageInventory()
     fun canManageInventory(): Boolean = permissions?.any { it in setOf("inventory.product.manage", "inventory.stock.view", "inventory.stock.adjust") } ?: (role == UserRole.OWNER || role == UserRole.MANAGER)
     fun canViewReports(): Boolean = permissions?.contains("reports.financial.view") ?: (role == UserRole.OWNER || role == UserRole.MANAGER)
     fun canManageSuppliers(): Boolean = permissions?.contains("vendors.view") ?: (role == UserRole.OWNER || role == UserRole.MANAGER)
-    fun canManageExpenses(): Boolean = permissions?.any { it in setOf("money.expense.view", "money.expense.manage") } ?: (role == UserRole.OWNER || role == UserRole.MANAGER)
+    fun canRecordExpense(): Boolean = canManageExpenses() && (permissions == null || "money.expense.manage" in permissions)
+    fun canManageExpenses(): Boolean = permissions?.contains("money.expense.view") ?: (role == UserRole.OWNER || role == UserRole.MANAGER)
     fun canApplyDiscounts(): Boolean = true
 }
 
@@ -267,7 +271,8 @@ data class BasketItem(
     val taxRateId: String? = product.taxRateId,
     val taxRateExact: BigDecimal? = product.taxRateExact,
     val isTaxInclusive: Boolean = product.isTaxInclusive,
-    val precomputedLineTotalExact: BigDecimal? = null
+    val precomputedLineTotalExact: BigDecimal? = null,
+    val lineId: String = UUID.randomUUID().toString()
 ) {
     constructor(product: Product, quantity: Int) : this(
         product = product,
@@ -276,7 +281,8 @@ data class BasketItem(
         taxRateId = product.taxRateId,
         taxRateExact = product.taxRateExact,
         isTaxInclusive = product.isTaxInclusive,
-        precomputedLineTotalExact = null
+        precomputedLineTotalExact = null,
+        lineId = UUID.randomUUID().toString()
     )
 
     val hasResolvedTax: Boolean
@@ -323,13 +329,32 @@ data class SaleDraft(
     val discountPreset: DiscountPreset = DiscountPreset.NONE,
     val customDiscountText: String = "",
     val subtotalIls: Double = items.sumOf { it.lineTotal },
-    val netTotalIls: Double = items.sumOf { it.lineTotal }
+    val netTotalIls: Double = items.sumOf { it.lineTotal },
+    // In-memory drafts created by the current save path carry explicit discount intent.
+    val hasExplicitDiscountIntent: Boolean = false,
+    val warehouseId: String? = null
 ) {
     fun title(lang: AppLanguage): String = lang.tr(titleAr, titleEn)
     val totalQuantityDecimal: BigDecimal
         get() = items.fold(BigDecimal.ZERO) { acc, it -> acc.add(it.quantity) }
     val totalQuantity: Int
         get() = totalQuantityDecimal.toInt()
+}
+
+fun List<BasketItem>.withStableLineIds(): List<BasketItem> {
+    val seen = HashSet<String>(size)
+    return map { item ->
+        val candidate = item.lineId.trim()
+        if (candidate.isNotEmpty() && seen.add(candidate)) {
+            item
+        } else {
+            var next = UUID.randomUUID().toString()
+            while (!seen.add(next)) {
+                next = UUID.randomUUID().toString()
+            }
+            item.copy(lineId = next)
+        }
+    }
 }
 
 enum class DiscountPreset(val labelAr: String, val labelEn: String) {
@@ -342,6 +367,8 @@ enum class DiscountPreset(val labelAr: String, val labelEn: String) {
 
 enum class InvoicePaymentStatus(val labelAr: String, val labelEn: String) {
     PAID_CASH("مسددة نقداً", "Paid Cash"),
+    PAID("مسددة", "Paid"),
+    SETTLED("مسواة", "Settled"),
     PARTIAL("سداد جزئي", "Partial"),
     ON_CREDIT("آجلة بالذمة", "On Credit");
 
@@ -377,8 +404,34 @@ data class InvoiceRecord(
     val localReceiptNumber: String? = null,
     val currency: String? = null,
     val currencyMinorUnits: Int? = null,
-    val taxExact: BigDecimal? = null
+    val taxExact: BigDecimal? = null,
+    val serverPaidExact: BigDecimal? = null,
+    val serverReturnedExact: BigDecimal? = null,
+    val serverPaymentStatus: String? = null,
+    val serverLifecycleStatus: String? = null
 ) {
+    init {
+        require(serverLifecycleStatus == null || serverLifecycleStatus in setOf("draft", "posted", "void"))
+        if (serverPaidExact != null) {
+            require(serverPaidExact.compareTo(BigDecimal.ZERO) >= 0) {
+                "serverPaidExact must be non-negative, got $serverPaidExact"
+            }
+        }
+        if (serverReturnedExact != null) {
+            require(serverReturnedExact.compareTo(BigDecimal.ZERO) >= 0) {
+                "serverReturnedExact must be non-negative, got $serverReturnedExact"
+            }
+        }
+        if (serverPaymentStatus != null) {
+            require(serverPaymentStatus in VALID_SERVER_PAYMENT_STATUSES) {
+                "serverPaymentStatus must be one of $VALID_SERVER_PAYMENT_STATUSES, got '$serverPaymentStatus'"
+            }
+        }
+    }
+
+    companion object {
+        val VALID_SERVER_PAYMENT_STATUSES = setOf("PAID_CASH", "PAID", "PARTIAL", "ON_CREDIT")
+    }
     constructor(
         id: String,
         invoiceNumber: Int,
@@ -448,10 +501,15 @@ data class InvoiceRecord(
         get() = currency?.trim()?.takeIf { it.isNotEmpty() }?.uppercase(Locale.US)
 
     val settledPaidExact: BigDecimal
-        get() = if (isPaidInFull || remainingDebitExact.signum() <= 0) {
-            netTotalExact
-        } else {
-            netTotalExact.subtract(remainingDebitExact).coerceAtLeast(BigDecimal.ZERO)
+        get() = when {
+            serverPaidExact != null -> serverPaidExact
+            serverPaymentStatus == "ON_CREDIT" -> BigDecimal.ZERO
+            serverReturnedExact != null -> netTotalExact
+                .subtract(serverReturnedExact)
+                .subtract(remainingDebitExact)
+                .coerceAtLeast(BigDecimal.ZERO)
+            isPaidInFull || remainingDebitExact.signum() <= 0 -> netTotalExact
+            else -> netTotalExact.subtract(remainingDebitExact).coerceAtLeast(BigDecimal.ZERO)
         }
 
     val totalQuantityDecimal: BigDecimal
@@ -461,10 +519,19 @@ data class InvoiceRecord(
         get() = totalQuantityDecimal.toInt()
 
     val paymentStatus: InvoicePaymentStatus
-        get() = when {
-            isPaidInFull || remainingDebitExact.signum() <= 0 -> InvoicePaymentStatus.PAID_CASH
-            (if (hasLocalTenderDetails) cashReceivedExact else settledPaidExact).signum() > 0 -> InvoicePaymentStatus.PARTIAL
-            else -> InvoicePaymentStatus.ON_CREDIT
+        get() = when (serverPaymentStatus) {
+            "PAID_CASH" -> if (settledPaidExact.signum() > 0) InvoicePaymentStatus.PAID_CASH else InvoicePaymentStatus.SETTLED
+            "PAID" -> if (settledPaidExact.signum() > 0) InvoicePaymentStatus.PAID else InvoicePaymentStatus.SETTLED
+            "PARTIAL" -> InvoicePaymentStatus.PARTIAL
+            "ON_CREDIT" -> InvoicePaymentStatus.ON_CREDIT
+            else -> when {
+                isPaidInFull || remainingDebitExact.signum() <= 0 -> when {
+                    settledPaidExact.signum() > 0 || netTotalExact.signum() <= 0 -> InvoicePaymentStatus.PAID_CASH
+                    else -> InvoicePaymentStatus.SETTLED
+                }
+                (if (hasLocalTenderDetails && serverPaidExact == null) cashReceivedExact else settledPaidExact).signum() > 0 -> InvoicePaymentStatus.PARTIAL
+                else -> InvoicePaymentStatus.ON_CREDIT
+            }
         }
 }
 
@@ -1059,7 +1126,7 @@ data class ServerExpenseCategory(
     val nameEn: String,
     val code: String? = null
 ) {
-    fun name(lang: AppLanguage): String = lang.tr(nameAr, nameEn)
+    fun name(lang: AppLanguage): String = lang.tr(nameAr, nameEn).ifBlank { nameAr.ifBlank { nameEn } }
 }
 
 data class ExpenseEntry(
@@ -1069,8 +1136,18 @@ data class ExpenseEntry(
     val titleEn: String,
     val category: ExpenseCategory,
     val amountExact: BigDecimal,
-    val paidFrom: String = "الصندوق الرئيسي (كاش)"
+    val paidFrom: String = "الصندوق الرئيسي (كاش)",
+    val currency: String = "ILS",
+    val categoryName: String? = null,
+    val voucherNumber: String? = null,
+    val reversed: Boolean = false,
+    val categoryNameEn: String? = null
 ) {
+    fun categoryLabel(lang: AppLanguage): String =
+        lang.tr(categoryName.orEmpty(), categoryNameEn.orEmpty()).ifBlank {
+            categoryName.orEmpty().ifBlank { categoryNameEn.orEmpty().ifBlank { category.label(lang) } }
+        }
+
     constructor(
         id: String,
         date: String,
@@ -1172,6 +1249,44 @@ object WesternFormatters {
         val safe = if (rounded.signum() == 0) BigDecimal.ZERO.setScale(2, RoundingMode.UNNECESSARY) else rounded
         return DecimalFormat("#,##0.00", usSymbols).format(safe)
     }
+
+    private val humanSubCentThreshold = BigDecimal("0.01")
+
+    /**
+     * Authoritative human 2dp money formatter preserving exact sign awareness for sub-cent
+     * nonzero balances (`0 < abs(amount) < 0.01` renders `< 0.01 CCY` without 3dp or Settled lie).
+     */
+    fun formatHumanMoney2dp(
+        amount: BigDecimal?,
+        currency: String?,
+        unavailableLabel: String = "--",
+        unavailableCurrencyLabel: String = "Currency unavailable"
+    ): String {
+        if (amount == null) return unavailableLabel
+        val cleanCurrency = currency?.trim()?.takeIf { it.isNotEmpty() }?.uppercase(Locale.US)
+        val tag = when (cleanCurrency) {
+            null -> "($unavailableCurrencyLabel)"
+            "ILS" -> "₪"
+            else -> cleanCurrency
+        }
+        val absVal = amount.abs()
+        if (absVal.signum() > 0 && absVal < humanSubCentThreshold) {
+            val sign = if (amount.signum() < 0) "-" else ""
+            return "$sign< 0.01 $tag"
+        }
+        return "${formatHumanDecimal2dp(amount)} $tag"
+    }
+
+    fun formatHumanMoney2dp(
+        amount: BigDecimal?,
+        currency: String?,
+        lang: AppLanguage
+    ): String = formatHumanMoney2dp(
+        amount = amount,
+        currency = currency,
+        unavailableLabel = lang.tr("غير متاح", "Unavailable"),
+        unavailableCurrencyLabel = lang.tr("العملة غير متاحة", "Currency unavailable")
+    )
 
     /**
      * Formats receipt/transaction money using the record's frozen transaction currency at 2dp.
@@ -1287,6 +1402,14 @@ object WesternFormatters {
     fun currentDate(): String {
         val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.US)
         return sdf.format(Date())
+    }
+
+    /** Parse an editable money field without accepting exponents or rounding excess digits. */
+    fun parseMoneyInput(input: String, minorUnits: Int): BigDecimal? {
+        val value = sanitizeWesternDigits(input)
+        if (value.isEmpty() || value.any { it !in '0'..'9' && it != '.' }) return null
+        val amount = value.toBigDecimalOrNull() ?: return null
+        return amount.takeIf { it.signum() > 0 && it.stripTrailingZeros().scale() <= minorUnits }
     }
 
     fun sanitizeWesternDigits(input: String): String {

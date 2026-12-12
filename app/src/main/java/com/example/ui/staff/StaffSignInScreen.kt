@@ -1,5 +1,7 @@
 package com.example.ui.staff
 
+import com.example.BuildConfig
+
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.Checkbox
 import androidx.compose.ui.semantics.Role
@@ -166,7 +168,7 @@ fun StaffSignInScreen(
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = lang.tr("مساحة استعلام الموظفين", "Staff Read Workspace"),
+                        text = lang.tr("تسجيل الدخول إلى حسابك", "Sign in to your account"),
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Medium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -321,6 +323,14 @@ fun StaffSignInScreen(
                             )
                         }
                     }
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text(
+                        text = lang.tr("الإصدار", "Version") +
+                            " \u2066${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})\u2069",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.testTag("staff_signin_version")
+                    )
                 }
             }
         }

@@ -20,14 +20,21 @@ import com.example.data.mobile.readclient.CustomerDirectoryResponse
 import com.example.data.mobile.readclient.HttpMethod
 import com.example.data.mobile.readclient.ProductCatalogItem
 import com.example.data.mobile.readclient.ProductCatalogResponse
+import com.example.data.mobile.readclient.ProductLookupQuery
+import com.example.data.mobile.readclient.ProductLookupResponse
+import com.example.data.mobile.readclient.ReadClientErrorResponse
 import com.example.data.mobile.readclient.ReadClientTransport
 import com.example.data.mobile.readclient.TransportRequest
+import com.example.data.mobile.readclient.TransportResponse
 import com.example.data.mobile.readclient.http.HttpTransportException
 import java.math.BigDecimal
 import java.math.RoundingMode
 import java.util.UUID
 import com.example.model.PaymentAllocationInput
 import com.example.model.WesternFormatters
+
+private val MOBILE_COMPANY_PATH_REGEX = Regex("^/api/mobile/v[12]/companies/([0-7][0-9A-HJKMNP-TV-Z]{25})(?:/|\$)")
+private val SAFE_AUTHORITATIVE_ERROR_CODE_REGEX = Regex("^[A-Z0-9_]{1,64}\$")
 
 /**
  * Typed client for native Mobile V1 and V2 merchant domain endpoints.
@@ -80,11 +87,95 @@ class MobileMerchantApiClient(
                     }
                 }
             } else {
-                val errorMsg = parseErrorMessage(response.body, response.statusCode)
-                Result.failure(HttpTransportException(HttpTransportException.CATEGORY_SERVER_ERROR, errorMsg))
+                val requestCompanyId = extractCompanyIdFromPath(path)
+                val rejection = parseAuthoritativeRejection(
+                    response = response,
+                    requestCompanyId = requestCompanyId,
+                    requestIdempotencyKey = idempotencyKey
+                )
+                val errorMsg = rejection?.message ?: parseErrorMessage(response.body, response.statusCode)
+                Result.failure(
+                    HttpTransportException(
+                        category = HttpTransportException.CATEGORY_SERVER_ERROR,
+                        message = errorMsg,
+                        httpStatusCode = response.statusCode,
+                        authoritativeErrorCode = rejection?.code,
+                        companyId = rejection?.companyId ?: requestCompanyId,
+                        idempotencyKey = rejection?.idempotencyKey ?: idempotencyKey
+                    )
+                )
             }
         } catch (e: Exception) {
             Result.failure(e)
+        }
+    }
+
+    private data class ParsedAuthoritativeRejection(
+        val code: String,
+        val message: String,
+        val companyId: String?,
+        val idempotencyKey: String?
+    )
+
+    private fun extractCompanyIdFromPath(path: String): String? =
+        MOBILE_COMPANY_PATH_REGEX.find(path)?.groupValues?.getOrNull(1)
+
+    private fun headerIgnoreCase(headers: Map<String, String>, name: String): String? =
+        headers.entries.firstOrNull { it.key.equals(name, ignoreCase = true) }?.value
+
+    private fun isJsonMediaType(contentTypeHeader: String?): Boolean {
+        if (contentTypeHeader == null) return true
+        if (contentTypeHeader.isBlank()) return false
+        val mediaType = contentTypeHeader.substringBefore(';').trim().lowercase()
+        return mediaType == "application/json" ||
+            mediaType == "application/problem+json" ||
+            (mediaType.startsWith("application/") && mediaType.endsWith("+json"))
+    }
+
+    private fun parseAuthoritativeRejection(
+        response: TransportResponse,
+        requestCompanyId: String?,
+        requestIdempotencyKey: String?
+    ): ParsedAuthoritativeRejection? {
+        if (!isJsonMediaType(headerIgnoreCase(response.headers, "Content-Type"))) {
+            return null
+        }
+        val headerCompanyId = headerIgnoreCase(response.headers, "X-Company-Id")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: headerIgnoreCase(response.headers, "Company-Id")?.trim()?.takeIf { it.isNotEmpty() }
+        if (headerCompanyId != null && requestCompanyId != null && headerCompanyId != requestCompanyId) {
+            return null
+        }
+        val headerKey = headerIgnoreCase(response.headers, "Idempotency-Key")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: headerIgnoreCase(response.headers, "X-Idempotency-Key")?.trim()?.takeIf { it.isNotEmpty() }
+        if (headerKey != null && requestIdempotencyKey != null && headerKey != requestIdempotencyKey) {
+            return null
+        }
+        if (response.body.isBlank()) {
+            return null
+        }
+        return try {
+            val rootObj = StrictJsonParser.parseObject(response.body)
+            val errResp = ReadClientErrorResponse.fromStrictJson(rootObj)
+            if (!SAFE_AUTHORITATIVE_ERROR_CODE_REGEX.matches(errResp.code)) {
+                return null
+            }
+            val detailsObj = errResp.details as? StrictJsonObject
+            val detailsCompanyId = (detailsObj?.properties?.get("company_id") as? StrictJsonString)?.value
+            if (detailsCompanyId != null && requestCompanyId != null && detailsCompanyId != requestCompanyId) {
+                return null
+            }
+            val detailsKey = (detailsObj?.properties?.get("idempotency_key") as? StrictJsonString)?.value
+            if (detailsKey != null && requestIdempotencyKey != null && detailsKey != requestIdempotencyKey) {
+                return null
+            }
+            ParsedAuthoritativeRejection(
+                code = errResp.code,
+                message = errResp.message,
+                companyId = detailsCompanyId ?: headerCompanyId ?: requestCompanyId,
+                idempotencyKey = detailsKey ?: headerKey ?: requestIdempotencyKey
+            )
+        } catch (_: Exception) {
+            null
         }
     }
 
@@ -165,6 +256,51 @@ class MobileMerchantApiClient(
         }
     }
 
+    /**
+     * Opt-in exact-ID warehouse-scoped product lookup (`1..30` distinct ULIDs).
+     * Fails closed on legacy 6-key envelopes, hybrid envelopes, non-200 status codes,
+     * or mismatched company/warehouse/requested_ids context.
+     */
+    fun lookupProducts(
+        companyId: ServerUlid,
+        query: ProductLookupQuery
+    ): Result<ProductLookupResponse> {
+        return try {
+            val path = "/api/mobile/v1/companies/${companyId.value}/products"
+            val request = TransportRequest(
+                method = HttpMethod.GET,
+                path = path,
+                baseOrigin = baseOrigin,
+                queryParams = query.toQueryParams(),
+                headers = authHeaders()
+            )
+            val response = transport.execute(request)
+            if (response.statusCode == 200) {
+                val obj = StrictJsonParser.parseObject(response.body)
+                Result.success(ProductLookupResponse.parseVerified(obj, companyId, query))
+            } else {
+                val rejection = parseAuthoritativeRejection(
+                    response = response,
+                    requestCompanyId = companyId.value,
+                    requestIdempotencyKey = null
+                )
+                val errorMsg = rejection?.message ?: parseErrorMessage(response.body, response.statusCode)
+                Result.failure(
+                    HttpTransportException(
+                        category = HttpTransportException.CATEGORY_SERVER_ERROR,
+                        message = errorMsg,
+                        httpStatusCode = response.statusCode,
+                        authoritativeErrorCode = rejection?.code,
+                        companyId = rejection?.companyId ?: companyId.value
+                    )
+                )
+            }
+        } catch (e: Exception) {
+            if (e is java.util.concurrent.CancellationException) throw e
+            Result.failure(e)
+        }
+    }
+
     fun createProduct(
         companyId: ServerUlid,
         nameAr: String,
@@ -190,6 +326,19 @@ class MobileMerchantApiClient(
             append("}")
         }
         return execute(HttpMethod.POST, path, body = payload, idempotencyKey = UUID.randomUUID().toString())
+    }
+
+    fun changeSalePrice(
+        companyId: ServerUlid,
+        productId: ServerUlid,
+        unitId: ServerUlid,
+        previous: BigDecimal?,
+        price: BigDecimal
+    ): Result<StrictJsonObject> {
+        val path = "/api/mobile/v1/companies/${companyId.value}/products/${productId.value}"
+        val prior = previous?.let { "\"${it.toPlainString()}\"" } ?: "null"
+        val body = """{"sale_price_change":{"unit_id":"${unitId.value}","previous":$prior,"price":"${price.toPlainString()}"}}"""
+        return execute(HttpMethod.PUT, path, body = body, idempotencyKey = UUID.randomUUID().toString())
     }
 
     fun updateProduct(
@@ -725,10 +874,32 @@ class MobileMerchantApiClient(
                     val obj = StrictJsonParser.parseObject(response.body)
                     ReceiptStatusResult.Found(obj)
                 }
-                404 -> ReceiptStatusResult.NotFound
+                404 -> {
+                    val rejection = parseAuthoritativeRejection(response, companyId.value, idempotencyKey)
+                    if (rejection?.code == "NOT_FOUND") {
+                        ReceiptStatusResult.NotFound
+                    } else {
+                        ReceiptStatusResult.Error(
+                            HttpTransportException(
+                                category = HttpTransportException.CATEGORY_SERVER_ERROR,
+                                message = "Unstructured HTTP 404 from receipt status endpoint",
+                                httpStatusCode = 404,
+                                authoritativeErrorCode = null,
+                                companyId = companyId.value,
+                                idempotencyKey = idempotencyKey
+                            )
+                        )
+                    }
+                }
                 else -> {
                     val errorMsg = parseErrorMessage(response.body, response.statusCode)
-                    ReceiptStatusResult.Error(HttpTransportException(HttpTransportException.CATEGORY_SERVER_ERROR, errorMsg))
+                    ReceiptStatusResult.Error(
+                        HttpTransportException(
+                            category = HttpTransportException.CATEGORY_SERVER_ERROR,
+                            message = errorMsg,
+                            httpStatusCode = response.statusCode
+                        )
+                    )
                 }
             }
         } catch (e: Exception) {

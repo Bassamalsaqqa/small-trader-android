@@ -57,7 +57,7 @@ class MerchantNonBlockingAsyncTest {
 
         override suspend fun updateProductPrice(
             productId: String,
-            newPriceIls: Double,
+            newPriceIls: java.math.BigDecimal,
             operator: UserSession
         ): Result<Unit> {
             executedCount.incrementAndGet()

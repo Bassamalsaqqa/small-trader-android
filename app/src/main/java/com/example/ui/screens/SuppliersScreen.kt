@@ -78,6 +78,7 @@ import com.example.model.StockMovement
 import com.example.model.Supplier
 import com.example.model.SupplierPayment
 import com.example.model.PaymentAllocationInput
+import com.example.model.TraderScreen
 import com.example.model.WesternFormatters
 import com.example.ui.components.StitchBadge
 import com.example.ui.components.StitchBadgeTone
@@ -85,6 +86,7 @@ import com.example.ui.components.StitchBidiUtils
 import com.example.ui.components.StitchCard
 import com.example.ui.theme.MonoFontFamily
 import com.example.ui.theme.TraderTheme
+import com.example.viewmodel.ReadStatus
 import com.example.viewmodel.TraderUiState
 import java.math.BigDecimal
 import java.math.RoundingMode
@@ -122,11 +124,13 @@ fun SuppliersScreen(
     onSearchSuppliers: ((String) -> Unit)? = null,
     launchCreate: Boolean = false,
     onLaunchConsumed: () -> Unit = {},
-    onPrepareSupplierCreateDraft: (() -> Unit)? = null
+    onPrepareSupplierCreateDraft: (() -> Unit)? = null,
+    onRetryRefresh: (() -> Unit)? = null
 ) {
     val createDraft = rememberSaveableStateHolder()
     val lang = state.language
     val canManageSuppliers = state.currentSession.canManageSuppliers()
+    val readStatus = state.readStatusFor(TraderScreen.SUPPLIERS)
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var selectedFilter by remember { mutableStateOf(SupplierBalanceFilter.ALL) }
     var isAddSupplierOpen by rememberSaveable { mutableStateOf(false) }
@@ -210,6 +214,9 @@ fun SuppliersScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    val dirCurrency = state.businessInfo.defaultCurrency
+                    val payablesExact = state.totalSupplierPayablesExact
+                    val advancesExact = state.totalSupplierAdvancesExact
                     Row(
                         modifier = Modifier.weight(1f),
                         horizontalArrangement = Arrangement.spacedBy(16.dp),
@@ -222,7 +229,11 @@ fun SuppliersScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Text(
-                                text = if (state.suppliersHasMore) lang.tr("غير متاح (دليل جزئي)", "Unavailable (partial)") else if (state.totalSupplierPayablesIls.isNaN()) lang.tr("غير متاح", "Unavailable") else StitchBidiUtils.formatIls(state.totalSupplierPayablesIls),
+                                text = when {
+                                    state.suppliersHasMore -> lang.tr("غير متاح (دليل جزئي)", "Unavailable (partial)")
+                                    payablesExact == null -> lang.tr("غير متاح", "Unavailable")
+                                    else -> StitchBidiUtils.formatHumanMoney2dp(payablesExact, dirCurrency, lang)
+                                },
                                 style = MaterialTheme.typography.titleMedium.copy(
                                     fontWeight = FontWeight.Bold
                                 ),
@@ -238,11 +249,15 @@ fun SuppliersScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Text(
-                                text = if (state.suppliersHasMore) lang.tr("غير متاح (دليل جزئي)", "Unavailable (partial)") else if (state.totalSupplierAdvancesIls.isNaN()) lang.tr("غير متاح", "Unavailable") else StitchBidiUtils.formatIls(state.totalSupplierAdvancesIls),
+                                text = when {
+                                    state.suppliersHasMore -> lang.tr("غير متاح (دليل جزئي)", "Unavailable (partial)")
+                                    advancesExact == null -> lang.tr("غير متاح", "Unavailable")
+                                    else -> StitchBidiUtils.formatHumanMoney2dp(advancesExact, dirCurrency, lang)
+                                },
                                 style = MaterialTheme.typography.titleMedium.copy(
                                     fontWeight = FontWeight.Bold
                                 ),
-                                color = if (!state.totalSupplierAdvancesIls.isNaN() && state.totalSupplierAdvancesIls > 0.005) {
+                                color = if (advancesExact != null && advancesExact > BigDecimal.ZERO) {
                                     TraderTheme.financial.income
                                 } else {
                                     MaterialTheme.colorScheme.onSurfaceVariant
@@ -602,34 +617,82 @@ fun SuppliersScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Store,
-                        contentDescription = null,
-                        modifier = Modifier.size(42.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
-                    )
-                    Text(
-                        text = if (searchQuery.isNotBlank() || selectedFilter != SupplierBalanceFilter.ALL) {
-                            lang.tr("لا يوجد موردين مطابقين للبحث أو التصفية", "No matching suppliers found")
-                        } else {
-                            lang.tr("لا يوجد موردين مسجلين حالياً", "No registered suppliers yet")
-                        },
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    if (searchQuery.isNotBlank() || selectedFilter != SupplierBalanceFilter.ALL) {
-                        TextButton(
-                            onClick = {
-                                searchQuery = ""
-                                selectedFilter = SupplierBalanceFilter.ALL
+                    if (!state.currentSession.isDemoSession &&
+                        searchQuery.isBlank() &&
+                        selectedFilter == SupplierBalanceFilter.ALL &&
+                        state.suppliers.isEmpty() &&
+                        readStatus == ReadStatus.LOADING
+                    ) {
+                        CircularProgressIndicator()
+                        Text(
+                            text = lang.tr("جارٍ تحميل الموردين...", "Loading suppliers..."),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else if (!state.currentSession.isDemoSession &&
+                        searchQuery.isBlank() &&
+                        selectedFilter == SupplierBalanceFilter.ALL &&
+                        state.suppliers.isEmpty() &&
+                        readStatus == ReadStatus.FAILED
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Warning,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(40.dp)
+                        )
+                        Text(
+                            text = lang.tr("تعذر تحديث الموردين من الخادم", "Could not refresh suppliers from server"),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.error,
+                            textAlign = TextAlign.Center
+                        )
+                        if (onRetryRefresh != null) {
+                            OutlinedButton(
+                                onClick = onRetryRefresh,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("suppliers_directory_retry_button")
+                            ) {
+                                Text(
+                                    text = lang.tr("إعادة المحاولة", "Retry"),
+                                    color = MaterialTheme.colorScheme.error,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    } else {
+                        Icon(
+                            imageVector = Icons.Default.Store,
+                            contentDescription = null,
+                            modifier = Modifier.size(42.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                        )
+                        Text(
+                            text = if (searchQuery.isNotBlank() || selectedFilter != SupplierBalanceFilter.ALL) {
+                                lang.tr("لا يوجد موردين مطابقين للبحث أو التصفية", "No matching suppliers found")
+                            } else {
+                                lang.tr("لا يوجد موردين مسجلين حالياً", "No registered suppliers yet")
                             },
-                            modifier = Modifier.heightIn(min = 48.dp)
-                        ) {
-                            Text(
-                                text = lang.tr("عرض كل الموردين", "Show All Suppliers"),
-                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
-                            )
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        if (searchQuery.isNotBlank() || selectedFilter != SupplierBalanceFilter.ALL) {
+                            TextButton(
+                                onClick = {
+                                    searchQuery = ""
+                                    onSearchSuppliers?.invoke("")
+                                    selectedFilter = SupplierBalanceFilter.ALL
+                                },
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            ) {
+                                Text(
+                                    text = lang.tr("عرض كل الموردين", "Show All Suppliers"),
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+                                )
+                            }
                         }
                     }
                 }
@@ -647,6 +710,7 @@ fun SuppliersScreen(
                     SupplierDirectoryRow(
                         supplier = supplier,
                         lang = lang,
+                        currency = state.businessInfo.defaultCurrency,
                         onClick = { onSupplierClick(supplier) }
                     )
                 }
@@ -721,28 +785,30 @@ fun SuppliersScreen(
 private fun SupplierDirectoryRow(
     supplier: Supplier,
     lang: AppLanguage,
+    currency: String = "ILS",
     onClick: () -> Unit
 ) {
-    val isPayableOwed = supplier.balanceOwedExact != null && supplier.balanceOwedExact > BigDecimal.ZERO
-    val hasAdvance = (supplier.advancesExact != null && supplier.advancesExact > BigDecimal.ZERO) || (supplier.balanceOwedExact != null && supplier.balanceOwedExact < BigDecimal.ZERO)
+    val owedExact = supplier.balanceOwedExact
+    val advExact = supplier.advancesExact
+    val effectiveAdvanceExact: BigDecimal? = when {
+        advExact != null && advExact > BigDecimal.ZERO -> advExact
+        owedExact != null && owedExact < BigDecimal.ZERO -> owedExact.abs()
+        else -> null
+    }
+    val hasAdvance = effectiveAdvanceExact != null
+    val isPayableOwed = !hasAdvance && owedExact != null && owedExact > BigDecimal.ZERO
 
     val statusBadgeTone = when {
         hasAdvance -> StitchBadgeTone.SUCCESS
         isPayableOwed -> StitchBadgeTone.WARNING
-        supplier.balanceOwedExact == null -> StitchBadgeTone.NEUTRAL
+        owedExact == null -> StitchBadgeTone.NEUTRAL
         else -> StitchBadgeTone.NEUTRAL
     }
 
-    val advanceAmountIls = if (supplier.advancesExact != null && supplier.advancesExact > BigDecimal.ZERO) {
-        supplier.advancesIls
-    } else if (supplier.balanceOwedIls < -0.005) {
-        -supplier.balanceOwedIls
-    } else 0.0
-
     val statusLabel = when {
-        hasAdvance -> "${lang.tr("لنا رصيد مقدم", "Store Advance")} ${StitchBidiUtils.formatIls(advanceAmountIls)}"
-        isPayableOwed -> "${lang.tr("مستحق للمورد", "Owed to Supplier")} ${StitchBidiUtils.formatIls(supplier.balanceOwedIls)}"
-        supplier.balanceOwedExact == null -> lang.tr("الرصيد غير متاح", "Balance unavailable")
+        hasAdvance -> "${lang.tr("لنا رصيد مقدم", "Store Advance")} ${StitchBidiUtils.formatHumanMoney2dp(effectiveAdvanceExact, currency, lang)}"
+        isPayableOwed -> "${lang.tr("مستحق للمورد", "Owed to Supplier")} ${StitchBidiUtils.formatHumanMoney2dp(owedExact, currency, lang)}"
+        owedExact == null -> lang.tr("الرصيد غير متاح", "Balance unavailable")
         else -> lang.tr("خالص", "Settled")
     }
 
@@ -861,7 +927,8 @@ fun SupplierDetailScreen(
     onConfirmGoodsReceiptWithResult: ((billId: String, productId: String, receivedQty: Int, batchNote: String, operationId: String, lineId: String?, onComplete: (Result<StockMovement>) -> Unit) -> Unit)? = null,
     onPaySupplierExactWithResult: ((supplier: Supplier, amount: BigDecimal, note: String, paymentId: String, allocations: List<PaymentAllocationInput>, onComplete: (Result<SupplierPayment>) -> Unit) -> Unit)? = null,
     onLoadSupplierTargets: ((supplierId: String, resetPagination: Boolean) -> Unit)? = null,
-    onLoadMoreSupplierTargets: ((supplierId: String) -> Unit)? = null
+    onLoadMoreSupplierTargets: ((supplierId: String) -> Unit)? = null,
+    onPrepareSupplierPaymentDraft: (() -> Unit)? = null
 ) {
     val paymentDraft = rememberSaveableStateHolder()
     val lang = state.language
@@ -884,6 +951,7 @@ fun SupplierDetailScreen(
     }
     LaunchedEffect(isPayDialogOpen, supplier.id) {
         if (isPayDialogOpen && canManageSuppliers) {
+            onPrepareSupplierPaymentDraft?.invoke()
             onLoadSupplierTargets?.invoke(supplier.id, true)
         }
     }
@@ -893,8 +961,16 @@ fun SupplierDetailScreen(
     var isPurchaseReturnPreviewOpen by rememberSaveable(supplier.id) { mutableStateOf(false) }
     var activeBillForGrn by remember(supplier.id) { mutableStateOf<PurchaseBill?>(null) }
 
-    val isPayableOwed = supplier.balanceOwedIls > 0.005
-    val isStoreAdvance = supplier.balanceOwedIls < -0.005
+    val currency = state.businessInfo.defaultCurrency
+    val owedExact = supplier.balanceOwedExact
+    val advExact = supplier.advancesExact
+    val effectiveAdvanceExact: BigDecimal? = when {
+        advExact != null && advExact > BigDecimal.ZERO -> advExact
+        owedExact != null && owedExact < BigDecimal.ZERO -> owedExact.abs()
+        else -> null
+    }
+    val isStoreAdvance = effectiveAdvanceExact != null
+    val isPayableOwed = !isStoreAdvance && owedExact != null && owedExact > BigDecimal.ZERO
 
     val feedbackMessage = lang.tr(
         state.lastSupplierActionMessageAr ?: "",
@@ -1056,17 +1132,16 @@ fun SupplierDetailScreen(
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                            val hasAdvanceBadge = (supplier.advancesExact != null && supplier.advancesExact > BigDecimal.ZERO) || (supplier.balanceOwedExact != null && supplier.balanceOwedExact < BigDecimal.ZERO)
                             StitchBadge(
                                 text = when {
-                                    hasAdvanceBadge -> lang.tr("دفعة مقدمة لنا", "Store Advance")
-                                    supplier.balanceOwedExact == null -> lang.tr("غير متاح", "Unavailable")
+                                    isStoreAdvance -> lang.tr("دفعة مقدمة لنا", "Store Advance")
+                                    owedExact == null -> lang.tr("غير متاح", "Unavailable")
                                     isPayableOwed -> lang.tr("قيد الاستحقاق", "Payable Due")
                                     else -> lang.tr("خالص", "Settled")
                                 },
                                 tone = when {
-                                    hasAdvanceBadge -> StitchBadgeTone.SUCCESS
-                                    supplier.balanceOwedExact == null -> StitchBadgeTone.NEUTRAL
+                                    isStoreAdvance -> StitchBadgeTone.SUCCESS
+                                    owedExact == null -> StitchBadgeTone.NEUTRAL
                                     isPayableOwed -> StitchBadgeTone.WARNING
                                     else -> StitchBadgeTone.NEUTRAL
                                 },
@@ -1074,26 +1149,19 @@ fun SupplierDetailScreen(
                             )
                         }
 
-                        // Big Dominant Amount (e.g. 850.00 ₪)
-                        val hasAdvance = (supplier.advancesExact != null && supplier.advancesExact > BigDecimal.ZERO) || (supplier.balanceOwedExact != null && supplier.balanceOwedExact < BigDecimal.ZERO)
-                        val advanceAmountIls = if (supplier.advancesExact != null && supplier.advancesExact > BigDecimal.ZERO) {
-                            supplier.advancesIls
-                        } else if (supplier.balanceOwedIls < -0.005) {
-                            -supplier.balanceOwedIls
-                        } else 0.0
-
+                        // Big Dominant Amount
                         Text(
                             text = when {
-                                hasAdvance -> StitchBidiUtils.formatIls(advanceAmountIls)
-                                supplier.balanceOwedExact == null -> lang.tr("غير متاح", "Unavailable")
-                                else -> StitchBidiUtils.formatIls(supplier.balanceOwedIls)
+                                isStoreAdvance -> StitchBidiUtils.formatHumanMoney2dp(effectiveAdvanceExact, currency, lang)
+                                owedExact == null -> lang.tr("غير متاح", "Unavailable")
+                                else -> StitchBidiUtils.formatHumanMoney2dp(owedExact, currency, lang)
                             },
                             style = MaterialTheme.typography.displayLarge.copy(
                                 fontWeight = FontWeight.Bold
                             ),
                             color = when {
-                                hasAdvance -> TraderTheme.financial.income
-                                supplier.balanceOwedExact == null -> MaterialTheme.colorScheme.onSurfaceVariant
+                                isStoreAdvance -> TraderTheme.financial.income
+                                owedExact == null -> MaterialTheme.colorScheme.onSurfaceVariant
                                 isPayableOwed -> TraderTheme.financial.warning
                                 else -> MaterialTheme.colorScheme.onSurface
                             },
@@ -1301,22 +1369,19 @@ fun SupplierDetailScreen(
 
     if (isEditSupplierOpen && (onSaveSupplierWithResult != null || onSaveSupplier != null)) {
         SupplierEditorDialog(
-                companyEditable = state.currentSession.isDemoSession,
+            companyEditable = state.currentSession.isDemoSession,
             initialSupplier = supplier,
             lang = lang,
             onDismiss = { isEditSupplierOpen = false },
             onSave = { name, company, phone ->
-                if (onSaveSupplierWithResult != null) {
-                    onSaveSupplierWithResult(supplier.id, name, company, phone) { success ->
-                        if (success) {
-                            isEditSupplierOpen = false
-                        }
-                    }
-                } else {
-                    onSaveSupplier?.invoke(supplier.id, name, company, phone)
-                    isEditSupplierOpen = false
+                onSaveSupplier?.invoke(supplier.id, name, company, phone)
+                isEditSupplierOpen = false
+            },
+            onSaveWithResult = if (onSaveSupplierWithResult != null) {
+                { name, company, phone, onComplete ->
+                    onSaveSupplierWithResult(supplier.id, name, company, phone, onComplete)
                 }
-            }
+            } else null
         )
     }
 
@@ -1428,7 +1493,12 @@ fun SupplierDetailScreen(
                 onLoadMoreTargets = { onLoadMoreSupplierTargets?.invoke(supplier.id) },
                 onRetryTargets = { onLoadSupplierTargets?.invoke(supplier.id, true) },
                 currency = state.businessInfo.defaultCurrency,
-                minorUnits = state.businessInfo.defaultCurrencyMinorUnits
+                minorUnits = state.businessInfo.defaultCurrencyMinorUnits,
+                operationId = state.draftSupplierPaymentOperationId.takeIf { it.isNotBlank() },
+                initialDraft = state.activeSupplierPaymentDraft,
+                isRecovering = state.isSupplierPaymentRecovering,
+                isSubmitting = state.isSupplierPaymentSubmitting,
+                inlineError = state.supplierPaymentError
             )
         }
     }

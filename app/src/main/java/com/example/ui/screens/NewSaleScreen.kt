@@ -101,6 +101,7 @@ import com.example.ui.components.StitchBidiUtils
 import com.example.ui.components.StitchCard
 import com.example.ui.theme.MonoFontFamily
 import com.example.ui.theme.TraderTheme
+import com.example.viewmodel.ScopedProductAvailability
 import com.example.viewmodel.TraderUiState
 
 /**
@@ -132,11 +133,18 @@ fun NewSaleScreen(
     onOpenScanner: () -> Unit,
     onOpenCustomItem: () -> Unit,
     onProceedToInvoiceReview: () -> Unit,
-    onOpenSaleOptions: () -> Unit = onProceedToInvoiceReview
+    onOpenSaleOptions: () -> Unit = onProceedToInvoiceReview,
+    onIncrementLine: ((String) -> Unit)? = null,
+    onDecrementLine: ((String) -> Unit)? = null,
+    onRemoveLine: ((String) -> Unit)? = null
 ) {
     val lang = state.language
     var isBasketExpanded by remember { mutableStateOf(false) }
     val showBarcodeInRows = state.searchQuery.any { it.isDigit() }
+    val isServerSearchEnabled = !state.currentSession.isDemoSession && !state.isScopeInvalidated
+    val isDebouncingOrSearching = isServerSearchEnabled && state.searchQuery.isNotBlank() && (
+        state.isSearchingProducts || (state.productSearchQuery.isNotBlank() && !state.productSearchQuery.trim().equals(state.searchQuery.trim(), ignoreCase = true))
+    )
 
     BoxWithConstraints(
         modifier = Modifier
@@ -155,6 +163,7 @@ fun NewSaleScreen(
                 ) {
                     PosSearchAndCategoryHeader(
                         state = state,
+                        isSearching = isDebouncingOrSearching,
                         onSearchQueryChange = onSearchQueryChange,
                         onSelectCategory = onSelectCategory,
                         onAddSingleFilteredProduct = onAddProduct,
@@ -167,115 +176,20 @@ fun NewSaleScreen(
                         color = MaterialTheme.colorScheme.outlineVariant
                     )
 
-                    val isServerSearchEnabled = !state.currentSession.isDemoSession
-                    val isDebouncingOrSearching = isServerSearchEnabled && state.searchQuery.isNotBlank() && (
-                        state.isSearchingProducts || (state.productSearchQuery.isNotBlank() && !state.productSearchQuery.trim().equals(state.searchQuery.trim(), ignoreCase = true))
+                    PosCatalogResultsBody(
+                        state = state,
+                        isDebouncingOrSearching = isDebouncingOrSearching,
+                        showBarcodeInRows = showBarcodeInRows,
+                        lang = lang,
+                        onSearchQueryChange = onSearchQueryChange,
+                        onSelectCategory = onSelectCategory,
+                        onAddProduct = onAddProduct,
+                        onDecrementProduct = onDecrementProduct,
+                        onOpenCustomItem = onOpenCustomItem,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
                     )
-
-                    if (isDebouncingOrSearching) {
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxWidth()
-                                .padding(24.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier
-                                        .size(36.dp)
-                                        .testTag("product_search_progress"),
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                                Text(
-                                    text = lang.tr("جاري البحث في الأصناف...", "Searching products..."),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                    } else if (state.searchQuery.isNotBlank() && state.productSearchError != null) {
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxWidth()
-                                .padding(24.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Warning,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(40.dp),
-                                    tint = MaterialTheme.colorScheme.error
-                                )
-                                Text(
-                                    text = lang.tr(
-                                        "فشل البحث في الأصناف: ${state.productSearchError}",
-                                        "Product search failed: ${state.productSearchError}"
-                                    ),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.error,
-                                    textAlign = TextAlign.Center
-                                )
-                                Button(
-                                    onClick = { onSearchQueryChange(state.searchQuery) },
-                                    shape = RoundedCornerShape(10.dp),
-                                    modifier = Modifier
-                                        .heightIn(min = 48.dp)
-                                        .testTag("product_search_retry_button")
-                                ) {
-                                    Text(lang.tr("إعادة المحاولة", "Retry"))
-                                }
-                            }
-                        }
-                    } else if (state.filteredProducts.isEmpty()) {
-                        ZeroResultCatalogState(
-                            searchQuery = state.searchQuery,
-                            selectedCategory = state.selectedCategory,
-                            allCategoriesMatchCount = state.allCategoriesMatchCount,
-                            lang = lang,
-                            onShowAllCategories = { onSelectCategory(ProductCategory.ALL) },
-                            onClearSearch = {
-                                onSearchQueryChange("")
-                                if (state.selectedCategory != ProductCategory.ALL) {
-                                    onSelectCategory(ProductCategory.ALL)
-                                }
-                            },
-                            onOpenCustomItem = onOpenCustomItem,
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxWidth()
-                        )
-                    } else {
-                        LazyColumn(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxWidth()
-                                .testTag("product_catalog_list"),
-                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            items(state.filteredProducts, key = { it.id }) { product ->
-                                val qtyInBasket = state.quantityInBasket(product.id)
-                                ProductSaleCatalogRow(
-                                    product = product,
-                                    lang = lang,
-                                    isDarkTheme = state.isDarkTheme,
-                                    quantityInBasket = qtyInBasket,
-                                    showBarcode = showBarcodeInRows,
-                                    onAdd = { onAddProduct(product) },
-                                    onDecrement = { onDecrementProduct(product.id) }
-                                )
-                            }
-                        }
-                    }
                 }
 
                 VerticalDivider(
@@ -296,7 +210,10 @@ fun NewSaleScreen(
                         onRemove = onRemoveProduct,
                         onClearBasket = onClearBasket,
                         onProceedToPayment = onProceedToInvoiceReview,
-                        onOpenSaleOptions = onOpenSaleOptions
+                        onOpenSaleOptions = onOpenSaleOptions,
+                        onIncrementLine = onIncrementLine,
+                        onDecrementLine = onDecrementLine,
+                        onRemoveLine = onRemoveLine
                     )
                 }
             }
@@ -304,6 +221,7 @@ fun NewSaleScreen(
             Column(modifier = Modifier.fillMaxSize()) {
                 PosSearchAndCategoryHeader(
                     state = state,
+                    isSearching = isDebouncingOrSearching,
                     onSearchQueryChange = onSearchQueryChange,
                     onSelectCategory = onSelectCategory,
                     onAddSingleFilteredProduct = onAddProduct,
@@ -316,115 +234,20 @@ fun NewSaleScreen(
                     color = MaterialTheme.colorScheme.outlineVariant
                 )
 
-                val isServerSearchEnabled = !state.currentSession.isDemoSession
-                val isDebouncingOrSearching = isServerSearchEnabled && state.searchQuery.isNotBlank() && (
-                    state.isSearchingProducts || (state.productSearchQuery.isNotBlank() && !state.productSearchQuery.trim().equals(state.searchQuery.trim(), ignoreCase = true))
+                PosCatalogResultsBody(
+                    state = state,
+                    isDebouncingOrSearching = isDebouncingOrSearching,
+                    showBarcodeInRows = showBarcodeInRows,
+                    lang = lang,
+                    onSearchQueryChange = onSearchQueryChange,
+                    onSelectCategory = onSelectCategory,
+                    onAddProduct = onAddProduct,
+                    onDecrementProduct = onDecrementProduct,
+                    onOpenCustomItem = onOpenCustomItem,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
                 )
-
-                if (isDebouncingOrSearching) {
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth()
-                            .padding(24.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            CircularProgressIndicator(
-                                modifier = Modifier
-                                    .size(36.dp)
-                                    .testTag("product_search_progress"),
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                            Text(
-                                text = lang.tr("جاري البحث في الأصناف...", "Searching products..."),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                } else if (state.searchQuery.isNotBlank() && state.productSearchError != null) {
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth()
-                            .padding(24.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Warning,
-                                contentDescription = null,
-                                modifier = Modifier.size(40.dp),
-                                tint = MaterialTheme.colorScheme.error
-                            )
-                            Text(
-                                text = lang.tr(
-                                    "فشل البحث في الأصناف: ${state.productSearchError}",
-                                    "Product search failed: ${state.productSearchError}"
-                                ),
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.error,
-                                textAlign = TextAlign.Center
-                            )
-                            Button(
-                                onClick = { onSearchQueryChange(state.searchQuery) },
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .testTag("product_search_retry_button")
-                            ) {
-                                Text(lang.tr("إعادة المحاولة", "Retry"))
-                            }
-                        }
-                    }
-                } else if (state.filteredProducts.isEmpty()) {
-                    ZeroResultCatalogState(
-                        searchQuery = state.searchQuery,
-                        selectedCategory = state.selectedCategory,
-                        allCategoriesMatchCount = state.allCategoriesMatchCount,
-                        lang = lang,
-                        onShowAllCategories = { onSelectCategory(ProductCategory.ALL) },
-                        onClearSearch = {
-                            onSearchQueryChange("")
-                            if (state.selectedCategory != ProductCategory.ALL) {
-                                onSelectCategory(ProductCategory.ALL)
-                            }
-                        },
-                        onOpenCustomItem = onOpenCustomItem,
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth()
-                    )
-                } else {
-                    LazyColumn(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth()
-                            .testTag("product_catalog_list"),
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        items(state.filteredProducts, key = { it.id }) { product ->
-                            val qtyInBasket = state.quantityInBasket(product.id)
-                            ProductSaleCatalogRow(
-                                product = product,
-                                lang = lang,
-                                isDarkTheme = state.isDarkTheme,
-                                quantityInBasket = qtyInBasket,
-                                showBarcode = showBarcodeInRows,
-                                onAdd = { onAddProduct(product) },
-                                onDecrement = { onDecrementProduct(product.id) }
-                            )
-                        }
-                    }
-                }
 
                 BasketStickyBottomSheet(
                     state = state,
@@ -438,7 +261,145 @@ fun NewSaleScreen(
                         isBasketExpanded = false
                     },
                     onProceedToPayment = onProceedToInvoiceReview,
-                    onOpenSaleOptions = onOpenSaleOptions
+                    onOpenSaleOptions = onOpenSaleOptions,
+                    onIncrementLine = onIncrementLine,
+                    onDecrementLine = onDecrementLine,
+                    onRemoveLine = onRemoveLine
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PosCatalogResultsBody(
+    state: TraderUiState,
+    isDebouncingOrSearching: Boolean,
+    showBarcodeInRows: Boolean,
+    lang: AppLanguage,
+    onSearchQueryChange: (String) -> Unit,
+    onSelectCategory: (ProductCategory) -> Unit,
+    onAddProduct: (Product) -> Unit,
+    onDecrementProduct: (String) -> Unit,
+    onOpenCustomItem: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    if (state.isScopeInvalidated) {
+        Box(
+            modifier = modifier.padding(24.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = lang.tr("انتهت صلاحية الجلسة أو تغير نطاق الشركة", "Session expired or company scope changed"),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center
+            )
+        }
+    } else if (isDebouncingOrSearching && state.filteredProducts.isEmpty()) {
+        Box(
+            modifier = modifier.padding(24.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(32.dp),
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Text(
+                    text = lang.tr("جاري البحث في الأصناف...", "Searching products..."),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    } else if (!isDebouncingOrSearching && state.searchQuery.isNotBlank() && state.productSearchError != null) {
+        Box(
+            modifier = modifier.padding(24.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Warning,
+                    contentDescription = null,
+                    modifier = Modifier.size(40.dp),
+                    tint = MaterialTheme.colorScheme.error
+                )
+                Text(
+                    text = lang.tr(
+                        "فشل البحث في الأصناف: ${state.productSearchError}",
+                        "Product search failed: ${state.productSearchError}"
+                    ),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.error,
+                    textAlign = TextAlign.Center
+                )
+                Button(
+                    onClick = { onSearchQueryChange(state.searchQuery) },
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("product_search_retry_button")
+                ) {
+                    Text(lang.tr("إعادة المحاولة", "Retry"))
+                }
+            }
+        }
+    } else if (state.filteredProducts.isEmpty()) {
+        ZeroResultCatalogState(
+            searchQuery = state.searchQuery,
+            selectedCategory = state.selectedCategory,
+            allCategoriesMatchCount = state.allCategoriesMatchCount,
+            lang = lang,
+            onShowAllCategories = { onSelectCategory(ProductCategory.ALL) },
+            onClearSearch = {
+                onSearchQueryChange("")
+                if (state.selectedCategory != ProductCategory.ALL) {
+                    onSelectCategory(ProductCategory.ALL)
+                }
+            },
+            onOpenCustomItem = onOpenCustomItem,
+            modifier = modifier
+        )
+    } else {
+        // Index the immutable basket once instead of rescanning it for each catalog row.
+        val basketByProduct = remember(state.basket) { state.basket.groupBy { it.product.id } }
+        LazyColumn(
+            modifier = modifier.testTag("product_catalog_list"),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            items(state.filteredProducts, key = { it.id }) { product ->
+                val selectedLines = basketByProduct[product.id].orEmpty()
+                val qtyInBasket = selectedLines.fold(BigDecimal.ZERO) { total, item -> total + item.quantity }
+                val availability = state.scopedAvailabilityFor(product)
+                ProductSaleCatalogRow(
+                    product = product,
+                    isStockTracked = availability.isStockTracked,
+                    availableStockExact = availability.availableQuantityExact,
+                    lang = lang,
+                    isDarkTheme = state.isDarkTheme,
+                    quantityInBasket = qtyInBasket,
+                    selectedLineCount = selectedLines.size,
+                    hasMixedPackaging = selectedLines.map { it.product.productUnitId to it.product.conversionToBaseExact }.distinct().size > 1,
+                    hasPendingAmount = selectedLines.any {
+                        it.precomputedLineTotalExact == null &&
+                            (it.product.priceExact == null || (it.product.saleCurrencyMinorUnits != null && !it.hasResolvedTax))
+                    },
+                    baseDemandExact = selectedLines.fold(BigDecimal.ZERO) { total, item ->
+                        total + item.quantity.multiply(item.product.conversionToBaseExact)
+                    },
+                    basketTotalExact = selectedLines.fold(BigDecimal.ZERO) { total, item -> total + item.lineTotalExact },
+                    currencyCode = state.businessInfo.defaultCurrency,
+                    showBarcode = showBarcodeInRows,
+                    onAdd = { onAddProduct(product) },
+                    onDecrement = { onDecrementProduct(product.id) }
                 )
             }
         }
@@ -455,6 +416,7 @@ fun NewSaleScreen(
 @Composable
 private fun PosSearchAndCategoryHeader(
     state: TraderUiState,
+    isSearching: Boolean = false,
     onSearchQueryChange: (String) -> Unit,
     onSelectCategory: (ProductCategory) -> Unit,
     onAddSingleFilteredProduct: (Product) -> Unit,
@@ -629,6 +591,17 @@ private fun PosSearchAndCategoryHeader(
                     )
                 }
 
+                if (isSearching) {
+                    CircularProgressIndicator(
+                        modifier = Modifier
+                            .padding(horizontal = 6.dp)
+                            .size(18.dp)
+                            .testTag("product_search_progress"),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+
                 if (hasActiveQuery) {
                     IconButton(
                         onClick = { onSearchQueryChange("") },
@@ -715,8 +688,8 @@ private fun PosSearchAndCategoryHeader(
                     }
                 }
 
-                // Category Filter Pills
-                items(ProductCategory.entries.toTypedArray(), key = { it.name }) { category ->
+                // Category Filter Pills (hide unmapped categories in production when none can match)
+                items(state.visibleProductCategories, key = { it.name }) { category ->
                     val isSelected = state.selectedCategory == category
                     val pillBg = if (isSelected) {
                         MaterialTheme.colorScheme.primaryContainer
@@ -927,23 +900,39 @@ private fun ZeroResultCatalogState(
  * - Standard StitchCard (12dp radius, 1dp subtle border) matching Google Stitch design.
  * - Arabic title wraps cleanly over 2 lines without clipping on narrow 360dp screens.
  * - Unselected: Tabular price + quiet 48dp (+) add button. Stock shown strictly by exception.
- * - Selected: Active pale tint + inline line calculation (e.g. 38.00 ₪ × 2 = 76.00 ₪) +
+ * - Selected: Exact selected-line total (including saved units/prices/tax) +
  *   tactile 48dp stepper capsule (- qty +).
  */
 @Composable
 private fun ProductSaleCatalogRow(
     product: Product,
+    isStockTracked: Boolean = product.isStockTracked,
+    availableStockExact: BigDecimal = product.stockCountExact,
     lang: AppLanguage,
     isDarkTheme: Boolean,
-    quantityInBasket: Int,
+    quantityInBasket: BigDecimal,
+    selectedLineCount: Int,
+    hasMixedPackaging: Boolean,
+    hasPendingAmount: Boolean,
+    baseDemandExact: BigDecimal,
+    basketTotalExact: BigDecimal,
+    currencyCode: String,
     showBarcode: Boolean,
     onAdd: () -> Unit,
     onDecrement: () -> Unit
 ) {
     val financial = TraderTheme.financial
-    val isSelected = quantityInBasket > 0
-    val isOutOfStock = product.isStockTracked && product.stockCount <= 0
-    val isMaxStockReached = product.isStockTracked && product.stockCount > 0 && quantityInBasket >= product.stockCount
+    val availability = ScopedProductAvailability(
+        isStockTracked = isStockTracked,
+        availableQuantityExact = availableStockExact
+    )
+    val isSelected = quantityInBasket > BigDecimal.ZERO
+    val stepConversion = product.conversionToBaseExact.takeIf { it > BigDecimal.ZERO } ?: BigDecimal.ONE
+    val isOutOfStock = availability.isStockTracked && availability.availableQuantityExact <= BigDecimal.ZERO
+    val isMaxStockReached = availability.isStockTracked &&
+        availability.availableQuantityExact > BigDecimal.ZERO &&
+        (baseDemandExact + stepConversion) > availability.availableQuantityExact
+    val canAddCatalogUnit = !isOutOfStock && !isMaxStockReached
 
     val cardBorder = if (isSelected) {
         BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f))
@@ -964,7 +953,7 @@ private fun ProductSaleCatalogRow(
         modifier = Modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = 64.dp)
-            .clickable(enabled = !isOutOfStock) { onAdd() }
+            .clickable(enabled = canAddCatalogUnit) { onAdd() }
             .testTag("product_card_${product.id}")
     ) {
         Row(
@@ -995,17 +984,15 @@ private fun ProductSaleCatalogRow(
                 )
 
                 if (isSelected) {
-                    // Active selection: Show line calculation & stock limits
+                    // Selected amount comes from the actual basket lines, not catalog price × mixed-unit quantity.
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text(
-                            text = if (quantityInBasket > 1) {
-                                "${WesternFormatters.formatIls(product.priceIls)} × ${WesternFormatters.formatInt(quantityInBasket)} = ${WesternFormatters.formatIls(product.priceIls * quantityInBasket)}"
-                            } else {
-                                "${WesternFormatters.formatIls(product.priceIls)} • ${product.unit(lang)}"
-                            },
+                            text = if (hasPendingAmount) lang.tr("السعر أو الضريبة قيد التحديد", "Price or tax pending")
+                                else StitchBidiUtils.formatHumanMoney2dp(basketTotalExact, currencyCode, lang),
+                            modifier = Modifier.testTag("product_basket_total_${product.id}"),
                             style = MaterialTheme.typography.bodyMedium.copy(
                                 textDirection = TextDirection.Ltr
                             ),
@@ -1018,8 +1005,8 @@ private fun ProductSaleCatalogRow(
                         if (isMaxStockReached) {
                             StitchBadge(
                                 text = lang.tr(
-                                    "الحد الأقصى (${WesternFormatters.formatInt(product.stockCount)})",
-                                    "Max (${WesternFormatters.formatInt(product.stockCount)})"
+                                    "الحد الأقصى (${WesternFormatters.formatQuantity(availability.availableQuantityExact)})",
+                                    "Max (${WesternFormatters.formatQuantity(availability.availableQuantityExact)})"
                                 ),
                                 tone = StitchBadgeTone.WARNING
                             )
@@ -1031,13 +1018,16 @@ private fun ProductSaleCatalogRow(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Text(
-                            text = product.unit(lang),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(
-                                alpha = if (isOutOfStock) 0.6f else 0.85f
+                        val unitLabel = product.unit(lang).trim()
+                        if (unitLabel.isNotEmpty()) {
+                            Text(
+                                text = unitLabel,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(
+                                    alpha = if (isOutOfStock) 0.6f else 0.85f
+                                )
                             )
-                        )
+                        }
 
                         if (showBarcode && product.barcode.isNotBlank()) {
                             Text(
@@ -1055,16 +1045,27 @@ private fun ProductSaleCatalogRow(
                                     tone = StitchBadgeTone.DANGER
                                 )
                             }
-                            product.isStockTracked && product.stockCountInt in 1..4 -> {
+                            isMaxStockReached -> {
                                 StitchBadge(
                                     text = lang.tr(
-                                        "متبقي ${WesternFormatters.formatInt(product.stockCount)}",
-                                        "Only ${WesternFormatters.formatInt(product.stockCount)} left"
+                                        "الحد الأقصى (${WesternFormatters.formatQuantity(availability.availableQuantityExact)})",
+                                        "Max (${WesternFormatters.formatQuantity(availability.availableQuantityExact)})"
                                     ),
                                     tone = StitchBadgeTone.WARNING
                                 )
                             }
-                            !product.isStockTracked -> {
+                            availability.isStockTracked &&
+                                availability.availableQuantityExact > BigDecimal.ZERO &&
+                                availability.availableQuantityExact < BigDecimal("5") -> {
+                                StitchBadge(
+                                    text = lang.tr(
+                                        "متبقي ${WesternFormatters.formatQuantity(availability.availableQuantityExact)}",
+                                        "Only ${WesternFormatters.formatQuantity(availability.availableQuantityExact)} left"
+                                    ),
+                                    tone = StitchBadgeTone.WARNING
+                                )
+                            }
+                            !availability.isStockTracked -> {
                                 Text(
                                     text = lang.tr("• خدمة", "• Service"),
                                     style = MaterialTheme.typography.labelSmall,
@@ -1083,7 +1084,7 @@ private fun ProductSaleCatalogRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        text = WesternFormatters.formatIls(product.priceIls),
+                        text = StitchBidiUtils.formatHumanMoney2dp(product.priceExact, currencyCode, lang),
                         style = MaterialTheme.typography.titleMedium.copy(
                             textDirection = TextDirection.Ltr
                         ),
@@ -1106,10 +1107,26 @@ private fun ProductSaleCatalogRow(
                         // 48dp tactile (+) Add trigger
                         Surface(
                             onClick = onAdd,
+                            enabled = canAddCatalogUnit,
                             shape = RoundedCornerShape(10.dp),
-                            color = MaterialTheme.colorScheme.primaryContainer,
-                            contentColor = MaterialTheme.colorScheme.primary,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+                            color = if (canAddCatalogUnit) {
+                                MaterialTheme.colorScheme.primaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.surfaceVariant
+                            },
+                            contentColor = if (canAddCatalogUnit) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                            },
+                            border = BorderStroke(
+                                1.dp,
+                                if (canAddCatalogUnit) {
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)
+                                } else {
+                                    MaterialTheme.colorScheme.outlineVariant
+                                }
+                            ),
                             modifier = Modifier
                                 .size(48.dp)
                                 .testTag("add_product_${product.id}")
@@ -1136,18 +1153,19 @@ private fun ProductSaleCatalogRow(
                     ) {
                         IconButton(
                             onClick = onDecrement,
+                            enabled = !hasMixedPackaging,
                             modifier = Modifier
                                 .size(48.dp)
                                 .testTag("dec_product_${product.id}")
                         ) {
                             Icon(
-                                imageVector = if (quantityInBasket == 1) {
+                                imageVector = if (quantityInBasket <= BigDecimal.ONE) {
                                     Icons.Default.DeleteOutline
                                 } else {
                                     Icons.Default.Remove
                                 },
-                                contentDescription = lang.tr("إنقاص", "Decrease"),
-                                tint = if (quantityInBasket == 1) {
+                                contentDescription = if (hasMixedPackaging) lang.tr("عدّل كميات الوحدات في السلة", "Edit packaging quantities in basket") else lang.tr("إنقاص", "Decrease"),
+                                tint = if (quantityInBasket <= BigDecimal.ONE) {
                                     MaterialTheme.colorScheme.error
                                 } else {
                                     MaterialTheme.colorScheme.onSurface
@@ -1157,7 +1175,8 @@ private fun ProductSaleCatalogRow(
                         }
 
                         Text(
-                            text = WesternFormatters.formatInt(quantityInBasket),
+                            text = if (hasMixedPackaging) lang.tr("${selectedLineCount} أسطر", "${selectedLineCount} lines")
+                                else WesternFormatters.formatQuantity(quantityInBasket),
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.primary,
@@ -1212,7 +1231,10 @@ private fun BasketStickyBottomSheet(
     onRemove: (String) -> Unit,
     onClearBasket: () -> Unit,
     onProceedToPayment: () -> Unit,
-    onOpenSaleOptions: () -> Unit
+    onOpenSaleOptions: () -> Unit,
+    onIncrementLine: ((String) -> Unit)? = null,
+    onDecrementLine: ((String) -> Unit)? = null,
+    onRemoveLine: ((String) -> Unit)? = null
 ) {
     val lang = state.language
     val financial = TraderTheme.financial
@@ -1386,14 +1408,27 @@ private fun BasketStickyBottomSheet(
                         color = MaterialTheme.colorScheme.outlineVariant
                     )
 
+                    val productLineCounts = state.basket.groupingBy { it.product.id }.eachCount()
+                    val baseDemandByProduct = state.basket.groupBy { it.product.id }.mapValues { (_, items) ->
+                        items.fold(BigDecimal.ZERO) { acc, line ->
+                            val conv = line.product.conversionToBaseExact.takeIf { it > BigDecimal.ZERO } ?: BigDecimal.ONE
+                            acc + (line.quantity * conv)
+                        }
+                    }
+
                     LazyColumn(
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(max = minOf(240.dp, (LocalConfiguration.current.screenHeightDp * 0.25f).dp)),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        items(state.basket, key = { "basket_${it.product.id}" }) { item ->
-                            val atMaxStock = item.product.isStockTracked && item.quantity >= item.product.stockCountExact
+                        items(state.basket, key = { "basket_${it.lineId}" }) { item ->
+                            val itemConv = item.product.conversionToBaseExact.takeIf { it > BigDecimal.ZERO } ?: BigDecimal.ONE
+                            val baseDemandForProduct = baseDemandByProduct[item.product.id] ?: BigDecimal.ZERO
+                            val availability = state.scopedAvailabilityFor(item.product)
+                            val atMaxStock = availability.isStockTracked &&
+                                (availability.availableQuantityExact - baseDemandForProduct) < itemConv
+                            val tagKey = if ((productLineCounts[item.product.id] ?: 0) == 1) item.product.id else item.lineId
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -1417,7 +1452,7 @@ private fun BasketStickyBottomSheet(
                                     )
                                     Text(
                                         text = buildString {
-                                            append("${WesternFormatters.formatIls(item.product.priceIls)} × ${WesternFormatters.formatInt(item.quantity)}")
+                                            append("${WesternFormatters.formatIls(item.unitPriceExact.toDouble())} × ${WesternFormatters.formatInt(item.quantity)}")
                                             append(" = ${WesternFormatters.formatIls(item.lineTotal)}")
                                             if (atMaxStock) {
                                                 append(
@@ -1441,10 +1476,10 @@ private fun BasketStickyBottomSheet(
                                     horizontalArrangement = Arrangement.spacedBy(2.dp)
                                 ) {
                                     IconButton(
-                                        onClick = { onRemove(item.product.id) },
+                                        onClick = { onRemoveLine?.invoke(item.lineId) ?: onRemove(item.product.id) },
                                         modifier = Modifier
                                             .size(48.dp)
-                                            .testTag("basket_remove_${item.product.id}")
+                                            .testTag("basket_remove_$tagKey")
                                     ) {
                                         Icon(
                                             imageVector = Icons.Default.DeleteOutline,
@@ -1455,10 +1490,10 @@ private fun BasketStickyBottomSheet(
                                     }
 
                                     IconButton(
-                                        onClick = { onDecrement(item.product.id) },
+                                        onClick = { onDecrementLine?.invoke(item.lineId) ?: onDecrement(item.product.id) },
                                         modifier = Modifier
                                             .size(48.dp)
-                                            .testTag("basket_dec_${item.product.id}")
+                                            .testTag("basket_dec_$tagKey")
                                     ) {
                                         Icon(
                                             imageVector = Icons.Default.Remove,
@@ -1478,11 +1513,11 @@ private fun BasketStickyBottomSheet(
                                     )
 
                                     IconButton(
-                                        onClick = { onIncrement(item.product) },
+                                        onClick = { onIncrementLine?.invoke(item.lineId) ?: onIncrement(item.product) },
                                         enabled = !atMaxStock,
                                         modifier = Modifier
                                             .size(48.dp)
-                                            .testTag("basket_inc_${item.product.id}")
+                                            .testTag("basket_inc_$tagKey")
                                     ) {
                                         Icon(
                                             imageVector = Icons.Default.Add,
@@ -1828,7 +1863,10 @@ private fun WidePersistentCartPane(
     onRemove: (String) -> Unit,
     onClearBasket: () -> Unit,
     onProceedToPayment: () -> Unit,
-    onOpenSaleOptions: () -> Unit
+    onOpenSaleOptions: () -> Unit,
+    onIncrementLine: ((String) -> Unit)? = null,
+    onDecrementLine: ((String) -> Unit)? = null,
+    onRemoveLine: ((String) -> Unit)? = null
 ) {
     val lang = state.language
     val financial = TraderTheme.financial
@@ -1912,16 +1950,27 @@ private fun WidePersistentCartPane(
                 )
             }
         } else {
+            val productLineCounts = state.basket.groupingBy { it.product.id }.eachCount()
+            val baseDemandByProduct = state.basket.groupBy { it.product.id }.mapValues { (_, items) ->
+                items.fold(BigDecimal.ZERO) { acc, line ->
+                    val conv = line.product.conversionToBaseExact.takeIf { it > BigDecimal.ZERO } ?: BigDecimal.ONE
+                    acc + (line.quantity * conv)
+                }
+            }
+
             LazyColumn(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                items(state.basket, key = { it.product.id }) { item ->
-                    val atMaxStock = item.product.isStockTracked &&
-                        item.product.stockCount > 0 &&
-                        item.quantity >= item.product.stockCountExact
+                items(state.basket, key = { it.lineId }) { item ->
+                    val itemConv = item.product.conversionToBaseExact.takeIf { it > BigDecimal.ZERO } ?: BigDecimal.ONE
+                    val baseDemandForProduct = baseDemandByProduct[item.product.id] ?: BigDecimal.ZERO
+                    val availability = state.scopedAvailabilityFor(item.product)
+                    val atMaxStock = availability.isStockTracked &&
+                        (availability.availableQuantityExact - baseDemandForProduct) < itemConv
+                    val tagKey = if ((productLineCounts[item.product.id] ?: 0) == 1) item.product.id else item.lineId
 
                     Surface(
                         shape = RoundedCornerShape(10.dp),
@@ -1945,7 +1994,7 @@ private fun WidePersistentCartPane(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = "${WesternFormatters.formatIls(item.product.priceIls)} × ${WesternFormatters.formatInt(item.quantity)} = ${WesternFormatters.formatIls(item.lineTotal)}",
+                                    text = "${WesternFormatters.formatIls(item.unitPriceExact.toDouble())} × ${WesternFormatters.formatInt(item.quantity)} = ${WesternFormatters.formatIls(item.lineTotal)}",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.primary,
                                     fontWeight = FontWeight.Bold
@@ -1957,10 +2006,10 @@ private fun WidePersistentCartPane(
                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 IconButton(
-                                    onClick = { onRemove(item.product.id) },
+                                    onClick = { onRemoveLine?.invoke(item.lineId) ?: onRemove(item.product.id) },
                                     modifier = Modifier
                                         .size(36.dp)
-                                        .testTag("basket_remove_${item.product.id}")
+                                        .testTag("basket_remove_$tagKey")
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.DeleteOutline,
@@ -1970,10 +2019,10 @@ private fun WidePersistentCartPane(
                                     )
                                 }
                                 IconButton(
-                                    onClick = { onDecrement(item.product.id) },
+                                    onClick = { onDecrementLine?.invoke(item.lineId) ?: onDecrement(item.product.id) },
                                     modifier = Modifier
                                         .size(36.dp)
-                                        .testTag("basket_dec_${item.product.id}")
+                                        .testTag("basket_dec_$tagKey")
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.Remove,
@@ -1988,11 +2037,11 @@ private fun WidePersistentCartPane(
                                     modifier = Modifier.padding(horizontal = 4.dp)
                                 )
                                 IconButton(
-                                    onClick = { onIncrement(item.product) },
+                                    onClick = { onIncrementLine?.invoke(item.lineId) ?: onIncrement(item.product) },
                                     enabled = !atMaxStock,
                                     modifier = Modifier
                                         .size(36.dp)
-                                        .testTag("basket_inc_${item.product.id}")
+                                        .testTag("basket_inc_$tagKey")
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.Add,

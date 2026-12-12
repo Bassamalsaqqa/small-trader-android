@@ -37,8 +37,8 @@ class ContractManifestDriftTest {
             computedHash
         )
         assertEquals(
-            "ContractConstants.MANIFEST_SHA256 must be draft revision 3 hash 648abd73...",
-            "648abd7360ebe9ccc87c98c80d177f1e1918a5115ba3ada0fdfcd26687f5e631",
+            "ContractConstants.MANIFEST_SHA256 must match current V1 manifest hash 46496a12...",
+            "46496a1213ae66d8e10b48ca921ae787cd2d889bc33ed9e130d08766ab85ce97",
             ContractConstants.MANIFEST_SHA256
         )
         assertEquals(

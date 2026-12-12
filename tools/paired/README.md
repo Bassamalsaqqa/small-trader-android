@@ -4,8 +4,13 @@ Synthetic-only paired verification connecting the Android client (`ProductionTra
 
 ## Current Verification Status
 
-- Verified **12 real sale vectors** across 3 companies (ILS exclusive/inclusive/no-tax, JOD inclusive/exclusive/no-tax), **6 backend domain reconciliations**, and foreign-tenant zero-leakage against Account's `d096` post-qualification runtime baseline (Account runtime business source unchanged since).
-- Because `tools/paired/backend.php` defaults `PAIRED_BACKEND_SHA` to `220f5c78fcedcbd2b045d0e9100317a11da07504` and checks a clean tracked backend checkout, pass `PAIRED_BACKEND_SHA=<40-hex-sha>` explicitly for newer clean backend commits (e.g., `d096`).
+- Historical code-9 source `5b8cbb5` passed **12 real sale vectors**, six reconciliations and foreign-tenant isolation against Account `90bf9bd`. This does not qualify a later Android or backend revision.
+- `tools/paired/backend.php` requires an explicit 40-character `PAIRED_BACKEND_SHA` and a clean tracked backend checkout. There is no implicit current-source fallback. The runner also requires an explicit `PAIRED_ANDROID_SHA` and clean tracked Android source. Pin both repositories in every result; successful runs retain `source-pins.json` alongside private test evidence.
+- For each fixture the verifier checks that invoice and payment sequences advance once per committed sale. A successful pair covers only its pinned sources. Physical upgrade, retained outbox and live read-only acceptance remain separate.
+
+## Fresh execution and failure evidence
+
+The runner disables Gradle build-cache reuse and reruns tasks for each financial proof. It deletes the previous paired JUnit file, then requires exactly one executed scenario with no skips/failures/errors. Fixture and verifier CLI exceptions exit nonzero even after Laravel installs its console exception handler. The runner also requires parseable verifier JSON containing healthy fixture and foreign-company results and all six reconciliations; exit zero alone is insufficient. These checks deliberately cost a fresh build rather than accepting cached economic-test evidence.
 
 ## Invariants
 
@@ -23,6 +28,7 @@ PAIRED_OWNED_SLOT=3342 \
 PAIRED_EXECUTE=synthetic-only \
 PAIRED_BACKEND_ROOT=/path/to/account \
 PAIRED_BACKEND_SHA=<40-hex-clean-backend-sha> \
+PAIRED_ANDROID_SHA=<40-hex-clean-android-sha> \
 PHASE8_ALLOW_DISPOSABLE_DB=1 \
 PHASE8_TEST_DB_HOST=127.0.0.1 \
 PHASE8_TEST_DB_PORT=3342 \

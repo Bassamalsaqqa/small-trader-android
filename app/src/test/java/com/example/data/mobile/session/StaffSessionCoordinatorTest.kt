@@ -518,6 +518,49 @@ class StaffSessionCoordinatorTest {
     }
 
     @Test
+    fun bootstrapMissingRequestedPrecisionIsInitializationFailureNotCredentialDenial() {
+        val fields = StrictJsonParser.parse(loadBootstrapJson()).asObject().properties.toMutableMap()
+        fields.remove("currency_minor_units")
+        transport.handlers[Pair(HttpMethod.GET, "/api/mobile/v1/companies/$testCompanyUlid/bootstrap")] = {
+            TransportResponse(statusCode = 200, body = CanonicalJsonSerializer.serialize(StrictJsonObject(fields)))
+        }
+        coordinator.requestChallenge(appVersion, rememberSession = true)
+        val result = coordinator.login("cashier@smalltrader.example", "CorrectHorseBatteryStaple123!", "Tablet-POS-01")
+        assertTrue(result is CoordinatorResult.Error)
+        assertEquals(AuthenticationFailure.CONTRACT, (result as CoordinatorResult.Error).category)
+        assertTrue(coordinator.authState is StaffAuthState.Locked)
+        assertFalse(sessionStore.hasSessionFile())
+    }
+
+    @Test
+    fun bootstrapConfigurationFailureRetainsSafeCategoryWithoutPersistingSession() {
+        transport.handlers[Pair(HttpMethod.GET, "/api/mobile/v1/companies/$testCompanyUlid/bootstrap")] = {
+            TransportResponse(statusCode = 409, body = """{"error":{"code":"BOOTSTRAP_CONFIG_UNSUPPORTED","message":"private-company-configuration-secret"}}""")
+        }
+        coordinator.requestChallenge(appVersion, rememberSession = true)
+        val result = coordinator.login("cashier@smalltrader.example", "CorrectHorseBatteryStaple123!", "Tablet-POS-01")
+        assertTrue(result is CoordinatorResult.Error)
+        assertEquals(AuthenticationFailure.COMPANY_CONFIGURATION, (result as CoordinatorResult.Error).category)
+        assertFalse(result.message.contains("private-company"))
+        assertFalse(sessionStore.hasSessionFile())
+    }
+
+    @Test
+    fun disabledApiAndTransportOutageHaveDifferentSafeChallengeCategories() {
+        val key = Pair(HttpMethod.POST, "/api/mobile/v1/auth/challenge")
+        transport.handlers[key] = {
+            TransportResponse(statusCode = 404, body = """{"error":{"code":"MOBILE_API_DISABLED","message":"private-server-details"}}""")
+        }
+        val disabled = coordinator.requestChallenge(appVersion)
+        assertEquals(AuthenticationFailure.SERVICE_DISABLED, (disabled as CoordinatorResult.Error).category)
+        transport.handlers[key] = { throw java.io.IOException("private-connection-details") }
+        val network = coordinator.requestChallenge(appVersion)
+        assertEquals(AuthenticationFailure.NETWORK, (network as CoordinatorResult.Error).category)
+        assertFalse(network.message.contains("private-connection"))
+        assertFalse(sessionStore.hasSessionFile())
+    }
+
+    @Test
     fun testBootstrapActorUlidMismatchFailsClosedWithLockedScopeMismatch() {
         // Return bootstrap with different staff actor ID
         val foreignActorUlid = ServerUlid.parse("01JCV8X9M8T1V2W3X4Y5Z67899")

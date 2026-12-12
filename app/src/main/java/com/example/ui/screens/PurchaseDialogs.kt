@@ -114,21 +114,61 @@ fun PaySupplierDialog(
     onLoadMoreTargets: (() -> Unit)? = null,
     onRetryTargets: (() -> Unit)? = null,
     currency: String = "ILS",
-    minorUnits: Int = 2
+    minorUnits: Int = 2,
+    operationId: String? = null,
+    initialDraft: com.example.data.mobile.contract.StrictJsonObject? = null,
+    isRecovering: Boolean = false,
+    isSubmitting: Boolean = false,
+    inlineError: String? = null
 ) {
-    var submissionId by rememberSaveable(supplier.id) { mutableStateOf(UUID.randomUUID().toString()) }
+    val localSubmissionId by rememberSaveable(supplier.id) { mutableStateOf(UUID.randomUUID().toString()) }
+    val submissionId = if (!operationId.isNullOrBlank()) operationId else localSubmissionId
     val initialPayStr = if ((supplier.balanceOwedExact ?: BigDecimal.ZERO) > BigDecimal.ZERO) {
         PaymentDecimalConsistency.cashEntryText(supplier.balanceOwedExact!!, minorUnits).orEmpty()
     } else {
         ""
     }
-    var payAmountText by rememberSaveable(supplier.id) { mutableStateOf(initialPayStr) }
-    var payNoteText by rememberSaveable(supplier.id) { mutableStateOf("") }
+    val draftSupplierId = initialDraft?.properties?.get("supplier_id").toNullableString()
+    val isBlockedByOtherDraft = isRecovering && !draftSupplierId.isNullOrBlank() && draftSupplierId != supplier.id
+    val isRecoveringCurrentSupplier = isRecovering && (draftSupplierId.isNullOrBlank() || draftSupplierId == supplier.id)
+    val restoredDraft = remember(initialDraft, isRecoveringCurrentSupplier, minorUnits) {
+        if (isRecoveringCurrentSupplier) extractDraftPaymentValues(initialDraft, minorUnits) else null
+    }
+
+    var payAmountText by rememberSaveable(supplier.id) { mutableStateOf(restoredDraft?.first ?: initialPayStr) }
+    var payNoteText by rememberSaveable(supplier.id) { mutableStateOf(restoredDraft?.second ?: "") }
     var isSubmittingPay by rememberSaveable(supplier.id) { mutableStateOf(false) }
     var payInlineError by rememberSaveable(supplier.id) { mutableStateOf<String?>(null) }
+    val effectiveSubmitting = isSubmitting || isSubmittingPay
+
+    LaunchedEffect(Unit) {
+        if (inlineError == null) {
+            payInlineError = null
+        }
+    }
+
+    LaunchedEffect(inlineError) {
+        if (inlineError != null) {
+            payInlineError = inlineError
+        }
+    }
+    val displayedInlineError = payInlineError ?: inlineError
 
     // Map of targetKey ("${targetType}:${targetId}") -> allocation amount text
-    val selectedAllocations = remember { mutableStateMapOf<String, String>() }
+    val selectedAllocations = remember {
+        mutableStateMapOf<String, String>().apply {
+            restoredDraft?.third?.let { putAll(it) }
+        }
+    }
+
+    LaunchedEffect(isRecoveringCurrentSupplier, restoredDraft) {
+        if (isRecoveringCurrentSupplier && restoredDraft != null) {
+            payAmountText = restoredDraft.first
+            payNoteText = restoredDraft.second
+            selectedAllocations.clear()
+            selectedAllocations.putAll(restoredDraft.third)
+        }
+    }
 
     val totalAllocatedExact = remember(selectedAllocations.toMap()) {
         selectedAllocations.values.fold(BigDecimal.ZERO) { acc, s ->
@@ -169,7 +209,7 @@ fun PaySupplierDialog(
 
     AlertDialog(
         onDismissRequest = {
-            if (!isSubmittingPay) {
+            if (!effectiveSubmitting) {
                 onDismiss()
             }
         },
@@ -189,6 +229,43 @@ fun PaySupplierDialog(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                if (isRecoveringCurrentSupplier) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.tertiaryContainer,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("supplier_pay_recovery_banner")
+                    ) {
+                        Text(
+                            text = lang.tr(
+                                "توجد عملية صرف غير مؤكدة بنفس المعرّف. تم استعادة البيانات الأصلية للتحقق من حالة الخادم دون تكرار القيد.",
+                                "Recovering unverified supplier payment with same operation key. Confirm to verify receipt status without duplicate posting."
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer,
+                            modifier = Modifier.padding(8.dp)
+                        )
+                    }
+                } else if (isBlockedByOtherDraft) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("supplier_pay_blocked_banner")
+                    ) {
+                        Text(
+                            text = lang.tr(
+                                "توجد عملية صرف غير محسومة لمورد آخر. يجب إتمامها أو التحقق من حالتها أولاً قبل بدء دفعة جديدة.",
+                                "Another supplier payment has an unresolved status. Resolve or verify that payment before starting a new one."
+                            ),
+                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.padding(8.dp)
+                        )
+                    }
+                }
                 if (!hasAllocations) {
                     Surface(
                         shape = RoundedCornerShape(8.dp),
@@ -231,8 +308,8 @@ fun PaySupplierDialog(
                                 )
                                 Text(
                                     text = lang.tr(
-                                        "إجمالي المخصص للفواتير والذمم: ${StitchBidiUtils.formatCurrency(totalAllocatedExact, currency)}",
-                                        "Total allocated to targets: ${StitchBidiUtils.formatCurrency(totalAllocatedExact, currency)}"
+                                        "إجمالي المخصص للفواتير والذمم: ${StitchBidiUtils.formatHumanMoney2dp(totalAllocatedExact, currency, lang)}",
+                                        "Total allocated to targets: ${StitchBidiUtils.formatHumanMoney2dp(totalAllocatedExact, currency, lang)}"
                                     ),
                                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                                     color = if (isOverAllocated) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onPrimaryContainer
@@ -241,8 +318,8 @@ fun PaySupplierDialog(
                             if (unallocatedSurplus > BigDecimal.ZERO) {
                                 Text(
                                     text = lang.tr(
-                                        "المتبقي كدفعة مقدمة غير مخصصة: ${StitchBidiUtils.formatCurrency(unallocatedSurplus, currency)}",
-                                        "Unallocated advance remainder: ${StitchBidiUtils.formatCurrency(unallocatedSurplus, currency)}"
+                                        "المتبقي كدفعة مقدمة غير مخصصة: ${StitchBidiUtils.formatHumanMoney2dp(unallocatedSurplus, currency, lang)}",
+                                        "Unallocated advance remainder: ${StitchBidiUtils.formatHumanMoney2dp(unallocatedSurplus, currency, lang)}"
                                     ),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onPrimaryContainer
@@ -262,7 +339,7 @@ fun PaySupplierDialog(
                     }
                 }
 
-                if (payInlineError != null) {
+                if (displayedInlineError != null) {
                     Surface(
                         shape = RoundedCornerShape(8.dp),
                         color = MaterialTheme.colorScheme.errorContainer,
@@ -283,7 +360,7 @@ fun PaySupplierDialog(
                                 modifier = Modifier.size(16.dp)
                             )
                             Text(
-                                text = payInlineError!!,
+                                text = displayedInlineError,
                                 style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
                                 color = MaterialTheme.colorScheme.onErrorContainer
                             )
@@ -307,21 +384,26 @@ fun PaySupplierDialog(
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                             color = MaterialTheme.colorScheme.onSurface
                         )
+                        val supAdvExact = when {
+                            supplier.advancesExact != null && supplier.advancesExact > BigDecimal.ZERO -> supplier.advancesExact
+                            supplier.balanceOwedExact != null && supplier.balanceOwedExact < BigDecimal.ZERO -> supplier.balanceOwedExact.abs()
+                            else -> null
+                        }
                         Text(
                             text = when {
+                                supAdvExact != null -> "${lang.tr("له رصيد مقدم حالياً:", "Advance credit balance:")} ${StitchBidiUtils.formatHumanMoney2dp(supAdvExact, currency, lang)}"
                                 supplier.balanceOwedExact == null -> lang.tr("الرصيد غير متاح", "Balance unavailable")
-                                supplier.balanceOwedExact > BigDecimal.ZERO -> "${lang.tr("الرصيد المستحق:", "Balance Due:")} ${StitchBidiUtils.formatCurrency(supplier.balanceOwedExact, currency)}"
-                                supplier.balanceOwedExact < BigDecimal.ZERO -> "${lang.tr("له رصيد مقدم حالياً:", "Advance credit balance:")} ${StitchBidiUtils.formatCurrency(supplier.balanceOwedExact.negate(), currency)}"
+                                supplier.balanceOwedExact > BigDecimal.ZERO -> "${lang.tr("الرصيد المستحق:", "Balance Due:")} ${StitchBidiUtils.formatHumanMoney2dp(supplier.balanceOwedExact, currency, lang)}"
                                 else -> {
-                                    val zeroStr = StitchBidiUtils.formatCurrency(BigDecimal.ZERO, currency)
+                                    val zeroStr = StitchBidiUtils.formatHumanMoney2dp(BigDecimal.ZERO, currency, lang)
                                     lang.tr("الرصيد المستحق: خالص ($zeroStr)", "Balance Due: Settled ($zeroStr)")
                                 }
                             },
                             style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
                             color = when {
+                                supAdvExact != null -> TraderTheme.financial.income
                                 supplier.balanceOwedExact == null -> MaterialTheme.colorScheme.onSurfaceVariant
                                 supplier.balanceOwedExact > BigDecimal.ZERO -> TraderTheme.financial.debit
-                                supplier.balanceOwedExact < BigDecimal.ZERO -> TraderTheme.financial.income
                                 else -> MaterialTheme.colorScheme.onSurfaceVariant
                             }
                         )
@@ -353,6 +435,7 @@ fun PaySupplierDialog(
                                 if (hasAllocations) {
                                     TextButton(
                                         onClick = { selectedAllocations.clear() },
+                                        enabled = !effectiveSubmitting && !isRecovering,
                                         modifier = Modifier.heightIn(min = 32.dp).testTag("clear_supplier_allocations_button")
                                     ) {
                                         Text(
@@ -464,7 +547,9 @@ fun PaySupplierDialog(
                                             ) {
                                                 Checkbox(
                                                     checked = isChecked,
+                                                    enabled = !effectiveSubmitting && !isRecovering,
                                                     onCheckedChange = { checked ->
+                                                        payInlineError = null
                                                         if (checked) {
                                                             val targetStr = PaymentDecimalConsistency.cashEntryText(target.remainingAmountExact, minorUnits)
                                                             selectedAllocations[key] = targetStr.orEmpty()
@@ -506,8 +591,8 @@ fun PaySupplierDialog(
                                                     }
                                                     Text(
                                                         text = lang.tr(
-                                                            "المتبقي: ${StitchBidiUtils.formatCurrency(target.remainingAmountExact, currency)}",
-                                                            "Remaining: ${StitchBidiUtils.formatCurrency(target.remainingAmountExact, currency)}"
+                                                            "المتبقي: ${StitchBidiUtils.formatHumanMoney2dp(target.remainingAmountExact, target.currency, lang)}",
+                                                            "Remaining: ${StitchBidiUtils.formatHumanMoney2dp(target.remainingAmountExact, target.currency, lang)}"
                                                         ),
                                                         style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold)
                                                     )
@@ -515,18 +600,43 @@ fun PaySupplierDialog(
                                             }
 
                                             if (isChecked) {
+                                                val targetCurrencyTag = WesternFormatters.formatReceiptCurrencyTag(target.currency, lang)
                                                 SelectAllNumericOutlinedTextField(
                                                     value = selectedAllocations[key] ?: "",
                                                     onValueChange = { newVal ->
+                                                        payInlineError = null
                                                         val sanitized = WesternFormatters.sanitizeWesternDigits(newVal)
                                                         selectedAllocations[key] = sanitized
                                                     },
-                                                    label = { Text(lang.tr("المخصص $currencySymbolOrCode", "Alloc $currencySymbolOrCode"), style = MaterialTheme.typography.labelSmall) },
+                                                    enabled = !effectiveSubmitting && !isRecovering,
+                                                    label = { Text(lang.tr("المخصص $targetCurrencyTag", "Alloc $targetCurrencyTag"), style = MaterialTheme.typography.labelSmall) },
                                                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                                     singleLine = true,
                                                     shape = RoundedCornerShape(8.dp),
                                                     textStyle = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold, textDirection = TextDirection.Ltr),
                                                     modifier = Modifier.width(115.dp).testTag("target_allocation_input_${target.targetType}_${target.targetId}")
+                                                )
+                                            }
+                                        }
+                                        if (isChecked) {
+                                            val allocText = selectedAllocations[key].orEmpty()
+                                            val requiresManual2dp = PaymentDecimalConsistency.cashEntryText(target.remainingAmountExact, minorUnits) == null
+                                            val parsedAlloc = allocText.toBigDecimalOrNull()
+                                            val isAllocValid = parsedAlloc != null &&
+                                                parsedAlloc > BigDecimal.ZERO &&
+                                                PaymentDecimalConsistency.fitsCashEntry(parsedAlloc, minorUnits)
+                                            if (requiresManual2dp && !isAllocValid) {
+                                                Text(
+                                                    text = lang.tr(
+                                                        "أدخل مبلغ التخصيص بخانتين عشريتين (المتبقي الدقيق لا يُعبَّأ تلقائياً)",
+                                                        "Enter allocation at 2 decimals (exact remaining cannot auto-fill)"
+                                                    ),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = TraderTheme.financial.warning,
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(start = 12.dp)
+                                                        .testTag("target_2dp_hint_${target.targetType}_${target.targetId}")
                                                 )
                                             }
                                         }
@@ -555,6 +665,7 @@ fun PaySupplierDialog(
                         payAmountText = WesternFormatters.sanitizeWesternDigits(it)
                         payInlineError = null
                     },
+                    enabled = !effectiveSubmitting && !isRecovering,
                     label = { Text(lang.tr("المبلغ المصروف نقداً ($currencySymbolOrCode) *", "Cash Amount ($currencySymbolOrCode) *")) },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
@@ -588,13 +699,16 @@ fun PaySupplierDialog(
                             Box(contentAlignment = Alignment.Center, modifier = Modifier.heightIn(min = 48.dp)) {
                                 FilterChip(
                                     selected = payAmountText == totalAllocatedStr,
-                                    enabled = totalAllocatedStr != null,
-                                    onClick = { totalAllocatedStr?.let { payAmountText = it } },
+                                    enabled = !effectiveSubmitting && !isRecovering && totalAllocatedStr != null,
+                                    onClick = {
+                                        payInlineError = null
+                                        totalAllocatedStr?.let { payAmountText = it }
+                                    },
                                     label = {
                                         Text(
                                             text = lang.tr(
-                                                "مجموع المخصص (${StitchBidiUtils.formatCurrency(totalAllocatedExact, currency)})",
-                                                "Total Alloc (${StitchBidiUtils.formatCurrency(totalAllocatedExact, currency)})"
+                                                "مجموع المخصص (${StitchBidiUtils.formatHumanMoney2dp(totalAllocatedExact, currency, lang)})",
+                                                "Total Alloc (${StitchBidiUtils.formatHumanMoney2dp(totalAllocatedExact, currency, lang)})"
                                             ),
                                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
                                         )
@@ -614,14 +728,17 @@ fun PaySupplierDialog(
                         item {
                             Box(contentAlignment = Alignment.Center, modifier = Modifier.heightIn(min = 48.dp)) {
                                 FilterChip(
-                                    selected = payAmountText == fullStr,
-                                    enabled = fullStr != null,
-                                    onClick = { fullStr?.let { payAmountText = it } },
+                                    selected = fullStr != null && payAmountText == fullStr,
+                                    enabled = !effectiveSubmitting && !isRecovering && fullStr != null,
+                                    onClick = {
+                                        payInlineError = null
+                                        fullStr?.let { payAmountText = it }
+                                    },
                                     label = {
                                         Text(
                                             text = lang.tr(
-                                                "كامل الدين (${StitchBidiUtils.formatCurrency(supplier.balanceOwedExact!!, currency)})",
-                                                "Full Debt (${StitchBidiUtils.formatCurrency(supplier.balanceOwedExact!!, currency)})"
+                                                "كامل الدين (${StitchBidiUtils.formatHumanMoney2dp(supplier.balanceOwedExact!!, currency, lang)})",
+                                                "Full Debt (${StitchBidiUtils.formatHumanMoney2dp(supplier.balanceOwedExact!!, currency, lang)})"
                                             ),
                                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
                                         )
@@ -640,7 +757,11 @@ fun PaySupplierDialog(
                         Box(contentAlignment = Alignment.Center, modifier = Modifier.heightIn(min = 48.dp)) {
                             FilterChip(
                                 selected = payAmountText == preset.toString(),
-                                onClick = { payAmountText = preset.toString() },
+                                enabled = !effectiveSubmitting && !isRecovering,
+                                onClick = {
+                                    payInlineError = null
+                                    payAmountText = preset.toString()
+                                },
                                 label = { Text("$preset $currencySymbolOrCode") },
                                 shape = RoundedCornerShape(10.dp),
                                 colors = FilterChipDefaults.filterChipColors(
@@ -650,6 +771,23 @@ fun PaySupplierDialog(
                             )
                         }
                     }
+                }
+
+                val supplierDebtExact = supplier.balanceOwedExact
+                if (supplierDebtExact != null && supplierDebtExact > BigDecimal.ZERO &&
+                    PaymentDecimalConsistency.cashEntryText(supplierDebtExact, minorUnits) == null
+                ) {
+                    Text(
+                        text = lang.tr(
+                            "خيار «كامل الدين» غير متاح لأن المستحق الدقيق (${StitchBidiUtils.formatHumanMoney2dp(supplierDebtExact, currency, lang)}) لا يُمثَّل بخانتين عشريتين للإدخال النقدي.",
+                            "Full Debt shortcut is unavailable because exact payable (${StitchBidiUtils.formatHumanMoney2dp(supplierDebtExact, currency, lang)}) cannot be entered at 2 decimals."
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("supplier_full_debt_unrepresentable_note")
+                    )
                 }
 
                 // Live Settlement Projection Card
@@ -669,21 +807,21 @@ fun PaySupplierDialog(
                                     supplier.balanceOwedExact == null || projectedOwed == null -> lang.tr("الرصيد غير متاح", "Balance unavailable")
                                     projectedOwed > BigDecimal.ZERO -> if (hasAllocations) {
                                         lang.tr(
-                                            "الرصيد الدفتري المتبقي: ${StitchBidiUtils.formatCurrency(projectedOwed, currency)}",
-                                            "Remaining book balance: ${StitchBidiUtils.formatCurrency(projectedOwed, currency)}"
+                                            "الرصيد الدفتري المتبقي: ${StitchBidiUtils.formatHumanMoney2dp(projectedOwed, currency, lang)}",
+                                            "Remaining book balance: ${StitchBidiUtils.formatHumanMoney2dp(projectedOwed, currency, lang)}"
                                         )
                                     } else {
                                         lang.tr(
-                                            "الرصيد الدفتري المتبقي: ${StitchBidiUtils.formatCurrency(projectedOwed, currency)} (دفعة غير مخصصة)",
-                                            "Remaining book balance: ${StitchBidiUtils.formatCurrency(projectedOwed, currency)} (Unapplied advance)"
+                                            "الرصيد الدفتري المتبقي: ${StitchBidiUtils.formatHumanMoney2dp(projectedOwed, currency, lang)} (دفعة غير مخصصة)",
+                                            "Remaining book balance: ${StitchBidiUtils.formatHumanMoney2dp(projectedOwed, currency, lang)} (Unapplied advance)"
                                         )
                                     }
                                     projectedOwed < BigDecimal.ZERO -> lang.tr(
-                                        "دفعة مقدمة للمتجر (أمانة): ${StitchBidiUtils.formatCurrency(projectedOwed.negate(), currency)}",
-                                        "Store unapplied advance credit: ${StitchBidiUtils.formatCurrency(projectedOwed.negate(), currency)}"
+                                        "دفعة مقدمة للمتجر (أمانة): ${StitchBidiUtils.formatHumanMoney2dp(projectedOwed.negate(), currency, lang)}",
+                                        "Store unapplied advance credit: ${StitchBidiUtils.formatHumanMoney2dp(projectedOwed.negate(), currency, lang)}"
                                     )
                                     else -> {
-                                        val zeroStr = StitchBidiUtils.formatCurrency(BigDecimal.ZERO, currency)
+                                        val zeroStr = StitchBidiUtils.formatHumanMoney2dp(BigDecimal.ZERO, currency, lang)
                                         if (hasAllocations) {
                                             lang.tr(
                                                 "الرصيد بعد الصرف: رصيد خالص ($zeroStr)",
@@ -712,6 +850,7 @@ fun PaySupplierDialog(
                 OutlinedTextField(
                     value = payNoteText,
                     onValueChange = { payNoteText = it },
+                    enabled = !effectiveSubmitting && !isRecovering,
                     label = { Text(lang.tr("البيان / ملاحظة السند (اختياري)", "Note (Optional)")) },
                     placeholder = { Text(lang.tr("مثال: صرف دفعة نقدية على الحساب", "e.g. Cash payment on account")) },
                     singleLine = true,
@@ -725,7 +864,7 @@ fun PaySupplierDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    if (!isSubmittingPay && validEnteredAmountExact > BigDecimal.ZERO && !isOverAllocated && isAmountPrecisionValid && areAllocationsValid) {
+                    if (!effectiveSubmitting && !isBlockedByOtherDraft && validEnteredAmountExact > BigDecimal.ZERO && !isOverAllocated && isAmountPrecisionValid && areAllocationsValid) {
                         isSubmittingPay = true
                         payInlineError = null
 
@@ -804,7 +943,7 @@ fun PaySupplierDialog(
                         }
                     }
                 },
-                enabled = !isSubmittingPay && validEnteredAmountExact > BigDecimal.ZERO && !isOverAllocated && isAmountPrecisionValid && areAllocationsValid,
+                enabled = !effectiveSubmitting && !isBlockedByOtherDraft && validEnteredAmountExact > BigDecimal.ZERO && !isOverAllocated && isAmountPrecisionValid && areAllocationsValid,
                 shape = RoundedCornerShape(10.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = MaterialTheme.colorScheme.primary,
@@ -815,20 +954,20 @@ fun PaySupplierDialog(
                     .testTag("confirm_supplier_payment_button")
             ) {
                 Text(
-                    text = if (validEnteredAmountExact > BigDecimal.ZERO) {
-                        if (hasAllocations) {
+                    text = when {
+                        isRecoveringCurrentSupplier -> lang.tr("التحقق من حالة السند", "Verify Status & Retry")
+                        validEnteredAmountExact > BigDecimal.ZERO -> if (hasAllocations) {
                             lang.tr(
-                                "تأكيد صرف ${StitchBidiUtils.formatCurrency(validEnteredAmountExact, currency)} (مخصص ${StitchBidiUtils.formatCurrency(totalAllocatedExact, currency)})",
-                                "Confirm ${StitchBidiUtils.formatCurrency(validEnteredAmountExact, currency)} (${StitchBidiUtils.formatCurrency(totalAllocatedExact, currency)} allocated)"
+                                "تأكيد صرف ${StitchBidiUtils.formatHumanMoney2dp(validEnteredAmountExact, currency, lang)} (مخصص ${StitchBidiUtils.formatHumanMoney2dp(totalAllocatedExact, currency, lang)})",
+                                "Confirm ${StitchBidiUtils.formatHumanMoney2dp(validEnteredAmountExact, currency, lang)} (${StitchBidiUtils.formatHumanMoney2dp(totalAllocatedExact, currency, lang)} allocated)"
                             )
                         } else {
                             lang.tr(
-                                "تأكيد صرف ${StitchBidiUtils.formatCurrency(validEnteredAmountExact, currency)} للمورد",
-                                "Confirm ${StitchBidiUtils.formatCurrency(validEnteredAmountExact, currency)} Payment"
+                                "تأكيد صرف ${StitchBidiUtils.formatHumanMoney2dp(validEnteredAmountExact, currency, lang)} للمورد",
+                                "Confirm ${StitchBidiUtils.formatHumanMoney2dp(validEnteredAmountExact, currency, lang)} Payment"
                             )
                         }
-                    } else {
-                        lang.tr("تأكيد الصرف", "Confirm Payment")
+                        else -> lang.tr("تأكيد الصرف", "Confirm Payment")
                     },
                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
                 )
@@ -837,11 +976,11 @@ fun PaySupplierDialog(
         dismissButton = {
             TextButton(
                 onClick = {
-                    if (!isSubmittingPay) {
+                    if (!effectiveSubmitting) {
                         onDismiss()
                     }
                 },
-                enabled = !isSubmittingPay,
+                enabled = !effectiveSubmitting,
                 modifier = Modifier.heightIn(min = 48.dp)
             ) {
                 Text(lang.tr("إلغاء", "Cancel"))
@@ -2210,10 +2349,11 @@ fun SupplierEditorDialog(
     var phone by rememberSaveable(initialSupplier?.id) {
         mutableStateOf(initialSupplier?.phone ?: initialDraft?.properties?.get("phone").toNullableString() ?: "")
     }
+    var isSubmitting by rememberSaveable(initialSupplier?.id) { mutableStateOf(false) }
     val isValid = name.isNotBlank() || isRecovering
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!isSubmitting) onDismiss() },
         shape = RoundedCornerShape(12.dp),
         title = {
             Text(
@@ -2240,7 +2380,7 @@ fun SupplierEditorDialog(
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
-                    enabled = !isRecovering,
+                    enabled = !isRecovering && !isSubmitting,
                     label = { Text(lang.tr("اسم المورد *", "Supplier Name *")) },
                     singleLine = true,
                     shape = RoundedCornerShape(10.dp),
@@ -2249,7 +2389,7 @@ fun SupplierEditorDialog(
                         .testTag("supplier_name_input")
                 )
                 OutlinedTextField(
-                    enabled = companyEditable && !isRecovering,
+                    enabled = companyEditable && !isRecovering && !isSubmitting,
                     supportingText = { if (!companyEditable) Text(lang.tr("غير متاح (لا يُحفظ على الخادم)", "Unavailable (not saved on server)")) },
                     value = company,
                     onValueChange = { company = it },
@@ -2263,7 +2403,7 @@ fun SupplierEditorDialog(
                 OutlinedTextField(
                     value = phone,
                     onValueChange = { phone = WesternFormatters.sanitizeWesternDigits(it) },
-                    enabled = !isRecovering,
+                    enabled = !isRecovering && !isSubmitting,
                     label = { Text(lang.tr("رقم الهاتف", "Phone Number")) },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
                     singleLine = true,
@@ -2277,12 +2417,14 @@ fun SupplierEditorDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    if (isValid) {
+                    if (!isSubmitting && isValid) {
                         val trimmedName = name.trim()
                         val trimmedCompany = if (companyEditable) company.trim() else ""
                         val trimmedPhone = phone.trim()
                         if (onSaveWithResult != null) {
+                            isSubmitting = true
                             onSaveWithResult(trimmedName, trimmedCompany, trimmedPhone) { success ->
+                                isSubmitting = false
                                 if (success) {
                                     onDismiss()
                                 }
@@ -2292,7 +2434,7 @@ fun SupplierEditorDialog(
                         }
                     }
                 },
-                enabled = isValid,
+                enabled = !isSubmitting && isValid,
                 shape = RoundedCornerShape(10.dp),
                 modifier = Modifier
                     .heightIn(min = 48.dp)
@@ -2303,7 +2445,8 @@ fun SupplierEditorDialog(
         },
         dismissButton = {
             TextButton(
-                onClick = onDismiss,
+                onClick = { if (!isSubmitting) onDismiss() },
+                enabled = !isSubmitting,
                 modifier = Modifier.heightIn(min = 48.dp)
             ) {
                 Text(lang.tr("إلغاء", "Cancel"))
@@ -2478,17 +2621,17 @@ fun PurchaseBillRow(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "${lang.tr("القيمة:", "Total:")} ${StitchBidiUtils.formatCurrency(bill.totalExact, bill.currency, bill.currencyMinorUnits)}",
+                    text = "${lang.tr("القيمة:", "Total:")} ${StitchBidiUtils.formatHumanMoney2dp(bill.totalExact, bill.currency, lang)}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Text(
-                    text = "${lang.tr("دُفع نقداً:", "Paid Cash:")} ${StitchBidiUtils.formatCurrency(bill.paidExact, bill.currency, bill.currencyMinorUnits)}",
+                    text = "${lang.tr("دُفع نقداً:", "Paid Cash:")} ${StitchBidiUtils.formatHumanMoney2dp(bill.paidExact, bill.currency, lang)}",
                     style = MaterialTheme.typography.bodySmall,
                     color = if (bill.paidExact > BigDecimal.ZERO) TraderTheme.financial.income else MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Text(
-                    text = "${lang.tr("ذمة للمورد:", "Payable:")} ${StitchBidiUtils.formatCurrency(bill.remainingPayableExact, bill.currency, bill.currencyMinorUnits)}",
+                    text = "${lang.tr("ذمة للمورد:", "Payable:")} ${StitchBidiUtils.formatHumanMoney2dp(bill.remainingPayableExact, bill.currency, lang)}",
                     style = MaterialTheme.typography.bodySmall.copy(
                         fontWeight = FontWeight.Bold
                     ),
@@ -2586,7 +2729,7 @@ fun SupplierPaymentRow(
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 Text(
-                    text = WesternFormatters.formatIls(payment.amountIls),
+                    text = StitchBidiUtils.formatHumanMoney2dp(payment.amountExact, payment.currency, lang),
                     style = MaterialTheme.typography.titleMedium.copy(
                         fontWeight = FontWeight.Bold
                     ),

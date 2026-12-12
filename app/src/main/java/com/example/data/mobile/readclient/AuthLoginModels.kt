@@ -58,7 +58,7 @@ data class AuthLoginRequest(
     }
 
     override fun toString(): String =
-        "AuthLoginRequest(challengeId=$challengeId, nonce='$nonce', deviceId=$deviceId, " +
+        "AuthLoginRequest(challengeId=$challengeId, nonce='[REDACTED]', deviceId=$deviceId, " +
                 "deviceName='$deviceName', email='[REDACTED]', password='[REDACTED]', " +
                 "mfaCode=${if (mfaCode != null) "'[REDACTED]'" else "null"}, " +
                 "recoveryCode=${if (recoveryCode != null) "'[REDACTED]'" else "null"})"

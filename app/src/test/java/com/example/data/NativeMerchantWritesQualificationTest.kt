@@ -29,6 +29,7 @@ import com.example.data.mobile.readclient.ReadClientTransport
 import com.example.data.mobile.readclient.TransportRequest
 import com.example.data.mobile.readclient.TransportResponse
 import com.example.data.mobile.session.JvmAesGcmCryptoEngine
+import com.example.model.TraderScreen
 import com.example.model.ExpenseCategory
 import com.example.model.Product
 import com.example.model.ProductCategory
@@ -859,6 +860,25 @@ class NativeMerchantWritesQualificationTest {
     // 9. Real category ULID required for expenses, unknown balances remain null
     // -------------------------------------------------------------------------
     @Test
+    fun priceOnlyEditSendsExactAmountsAndNoStaleCatalogFields() {
+        val transport = object : ReadClientTransport {
+            override fun execute(request: TransportRequest): TransportResponse {
+                assertEquals(HttpMethod.PUT, request.method)
+                assertFalse(request.headers["Idempotency-Key"].isNullOrBlank())
+                val root = StrictJsonParser.parseObject(requireNotNull(request.body))
+                assertEquals(setOf("sale_price_change"), root.properties.keys)
+                val change = root.properties["sale_price_change"] as StrictJsonObject
+                assertEquals(setOf("unit_id", "previous", "price"), change.properties.keys)
+                assertEquals("12.345", change.properties["price"]?.asString())
+                assertEquals("11.123000", change.properties["previous"]?.asString())
+                return TransportResponse(200, body = "{}")
+            }
+        }
+        MobileMerchantApiClient(transport, "https://api.test.example") { "test-token" }
+            .changeSalePrice(companyId, actorId, warehouseId, BigDecimal("11.123000"), BigDecimal("12.345")).getOrThrow()
+    }
+
+    @Test
     fun test9_realCategoryUlidRequiredForExpensesUnknownBalancesRemainNull(): Unit = runBlocking {
         val serverCategoryId = "01JMBCAT000000000000000001"
         var expensePostJson: String? = null
@@ -870,12 +890,17 @@ class NativeMerchantWritesQualificationTest {
                         TransportResponse(
                             200,
                             body = """{
-                                "categories": [
+                                "company_id": "${companyId.value}", "categories": [
                                     {"id":"$serverCategoryId","code":"TRANSPORT","name_ar":"نقل","name_en":"Transportation","is_active":true}
                                 ]
                             }"""
                         )
                     }
+                    request.method == HttpMethod.GET && request.path.contains("/expenses") -> TransportResponse(
+                        200, body = """{"company_id":"${companyId.value}","expenses":[{"id":"01JMBEXP000000000000000001",
+                            "title":"Delivery Taxi","date":"2026-11-19","amount_ils":"45.25","amount":"45.251000","status":"reversed","currency":"ILS",
+                            "paid_from":"Till","category_name":"Transportation"}]}"""
+                    )
                     request.method == HttpMethod.POST && request.path.contains("/expenses") -> {
                         expensePostJson = request.body ?: ""
                         TransportResponse(
@@ -884,7 +909,7 @@ class NativeMerchantWritesQualificationTest {
                                 "id": "01JMBEXP000000000000000001",
                                 "expense_category_id": "$serverCategoryId",
                                 "category_id": "$serverCategoryId",
-                                "amount": "45.000000",
+                                "amount": "45.250000",
                                 "description": "Delivery Taxi",
                                 "posted_at": "2026-11-19T03:00:00Z"
                             }"""
@@ -916,11 +941,18 @@ class NativeMerchantWritesQualificationTest {
             warehouseId = warehouseId
         )
 
+        assertEquals(serverCategoryId, repo.loadExpenseCategories().getOrThrow().single().id)
+        repo.refreshExpenses().getOrThrow()
+        assertEquals("Transportation", repo.getExpenses().single().categoryLabel(com.example.model.AppLanguage.EN))
+        assertEquals("Transportation", repo.getExpenses().single().categoryLabel(com.example.model.AppLanguage.AR))
+        assertEquals("45.251000", repo.getExpenses().single().amountExact.toPlainString())
+        assertTrue(repo.getExpenses().single().reversed)
         // 9A: Record expense matches server category ULID
         val expResult = repo.recordExpense(
             title = "Delivery Taxi",
             category = ExpenseCategory.TRANSPORT,
-            amountIls = 45.0,
+            amountIls = java.math.BigDecimal("45.25"),
+            operationId = "expense-receipt-test",
             operator = testSession,
             categoryId = serverCategoryId
         )
@@ -929,6 +961,9 @@ class NativeMerchantWritesQualificationTest {
         val expParsed = StrictJsonParser.parseObject(expensePostJson!!)
         val postedCatId = expParsed.properties["expense_category_id"]?.asString() ?: expParsed.properties["category_id"]?.asString()
         assertEquals(serverCategoryId, postedCatId)
+        assertEquals("45.250000", expParsed.properties["amount"]?.asString())
+        assertEquals(1, repo.getExpenses().size)
+        assertTrue("Replay must not undo a later reversal", repo.getExpenses().single().reversed)
 
         // 9B: Customer payment with unknown balance must have runningBalanceIls == null (NEVER 0.0)
         val payResult = repo.recordCustomerPayment(
@@ -1323,6 +1358,7 @@ class NativeMerchantWritesQualificationTest {
         val testDispatcher = kotlinx.coroutines.test.UnconfinedTestDispatcher()
         Dispatchers.setMain(testDispatcher)
         try {
+            var historyReads = 0
             var failNextCall = true
             val commandStore = InMemoryMerchantCommandStore()
             val transport = object : ReadClientTransport {
@@ -1337,10 +1373,20 @@ class NativeMerchantWritesQualificationTest {
                         }
                         request.method == HttpMethod.GET && request.path.contains("/receipts/") -> {
                             // Status check after 500: receipt not found yet on server, allowing retry to submit
-                            TransportResponse(404, body = """{"error":"Receipt not found"}""")
+                            TransportResponse(
+                                statusCode = 404,
+                                headers = mapOf("Content-Type" to "application/json"),
+                                body = """{"error":{"code":"NOT_FOUND","message":"Receipt not found"}}"""
+                            )
                         }
                         request.method == HttpMethod.GET && request.path.contains("/expenses/categories") -> {
-                            TransportResponse(200, body = """{"items":[{"id":"01JMBCAT000000000000000001","code":"TRANSPORT","name_ar":"نقل","name_en":"Transport"}]}""")
+                            TransportResponse(200, body = """{"company_id":"${companyId.value}","categories":[{"id":"01JMBCAT000000000000000001","code":"TRANSPORT","name_ar":"نقل","name_en":"Transport"}]}""")
+                        }
+                        request.method == HttpMethod.GET && request.path.endsWith("/expenses") -> {
+                            val status = if (++historyReads == 1) "posted" else "reversed"
+                            TransportResponse(200, body = """{"company_id":"${companyId.value}","expenses":[{
+                                "id":"01JMBEXP000000000000000001","date":"2026-11-19","title":"Water","currency":"ILS",
+                                "amount":"4.250000","paid_from":"Till","category_name":"مياه","category_name_en":"Water","status":"$status"}]}""")
                         }
                         else -> TransportResponse(200, body = "{}")
                     }
@@ -1358,6 +1404,20 @@ class NativeMerchantWritesQualificationTest {
             )
 
             val vm = TraderViewModel(repo)
+            repeat(2) { visit ->
+                vm.loadScreen(TraderScreen.EXPENSES)
+                kotlinx.coroutines.withTimeout(5000) {
+                    while (vm.uiState.value.readStatus[TraderScreen.EXPENSES] == com.example.viewmodel.ReadStatus.LOADING) kotlinx.coroutines.delay(1)
+                }
+                assertEquals(visit + 1, historyReads)
+                assertEquals(visit == 1, vm.uiState.value.expenses.single().reversed)
+            }
+            vm.openAddExpenseDialog(true)
+            kotlinx.coroutines.withTimeout(5000) {
+                while (vm.uiState.value.expenseCategoryStatus == com.example.viewmodel.ReadStatus.LOADING) kotlinx.coroutines.delay(1)
+            }
+            assertTrue(vm.uiState.value.isAddExpenseDialogOpen)
+            assertEquals("01JMBCAT000000000000000001", vm.uiState.value.serverExpenseCategories.single().id)
             val initialOpId = vm.uiState.value.draftExpenseOperationId
             assertNotNull("Initial draftExpenseOperationId must be generated", initialOpId)
 

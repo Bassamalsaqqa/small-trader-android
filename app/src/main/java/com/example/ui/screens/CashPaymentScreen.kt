@@ -76,6 +76,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -99,7 +100,8 @@ import com.example.ui.components.StitchTonalButton
 import com.example.ui.theme.MonoFontFamily
 import com.example.ui.theme.TraderTheme
 import com.example.viewmodel.TraderUiState
-import kotlin.math.abs
+import java.math.BigDecimal
+import java.math.RoundingMode
 
 enum class PaymentMode {
     CASH,
@@ -142,7 +144,8 @@ fun CashPaymentScreen(
     onCompleteSale: () -> Unit,
     onCompleteCreditSale: () -> Unit = {},
     onSearchCustomers: ((String) -> Unit)? = null,
-    onCheckHeldStatus: () -> Unit = {}
+    onCheckHeldStatus: () -> Unit = {},
+    onAcknowledgeRejectedSale: () -> Unit = {}
 ) {
     val lang = state.language
     val financial = TraderTheme.financial
@@ -187,13 +190,29 @@ fun CashPaymentScreen(
                             modifier = Modifier.size(24.dp)
                         )
                         Text(
-                            text = lang.tr(
+                            text = if (state.activeReceipt?.outboxStatus == "rejected") lang.tr(
+                                "رُفض البيع — يلزم تأكيد معالجة النقد", "Sale rejected — cash handling needs acknowledgement"
+                            ) else lang.tr(
                                 "العملية قيد التحقق — يرجى الانتظار لتأكيد الدفع",
                                 "Payment pending verification — awaiting confirmation"
                             ),
                             style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
                             color = MaterialTheme.colorScheme.onTertiaryContainer
                         )
+                    }
+                    if (state.activeReceipt?.outboxStatus == "rejected") {
+                        Text(lang.tr(
+                            "رُفض البيع ولم تُصدر فاتورة. عالج النقد المستلم خارج التطبيق ثم أكد. هذا الإقرار لا يسجل دفعة أو استرداداً.",
+                            "Sale rejected; no invoice was issued. Handle any collected cash outside the app, then acknowledge. This records no payment or refund."
+                        ))
+                        Text(if (state.activeReceipt.hasLocalTenderDetails) lang.tr(
+                            "النقد المستلم: \u2066${state.activeReceipt.cashReceivedExact.toPlainString()}\u2069 — الباقي: \u2066${state.activeReceipt.changeReturnedExact.toPlainString()}\u2069",
+                            "Tender collected: \u2066${state.activeReceipt.cashReceivedExact.toPlainString()}\u2069 — change: \u2066${state.activeReceipt.changeReturnedExact.toPlainString()}\u2069"
+                        ) else lang.tr("تفاصيل النقد السابقة غير معروفة. تحقق منها بنفسك.", "Historical tender and change are unknown. Verify cash handling yourself."))
+                        Button(onClick = onAcknowledgeRejectedSale, enabled = !state.isSubmittingSale,
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("acknowledge_rejected_cash")) {
+                            Text(lang.tr("أؤكد معالجة النقد — العودة لتعديل البيع", "I have handled the cash — return to edit sale"))
+                        }
                     }
                     Button(
                         onClick = onCheckHeldStatus,
@@ -305,7 +324,7 @@ fun CashPaymentScreen(
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Text(
-                                text = WesternFormatters.formatCurrency(state.basketNetTotalExact, currency),
+                                text = StitchBidiUtils.formatHumanMoney2dp(state.basketNetTotalExact, currency, lang),
                                 style = MaterialTheme.typography.displayMedium.copy(
                                     fontSize = 28.sp,
                                     fontWeight = FontWeight.Bold
@@ -475,7 +494,7 @@ fun CashPaymentScreen(
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                text = WesternFormatters.formatCurrency(state.cashTenderedExact, currency),
+                                text = StitchBidiUtils.formatHumanMoney2dp(state.cashTenderedExact, currency, lang),
                                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                                 color = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.testTag("payment_cash_received_text")
@@ -491,10 +510,15 @@ fun CashPaymentScreen(
                             },
                             singleLine = true,
                             label = {
-                                Text(lang.tr("المبلغ المستلم بالشيكل", "Tender Amount (ILS)"))
+                                Text(
+                                    lang.tr(
+                                        if (currency == "ILS") "المبلغ المستلم بالشيكل" else "المبلغ المستلم ($currency)",
+                                        "Tender Amount ($currency)"
+                                    )
+                                )
                             },
                             placeholder = {
-                                Text(WesternFormatters.formatNumber(state.basketNetTotalIls))
+                                Text(WesternFormatters.formatHumanDecimal2dp(state.basketNetTotalExact))
                             },
                             leadingIcon = {
                                 Icon(
@@ -595,7 +619,7 @@ fun CashPaymentScreen(
                                     )
                                 }
                                 Text(
-                                    text = WesternFormatters.formatCurrency(state.basketNetTotalExact, currency),
+                                    text = StitchBidiUtils.formatHumanMoney2dp(state.basketNetTotalExact, currency, lang),
                                     style = MaterialTheme.typography.titleSmall.copy(
                                         fontWeight = FontWeight.Bold,
                                         fontFamily = MonoFontFamily
@@ -605,15 +629,17 @@ fun CashPaymentScreen(
                             }
                         }
 
-                        // Standard Bill Chips (10, 20, 50, 100, 200 ₪)
+                        // Standard Bill Chips (10, 20, 50, 100, 200)
                         val bills = listOf(10, 20, 50, 100, 200)
+                        val currencyShortTag = WesternFormatters.formatReceiptCurrencyTag(currency, lang)
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             bills.forEach { bill ->
-                                val isSelectedBill = (state.cashTenderedIls - bill.toDouble()).let { abs(it) < 0.005 }
-                                val coversDue = bill.toDouble() + 0.005 >= state.basketNetTotalIls
+                                val billExact = BigDecimal(bill)
+                                val isSelectedBill = state.cashTenderedExact.compareTo(billExact) == 0
+                                val coversDue = billExact >= state.basketNetTotalExact
                                 Surface(
                                     onClick = {
                                         onSelectDenomination(bill)
@@ -658,7 +684,7 @@ fun CashPaymentScreen(
                                             }
                                         )
                                         Text(
-                                            text = "₪",
+                                            text = currencyShortTag,
                                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
                                             color = when {
                                                 isSelectedBill -> MaterialTheme.colorScheme.primary
@@ -710,7 +736,7 @@ fun CashPaymentScreen(
                                 }
 
                                 Text(
-                                    text = WesternFormatters.formatCurrency(state.changeDueExact, currency),
+                                    text = StitchBidiUtils.formatHumanMoney2dp(state.changeDueExact, currency, lang),
                                     style = MaterialTheme.typography.displayMedium.copy(
                                         fontSize = 26.sp,
                                         fontWeight = FontWeight.Bold
@@ -727,7 +753,11 @@ fun CashPaymentScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-
+                                Text(
+                                    text = "${StitchBidiUtils.formatHumanMoney2dp(state.cashTenderedExact, currency, lang)} - ${StitchBidiUtils.formatHumanMoney2dp(state.basketNetTotalExact, currency, lang)}",
+                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoFontFamily),
+                                    color = financial.income
+                                )
                                 StitchBadge(
                                     text = if (isExact) lang.tr("حساب متطابق", "Exact") else lang.tr("مكتمل", "Covered"),
                                     tone = StitchBadgeTone.SUCCESS
@@ -771,7 +801,7 @@ fun CashPaymentScreen(
                                 }
 
                                 Text(
-                                    text = WesternFormatters.formatCurrency(state.remainingUnpaidExact, currency),
+                                    text = StitchBidiUtils.formatHumanMoney2dp(state.remainingUnpaidExact, currency, lang),
                                     style = MaterialTheme.typography.displayMedium.copy(
                                         fontSize = 24.sp,
                                         fontWeight = FontWeight.Bold
@@ -790,8 +820,8 @@ fun CashPaymentScreen(
                             ) {
                                 Text(
                                     text = lang.tr(
-                                        "استلم كامل المبلغ (${WesternFormatters.formatCurrency(state.basketNetTotalExact, currency)}) لإتمام البيع النقدي",
-                                        "Collect full amount (${WesternFormatters.formatCurrency(state.basketNetTotalExact, currency)}) to complete cash sale"
+                                        "استلم كامل المبلغ (${StitchBidiUtils.formatHumanMoney2dp(state.basketNetTotalExact, currency, lang)}) لإتمام البيع النقدي",
+                                        "Collect full amount (${StitchBidiUtils.formatHumanMoney2dp(state.basketNetTotalExact, currency, lang)}) to complete cash sale"
                                     ),
                                     style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
                                     color = financial.warning.copy(alpha = 0.95f),
@@ -844,8 +874,8 @@ fun CashPaymentScreen(
                             )
                             Text(
                                 text = lang.tr(
-                                    "المبلغ الصافي (${state.basketNetTotalExact} ${state.businessInfo.defaultCurrency}) يحتوي على كسور نقدية غير قابلة للتحصيل — اختر البيع الآجل أو عدّل السلة.",
-                                    "Net amount (${state.basketNetTotalExact} ${state.businessInfo.defaultCurrency}) has fractions unpayable in cash — select credit sale or adjust basket."
+                                    "المبلغ الصافي (${StitchBidiUtils.formatHumanMoney2dp(state.basketNetTotalExact, currency, lang)}) يحتوي على كسور نقدية غير قابلة للتحصيل — اختر البيع الآجل أو عدّل السلة.",
+                                    "Net amount (${StitchBidiUtils.formatHumanMoney2dp(state.basketNetTotalExact, currency, lang)}) has fractions unpayable in cash — select credit sale or adjust basket."
                                 ),
                                 style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
                                 color = MaterialTheme.colorScheme.onErrorContainer
@@ -898,6 +928,7 @@ fun CashPaymentScreen(
                 }
 
                 // Quick secondary option: Convert to Credit Sale (ST-10 Section 4)
+                val convertToCreditLabel = lang.tr("تحويل إلى بيع آجل (على الحساب)", "Convert to Credit Sale")
                 Surface(
                     onClick = {
                         paymentMode = PaymentMode.CREDIT
@@ -909,6 +940,11 @@ fun CashPaymentScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 48.dp)
+                        .semantics {
+                            role = Role.Button
+                            contentDescription = convertToCreditLabel
+                        }
+                        .testTag("convert_to_credit_sale_button")
                 ) {
                     Row(
                         modifier = Modifier
@@ -924,7 +960,13 @@ fun CashPaymentScreen(
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
-
+                        Text(
+                            text = convertToCreditLabel,
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                            color = financial.debit,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
             } else {
@@ -1047,21 +1089,23 @@ fun CashPaymentScreen(
                                         style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
-                                    val isCustBalKnown = state.isCustomerBalanceKnown && selectedCustomer.balanceExact != null && !selectedCustomer.balanceIls.isNaN()
+                                    val custBalanceExact = selectedCustomer.balanceExact
+                                    val isCustBalKnown = state.isCustomerBalanceKnown && custBalanceExact != null
+                                    val hasPositiveDebt = isCustBalKnown && custBalanceExact!! > BigDecimal.ZERO
                                     Spacer(modifier = Modifier.height(2.dp))
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                                     ) {
                                         Text(
-                                            text = if (isCustBalKnown) WesternFormatters.formatIls(selectedCustomer.balanceIls) else "-- ₪",
+                                            text = StitchBidiUtils.formatHumanMoney2dp(if (isCustBalKnown) custBalanceExact else null, currency, lang),
                                             style = MaterialTheme.typography.titleMedium.copy(
                                                 fontWeight = FontWeight.Bold,
                                                 fontFamily = MonoFontFamily
                                             ),
-                                            color = if (!isCustBalKnown) MaterialTheme.colorScheme.onSurfaceVariant else if (selectedCustomer.balanceIls > 0.0) financial.debit else MaterialTheme.colorScheme.onSurface
+                                            color = if (!isCustBalKnown) MaterialTheme.colorScheme.onSurfaceVariant else if (hasPositiveDebt) financial.debit else MaterialTheme.colorScheme.onSurface
                                         )
-                                        if (isCustBalKnown && selectedCustomer.balanceIls > 0.0) {
+                                        if (hasPositiveDebt) {
                                             StitchBadge(
                                                 text = lang.tr("ذمة سابقة", "Owed"),
                                                 tone = StitchBadgeTone.WARNING
@@ -1091,7 +1135,7 @@ fun CashPaymentScreen(
                                     Spacer(modifier = Modifier.height(2.dp))
                                     Text(
                                         text = if (selectedCustomer.creditLimitExact != null) {
-                                            WesternFormatters.formatIls(selectedCustomer.creditLimitIls)
+                                            StitchBidiUtils.formatHumanMoney2dp(selectedCustomer.creditLimitExact, currency, lang)
                                         } else {
                                             lang.tr("غير محدد", "Not set")
                                         },
@@ -1105,24 +1149,31 @@ fun CashPaymentScreen(
                             }
 
                             // Credit Limit Meter & Projection
-                            val isCustBalKnown = state.isCustomerBalanceKnown && selectedCustomer.balanceExact != null && !selectedCustomer.balanceIls.isNaN()
-                            val projectedBalance = state.projectedCustomerBalanceIfCreditIls ?: (if (isCustBalKnown) selectedCustomer.balanceIls + state.basketNetTotalIls else null)
+                            val custBalanceExact = selectedCustomer.balanceExact
+                            val isCustBalKnown = state.isCustomerBalanceKnown && custBalanceExact != null
+                            val creditLimitExact = selectedCustomer.creditLimitExact
+                            val projectedBalanceExact = state.projectedCustomerBalanceIfCreditExact ?: if (isCustBalKnown) custBalanceExact?.add(state.basketNetTotalExact) else null
                             val overLimit = state.wouldCreditExceedCustomerLimit
 
-                            if (isCustBalKnown && projectedBalance != null) {
-                                if (selectedCustomer.creditLimitExact == null) {
+                            if (isCustBalKnown && projectedBalanceExact != null) {
+                                if (creditLimitExact == null) {
+                                    val projectedFormatted = StitchBidiUtils.formatHumanMoney2dp(projectedBalanceExact, currency, lang)
                                     Text(
                                         text = lang.tr(
-                                            "سقف الائتمان غير محدد لهذا الزبون (إرشادي) — الرصيد المتوقع بعد العملية: ${WesternFormatters.formatIls(projectedBalance)}",
-                                            "No credit limit set for customer (advisory) — Projected balance after sale: ${WesternFormatters.formatIls(projectedBalance)}"
+                                            "سقف الائتمان غير محدد لهذا الزبون (إرشادي) — الرصيد المتوقع بعد العملية: $projectedFormatted",
+                                            "No credit limit set for customer (advisory) — Projected balance after sale: $projectedFormatted"
                                         ),
                                         style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 } else {
-                                    val consumptionRatio = if (selectedCustomer.creditLimitIls > 0.0) {
-                                        (projectedBalance / selectedCustomer.creditLimitIls).toFloat().coerceIn(0f, 1f)
-                                    } else 1f
+                                    val consumptionRatio = if (creditLimitExact > BigDecimal.ZERO) {
+                                        projectedBalanceExact.divide(creditLimitExact, 4, RoundingMode.HALF_UP)
+                                            .toFloat()
+                                            .coerceIn(0f, 1f)
+                                    } else if (projectedBalanceExact > BigDecimal.ZERO) {
+                                        1f
+                                    } else 0f
 
                                     Column(
                                         modifier = Modifier.fillMaxWidth(),
@@ -1160,11 +1211,12 @@ fun CashPaymentScreen(
                                         )
 
                                         if (!overLimit) {
-                                            val safeRemaining = (selectedCustomer.creditLimitIls - projectedBalance).coerceAtLeast(0.0)
+                                            val safeRemainingExact = creditLimitExact.subtract(projectedBalanceExact).coerceAtLeast(BigDecimal.ZERO)
+                                            val safeRemainingFormatted = StitchBidiUtils.formatHumanMoney2dp(safeRemainingExact, currency, lang)
                                             Text(
                                                 text = lang.tr(
-                                                    "ضمن الحد الائتماني الآمن (متبقي ${WesternFormatters.formatIls(safeRemaining)} متاح)",
-                                                    "Within safe credit ceiling (${WesternFormatters.formatIls(safeRemaining)} available)"
+                                                    "ضمن الحد الائتماني الآمن (متبقي $safeRemainingFormatted متاح)",
+                                                    "Within safe credit ceiling ($safeRemainingFormatted available)"
                                                 ),
                                                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
                                                 color = financial.income
@@ -1204,8 +1256,7 @@ fun CashPaymentScreen(
                                             color = MaterialTheme.colorScheme.onSurface
                                         )
                                         Text(
-                                            text = if (isCustBalKnown) "${WesternFormatters.formatIls(selectedCustomer.balanceIls)} + ${WesternFormatters.formatCurrency(state.basketNetTotalExact, currency)}"
-                                                   else "-- ₪ + ${WesternFormatters.formatCurrency(state.basketNetTotalExact, currency)}",
+                                            text = "${StitchBidiUtils.formatHumanMoney2dp(if (isCustBalKnown) custBalanceExact else null, currency, lang)} + ${StitchBidiUtils.formatHumanMoney2dp(state.basketNetTotalExact, currency, lang)}",
                                             style = MaterialTheme.typography.bodySmall.copy(
                                                 fontSize = 12.sp,
                                                 fontFamily = MonoFontFamily
@@ -1215,7 +1266,7 @@ fun CashPaymentScreen(
                                     }
 
                                     Text(
-                                        text = if (isCustBalKnown && projectedBalance != null) WesternFormatters.formatIls(projectedBalance) else "-- ₪",
+                                        text = StitchBidiUtils.formatHumanMoney2dp(if (isCustBalKnown) projectedBalanceExact else null, currency, lang),
                                         style = MaterialTheme.typography.titleMedium.copy(
                                             fontWeight = FontWeight.Bold,
                                             fontFamily = MonoFontFamily
@@ -1250,8 +1301,8 @@ fun CashPaymentScreen(
                                         )
                                         Text(
                                             text = lang.tr(
-                                                "يتجاوز سقف الدين المسموح بمقدار ${WesternFormatters.formatCurrency(state.creditCeilingExcessExact, currency)}. استلم الفاتورة نقداً، أو غيّر الزبون.",
-                                                "Exceeds credit ceiling by ${WesternFormatters.formatCurrency(state.creditCeilingExcessExact, currency)}. Collect cash or change customer."
+                                                "يتجاوز سقف الدين المسموح بمقدار ${StitchBidiUtils.formatHumanMoney2dp(state.creditCeilingExcessExact, currency, lang)}. استلم الفاتورة نقداً، أو غيّر الزبون.",
+                                                "Exceeds credit ceiling by ${StitchBidiUtils.formatHumanMoney2dp(state.creditCeilingExcessExact, currency, lang)}. Collect cash or change customer."
                                             ),
                                             style = MaterialTheme.typography.bodySmall.copy(
                                                 fontSize = 12.sp,
@@ -1360,8 +1411,8 @@ fun CashPaymentScreen(
                             )
                             Text(
                                 text = lang.tr(
-                                    "سيسجل المبلغ كاملاً (${WesternFormatters.formatCurrency(state.basketNetTotalExact, currency)}) كذمة مستحقة على حساب الزبون. المقبوض نقداً: 0.00 ₪.",
-                                    "Full amount (${WesternFormatters.formatCurrency(state.basketNetTotalExact, currency)}) will be debited to customer account. Cash received: 0.00 ₪."
+                                    "سيسجل المبلغ كاملاً (${StitchBidiUtils.formatHumanMoney2dp(state.basketNetTotalExact, currency, lang)}) كذمة مستحقة على حساب الزبون. المقبوض نقداً: ${StitchBidiUtils.formatHumanMoney2dp(BigDecimal.ZERO, currency, lang)}.",
+                                    "Full amount (${StitchBidiUtils.formatHumanMoney2dp(state.basketNetTotalExact, currency, lang)}) will be debited to customer account. Cash received: ${StitchBidiUtils.formatHumanMoney2dp(BigDecimal.ZERO, currency, lang)}."
                                 ),
                                 style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1401,16 +1452,16 @@ fun CashPaymentScreen(
                                 "Unpayable cash fractions — select credit sale or adjust basket."
                             )
                             !sufficient -> lang.tr(
-                                "المتبقي لإتمام البيع: ${WesternFormatters.formatCurrency(state.remainingUnpaidExact, currency)}",
-                                "Shortfall: ${WesternFormatters.formatCurrency(state.remainingUnpaidExact, currency)}"
+                                "المتبقي لإتمام البيع: ${StitchBidiUtils.formatHumanMoney2dp(state.remainingUnpaidExact, currency, lang)}",
+                                "Shortfall: ${StitchBidiUtils.formatHumanMoney2dp(state.remainingUnpaidExact, currency, lang)}"
                             )
                             state.changeDueExact > java.math.BigDecimal.ZERO -> lang.tr(
-                                "المقبوض: ${WesternFormatters.formatCurrency(state.cashTenderedExact, currency)} • الباقي: ${WesternFormatters.formatCurrency(state.changeDueExact, currency)}",
-                                "Received: ${WesternFormatters.formatCurrency(state.cashTenderedExact, currency)} • Change: ${WesternFormatters.formatCurrency(state.changeDueExact, currency)}"
+                                "المقبوض: ${StitchBidiUtils.formatHumanMoney2dp(state.cashTenderedExact, currency, lang)} • الباقي: ${StitchBidiUtils.formatHumanMoney2dp(state.changeDueExact, currency, lang)}",
+                                "Received: ${StitchBidiUtils.formatHumanMoney2dp(state.cashTenderedExact, currency, lang)} • Change: ${StitchBidiUtils.formatHumanMoney2dp(state.changeDueExact, currency, lang)}"
                             )
                             else -> lang.tr(
-                                "المقبوض: ${WesternFormatters.formatCurrency(state.cashTenderedExact, currency)} • بدون باقي (مطابق)",
-                                "Received: ${WesternFormatters.formatCurrency(state.cashTenderedExact, currency)} • Exact"
+                                "المقبوض: ${StitchBidiUtils.formatHumanMoney2dp(state.cashTenderedExact, currency, lang)} • بدون باقي (مطابق)",
+                                "Received: ${StitchBidiUtils.formatHumanMoney2dp(state.cashTenderedExact, currency, lang)} • Exact"
                             )
                         },
                         style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
@@ -1443,8 +1494,8 @@ fun CashPaymentScreen(
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
                             text = lang.tr(
-                                "تأكيد واستلام النقد (${WesternFormatters.formatCurrency(state.basketNetTotalExact, currency)})",
-                                "Confirm Cash Sale (${WesternFormatters.formatCurrency(state.basketNetTotalExact, currency)})"
+                                "تأكيد واستلام النقد (${StitchBidiUtils.formatHumanMoney2dp(state.basketNetTotalExact, currency, lang)})",
+                                "Confirm Cash Sale (${StitchBidiUtils.formatHumanMoney2dp(state.basketNetTotalExact, currency, lang)})"
                             ),
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
                         )
@@ -1471,16 +1522,16 @@ fun CashPaymentScreen(
                                 "Customer balance unknown for configured credit limit"
                             )
                             overLimit -> lang.tr(
-                                "يتجاوز سقف الدين بمقدار ${WesternFormatters.formatCurrency(state.creditCeilingExcessExact, currency)}",
-                                "Exceeds credit limit by ${WesternFormatters.formatCurrency(state.creditCeilingExcessExact, currency)}"
+                                "يتجاوز سقف الدين بمقدار ${StitchBidiUtils.formatHumanMoney2dp(state.creditCeilingExcessExact, currency, lang)}",
+                                "Exceeds credit limit by ${StitchBidiUtils.formatHumanMoney2dp(state.creditCeilingExcessExact, currency, lang)}"
                             )
                             selectedCustomer.creditLimitExact == null -> lang.tr(
-                                "سقف الائتمان غير محدد (إرشادي) • قيد على الحساب: ${WesternFormatters.formatCurrency(state.basketNetTotalExact, currency)}",
-                                "Credit limit unset (advisory) • Debit: ${WesternFormatters.formatCurrency(state.basketNetTotalExact, currency)}"
+                                "سقف الائتمان غير محدد (إرشادي) • قيد على الحساب: ${StitchBidiUtils.formatHumanMoney2dp(state.basketNetTotalExact, currency, lang)}",
+                                "Credit limit unset (advisory) • Debit: ${StitchBidiUtils.formatHumanMoney2dp(state.basketNetTotalExact, currency, lang)}"
                             )
                             else -> lang.tr(
-                                "قيد على الحساب: ${WesternFormatters.formatCurrency(state.basketNetTotalExact, currency)} • الصندوق: 0.00 ₪",
-                                "Account Debit: ${WesternFormatters.formatCurrency(state.basketNetTotalExact, currency)} • Cash: 0.00 ₪"
+                                "قيد على الحساب: ${StitchBidiUtils.formatHumanMoney2dp(state.basketNetTotalExact, currency, lang)} • الصندوق: ${StitchBidiUtils.formatHumanMoney2dp(BigDecimal.ZERO, currency, lang)}",
+                                "Account Debit: ${StitchBidiUtils.formatHumanMoney2dp(state.basketNetTotalExact, currency, lang)} • Cash: ${StitchBidiUtils.formatHumanMoney2dp(BigDecimal.ZERO, currency, lang)}"
                             )
                         },
                         style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
@@ -1532,8 +1583,8 @@ fun CashPaymentScreen(
                                     "Credit Blocked: Over Limit"
                                 )
                                 else -> lang.tr(
-                                    "تأكيد البيع على الحساب (${WesternFormatters.formatCurrency(state.basketNetTotalExact, currency)})",
-                                    "Confirm Credit Sale (${WesternFormatters.formatCurrency(state.basketNetTotalExact, currency)})"
+                                    "تأكيد البيع على الحساب (${StitchBidiUtils.formatHumanMoney2dp(state.basketNetTotalExact, currency, lang)})",
+                                    "Confirm Credit Sale (${StitchBidiUtils.formatHumanMoney2dp(state.basketNetTotalExact, currency, lang)})"
                                 )
                             },
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)

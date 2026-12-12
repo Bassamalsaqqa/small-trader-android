@@ -5,6 +5,8 @@ import com.example.data.mobile.readclient.HttpMethod
 import com.example.data.mobile.readclient.ReadClientTransport
 import com.example.data.mobile.readclient.TransportRequest
 import com.example.data.mobile.readclient.TransportResponse
+import com.example.model.InvoicePaymentStatus
+import com.example.model.InvoiceRecord
 import java.io.IOException
 import java.math.BigDecimal
 import org.junit.Assert.assertEquals
@@ -1538,5 +1540,744 @@ class MerchantReadClientWireTest {
 
         val result = client.getSalesInvoiceDetail(companyId, invoiceId, token = validToken)
         assertTrue("Expected SchemaError when line id is not a valid ULID", result is MerchantReadResult.SchemaError)
+    }
+
+    // ------------------------------------------------------------------------
+    // 21. Exact Position & Return Fields: Real Backend Payloads + Compatibility
+    // ------------------------------------------------------------------------
+    @Test
+    fun testSalesInvoicesList_WithBackendExactAndReturnedFields_ParsesAndBackwardCompat() {
+        val mock = MockTransport()
+        val client = MerchantReadClient(mock, "https://api.example.com")
+
+        // Real e087b2d6 shape (cash paid, partial 6dp HALF_UP rounding, post-payment return clamp, credit->returned PAID, draft, void)
+        mock.nextResponse = TransportResponse(
+            statusCode = 200,
+            headers = mapOf("Content-Type" to "application/json"),
+            body = """
+            {
+                "company_id": "${companyId.value}",
+                "count": 6,
+                "has_more": false,
+                "next_cursor": null,
+                "invoices": [
+                    {
+                        "id": "01JCV8X9M2NQW3TYZ4R5S67891",
+                        "invoice_number": "INV-2026-0001",
+                        "status": "posted",
+                        "customer_id": "${customerId.value}",
+                        "customer_name": "Paired Real Customer",
+                        "date": "2026-12-02",
+                        "subtotal": "20.00",
+                        "discount": "0.00",
+                        "tax": "3.20",
+                        "total": "23.20",
+                        "paid": "23.20",
+                        "returned": "0.00",
+                        "total_exact": "23.200000",
+                        "paid_exact": "23.200000",
+                        "returned_exact": "0",
+                        "remaining_exact": "0",
+                        "remaining": "0.00",
+                        "currency": "ILS",
+                        "currency_minor_units": 2,
+                        "payment_status": "PAID_CASH",
+                        "created_at": "2026-12-02T10:15:30Z"
+                    },
+                    {
+                        "id": "01JCV8X9M2NQW3TYZ4R5S67892",
+                        "invoice_number": "INV-2026-0002",
+                        "status": "posted",
+                        "customer_id": "${customerId.value}",
+                        "customer_name": "Exact Six-Dp Customer",
+                        "date": "2026-12-02",
+                        "subtotal": "86.21",
+                        "discount": "0.00",
+                        "tax": "13.80",
+                        "total": "100.01",
+                        "paid": "40.00",
+                        "returned": "10.00",
+                        "total_exact": "100.006000",
+                        "paid_exact": "40.004000",
+                        "returned_exact": "10.002000",
+                        "remaining_exact": "50.000000",
+                        "remaining": "50.00",
+                        "currency": "USD",
+                        "currency_minor_units": 2,
+                        "payment_status": "PARTIAL",
+                        "created_at": "2026-12-02T10:20:00Z"
+                    },
+                    {
+                        "id": "01JCV8X9M2NQW3TYZ4R5S67893",
+                        "invoice_number": "INV-2026-0003",
+                        "status": "posted",
+                        "customer_id": "${customerId.value}",
+                        "customer_name": "Post-Payment Return Clamp",
+                        "date": "2026-12-02",
+                        "subtotal": "100.00",
+                        "discount": "0.00",
+                        "tax": "0.00",
+                        "total": "100.00",
+                        "paid": "100.00",
+                        "returned": "25.00",
+                        "total_exact": "100.000000",
+                        "paid_exact": "100.000000",
+                        "returned_exact": "25.000000",
+                        "remaining_exact": "0",
+                        "remaining": "0.00",
+                        "currency": "USD",
+                        "currency_minor_units": 2,
+                        "payment_status": "PAID_CASH",
+                        "created_at": null
+                    },
+                    {
+                        "id": "01JCV8X9M2NQW3TYZ4R5S67894",
+                        "invoice_number": "INV-2026-0004",
+                        "status": "posted",
+                        "customer_id": "${customerId.value}",
+                        "customer_name": "Full Credit Return",
+                        "date": "2026-12-02",
+                        "subtotal": "100.00",
+                        "discount": "0.00",
+                        "tax": "0.00",
+                        "total": "100.00",
+                        "paid": "0.00",
+                        "returned": "100.00",
+                        "total_exact": "100.000000",
+                        "paid_exact": "0",
+                        "returned_exact": "100.000000",
+                        "remaining_exact": "0",
+                        "remaining": "0.00",
+                        "currency": "USD",
+                        "currency_minor_units": 2,
+                        "payment_status": "PAID",
+                        "created_at": null
+                    },
+                    {
+                        "id": "01JCV8X9M2NQW3TYZ4R5S67895",
+                        "invoice_number": "INV-2026-0005",
+                        "status": "draft",
+                        "customer_id": "${customerId.value}",
+                        "customer_name": null,
+                        "date": "2026-12-02",
+                        "subtotal": "50.000",
+                        "discount": "0.000",
+                        "tax": "0.000",
+                        "total": "50.000",
+                        "paid": "0.000",
+                        "returned": "0.000",
+                        "total_exact": "50.000000",
+                        "paid_exact": "0",
+                        "returned_exact": "0",
+                        "remaining_exact": "50.000000",
+                        "remaining": "50.000",
+                        "currency": "JOD",
+                        "currency_minor_units": 3,
+                        "payment_status": "ON_CREDIT",
+                        "created_at": null
+                    },
+                    {
+                        "id": "01JCV8X9M2NQW3TYZ4R5S67896",
+                        "invoice_number": "INV-2026-0006",
+                        "status": "void",
+                        "customer_id": "${customerId.value}",
+                        "customer_name": null,
+                        "date": "2026-12-02",
+                        "subtotal": "5000",
+                        "discount": "0",
+                        "tax": "0",
+                        "total": "5000",
+                        "paid": "0",
+                        "returned": "0",
+                        "total_exact": "5000.000000",
+                        "paid_exact": "0",
+                        "returned_exact": "0",
+                        "remaining_exact": "0",
+                        "remaining": "0",
+                        "currency": "JPY",
+                        "currency_minor_units": 0,
+                        "payment_status": "ON_CREDIT",
+                        "created_at": null
+                    }
+                ]
+            }
+            """.trimIndent()
+        )
+
+        val result = client.getSalesInvoices(companyId, token = validToken)
+        assertTrue(result.toString(), result is MerchantReadResult.Success)
+        val items = (result as MerchantReadResult.Success).value.invoices
+        assertEquals(6, items.size)
+
+        val cashItem = items[0]
+        assertEquals(BigDecimal("0.00"), cashItem.returned)
+        assertEquals(BigDecimal("23.200000"), cashItem.totalExact)
+        assertEquals(BigDecimal("23.200000"), cashItem.paidExact)
+        assertEquals(BigDecimal("0"), cashItem.returnedExact)
+        assertEquals(BigDecimal("0"), cashItem.remainingExact)
+        assertTrue(cashItem.isPaidInFull)
+        assertTrue(cashItem.isFullCashSale)
+        assertFalse(cashItem.toString().contains("Paired Real Customer"))
+        assertTrue(cashItem.toString().contains("customerName='[REDACTED]'"))
+
+        val partialItem = items[1]
+        assertEquals(BigDecimal("100.006000"), partialItem.totalExact)
+        assertEquals(BigDecimal("40.004000"), partialItem.paidExact)
+        assertEquals(BigDecimal("10.002000"), partialItem.returnedExact)
+        assertEquals(BigDecimal("50.000000"), partialItem.remainingExact)
+        assertFalse(partialItem.isPaidInFull)
+        assertEquals("PARTIAL", partialItem.paymentStatus)
+
+        val livePartial = MerchantReadAdapter.toLiveInvoiceRecord(partialItem)
+        assertEquals(BigDecimal("100.006000"), livePartial.totalExact)
+        assertEquals(BigDecimal("40.004000"), livePartial.paidExact)
+        assertEquals(BigDecimal("10.002000"), livePartial.returnedExact)
+        assertEquals(BigDecimal("50.000000"), livePartial.remainingDebitExact)
+
+        // Intermediate 078f4261 server (exact triad present, returned/returned_exact omitted) & legacy server (all 5 omitted)
+        mock.nextResponse = TransportResponse(
+            statusCode = 200,
+            headers = mapOf("Content-Type" to "application/json"),
+            body = """
+            {
+                "company_id": "${companyId.value}",
+                "count": 2,
+                "has_more": false,
+                "next_cursor": null,
+                "invoices": [
+                    {
+                        "id": "01JCV8X9M2NQW3TYZ4R5S67897",
+                        "invoice_number": "INV-078F-1",
+                        "status": "posted",
+                        "customer_id": "${customerId.value}",
+                        "customer_name": "Intermediate Server",
+                        "date": "2026-11-21",
+                        "subtotal": "100.00",
+                        "discount": "0.00",
+                        "tax": "0.00",
+                        "total": "100.00",
+                        "paid": "20.00",
+                        "total_exact": "100.000000",
+                        "paid_exact": "20.000000",
+                        "remaining_exact": "50.000000",
+                        "remaining": "50.00",
+                        "currency": "USD",
+                        "currency_minor_units": 2,
+                        "payment_status": "PARTIAL",
+                        "created_at": null
+                    },
+                    {
+                        "id": "01JCV8X9M2NQW3TYZ4R5S67898",
+                        "invoice_number": "INV-LEGACY-1",
+                        "status": "posted",
+                        "customer_id": "${customerId.value}",
+                        "customer_name": "Legacy Server",
+                        "date": "2026-11-19",
+                        "subtotal": "100.00",
+                        "discount": "0.00",
+                        "tax": "0.00",
+                        "total": "100.00",
+                        "paid": "0.00",
+                        "remaining": "100.00",
+                        "currency": "USD",
+                        "currency_minor_units": 2,
+                        "payment_status": "ON_CREDIT",
+                        "created_at": null
+                    }
+                ]
+            }
+            """.trimIndent()
+        )
+        val compatResult = client.getSalesInvoices(companyId, token = validToken)
+        assertTrue(compatResult.toString(), compatResult is MerchantReadResult.Success)
+        val compatItems = (compatResult as MerchantReadResult.Success).value.invoices
+        assertNull(compatItems[0].returned)
+        assertNull(compatItems[0].returnedExact)
+        assertEquals(BigDecimal("50.000000"), compatItems[0].remainingExact)
+        assertNull(MerchantReadAdapter.toLiveInvoiceRecord(compatItems[0]).returnedExact)
+        assertNull(compatItems[1].returned)
+        assertNull(compatItems[1].totalExact)
+        assertNull(compatItems[1].paidExact)
+        assertNull(compatItems[1].returnedExact)
+        assertNull(compatItems[1].remainingExact)
+        assertNull(MerchantReadAdapter.toLiveInvoiceRecord(compatItems[1]).returnedExact)
+    }
+
+    @Test
+    fun testSalesInvoiceDetail_WithBackendExactAndReturnedFields_ParsesAndAdapts() {
+        val mock = MockTransport()
+        mock.nextResponse = TransportResponse(
+            statusCode = 200,
+            headers = mapOf("Content-Type" to "application/json"),
+            body = """
+            {
+                "id": "${invoiceId.value}",
+                "company_id": "${companyId.value}",
+                "invoice_number": "INV-DETAIL-EXACT-01",
+                "status": "posted",
+                "payment_status": "PARTIAL",
+                "customer_id": "${customerId.value}",
+                "customer_name": "Amman Distributor",
+                "date": "2026-12-02",
+                "currency": "JOD",
+                "currency_minor_units": 3,
+                "subtotal": "100.000",
+                "discount": "0.000",
+                "tax": "16.000",
+                "total": "116.005",
+                "paid": "50.002",
+                "returned": "10.000",
+                "total_exact": "116.005000",
+                "paid_exact": "50.002000",
+                "returned_exact": "10.000000",
+                "remaining_exact": "56.003000",
+                "remaining": "56.003",
+                "lines": [
+                    {
+                        "id": "01JCV8X9M2NQW3TYZ4R5S6789A",
+                        "product_id": "${productId.value}",
+                        "product_name": "Olive Oil Case",
+                        "unit": "Box",
+                        "quantity": "2.0000",
+                        "unit_price": "50.000",
+                        "line_total": "100.000",
+                        "tax_rate": "16.00",
+                        "discount": "0.000"
+                    }
+                ],
+                "thermal_receipt": {
+                    "store_name_ar": "متجر",
+                    "store_name_en": "Trader Store",
+                    "city_ar": "عمان",
+                    "city_en": "Amman",
+                    "phone": "0790000000",
+                    "tax_number": "123456789",
+                    "invoice_number": "INV-DETAIL-EXACT-01",
+                    "date_time": "2026-12-02 12:00",
+                    "cashier": "Secret Cashier",
+                    "customer_name": "Amman Distributor",
+                    "subtotal": "100.000",
+                    "discount": "0.000",
+                    "tax": "16.000",
+                    "grand_total": "116.005",
+                    "paid_amount": "50.002",
+                    "returned_amount": "10.000",
+                    "total_exact": "116.005000",
+                    "paid_exact": "50.002000",
+                    "returned_exact": "10.000000",
+                    "remaining_exact": "56.003000",
+                    "remaining_balance": "56.003",
+                    "currency": "JOD",
+                    "lines": [
+                        {
+                            "id": "01JCV8X9M2NQW3TYZ4R5S6789A",
+                            "product_id": "${productId.value}",
+                            "product_name": "Olive Oil Case",
+                            "unit": "Box",
+                            "quantity": "2.0000",
+                            "unit_price": "50.000",
+                            "line_total": "100.000",
+                            "tax_rate": "16.00",
+                            "discount": "0.000"
+                        }
+                    ]
+                }
+            }
+            """.trimIndent()
+        )
+
+        val client = MerchantReadClient(mock, "https://api.example.com")
+        val result = client.getSalesInvoiceDetail(companyId, invoiceId, token = validToken)
+        assertTrue(result.toString(), result is MerchantReadResult.Success)
+        val detail = (result as MerchantReadResult.Success).value
+        assertEquals(BigDecimal("10.000"), detail.returned)
+        assertEquals(BigDecimal("116.005000"), detail.totalExact)
+        assertEquals(BigDecimal("50.002000"), detail.paidExact)
+        assertEquals(BigDecimal("10.000000"), detail.returnedExact)
+        assertEquals(BigDecimal("56.003000"), detail.remainingExact)
+        assertFalse(detail.toString().contains("Amman Distributor"))
+
+        val thermal = detail.thermalReceipt!!
+        assertEquals(BigDecimal("10.000"), thermal.returnedAmount)
+        assertEquals(BigDecimal("116.005000"), thermal.totalExact)
+        assertEquals(BigDecimal("10.000000"), thermal.returnedExact)
+        assertFalse(thermal.toString().contains("Secret Cashier"))
+        assertFalse(thermal.toString().contains("Amman Distributor"))
+        assertFalse(thermal.toString().contains("0790000000"))
+
+        val live = MerchantReadAdapter.toLiveInvoiceRecord(detail)
+        assertEquals(BigDecimal("116.005000"), live.totalExact)
+        assertEquals(BigDecimal("50.002000"), live.paidExact)
+        assertEquals(BigDecimal("10.000000"), live.returnedExact)
+        assertEquals(BigDecimal("56.003000"), live.remainingDebitExact)
+    }
+
+    @Test
+    fun testSalesInvoice_NegativeSchemaPrecisionAndSemanticChecks_RejectStrict() {
+        val mock = MockTransport()
+        val client = MerchantReadClient(mock, "https://api.example.com")
+
+        fun listEnvelope(itemJson: String): String = """
+            {
+                "company_id": "${companyId.value}",
+                "count": 1,
+                "has_more": false,
+                "next_cursor": null,
+                "invoices": [$itemJson]
+            }
+        """.trimIndent()
+
+        fun baseItem(extraFields: String = "", overrides: Map<String, String> = emptyMap()): String {
+            val fields = linkedMapOf(
+                "id" to "\"${invoiceId.value}\"",
+                "invoice_number" to "\"INV-NEG-1\"",
+                "status" to "\"posted\"",
+                "customer_id" to "\"${customerId.value}\"",
+                "customer_name" to "\"Customer\"",
+                "date" to "\"2026-12-02\"",
+                "subtotal" to "\"100.00\"",
+                "discount" to "\"0.00\"",
+                "tax" to "\"0.00\"",
+                "total" to "\"100.00\"",
+                "paid" to "\"100.00\"",
+                "returned" to "\"0.00\"",
+                "total_exact" to "\"100.000000\"",
+                "paid_exact" to "\"100.000000\"",
+                "returned_exact" to "\"0\"",
+                "remaining_exact" to "\"0\"",
+                "remaining" to "\"0.00\"",
+                "currency" to "\"USD\"",
+                "currency_minor_units" to "2",
+                "payment_status" to "\"PAID_CASH\"",
+                "created_at" to "\"2026-12-02T10:00:00Z\""
+            )
+            fields.putAll(overrides)
+            val body = fields.entries.joinToString(", ") { (k, v) -> "\"$k\": $v" }
+            return if (extraFields.isBlank()) "{ $body }" else "{ $body, $extraFields }"
+        }
+
+        val invalidListCases = listOf(
+            "unknown field rejected" to baseItem(extraFields = "\"unexpected_field\": \"drift\""),
+            "cost leakage field rejected" to baseItem(extraFields = "\"cogs_total\": \"50.00\""),
+            "explicit null total_exact rejected" to baseItem(overrides = mapOf("total_exact" to "null")),
+            "explicit null returned rejected" to baseItem(overrides = mapOf("returned" to "null")),
+            "explicit null returned_exact rejected" to baseItem(overrides = mapOf("returned_exact" to "null")),
+            "IEEE float total_exact rejected" to baseItem(overrides = mapOf("total_exact" to "100.0")),
+            "exceeds 6 fractional digits rejected" to baseItem(overrides = mapOf("total_exact" to "\"100.0000001\"")),
+            "display precision exceeds cmu=2 rejected" to baseItem(overrides = mapOf("total" to "\"100.005\"", "total_exact" to "\"100.005000\"")),
+            "exact vs display HALF_UP mismatch rejected" to baseItem(overrides = mapOf("total" to "\"100.00\"", "total_exact" to "\"100.050000\"")),
+            "partial exact triad missing remaining_exact rejected" to baseItem().replace("\"remaining_exact\": \"0\", ", ""),
+            "returned without returned_exact rejected" to baseItem().replace("\"returned_exact\": \"0\", ", ""),
+            "returned_exact without returned rejected" to baseItem().replace("\"returned\": \"0.00\", ", ""),
+            "negative returned rejected" to baseItem(overrides = mapOf("returned" to "\"-1.00\"", "returned_exact" to "\"-1.000000\"")),
+            "posted remaining_exact mismatch rejected" to baseItem(overrides = mapOf("paid" to "\"20.00\"", "paid_exact" to "\"20.000000\"", "remaining" to "\"50.00\"", "remaining_exact" to "\"50.000000\"", "payment_status" to "\"PARTIAL\"")),
+            "payment_status PAID_CASH with positive remaining rejected" to baseItem(overrides = mapOf("paid" to "\"20.00\"", "paid_exact" to "\"20.000000\"", "remaining" to "\"80.00\"", "remaining_exact" to "\"80.000000\"", "payment_status" to "\"PAID_CASH\"")),
+            "draft with non-zero paid rejected" to baseItem(overrides = mapOf("status" to "\"draft\"", "payment_status" to "\"ON_CREDIT\"")),
+            "void with non-zero remaining rejected" to baseItem(overrides = mapOf("status" to "\"void\"", "paid" to "\"0.00\"", "paid_exact" to "\"0\"", "remaining" to "\"100.00\"", "remaining_exact" to "\"100.000000\"", "payment_status" to "\"ON_CREDIT\""))
+        )
+
+        for ((label, payloadItem) in invalidListCases) {
+            mock.nextResponse = TransportResponse(200, mapOf("Content-Type" to "application/json"), listEnvelope(payloadItem))
+            val res = client.getSalesInvoices(companyId, token = validToken)
+            assertTrue("Expected SchemaError for [$label], got $res", res is MerchantReadResult.SchemaError)
+        }
+
+        // Detail thermal_receipt mismatch & unknown field inside thermal_receipt
+        val mismatchedThermalDetail = """
+            {
+                "id": "${invoiceId.value}",
+                "company_id": "${companyId.value}",
+                "invoice_number": "INV-THERMAL-MISMATCH",
+                "status": "posted",
+                "payment_status": "PAID_CASH",
+                "customer_id": "${customerId.value}",
+                "customer_name": "Customer",
+                "date": "2026-12-02",
+                "currency": "USD",
+                "currency_minor_units": 2,
+                "subtotal": "50.00",
+                "discount": "0.00",
+                "tax": "0.00",
+                "total": "50.00",
+                "paid": "50.00",
+                "returned": "0.00",
+                "total_exact": "50.000000",
+                "paid_exact": "50.000000",
+                "returned_exact": "0",
+                "remaining_exact": "0",
+                "remaining": "0.00",
+                "lines": [],
+                "thermal_receipt": {
+                    "store_name_ar": null,
+                    "store_name_en": null,
+                    "city_ar": null,
+                    "city_en": null,
+                    "phone": null,
+                    "tax_number": null,
+                    "invoice_number": "INV-THERMAL-MISMATCH",
+                    "date_time": "2026-12-02 12:00",
+                    "cashier": null,
+                    "customer_name": null,
+                    "subtotal": "50.00",
+                    "discount": "0.00",
+                    "tax": "0.00",
+                    "grand_total": "50.00",
+                    "paid_amount": "50.00",
+                    "returned_amount": "5.00",
+                    "total_exact": "50.000000",
+                    "paid_exact": "50.000000",
+                    "returned_exact": "5.000000",
+                    "remaining_exact": "0",
+                    "remaining_balance": "0.00",
+                    "currency": "USD",
+                    "lines": []
+                }
+            }
+        """.trimIndent()
+        mock.nextResponse = TransportResponse(200, mapOf("Content-Type" to "application/json"), mismatchedThermalDetail)
+        val thermalMismatchResult = client.getSalesInvoiceDetail(companyId, invoiceId, token = validToken)
+        assertTrue("Expected SchemaError on thermal_receipt returned mismatch", thermalMismatchResult is MerchantReadResult.SchemaError)
+    }
+
+    @Test
+    fun testSalesInvoiceDomainAdapter_PreservesServerPaidReturnedStatusLocalOverTenderAndContracts() {
+        val mock = MockTransport()
+        val client = MerchantReadClient(mock, "https://api.example.com")
+        mock.nextResponse = TransportResponse(
+            statusCode = 200,
+            headers = mapOf("Content-Type" to "application/json"),
+            body = """
+            {
+                "company_id": "${companyId.value}",
+                "count": 5,
+                "has_more": false,
+                "next_cursor": null,
+                "invoices": [
+                    {
+                        "id": "01JCV8X9M2NQW3TYZ4R5S67891",
+                        "invoice_number": "INV-PART-RET-1",
+                        "status": "posted",
+                        "customer_id": "${customerId.value}",
+                        "customer_name": "Partial Returned Customer",
+                        "date": "2026-12-02",
+                        "subtotal": "100.01",
+                        "discount": "0.00",
+                        "tax": "0.00",
+                        "total": "100.01",
+                        "paid": "40.00",
+                        "returned": "10.00",
+                        "total_exact": "100.006000",
+                        "paid_exact": "40.004000",
+                        "returned_exact": "10.002000",
+                        "remaining_exact": "50.000000",
+                        "remaining": "50.00",
+                        "currency": "USD",
+                        "currency_minor_units": 2,
+                        "payment_status": "PARTIAL",
+                        "created_at": null
+                    },
+                    {
+                        "id": "01JCV8X9M2NQW3TYZ4R5S67892",
+                        "invoice_number": "INV-FULL-RET-2",
+                        "status": "posted",
+                        "customer_id": "${customerId.value}",
+                        "customer_name": "Full Return Unpaid",
+                        "date": "2026-12-02",
+                        "subtotal": "100.00",
+                        "discount": "0.00",
+                        "tax": "0.00",
+                        "total": "100.00",
+                        "paid": "0.00",
+                        "returned": "100.00",
+                        "total_exact": "100.000000",
+                        "paid_exact": "0",
+                        "returned_exact": "100.000000",
+                        "remaining_exact": "0",
+                        "remaining": "0.00",
+                        "currency": "USD",
+                        "currency_minor_units": 2,
+                        "payment_status": "PAID",
+                        "created_at": null
+                    },
+                    {
+                        "id": "01JCV8X9M2NQW3TYZ4R5S67893",
+                        "invoice_number": "INV-CRED-RET-3",
+                        "status": "posted",
+                        "customer_id": "${customerId.value}",
+                        "customer_name": "Credit Partial Return",
+                        "date": "2026-12-02",
+                        "subtotal": "100.00",
+                        "discount": "0.00",
+                        "tax": "0.00",
+                        "total": "100.00",
+                        "paid": "0.00",
+                        "returned": "30.00",
+                        "total_exact": "100.000000",
+                        "paid_exact": "0",
+                        "returned_exact": "30.000000",
+                        "remaining_exact": "70.000000",
+                        "remaining": "70.00",
+                        "currency": "USD",
+                        "currency_minor_units": 2,
+                        "payment_status": "ON_CREDIT",
+                        "created_at": null
+                    },
+                    {
+                        "id": "01JCV8X9M2NQW3TYZ4R5S67894",
+                        "invoice_number": "INV-PAID-NONCASH-4",
+                        "status": "posted",
+                        "customer_id": "${customerId.value}",
+                        "customer_name": "Settled Non-Cash",
+                        "date": "2026-12-02",
+                        "subtotal": "80.00",
+                        "discount": "0.00",
+                        "tax": "0.00",
+                        "total": "80.00",
+                        "paid": "80.00",
+                        "returned": "0.00",
+                        "total_exact": "80.000000",
+                        "paid_exact": "80.000000",
+                        "returned_exact": "0",
+                        "remaining_exact": "0",
+                        "remaining": "0.00",
+                        "currency": "USD",
+                        "currency_minor_units": 2,
+                        "payment_status": "PAID",
+                        "created_at": null
+                    },
+                    {
+                        "id": "01JCV8X9M2NQW3TYZ4R5S67895",
+                        "invoice_number": "INV-CASH-OVERTENDER-5",
+                        "status": "posted",
+                        "customer_id": "${customerId.value}",
+                        "customer_name": "Cash Over Tender",
+                        "date": "2026-12-02",
+                        "subtotal": "50.00",
+                        "discount": "0.00",
+                        "tax": "0.00",
+                        "total": "50.00",
+                        "paid": "50.00",
+                        "returned": "0.00",
+                        "total_exact": "50.000000",
+                        "paid_exact": "50.000000",
+                        "returned_exact": "0",
+                        "remaining_exact": "0",
+                        "remaining": "0.00",
+                        "currency": "USD",
+                        "currency_minor_units": 2,
+                        "payment_status": "PAID_CASH",
+                        "created_at": null
+                    }
+                ]
+            }
+            """.trimIndent()
+        )
+        val result = client.getSalesInvoices(companyId, token = validToken)
+        assertTrue(result.toString(), result is MerchantReadResult.Success)
+        val items = (result as MerchantReadResult.Success).value.invoices
+
+        val partialRet = MerchantReadAdapter.toDomainInvoiceRecord(items[0])
+        assertEquals(BigDecimal("40.004000"), partialRet.serverPaidExact)
+        assertEquals(BigDecimal("10.002000"), partialRet.serverReturnedExact)
+        assertEquals("PARTIAL", partialRet.serverPaymentStatus)
+        assertEquals(BigDecimal("40.004000"), partialRet.settledPaidExact)
+        assertEquals(InvoicePaymentStatus.PARTIAL, partialRet.paymentStatus)
+
+        val fullReturnUnpaid = MerchantReadAdapter.toDomainInvoiceRecord(items[1])
+        assertEquals(BigDecimal("0"), fullReturnUnpaid.serverPaidExact)
+        assertEquals(BigDecimal("100.000000"), fullReturnUnpaid.serverReturnedExact)
+        assertEquals("PAID", fullReturnUnpaid.serverPaymentStatus)
+        assertEquals(BigDecimal("0"), fullReturnUnpaid.settledPaidExact)
+        assertEquals(InvoicePaymentStatus.SETTLED, fullReturnUnpaid.paymentStatus)
+
+        val creditPartialReturn = MerchantReadAdapter.toDomainInvoiceRecord(items[2])
+        assertEquals(BigDecimal("0"), creditPartialReturn.settledPaidExact)
+        assertEquals(BigDecimal("30.000000"), creditPartialReturn.serverReturnedExact)
+        assertEquals(InvoicePaymentStatus.ON_CREDIT, creditPartialReturn.paymentStatus)
+
+        val nonCashPaid = MerchantReadAdapter.toDomainInvoiceRecord(items[3])
+        assertEquals(BigDecimal("80.000000"), nonCashPaid.settledPaidExact)
+        assertEquals(InvoicePaymentStatus.PAID, nonCashPaid.paymentStatus)
+
+        val localOverTender = InvoiceRecord(
+            id = "local-over-tender",
+            invoiceNumber = 5,
+            timestamp = "2026-12-02 10:00",
+            items = emptyList(),
+            subtotalExact = BigDecimal("50.00"),
+            discountExact = BigDecimal.ZERO,
+            netTotalExact = BigDecimal("50.00"),
+            cashReceivedExact = BigDecimal("100.00"),
+            changeReturnedExact = BigDecimal("50.00"),
+            customerNote = "Walk-in",
+            cashierNameAr = "أحمد",
+            cashierNameEn = "Ahmad",
+            isPaidInFull = true,
+            remainingDebitExact = BigDecimal.ZERO,
+            hasLocalTenderDetails = true,
+            currency = "USD",
+            currencyMinorUnits = 2
+        )
+        val mergedOverTender = MerchantReadAdapter.toDomainInvoiceRecord(items[4], localOverTender)
+        assertTrue(mergedOverTender.hasLocalTenderDetails)
+        assertEquals(BigDecimal("100.00"), mergedOverTender.cashReceivedExact)
+        assertEquals(BigDecimal("50.00"), mergedOverTender.changeReturnedExact)
+        assertEquals(BigDecimal("50.000000"), mergedOverTender.settledPaidExact)
+        assertEquals(InvoicePaymentStatus.PAID_CASH, mergedOverTender.paymentStatus)
+
+        // Intermediate HomeRecentInvoice preserves paid & paymentStatus without inventing unknown returnedExact
+        val recentSettledNoPay = HomeRecentInvoice(
+            id = ServerUlid.parse("01JCV8X9M2NQW3TYZ4R5S67896"),
+            invoiceNumber = "INV-RECENT-1",
+            customerName = "Recent Return",
+            date = "2026-12-02",
+            total = BigDecimal("100.00"),
+            paid = BigDecimal("0.00"),
+            remaining = BigDecimal("0.00"),
+            currency = "USD",
+            paymentStatus = "PAID"
+        )
+        val domainRecent = MerchantReadAdapter.toDomainInvoiceRecord(recentSettledNoPay)
+        assertEquals(BigDecimal("0.00"), domainRecent.settledPaidExact)
+        assertNull(domainRecent.serverReturnedExact)
+        assertEquals("PAID", domainRecent.serverPaymentStatus)
+        assertEquals(InvoicePaymentStatus.SETTLED, domainRecent.paymentStatus)
+
+        // Legacy InvoiceRecord (no new fields) preserves legacy/demo fallback behavior
+        val legacyPartial = InvoiceRecord(
+            id = "legacy-partial",
+            invoiceNumber = 10,
+            timestamp = "2026-11-01 10:00",
+            items = emptyList(),
+            subtotalIls = 158.0,
+            discountIls = 0.0,
+            netTotalIls = 158.0,
+            cashReceivedIls = 58.0,
+            changeReturnedIls = 0.0,
+            customerNote = "Legacy",
+            cashierNameAr = "أ",
+            cashierNameEn = "A",
+            isPaidInFull = false,
+            remainingDebitIls = 100.0
+        )
+        assertNull(legacyPartial.serverPaidExact)
+        assertNull(legacyPartial.serverReturnedExact)
+        assertNull(legacyPartial.serverPaymentStatus)
+        assertEquals(0, BigDecimal("58.00").compareTo(legacyPartial.settledPaidExact))
+        assertEquals(InvoicePaymentStatus.PARTIAL, legacyPartial.paymentStatus)
+
+        // Constructor contract validation for new nullable server fields
+        val negativePaid = runCatching {
+            localOverTender.copy(serverPaidExact = BigDecimal("-0.01"))
+        }
+        assertTrue(negativePaid.exceptionOrNull() is IllegalArgumentException)
+        val negativeReturned = runCatching {
+            localOverTender.copy(serverReturnedExact = BigDecimal("-0.01"))
+        }
+        assertTrue(negativeReturned.exceptionOrNull() is IllegalArgumentException)
+        val invalidStatus = runCatching {
+            localOverTender.copy(serverPaymentStatus = "UNKNOWN_STATUS")
+        }
+        assertTrue(invalidStatus.exceptionOrNull() is IllegalArgumentException)
     }
 }

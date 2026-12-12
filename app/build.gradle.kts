@@ -45,8 +45,8 @@ android {
     applicationId = "com.aistudio.smalltrader.psdukx"
     minSdk = 24
     targetSdk = 36
-    versionCode = 7
-    versionName = "1.4.1"
+    versionCode = 15
+    versionName = "1.4.9"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -115,7 +115,29 @@ android {
     compose = true
     buildConfig = true
   }
-  testOptions { unitTests { isIncludeAndroidResources = true } }
+  testOptions {
+    unitTests {
+      isIncludeAndroidResources = true
+      all { test ->
+        val testForkEvery = project.findProperty("smalltrader.testForkEvery")?.toString()?.toLongOrNull() ?: 20L
+        test.forkEvery = testForkEvery
+        val ioParallelism = project.findProperty("smalltrader.testIoParallelism")?.toString()?.takeIf { it.isNotBlank() } ?: "8"
+        test.systemProperty("kotlinx.coroutines.io.parallelism", ioParallelism)
+        if (project.findProperty("smalltrader.lowThreadTests")?.toString()?.toBoolean() == true) {
+          test.maxParallelForks = 1
+          test.maxHeapSize = "768m"
+          test.jvmArgs(
+            "-XX:ActiveProcessorCount=1",
+            "-XX:+UseSerialGC",
+            "-XX:-TieredCompilation",
+            "-XX:CICompilerCount=1",
+            "-Xss512k",
+            "-XX:ReservedCodeCacheSize=256m"
+          )
+        }
+      }
+    }
+  }
   dependenciesInfo {
     includeInApk = false
     includeInBundle = true
