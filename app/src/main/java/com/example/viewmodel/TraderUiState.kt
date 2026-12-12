@@ -215,6 +215,7 @@ data class TraderUiState(
 
     // Expenses
     val expenses: List<ExpenseEntry> = emptyList(),
+    val expenseCategoryStatus: ReadStatus? = null,
     val serverExpenseCategories: List<com.example.model.ServerExpenseCategory> = emptyList(),
     val lastExpenseActionMessageAr: String? = null,
     val lastExpenseActionMessageEn: String? = null,
@@ -556,8 +557,8 @@ data class TraderUiState(
         get() = if (todayInvoiceCount == 0) 0.0 else todaySalesTotalIls / todayInvoiceCount
 
     val totalExpensesIls: Double
-        get() = expenses.fold(BigDecimal.ZERO) { acc, exp ->
-            acc.add(BigDecimal(exp.amountIls.toString()))
+        get() = expenses.filter { !it.reversed && it.currency == "ILS" }.fold(BigDecimal.ZERO) { acc, exp ->
+            acc.add(exp.amountExact)
         }.setScale(2, RoundingMode.HALF_UP).toDouble()
 
     // Physical cash drawer reflects only net cash physically collected or disbursed in this shift
@@ -586,8 +587,8 @@ data class TraderUiState(
 
     val shiftExpensesIls: Double
         get() = expenses
-            .filter { it.date.startsWith(todayDate) && it.amountIls > 0.0 }
-            .fold(BigDecimal.ZERO) { acc, exp -> acc.add(BigDecimal(exp.amountIls.toString())) }
+            .filter { !it.reversed && it.currency == "ILS" && it.date.startsWith(todayDate) && it.amountExact.signum() > 0 }
+            .fold(BigDecimal.ZERO) { acc, exp -> acc.add(exp.amountExact) }
             .setScale(2, RoundingMode.HALF_UP).toDouble()
 
     val historicalExpensesIls: Double

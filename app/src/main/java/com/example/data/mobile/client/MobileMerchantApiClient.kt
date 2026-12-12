@@ -328,6 +328,19 @@ class MobileMerchantApiClient(
         return execute(HttpMethod.POST, path, body = payload, idempotencyKey = UUID.randomUUID().toString())
     }
 
+    fun changeSalePrice(
+        companyId: ServerUlid,
+        productId: ServerUlid,
+        unitId: ServerUlid,
+        previous: BigDecimal?,
+        price: BigDecimal
+    ): Result<StrictJsonObject> {
+        val path = "/api/mobile/v1/companies/${companyId.value}/products/${productId.value}"
+        val prior = previous?.let { "\"${it.toPlainString()}\"" } ?: "null"
+        val body = """{"sale_price_change":{"unit_id":"${unitId.value}","previous":$prior,"price":"${price.toPlainString()}"}}"""
+        return execute(HttpMethod.PUT, path, body = body, idempotencyKey = UUID.randomUUID().toString())
+    }
+
     fun updateProduct(
         companyId: ServerUlid,
         productId: ServerUlid,

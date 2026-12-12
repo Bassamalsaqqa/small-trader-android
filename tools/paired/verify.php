@@ -965,5 +965,20 @@ CompanyScope::executeWithoutScope(function () use ($handoff, $fixtureSpecs, $ass
         'inventory_cost_states' => 0,
         'six_reconciliations_healthy' => true,
     ];
+    // In a new fixture, only committed sales and payments should consume either document sequence.
+    $summary['numbering'] = [];
+    foreach ($handoff['fixtures'] as $fixture) {
+        $company = Company::query()->where('public_id', $fixture['company'])->sole();
+        $summary['numbering'][$fixture['key']] = [];
+        foreach (['sales_invoice', 'customer_payment'] as $type) {
+            $consumed = (int) Illuminate\Support\Facades\DB::table('document_sequences')
+                ->where('company_id', $company->id)->where('document_type', $type)
+                ->sum(Illuminate\Support\Facades\DB::raw('next_number - 1'));
+            if ($consumed !== (int) $fixture['expected_sales']) {
+                throw new RuntimeException("Unexpected document sequence consumption for {$fixture['key']}, {$type}: {$consumed}");
+            }
+            $summary['numbering'][$fixture['key']][$type] = $consumed;
+        }
+    }
     fwrite(STDOUT, json_encode($summary, JSON_PRETTY_PRINT | JSON_THROW_ON_ERROR).PHP_EOL);
 });

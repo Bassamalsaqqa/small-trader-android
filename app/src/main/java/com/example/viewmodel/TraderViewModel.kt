@@ -237,15 +237,6 @@ class TraderViewModel(
                 _uiState.update { current -> current.copy(supplierPayments = list) }
             }
         }
-        viewModelScope.launch {
-            try {
-                if (!ensureActiveScope()) return@launch
-                val cats = repository.getServerExpenseCategories()
-                if (ensureActiveScope() && cats.isNotEmpty()) {
-                    _uiState.update { current -> current.copy(serverExpenseCategories = cats) }
-                }
-            } catch (_: Exception) {}
-        }
 
     }
 
@@ -314,6 +305,8 @@ class TraderViewModel(
                 purchaseBills = emptyList(),
                 supplierPayments = emptyList(),
                 expenses = emptyList(),
+                serverExpenseCategories = emptyList(),
+                expenseCategoryStatus = null,
                 invoices = emptyList(),
                 basket = emptyList(),
                 savedDrafts = emptyList(),
@@ -1280,6 +1273,7 @@ class TraderViewModel(
         _uiState.update { it.copy(readStatus = it.readStatus + (screen to ReadStatus.LOADING)) }
         viewModelScope.launch {
             val result = when (screen) {
+                TraderScreen.EXPENSES -> repository.refreshExpenses()
                 TraderScreen.HOME -> repository.refreshHomeMetrics()
                 TraderScreen.PRODUCTS_CATALOG -> repository.refreshProducts()
                 TraderScreen.CUSTOMERS -> repository.refreshCustomers()
@@ -1320,6 +1314,12 @@ class TraderViewModel(
         productId: String,
         newPriceIls: Double,
         onComplete: (Boolean) -> Unit = {}
+    ): Boolean = updateProductPrice(productId, BigDecimal.valueOf(newPriceIls), onComplete)
+
+    fun updateProductPrice(
+        productId: String,
+        newPriceIls: BigDecimal,
+        onComplete: (Boolean) -> Unit = {}
     ): Boolean {
         if (!acquireActionLock()) {
             onComplete(false)
@@ -1332,7 +1332,7 @@ class TraderViewModel(
                 val result = kotlinx.coroutines.runBlocking { repository.updateProductPrice(productId, newPriceIls, session) }
                 val success = if (result.isSuccess) {
                     syncFromRepository()
-                    val formattedPrice = WesternFormatters.formatIls(newPriceIls)
+                    val formattedPrice = WesternFormatters.formatCurrency(newPriceIls, _uiState.value.businessInfo.defaultCurrency)
                     _uiState.update {
                         it.copy(
                             lastInventoryActionMessageAr = "تم تحديث سعر البيع إلى $formattedPrice",
@@ -1371,7 +1371,7 @@ class TraderViewModel(
                 }
                 val success = if (result.isSuccess) {
                     syncFromRepository()
-                    val formattedPrice = WesternFormatters.formatIls(newPriceIls)
+                    val formattedPrice = WesternFormatters.formatCurrency(newPriceIls, _uiState.value.businessInfo.defaultCurrency)
                     _uiState.update {
                         it.copy(
                             lastInventoryActionMessageAr = "تم تحديث سعر البيع إلى $formattedPrice",
@@ -4096,7 +4096,19 @@ class TraderViewModel(
     }
 
     fun openAddExpenseDialog(open: Boolean) {
-        if (open && !_uiState.value.currentSession.canManageExpenses()) return
+        val state = _uiState.value
+        if (open && (!state.currentSession.canRecordExpense() || !ensureActiveScope())) return
+        if (open && !state.currentSession.isDemoSession && state.expenseCategoryStatus != ReadStatus.LOADING) {
+            _uiState.update { it.copy(expenseCategoryStatus = ReadStatus.LOADING, serverExpenseCategories = emptyList()) }
+            viewModelScope.launch {
+                val result = repository.loadExpenseCategories()
+                if (!ensureActiveScope()) return@launch
+                _uiState.update { it.copy(
+                    expenseCategoryStatus = if (result.isSuccess) ReadStatus.READY else ReadStatus.FAILED,
+                    serverExpenseCategories = result.getOrNull().orEmpty()
+                ) }
+            }
+        }
         _uiState.update { it.copy(isAddExpenseDialogOpen = open) }
     }
 
@@ -4117,8 +4129,17 @@ class TraderViewModel(
         categoryId: String? = null,
         operationId: String = "",
         onComplete: (Boolean) -> Unit = {}
+    ): Boolean = addExpense(title, category, BigDecimal.valueOf(amountIls), categoryId, operationId, onComplete)
+
+    fun addExpense(
+        title: String,
+        category: ExpenseCategory,
+        amountIls: BigDecimal,
+        categoryId: String? = null,
+        operationId: String = "",
+        onComplete: (Boolean) -> Unit = {}
     ): Boolean {
-        if (!acquireActionLock()) {
+        if (!_uiState.value.currentSession.canRecordExpense() || !acquireActionLock()) {
             onComplete(false)
             return false
         }
@@ -4134,7 +4155,7 @@ class TraderViewModel(
                 val success = if (result.isSuccess) {
                     val recorded = result.getOrNull()
                     syncExpenses()
-                    val amtStr = WesternFormatters.formatIls(recorded?.amountIls ?: amountIls)
+                    val amtStr = WesternFormatters.formatIls(recorded?.amountExact ?: amountIls)
                     _uiState.update {
                         it.copy(
                             draftExpenseOperationId = repository.rotateDraftOperationId("expense"),
@@ -4175,13 +4196,13 @@ class TraderViewModel(
                 val success = if (result.isSuccess) {
                     val recorded = result.getOrNull()
                     syncExpenses()
-                    val amtStr = WesternFormatters.formatIls(recorded?.amountIls ?: amountIls)
+                    val amtStr = WesternFormatters.formatCurrency(recorded?.amountExact ?: amountIls, recorded?.currency ?: _uiState.value.businessInfo.defaultCurrency)
                     _uiState.update {
                         it.copy(
                             draftExpenseOperationId = repository.rotateDraftOperationId("expense"),
                             isAddExpenseDialogOpen = false,
-                            lastExpenseActionMessageAr = "تم تسجيل وصرف $amtStr (${category.labelAr}) من نقد الصندوق لليوم",
-                            lastExpenseActionMessageEn = "Recorded and disbursed $amtStr (${category.labelEn}) from today's cash drawer",
+                            lastExpenseActionMessageAr = "تم تسجيل مصروف بقيمة $amtStr",
+                            lastExpenseActionMessageEn = "Expense recorded: $amtStr",
                             isExpenseActionError = false
                         )
                     }

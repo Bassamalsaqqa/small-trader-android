@@ -6,7 +6,7 @@ Synthetic-only paired verification connecting the Android client (`ProductionTra
 
 - Historical code-9 source `5b8cbb5` passed **12 real sale vectors**, six reconciliations and foreign-tenant isolation against Account `90bf9bd`. This does not qualify a later Android or backend revision.
 - `tools/paired/backend.php` requires an explicit 40-character `PAIRED_BACKEND_SHA` and a clean tracked backend checkout. There is no implicit current-source fallback. The runner also requires an explicit `PAIRED_ANDROID_SHA` and clean tracked Android source. Pin both repositories in every result; successful runs retain `source-pins.json` alongside private test evidence.
-- Code-10 release qualification and live read-only bootstrap/parser checks are distinct from this synthetic financial harness. Exact combined performance-backend/code-10 pairing remains pending.
+- For each fixture the verifier checks that invoice and payment sequences advance once per committed sale. A successful pair covers only its pinned sources. Physical upgrade, retained outbox and live read-only acceptance remain separate.
 
 ## Fresh execution and failure evidence
 

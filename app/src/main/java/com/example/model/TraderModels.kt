@@ -66,10 +66,14 @@ data class UserSession(
     val permissions: Set<String>? = null
 ) {
     fun branch(lang: AppLanguage): String = lang.tr(branchNameAr, branchNameEn)
+    fun canViewCost(): Boolean = permissions?.contains("inventory.cost.view") ?: canManageInventory()
+    fun canAdjustStock(): Boolean = permissions?.contains("inventory.stock.adjust") ?: canManageInventory()
+    fun canEditProducts(): Boolean = permissions?.contains("inventory.product.manage") ?: canManageInventory()
     fun canManageInventory(): Boolean = permissions?.any { it in setOf("inventory.product.manage", "inventory.stock.view", "inventory.stock.adjust") } ?: (role == UserRole.OWNER || role == UserRole.MANAGER)
     fun canViewReports(): Boolean = permissions?.contains("reports.financial.view") ?: (role == UserRole.OWNER || role == UserRole.MANAGER)
     fun canManageSuppliers(): Boolean = permissions?.contains("vendors.view") ?: (role == UserRole.OWNER || role == UserRole.MANAGER)
-    fun canManageExpenses(): Boolean = permissions?.any { it in setOf("money.expense.view", "money.expense.manage") } ?: (role == UserRole.OWNER || role == UserRole.MANAGER)
+    fun canRecordExpense(): Boolean = canManageExpenses() && (permissions == null || "money.expense.manage" in permissions)
+    fun canManageExpenses(): Boolean = permissions?.contains("money.expense.view") ?: (role == UserRole.OWNER || role == UserRole.MANAGER)
     fun canApplyDiscounts(): Boolean = true
 }
 
@@ -1122,7 +1126,7 @@ data class ServerExpenseCategory(
     val nameEn: String,
     val code: String? = null
 ) {
-    fun name(lang: AppLanguage): String = lang.tr(nameAr, nameEn)
+    fun name(lang: AppLanguage): String = lang.tr(nameAr, nameEn).ifBlank { nameAr.ifBlank { nameEn } }
 }
 
 data class ExpenseEntry(
@@ -1132,7 +1136,11 @@ data class ExpenseEntry(
     val titleEn: String,
     val category: ExpenseCategory,
     val amountExact: BigDecimal,
-    val paidFrom: String = "الصندوق الرئيسي (كاش)"
+    val paidFrom: String = "الصندوق الرئيسي (كاش)",
+    val currency: String = "ILS",
+    val categoryName: String? = null,
+    val voucherNumber: String? = null,
+    val reversed: Boolean = false
 ) {
     constructor(
         id: String,
@@ -1388,6 +1396,14 @@ object WesternFormatters {
     fun currentDate(): String {
         val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.US)
         return sdf.format(Date())
+    }
+
+    /** Parse an editable money field without accepting exponents or rounding excess digits. */
+    fun parseMoneyInput(input: String, minorUnits: Int): BigDecimal? {
+        val value = sanitizeWesternDigits(input)
+        if (value.isEmpty() || value.any { it !in '0'..'9' && it != '.' }) return null
+        val amount = value.toBigDecimalOrNull() ?: return null
+        return amount.takeIf { it.signum() > 0 && it.stripTrailingZeros().scale() <= minorUnits }
     }
 
     fun sanitizeWesternDigits(input: String): String {

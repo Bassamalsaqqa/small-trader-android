@@ -880,6 +880,10 @@ class PairedProductionSaleTest {
                                     )
                                     val (_, mgrRepo) = mgrPair
                                     try {
+                                        // Exercise the same on-demand reads as the live expense screen.
+                                        mgrRepo.loadExpenseCategories().getOrThrow()
+                                        mgrRepo.refreshExpenses().getOrThrow()
+                                        assertTrue(mgrRepo.getExpenses().isEmpty())
                                         val mgrSession = UserSession(
                                             id = managerLogin.actor.id.value,
                                             name = mgrRepo.actorName,
@@ -890,6 +894,12 @@ class PairedProductionSaleTest {
                                             isDemoSession = false,
                                             deviceSessionName = managerDevice.value
                                         )
+                                        mgrRepo.refreshProducts().getOrThrow()
+                                        val product = requireNotNull(mgrRepo.findProductById(onlineRejectId))
+                                        val price = requireNotNull(product.priceExact)
+                                        // Exercise the guarded PUT without changing the fixture's economic intent.
+                                        mgrRepo.updateProductPrice(onlineRejectId, price, mgrSession).getOrThrow()
+                                        assertEquals(price, mgrRepo.findProductById(onlineRejectId)?.priceExact?.setScale(price.scale()))
                                         val adjMovement = mgrRepo.adjustProductStockExact(
                                             productId = onlineRejectId,
                                             deltaExact = BigDecimal("5.000000"),

@@ -4,16 +4,14 @@ Arabic-first (RTL) / English (LTR) Kotlin + Jetpack Compose (Material 3) POS, me
 
 ## Current Release & Verification Reality
 
-- **Release Identity:** Private manual-test candidate **`v1.4.4` (`versionCode = 10`)** is pinned to `f64db1fcc5662a6d3cbbbe7c9d01d7f20311b414`. Its signed APK SHA-256 is `10de894cc9c09f28d61de4ad72f310bb339300a2b5428cd75bf24f178b118d5c`; signer SHA-256 remains `97cf2b6a04223f59903a502d252986705ccca610bf01ddd737954357ecd328fc`. `applicationId = "com.aistudio.smalltrader.psdukx"`, origin `https://account.palsync.net`. Prior code-7/8/9 artifacts remain preserved. APKs and recovery/signing material stay private, outside GitHub. This is not stable-release or physical-device acceptance.
+- **Private acceptance build.** v1.4.9 (code 15) is frozen at `257313f74a0c6983ed6e744a52037687d5aa039c`. Its signed APK SHA-256 is `210d08477a467797493d5a7a528b7d2368ab45c1d0a048d038f191f095def62f`. The application ID remains `com.aistudio.smalltrader.psdukx`. Source changes after that commit require a new version code before distribution. Keep signing and recovery material outside Git.
+- **Live backend.** On 11 December 2026, Account `d9901069` served Mobile V1, merchant API and V2 at `https://account.palsync.net`. Online cash posting, offline sales and subscription enforcement were disabled. Disposable pairing fixtures enable isolated capabilities for testing only.
 - **Critical Signing & Outbox Safety:** The release signing certificate is **incompatible** with debug builds (`INSTALL_FAILED_UPDATE_INCOMPATIBLE`). **Preserve pending offline outbox records; NEVER uninstall an installation that has pending outbox data.**
 - **Default-OFF Flags (`gradle.properties` / `app/build.gradle.kts`):** `smalltrader.staffReadWorkspace=false`, `smalltrader.staffAllowHttpLoopback=false`, `smalltrader.offlineOwnerPilot=false`, `smalltrader.allowInsecureDebugSigningForRelease=false` (backend mobile & offline APIs also default **OFF**).
-- **Automated Verification:**
-  - Exact code-10 source above passed **1,046 tests / seven existing skips** (1,053 total, 92 suites), zero failures/errors; debug/release lint each passed with zero errors and 30 warnings. Auth-focused 132 and instrumented shift-close 26 passed. Standard minified R8 release build, application/version and same-certificate verification passed. Later source changes require their own qualification; these counts describe the pinned APK only.
-  - Paired real-HTTP harness ([`tools/paired/README.md`](tools/paired/README.md)): the code-9 source `5b8cbb5` passed 12 sale vectors and six reconciliations against Account `90bf9bd`. Exact combined performance-backend/code-10 paired execution remains pending; the standard suite skips it without a dedicated handoff.
-  - Root verified real HTTPS challenge/login, requested and legacy bootstrap, products, customers and home using compiled Android parsers against deployed Account `96c354497fc5df46d9634ac3da1f685d7804fb20`. The missing opt-in currency metadata blocker is corrected there. Authorized merchant/V2/online-sale gates are enabled globally under server permissions; offline capture/company policy, subscriptions and registration remain OFF. This read-only live check is not a financial posting or physical-device test.
+- **Verification.** Run the [real HTTP pair](tools/paired/README.md) with both source SHAs pinned. The ordinary unit suite skips it. Code 12 sign-in on the Poco X6 Pro does not qualify the code 15 upgrade. Verify retained data, Keystore, pending outbox, process death and EN/AR input on the owner device before release.
   - Contract validator (`tools/validate-mobile-contract.py`): validates schemas, OpenAPI 3.1, fixtures, JCS vectors, and `manifest.sha256` parity in normal and `-O` modes.
 - **Blocked / Unverified / Proposals:**
-  - **Physical device & KVM emulator:** **BLOCKED / UNVERIFIED** (no physical device/emulator for hardware `AndroidKeyStore`, `BOOT_COUNT`, TalkBack, IME, CameraX, or Bluetooth ESC/POS printing).
+  - **Device acceptance.** Emulator and JVM results do not establish physical Keystore retention, restart recovery, TalkBack, IME, CameraX or Bluetooth printing on the owner’s device.
   - **Deployment & Restore:** The Account web release is live from `main`. A current off-host snapshot restored and migrated successfully in isolation, with protected-record decryption and all six reconciliations. Historical and independent key-loss recovery remain unverified.
   - **Document Discounts & Shift Close:** Mobile document discounts are a **FUTURE PROPOSAL (NOT IMPLEMENTED)** — production checkout rejects nonzero discounts. Shift close UI remains **BLOCKED** pending backend contract guarantees ([Shift Count Blocker](docs/SHIFT_COUNT_CONTRACT_BLOCKER.md)).
 
@@ -50,7 +48,7 @@ See [Release Playbook](docs/RELEASING.md) for signed release builds and [Paired 
 | Document | Scope |
 |---|---|
 | [AGENTS.md](AGENTS.md) | Posting authority, decimal/JCS/idempotency/Keystore invariants |
-| [Release Playbook](docs/RELEASING.md) | **Single authority** for `v1.4.2` (`versionCode 8`) signing, upgrades & outbox safety |
+| [Release Playbook](docs/RELEASING.md) | Release signing, upgrades & outbox safety |
 | [Paired Financial Harness](tools/paired/README.md) | Real-HTTP Android <-> Laravel `tools/paired/` verification |
 | [Local Android Handoff](docs/LOCAL_ANDROID_HANDOFF.md) | Developer setup, build flags, and integration status |
 | [Surface Coverage Matrix](docs/SURFACE_COVERAGE.md) | Live-wired vs debug-demo vs simulated vs blocked surfaces |

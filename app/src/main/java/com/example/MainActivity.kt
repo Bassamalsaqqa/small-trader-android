@@ -541,9 +541,11 @@ fun SmallTraderApp(
                         }
 
                         TraderScreen.EXPENSES -> {
+                            androidx.compose.runtime.LaunchedEffect(traderViewModel) { traderViewModel.loadScreen(TraderScreen.EXPENSES) }
                             ExpensesScreen(
                                 state = state,
                                 onOpenAddExpenseDialog = { traderViewModel.openAddExpenseDialog(true) },
+                                onRetry = { traderViewModel.loadScreen(TraderScreen.EXPENSES, retry = true) },
                                 onDismissFeedback = traderViewModel::dismissExpenseFeedback
                             )
                         }
@@ -731,10 +733,11 @@ fun SmallTraderApp(
 
                 // Add Expense Dialog
                 if (state.isAddExpenseDialogOpen) {
-                    screenStates.SaveableStateProvider("form_expense_${state.expenses.size}") {
+                    screenStates.SaveableStateProvider("form_expense_${state.draftExpenseOperationId}") {
                     AddExpenseDialog(
                         state = state,
                         onDismiss = { traderViewModel.openAddExpenseDialog(false) },
+                        onRetry = { traderViewModel.openAddExpenseDialog(true) },
                         onConfirmExpense = { title, category, amountIls, categoryId ->
                             traderViewModel.addExpense(title, category, amountIls, categoryId)
                         }

@@ -26,6 +26,32 @@ import java.math.BigDecimal
 import java.math.RoundingMode
 
 class ExampleUnitTest {
+    @Test
+    fun expenseVisibilityAndRecordingRespectTheTwoServerPermissions() {
+        val reader = UserSession("1", "Clerk", "clerk", UserRole.OWNER, "", "", isDemoSession = false,
+            permissions = setOf("money.expense.view"))
+        assertTrue(reader.canManageExpenses())
+        assertFalse(reader.canRecordExpense())
+        val warehouse = reader.copy(permissions = setOf("inventory.stock.view"))
+        assertFalse(warehouse.canEditProducts())
+        assertFalse(warehouse.canAdjustStock())
+        assertFalse(warehouse.canViewCost())
+        assertTrue(warehouse.copy(permissions = setOf("inventory.stock.adjust")).canAdjustStock())
+        assertFalse(reader.copy(permissions = setOf("money.expense.manage")).canRecordExpense())
+        assertTrue(reader.copy(permissions = setOf("money.expense.view", "money.expense.manage")).canRecordExpense())
+    }
+
+    @Test
+    fun moneyEntryKeepsExactLocalizedAmountsAndRejectsImplicitRounding() {
+        assertEquals(BigDecimal("1234.56"), WesternFormatters.parseMoneyInput("١٬٢٣٤٫٥٦", 2))
+        assertEquals(BigDecimal("90071992547409.93"), WesternFormatters.parseMoneyInput("90071992547409.93", 2))
+        assertEquals(BigDecimal("12.345"), WesternFormatters.parseMoneyInput("12.345", 3))
+        assertEquals(BigDecimal("12.30"), WesternFormatters.parseMoneyInput("12,30", 2))
+        for (invalid in listOf("", "-1", "0", "0.001", "1.234", "1e9", "NaN", "Infinity", "1.2.3")) {
+            assertEquals(invalid, null, WesternFormatters.parseMoneyInput(invalid, 2))
+        }
+    }
+
 
     // =========================================================================
     // 1. Idempotency & Replay Handling at Repository and UI Boundary

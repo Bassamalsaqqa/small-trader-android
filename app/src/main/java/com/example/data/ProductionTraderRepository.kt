@@ -704,31 +704,24 @@ class ProductionTraderRepository(
         }
     }
 
-    suspend fun loadExpenseCategories(): Result<List<ServerExpenseCategory>> = withContext(ioDispatcher) {
-        try {
-            val res = apiClient.getExpenseCategories(companyId)
-            if (res.isSuccess) {
-                val root = res.getOrThrow()
-                val catArray = root.properties["categories"] ?: root.properties["data"]
-                val list = mutableListOf<ServerExpenseCategory>()
-                if (catArray is StrictJsonArray) {
-                    for (elem in catArray.elements) {
-                        if (elem is StrictJsonObject) {
-                            val id = elem.properties["id"]?.asString() ?: continue
-                            val nameAr = elem.properties["name_ar"]?.asString() ?: ""
-                            val nameEn = elem.properties["name_en"]?.asString() ?: ""
-                            val code = elem.properties["code"]?.asString()
-                            list.add(ServerExpenseCategory(id = id, nameAr = nameAr, nameEn = nameEn, code = code))
-                        }
-                    }
-                }
-                _expenseCategoriesFlow.value = list
-                Result.success(list)
-            } else {
-                Result.failure(res.exceptionOrNull() ?: RuntimeException("Failed to load expense categories"))
+    override suspend fun loadExpenseCategories(): Result<List<ServerExpenseCategory>> = withContext(ioDispatcher) {
+        runCatching {
+            requireActiveScope()
+            val root = apiClient.getExpenseCategories(companyId).getOrThrow()
+            require(root.properties["company_id"]?.asString() == companyId.value)
+            val rows = (root.properties["categories"] ?: root.properties["data"]) as StrictJsonArray
+            val categories = rows.elements.map { row ->
+                val fields = (row as StrictJsonObject).properties
+                val id = requireNotNull(fields["id"]?.asString())
+                require(ServerUlid.isValid(id))
+                val ar = fields["name_ar"]?.asString().orEmpty()
+                val en = fields["name_en"]?.asString().orEmpty()
+                require(ar.isNotBlank() || en.isNotBlank())
+                ServerExpenseCategory(id, ar, en, fields["code"]?.asString())
             }
-        } catch (e: Exception) {
-            Result.failure(e)
+            requireActiveScope()
+            _expenseCategoriesFlow.value = categories
+            categories
         }
     }
 
@@ -1102,39 +1095,35 @@ class ProductionTraderRepository(
         }
     }
 
-    private suspend fun refreshExpenses() {
-        try {
-            val res = apiClient.getExpenses(companyId)
-            if (res.isSuccess) {
-                val root = res.getOrThrow()
-                val dataElem = root.properties["expenses"] ?: root.properties["data"]
-                if (dataElem is com.example.data.mobile.contract.StrictJsonArray) {
-                    val list = (0 until dataElem.size).mapNotNull { i ->
-                        val obj = dataElem[i] as? com.example.data.mobile.contract.StrictJsonObject ?: return@mapNotNull null
-                        val id = obj.properties["id"]?.asString() ?: return@mapNotNull null
-                        val title = obj.properties["title"]?.asString()
-                            ?: obj.properties["description"]?.asString()
-                            ?: "Expense"
-                        val amountStr = obj.properties["amount_ils"]?.asString()
-                            ?: obj.properties["amount"]?.asString()
-                            ?: "0.00"
-                        val date = obj.properties["date"]?.asString() ?: WesternFormatters.currentDate()
-                        ExpenseEntry(
-                            id = id,
-                            date = date,
-                            titleAr = title,
-                            titleEn = title,
-                            category = ExpenseCategory.OTHER,
-                            amountExact = try { BigDecimal(amountStr) } catch (_: Exception) { BigDecimal.ZERO }
-                        )
-                    }
-                    _expensesFlow.value = list
-                }
-            } else {
-                _lastRefreshError.value = res.exceptionOrNull()?.message
+    override suspend fun refreshExpenses(): Result<Unit> = withContext(ioDispatcher) {
+        runCatching {
+            requireActiveScope()
+            val prior = _expensesFlow.value
+            val root = apiClient.getExpenses(companyId).getOrThrow()
+            require(root.properties["company_id"]?.asString() == companyId.value)
+            val rows = (root.properties["expenses"] ?: root.properties["data"]) as StrictJsonArray
+            val entries = rows.elements.map { row ->
+                val fields = (row as StrictJsonObject).properties
+                fun field(key: String) = requireNotNull(fields[key]?.asString())
+                val id = field("id")
+                val currency = field("currency")
+                require(ServerUlid.isValid(id) && ContractConstants.CURRENCY_CODE_REGEX.matches(currency))
+                val title = field("title")
+                ExpenseEntry(
+                    id, field("date"), title, title, ExpenseCategory.OTHER,
+                    BigDecimal(fields["amount"]?.asString() ?: field("amount_ils")),
+                    field("paid_from"), currency, field("category_name"),
+                    voucherNumber = fields["expense_number"]?.asString(),
+                    reversed = fields["status"]?.asString() == "reversed"
+                )
             }
-        } catch (e: Exception) {
-            _lastRefreshError.value = e.message
+            require(entries.distinctBy { it.id }.size == entries.size)
+            requireActiveScope()
+            // A receipt can arrive while the history request is in flight.
+            _expensesFlow.update { current ->
+                if (current === prior) entries
+                else (current.filter { it !in prior } + entries).distinctBy { it.id }
+            }
         }
     }
 
@@ -1231,7 +1220,7 @@ class ProductionTraderRepository(
 
     override fun findProductById(id: String): Product? = _productsFlow.value.firstOrNull { it.id == id }
 
-    override suspend fun updateProductPrice(productId: String, newPriceIls: Double, operator: UserSession): Result<Unit> = withContext(ioDispatcher) {
+    override suspend fun updateProductPrice(productId: String, newPriceIls: BigDecimal, operator: UserSession): Result<Unit> = withContext(ioDispatcher) {
         val currentScope = authScopeProvider?.invoke()
         if (authScopeProvider != null && (currentScope == null || currentScope.companyId != companyId || currentScope.actorId != actorId || currentScope.deviceId != deviceId)) {
             return@withContext Result.failure(SecurityException("Scope validation failed: current session is superseded or revoked."))
@@ -1240,17 +1229,18 @@ class ProductionTraderRepository(
         if (!ServerUlid.isValid(productId)) {
             return@withContext Result.failure(IllegalArgumentException("Invalid product ULID: $productId"))
         }
-        val newPriceExact = BigDecimal(newPriceIls.toString()).setScale(currencyMinorUnits, RoundingMode.HALF_UP)
-        val res = apiClient.updateProduct(
-            companyId = companyId,
-            productId = ServerUlid.parse(productId),
-            nameAr = currentProd.nameAr,
-            nameEn = currentProd.nameEn,
-            barcode = currentProd.barcode,
-            priceIls = newPriceExact,
-            costIls = currentProd.costExact
-        )
+        val unit = currentProd.productUnitId
+        if (unit == null || !ServerUlid.isValid(unit) || newPriceIls.signum() <= 0 || newPriceIls.stripTrailingZeros().scale() > currencyMinorUnits) {
+            return@withContext Result.failure(IllegalArgumentException("راجع الوحدة والسعر | Check the unit and price"))
+        }
+        val newPriceExact = newPriceIls.setScale(currencyMinorUnits, RoundingMode.UNNECESSARY)
+        val res = apiClient.changeSalePrice(companyId, ServerUlid.parse(productId), ServerUlid.parse(unit), currentProd.priceExact, newPriceExact)
         if (res.isSuccess) {
+            requireActiveScope()
+            val fields = res.getOrThrow().properties
+            if (fields["id"]?.asString() != productId || fields["sale_price"]?.asString()?.toBigDecimalOrNull()?.compareTo(newPriceExact) != 0) {
+                return@withContext Result.failure(IllegalStateException("لم يتم تأكيد السعر | Price not confirmed"))
+            }
             _productsFlow.update { list ->
                 list.map { if (it.id == productId) it.copy(priceExact = newPriceExact) else it }
             }
@@ -4429,42 +4419,13 @@ class ProductionTraderRepository(
     override suspend fun recordExpense(
         title: String,
         category: ExpenseCategory,
-        amountIls: Double,
-        operator: UserSession
-    ): Result<ExpenseEntry> = recordExpense(
-        title = title,
-        category = category,
-        amountIls = amountIls,
-        operator = operator,
-        categoryId = null,
-        operationId = ""
-    )
-
-    override suspend fun recordExpense(
-        title: String,
-        category: ExpenseCategory,
-        amountIls: Double,
-        operator: UserSession,
-        categoryId: String?
-    ): Result<ExpenseEntry> = recordExpense(
-        title = title,
-        category = category,
-        amountIls = amountIls,
-        operator = operator,
-        categoryId = categoryId,
-        operationId = ""
-    )
-
-    override suspend fun recordExpense(
-        title: String,
-        category: ExpenseCategory,
-        amountIls: Double,
+        amountIls: BigDecimal,
         operator: UserSession,
         categoryId: String?,
         operationId: String
     ): Result<ExpenseEntry> = withContext(ioDispatcher) {
         requireActiveScope()
-        val amountExact = BigDecimal(amountIls.toString()).setScale(currencyMinorUnits, RoundingMode.HALF_UP)
+        val amountExact = amountIls.setScale(currencyMinorUnits, RoundingMode.HALF_UP)
         if (amountExact <= BigDecimal.ZERO) {
             return@withContext Result.failure(IllegalArgumentException("Expense amount must be strictly positive"))
         }
@@ -4527,9 +4488,12 @@ class ProductionTraderRepository(
             titleAr = title,
             titleEn = title,
             category = category,
-            amountExact = officialAmount
+            amountExact = officialAmount,
+            currency = snapshot.properties["currency"]?.asString() ?: baseCurrency,
+            categoryName = snapshot.properties["category_name"]?.asString(),
+            voucherNumber = snapshot.properties["expense_number"]?.asString()
         )
-        _expensesFlow.update { listOf(entry) + it }
+        _expensesFlow.update { rows -> if (rows.any { it.id == entry.id }) rows else listOf(entry) + rows }
         Result.success(entry)
     }
 
@@ -5143,7 +5107,7 @@ class ProductionTraderRepository(
             merchantReadClient: MerchantReadClient? = null,
             baseCurrency: String = "ILS",
             currencyMinorUnits: Int = 2,
-            permissions: Set<String> = setOf("pos.sale", "purchases.manage", "expenses.manage", "reports.financial.view"),
+            permissions: Set<String> = setOf("pos.sale", "purchases.manage", "money.expense.view", "money.expense.manage", "reports.financial.view"),
             ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
             outboxRepository: OutboxRepository? = null,
             saleSyncGateway: SaleSyncGateway? = null,

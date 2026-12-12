@@ -118,19 +118,20 @@ fun ProductsCatalogScreen(
     val createDraft = rememberSaveableStateHolder()
     val readStatus = state.readStatusFor(TraderScreen.PRODUCTS_CATALOG)
     val lang = state.language
-    val canManageInventory = state.currentSession.canManageInventory()
+    val canEditProducts = state.currentSession.canEditProducts()
+    val canViewCost = state.currentSession.canViewCost()
     var stockFilter by rememberSaveable { mutableStateOf(CatalogStockFilter.ALL) }
     var isCreateProductOpen by rememberSaveable { mutableStateOf(false) }
     var isStockTransferPreviewOpen by rememberSaveable { mutableStateOf(false) }
 
-    LaunchedEffect(canManageInventory) {
-        if (!canManageInventory) {
+    LaunchedEffect(canEditProducts) {
+        if (!canEditProducts) {
             isCreateProductOpen = false
             isStockTransferPreviewOpen = false
         }
     }
     LaunchedEffect(launchCreate) {
-        if (launchCreate && canManageInventory) { isCreateProductOpen = true; onLaunchConsumed() }
+        if (launchCreate && canEditProducts) { isCreateProductOpen = true; onLaunchConsumed() }
     }
     LaunchedEffect(launchLowStock) {
         if (launchLowStock) {
@@ -240,7 +241,7 @@ fun ProductsCatalogScreen(
                         }
                     }
 
-                    if (canManageInventory && onSaveProduct != null) {
+                    if (canEditProducts && onSaveProduct != null) {
                         Button(
                             onClick = { isCreateProductOpen = true },
                             shape = RoundedCornerShape(10.dp),
@@ -709,7 +710,8 @@ fun ProductsCatalogScreen(
                     CatalogDirectoryRow(
                         product = product,
                         lang = lang,
-                        canManageInventory = canManageInventory,
+                        canViewCost = canViewCost,
+                        currency = state.businessInfo.defaultCurrency,
                         onClick = { onProductClick(product) }
                     )
                 }
@@ -717,7 +719,7 @@ fun ProductsCatalogScreen(
         }
     }
 
-    if (canManageInventory && isCreateProductOpen && onSaveProduct != null) {
+    if (canEditProducts && isCreateProductOpen && onSaveProduct != null) {
         createDraft.SaveableStateProvider("product_${state.products.size}") {
             ProductEditorDialog(
                 initialProduct = null,
@@ -744,7 +746,8 @@ fun ProductsCatalogScreen(
 private fun CatalogDirectoryRow(
     product: Product,
     lang: AppLanguage,
-    canManageInventory: Boolean = false,
+    canViewCost: Boolean,
+    currency: String,
     onClick: () -> Unit
 ) {
     val isOutOfStock = product.isStockTracked && product.stockCount <= 0
@@ -852,16 +855,16 @@ private fun CatalogDirectoryRow(
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 Text(
-                    text = WesternFormatters.formatIls(product.priceIls),
+                    text = WesternFormatters.formatCurrency(product.priceExact, currency),
                     style = MaterialTheme.typography.titleMedium.copy(
                         fontWeight = FontWeight.Bold
                     ),
                     color = MaterialTheme.colorScheme.onSurface
                 )
 
-                if (canManageInventory && product.isStockTracked && product.costIls >= 0.0) {
+                if (canViewCost && product.isStockTracked && product.costExact != null) {
                     Text(
-                        text = "${lang.tr("التكلفة:", "Cost:")} ${WesternFormatters.formatIls(product.costIls)}",
+                        text = "${lang.tr("التكلفة:", "Cost:")} ${WesternFormatters.formatCurrency(product.costExact, currency)}",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -887,18 +890,20 @@ private fun CatalogDirectoryRow(
 fun ProductDetailScreen(
     state: TraderUiState,
     onBack: () -> Unit,
-    onUpdatePrice: (productId: String, newPrice: Double) -> Unit,
+    onUpdatePrice: (productId: String, newPrice: BigDecimal) -> Unit,
     onAdjustStock: (productId: String, delta: Int, reason: String) -> Unit,
     onAddToBasket: (Product) -> Unit = {},
     onDismissFeedback: (() -> Unit)? = null,
     onSaveProduct: ((productId: String?, nameAr: String, category: ProductCategory, unitAr: String, barcode: String, priceIls: Double, costIls: Double, minStockThreshold: Int, initialStock: Int, warehouseAr: String, lotBatchCode: String, expiryDate: String?, isWeightedDisplayOnly: Boolean) -> Unit)? = null,
-    onUpdatePriceWithResult: ((productId: String, newPrice: Double, onComplete: (Boolean) -> Unit) -> Unit)? = null,
+    onUpdatePriceWithResult: ((productId: String, newPrice: BigDecimal, onComplete: (Boolean) -> Unit) -> Unit)? = null,
     onAdjustStockWithResult: ((productId: String, delta: Int, reason: String, onComplete: (Boolean) -> Unit) -> Unit)? = null,
     onRetryHistory: ((String) -> Unit)? = null
 ) {
     val lang = state.language
     val product = state.selectedProductForDetail ?: return
-    val canManageInventory = state.currentSession.canManageInventory()
+    val canEditProducts = state.currentSession.canEditProducts()
+    val canViewCost = state.currentSession.canViewCost()
+    val canAdjustStock = state.currentSession.canAdjustStock()
     val isDemo = state.currentSession.isDemoSession
     val liveHistory = if (!isDemo && state.selectedProductHistory?.productId == product.id) {
         state.selectedProductHistory
@@ -914,31 +919,17 @@ fun ProductDetailScreen(
     var isAdjustStockOpen by rememberSaveable(product.id) { mutableStateOf(false) }
     var isEditProductOpen by rememberSaveable(product.id) { mutableStateOf(false) }
 
-    LaunchedEffect(canManageInventory) {
-        if (!canManageInventory) {
+    LaunchedEffect(canEditProducts, canAdjustStock) {
+        if (!canEditProducts) {
             isEditPriceOpen = false
-            isAdjustStockOpen = false
             isEditProductOpen = false
         }
+        if (!canAdjustStock) isAdjustStockOpen = false
     }
     val feedbackMessage = lang.tr(
         state.lastInventoryActionMessageAr ?: "",
         state.lastInventoryActionMessageEn ?: ""
     ).takeIf { it.isNotBlank() }
-
-    val unitMarginIls = remember(product.priceIls, product.costIls) {
-        BigDecimal(product.priceIls.toString())
-            .subtract(BigDecimal(product.costIls.toString()))
-            .setScale(2, RoundingMode.HALF_UP)
-            .toDouble()
-    }
-    val marginPercent = remember(product.priceIls, unitMarginIls) {
-        if (product.priceIls > 0.0) {
-            (unitMarginIls / product.priceIls) * 100.0
-        } else {
-            0.0
-        }
-    }
 
     val isOutOfStock = product.isStockTracked && product.stockCount <= 0
     val isLowStock = product.isStockTracked && product.stockCount > 0 && product.isLowStock
@@ -1197,7 +1188,7 @@ fun ProductDetailScreen(
                                 )
                                 Spacer(modifier = Modifier.height(2.dp))
                                 Text(
-                                    text = WesternFormatters.formatIls(product.priceIls),
+                                    text = WesternFormatters.formatCurrency(product.priceExact, state.businessInfo.defaultCurrency),
                                     style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                                     color = MaterialTheme.colorScheme.onSurface,
                                     modifier = Modifier.testTag("product_detail_price_value")
@@ -1205,7 +1196,11 @@ fun ProductDetailScreen(
                             }
 
                             // Cost Price & Calculated Margin (Strictly Owner/Manager guarded)
-                            if (canManageInventory) {
+                            if (canViewCost && product.costExact != null && product.priceExact != null) {
+                                val unitMargin = product.priceExact.subtract(product.costExact)
+                                val marginPercent = if (product.priceExact.signum() > 0) {
+                                    unitMargin.movePointRight(2).divide(product.priceExact, 2, RoundingMode.HALF_UP)
+                                } else null
                                 Column(
                                     modifier = Modifier
                                         .weight(1f)
@@ -1218,18 +1213,18 @@ fun ProductDetailScreen(
                                     )
                                     Spacer(modifier = Modifier.height(2.dp))
                                     Text(
-                                        text = WesternFormatters.formatIls(product.costIls),
+                                        text = WesternFormatters.formatCurrency(product.costExact, state.businessInfo.defaultCurrency),
                                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                                         color = MaterialTheme.colorScheme.onSurface
                                     )
                                     Text(
                                         text = buildString {
                                             append(lang.tr("الهامش:", "Margin:"))
-                                            append(" +${WesternFormatters.formatIls(unitMarginIls)}")
-                                            append(" (${WesternFormatters.formatNumber(marginPercent)}%)")
+                                            append(" ${WesternFormatters.formatCurrency(unitMargin, state.businessInfo.defaultCurrency)}")
+                                            if (marginPercent != null) append(" (${WesternFormatters.formatNumber(marginPercent)}%)")
                                         },
                                         style = MaterialTheme.typography.labelSmall.copy(
-                                            color = if (unitMarginIls >= 0.0) TraderTheme.financial.income else TraderTheme.financial.debit,
+                                            color = if (unitMargin.signum() >= 0) TraderTheme.financial.income else TraderTheme.financial.debit,
                                             fontWeight = FontWeight.SemiBold
                                         )
                                     )
@@ -1238,7 +1233,7 @@ fun ProductDetailScreen(
                         }
 
                         // Price Edit Action (Authorized Manager/Owner only)
-                        if (canManageInventory) {
+                        if (canEditProducts) {
                             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
                             OutlinedButton(
                                 onClick = { isEditPriceOpen = true },
@@ -1382,7 +1377,7 @@ fun ProductDetailScreen(
                             }
 
                             // Stock Adjustment Action (Strictly Owner/Manager guarded)
-                            if (canManageInventory) {
+                            if (canAdjustStock) {
                                 HorizontalDivider(color = borderColor.copy(alpha = 0.5f))
                                 Button(
                                     onClick = { isAdjustStockOpen = true },
@@ -1522,7 +1517,7 @@ fun ProductDetailScreen(
                             }
 
                             // Edit Product Dialog Button (Manager/Owner only)
-                            if (canManageInventory && onSaveProduct != null) {
+                            if (canEditProducts && onSaveProduct != null) {
                                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
                                 OutlinedButton(
                                     onClick = { isEditProductOpen = true },
@@ -1752,7 +1747,7 @@ fun ProductDetailScreen(
                         color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
                     ) {
                         Text(
-                            text = WesternFormatters.formatIls(product.priceIls),
+                            text = WesternFormatters.formatCurrency(product.priceExact, state.businessInfo.defaultCurrency),
                             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
                             color = MaterialTheme.colorScheme.onPrimary,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
@@ -1764,12 +1759,12 @@ fun ProductDetailScreen(
     }
 
     // Authorized Price Edit Dialog
-    if (isEditPriceOpen && canManageInventory) {
-        var newPriceText by remember(product.id, product.priceIls) {
-            mutableStateOf(WesternFormatters.formatNumber(product.priceIls))
+    if (isEditPriceOpen && canEditProducts) {
+        var newPriceText by remember(product.id, product.priceExact) {
+            mutableStateOf(product.priceExact?.let { it.setScale(maxOf(2, it.stripTrailingZeros().scale())).toPlainString() }.orEmpty())
         }
-        val parsedPrice = newPriceText.toDoubleOrNull() ?: 0.0
-        val isBelowCost = product.isStockTracked && product.costIls > 0.0 && parsedPrice > 0.0 && parsedPrice < product.costIls
+        val parsedPrice = WesternFormatters.parseMoneyInput(newPriceText, state.businessInfo.defaultCurrencyMinorUnits) ?: BigDecimal.ZERO
+        val isBelowCost = canViewCost && product.isStockTracked && parsedPrice > BigDecimal.ZERO && product.costExact?.let { parsedPrice < it } == true
 
         AlertDialog(
             onDismissRequest = { isEditPriceOpen = false },
@@ -1789,9 +1784,9 @@ fun ProductDetailScreen(
                         text = product.name(lang),
                         style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
                     )
-                    if (product.isStockTracked && product.costIls > 0.0) {
+                    if (canViewCost && product.isStockTracked && product.costExact != null) {
                         Text(
-                            text = "${lang.tr("تكلفة الشراء المسجلة:", "Recorded Cost:")} ${WesternFormatters.formatIls(product.costIls)}",
+                            text = "${lang.tr("تكلفة الشراء المسجلة:", "Recorded Cost:")} ${WesternFormatters.formatCurrency(product.costExact, state.businessInfo.defaultCurrency)}",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -1799,7 +1794,7 @@ fun ProductDetailScreen(
                     SelectAllNumericOutlinedTextField(
                         value = newPriceText,
                         onValueChange = { newPriceText = WesternFormatters.sanitizeWesternDigits(it) },
-                        label = { Text(lang.tr("سعر البيع الجديد (₪)", "New Selling Price (₪)")) },
+                        label = { Text(lang.tr("سعر البيع الجديد (${state.businessInfo.defaultCurrency})", "New selling price (${state.businessInfo.defaultCurrency})")) },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
                         shape = RoundedCornerShape(10.dp),
@@ -1816,8 +1811,8 @@ fun ProductDetailScreen(
                         ) {
                             Text(
                                 text = lang.tr(
-                                    "تنبيه: السعر المدخل أقل من تكلفة الشراء (${WesternFormatters.formatIls(product.costIls)})",
-                                    "Warning: Entered price is below cost (${WesternFormatters.formatIls(product.costIls)})"
+                                    "تنبيه: السعر المدخل أقل من تكلفة الشراء (${WesternFormatters.formatCurrency(product.costExact, state.businessInfo.defaultCurrency)})",
+                                    "Warning: Entered price is below cost (${WesternFormatters.formatCurrency(product.costExact, state.businessInfo.defaultCurrency)})"
                                 ),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = TraderTheme.financial.warning,
@@ -1830,7 +1825,7 @@ fun ProductDetailScreen(
             confirmButton = {
                 Button(
                     onClick = {
-                        if (parsedPrice > 0.0) {
+                        if (parsedPrice > BigDecimal.ZERO) {
                             if (onUpdatePriceWithResult != null) {
                                 onUpdatePriceWithResult(product.id, parsedPrice) { success ->
                                     if (success) isEditPriceOpen = false
@@ -1841,7 +1836,7 @@ fun ProductDetailScreen(
                             }
                         }
                     },
-                    enabled = parsedPrice > 0.0 && !state.isActionBusy,
+                    enabled = parsedPrice > BigDecimal.ZERO && !state.isActionBusy,
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier.testTag("confirm_price_update_button")
                 ) {
@@ -1857,7 +1852,7 @@ fun ProductDetailScreen(
     }
 
     // Authorized Stock Adjustment Dialog with Direction Toggle, Reason Presets & Safe Outcome Preview
-    if (isAdjustStockOpen && canManageInventory && product.isStockTracked) {
+    if (isAdjustStockOpen && canAdjustStock && product.isStockTracked) {
         var isAddingStock by rememberSaveable { mutableStateOf(true) }
         var qtyInputText by rememberSaveable { mutableStateOf("10") }
         var stockReasonText by remember {
@@ -2042,7 +2037,7 @@ fun ProductDetailScreen(
         )
     }
 
-    if (canManageInventory && isEditProductOpen && onSaveProduct != null) {
+    if (canEditProducts && isEditProductOpen && onSaveProduct != null) {
         ProductEditorDialog(
             initialProduct = product,
             lang = lang,
