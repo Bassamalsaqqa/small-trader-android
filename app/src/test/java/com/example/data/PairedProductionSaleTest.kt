@@ -901,7 +901,7 @@ class PairedProductionSaleTest {
                                         mgrRepo.updateProductPrice(onlineRejectId, changed, mgrSession).getOrThrow()
                                         val stale = MobileMerchantApiClient(transport, origin) { managerLogin.token }
                                             .changeSalePrice(company, ServerUlid.parse(onlineRejectId),
-                                                ServerUlid.parse(requireNotNull(product.productUnitId)), price, price + BigDecimal.ONE)
+                                                ServerUlid.parse(requireNotNull(product.productUnitId)), price, (price + BigDecimal.ONE).setScale(2, RoundingMode.UNNECESSARY))
                                         assertEquals(409, (stale.exceptionOrNull() as? HttpTransportException)?.httpStatusCode)
                                         mgrRepo.refreshProducts().getOrThrow()
                                         assertEquals(0, changed.compareTo(requireNotNull(mgrRepo.findProductById(onlineRejectId)?.priceExact)))
