@@ -198,16 +198,22 @@ class SharedCatalogSearchAndRetryUiTest {
 
     @Test
     @Config(qualifiers = "w393dp-h852dp-xxhdpi")
-    fun stockAndNewSale_liveSearchRetryAndDemoSearchRetry_viaViewModel() = runTest {
+    fun stockAndNewSale_liveSearchRetryAndDemoSearch_viaViewModel() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         Dispatchers.setMain(dispatcher)
         try {
             val demo = OfflineDemoTraderRepository()
-            val remoteHit = SampleCatalog.initialProducts.first().copy(
+            val remoteStockHit = SampleCatalog.initialProducts.first().copy(
                 id = "remote_saffron_1",
                 nameAr = "زعفران فاخر",
                 nameEn = "Premium Saffron",
                 barcode = "6299990001"
+            )
+            val remoteNewSaleHit = SampleCatalog.initialProducts.first().copy(
+                id = "remote_cardamom_1",
+                nameAr = "هيل ملكي",
+                nameEn = "Royal Cardamom",
+                barcode = "6299990002"
             )
             var searchAttempts = 0
             val liveRepo = object : TraderRepository by demo {
@@ -215,10 +221,11 @@ class SharedCatalogSearchAndRetryUiTest {
                 override suspend fun refreshProducts(): Result<Unit> = Result.success(Unit)
                 override suspend fun searchProductsOnServer(query: String, limit: Int): Result<List<Product>> {
                     searchAttempts++
-                    return if (searchAttempts == 1) {
-                        Result.failure(IllegalStateException("Gateway timeout"))
-                    } else {
-                        Result.success(listOf(remoteHit))
+                    return when (searchAttempts) {
+                        1 -> Result.failure(IllegalStateException("Gateway timeout"))
+                        2 -> Result.success(listOf(remoteStockHit))
+                        3 -> Result.failure(IllegalStateException("POS search timeout"))
+                        else -> Result.success(listOf(remoteNewSaleHit))
                     }
                 }
             }
@@ -229,22 +236,24 @@ class SharedCatalogSearchAndRetryUiTest {
             vm.navigateTo(TraderScreen.PRODUCTS_CATALOG)
             advanceUntilIdle()
 
+            val activeVm = MutableStateFlow(vm)
             composeTestRule.setContent {
-                val state by vm.uiState.collectAsState()
+                val currentVm by activeVm.collectAsState()
+                val state by currentVm.uiState.collectAsState()
                 SmallTraderTheme(darkTheme = false, isRtl = state.language.isRtl) {
                     if (state.currentScreen == TraderScreen.PRODUCTS_CATALOG) {
                         ProductsCatalogScreen(
                             state = state,
-                            onSearchChange = vm::updateSearchQuery,
-                            onCategorySelect = vm::selectCategory,
+                            onSearchChange = currentVm::updateSearchQuery,
+                            onCategorySelect = currentVm::selectCategory,
                             onProductClick = {},
-                            onRetryRefresh = { vm.loadScreen(TraderScreen.PRODUCTS_CATALOG, retry = true) }
+                            onRetryRefresh = { currentVm.loadScreen(TraderScreen.PRODUCTS_CATALOG, retry = true) }
                         )
                     } else {
                         NewSaleScreen(
                             state = state,
-                            onSearchQueryChange = vm::updateSearchQuery,
-                            onSelectCategory = vm::selectCategory,
+                            onSearchQueryChange = currentVm::updateSearchQuery,
+                            onSelectCategory = currentVm::selectCategory,
                             onAddProduct = {},
                             onDecrementProduct = {},
                             onRemoveProduct = {},
@@ -252,7 +261,7 @@ class SharedCatalogSearchAndRetryUiTest {
                             onOpenScanner = {},
                             onOpenCustomItem = {},
                             onProceedToInvoiceReview = {},
-                            onRetryCatalog = { vm.loadScreen(TraderScreen.PRODUCTS_CATALOG, retry = true) }
+                            onRetryCatalog = { currentVm.loadScreen(TraderScreen.PRODUCTS_CATALOG, retry = true) }
                         )
                     }
                 }
@@ -283,23 +292,56 @@ class SharedCatalogSearchAndRetryUiTest {
             composeTestRule.waitForIdle()
             assertEquals("", vm.uiState.value.searchQuery)
 
-            // 2. Demo retry path: clear stale search error via updateSearchQuery in demo session
+            // 2. Navigate to NEW_SALE via real ViewModel -> search fails -> click product_search_retry_button -> succeeds
+            vm.navigateTo(TraderScreen.NEW_SALE)
+            advanceUntilIdle()
+            composeTestRule.waitForIdle()
+            assertEquals(TraderScreen.NEW_SALE, vm.uiState.value.currentScreen)
+            composeTestRule.onNodeWithTag("new_sale_screen").assertIsDisplayed()
+
+            composeTestRule.onNodeWithTag("product_search_input").performTextInput("Cardamom")
+            advanceTimeBy(300)
+            advanceUntilIdle()
+            composeTestRule.waitForIdle()
+
+            assertEquals(3, searchAttempts)
+            assertEquals("POS search timeout", vm.uiState.value.productSearchError)
+            composeTestRule.onNodeWithTag("product_search_retry_button").performScrollTo().assertIsDisplayed()
+            composeTestRule.onNodeWithTag("product_search_retry_button").performClick()
+
+            advanceTimeBy(300)
+            advanceUntilIdle()
+            composeTestRule.waitForIdle()
+
+            assertEquals(4, searchAttempts)
+            assertNull(vm.uiState.value.productSearchError)
+            composeTestRule.onNodeWithText("Royal Cardamom").assertIsDisplayed()
+
+            composeTestRule.onNodeWithTag("clear_search_button").performClick()
+            advanceUntilIdle()
+            composeTestRule.waitForIdle()
+            assertEquals("", vm.uiState.value.searchQuery)
+
+            // 3. Real demo ViewModel navigates to NEW_SALE and searches local catalog with no server error
             val demoVm = TraderViewModel(OfflineDemoTraderRepository())
             advanceUntilIdle()
-            @Suppress("UNCHECKED_CAST")
-            val stateField = TraderViewModel::class.java.getDeclaredField("_uiState").apply { isAccessible = true }
-            val demoFlow = stateField.get(demoVm) as MutableStateFlow<TraderUiState>
-            demoFlow.value = demoFlow.value.copy(
-                currentScreen = TraderScreen.NEW_SALE,
-                searchQuery = "Olive",
-                productSearchError = "Transient demo error",
-                language = AppLanguage.AR
-            )
-            assertFalse(demoFlow.value.isDebouncingOrSearchingProducts)
-            demoVm.updateSearchQuery("Olive")
+            demoVm.setLanguage(AppLanguage.AR)
+            demoVm.navigateTo(TraderScreen.NEW_SALE)
+            activeVm.value = demoVm
             advanceUntilIdle()
+            composeTestRule.waitForIdle()
+
+            assertEquals(TraderScreen.NEW_SALE, demoVm.uiState.value.currentScreen)
+            composeTestRule.onNodeWithTag("product_search_input").performTextInput("Olive")
+            advanceUntilIdle()
+            composeTestRule.waitForIdle()
+
+            assertFalse(demoVm.uiState.value.isDebouncingOrSearchingProducts)
+            assertFalse(demoVm.uiState.value.isSearchingProducts)
             assertNull(demoVm.uiState.value.productSearchError)
             assertTrue(demoVm.uiState.value.filteredProducts.any { it.nameEn.contains("Olive", ignoreCase = true) })
+            composeTestRule.onNodeWithTag("product_search_retry_button").assertDoesNotExist()
+            composeTestRule.onNodeWithTag("product_card_p_olive_oil").assertIsDisplayed()
         } finally {
             Dispatchers.resetMain()
         }

@@ -308,15 +308,7 @@ private fun PosCatalogResultsBody(
             CatalogLoadStatus(catalogStatus, lang, onRetryCatalog)
         }
     } else if (filteredProducts.isEmpty()) {
-        val effectiveSelectedCategory = remember(
-            state.isScopeInvalidated,
-            state.currentSession.isDemoSession,
-            state.selectedCategory,
-            state.products,
-            state.productSearchResults
-        ) {
-            state.effectiveSelectedCategory
-        }
+        val effectiveSelectedCategory = state.effectiveSelectedCategory
         ZeroResultCatalogState(
             searchQuery = state.searchQuery,
             selectedCategory = effectiveSelectedCategory,
@@ -394,6 +386,8 @@ private fun PosSearchAndCategoryHeader(
     val searchInteractionSource = remember { MutableInteractionSource() }
     val isSearchFocused by searchInteractionSource.collectIsFocusedAsState()
     val hasActiveQuery = state.searchQuery.isNotEmpty()
+    val visibleCategories = state.visibleProductCategories
+    val effectiveSelectedCategory = state.effectiveSelectedCategory
 
     Surface(
         shape = RoundedCornerShape(14.dp),
@@ -448,28 +442,6 @@ private fun PosSearchAndCategoryHeader(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                }
-                val visibleCategories = remember(
-                    state.isScopeInvalidated,
-                    state.currentSession.isDemoSession,
-                    state.products,
-                    state.productSearchResults
-                ) {
-                    state.visibleProductCategories
-                }
-                val effectiveSelectedCategory = remember(
-                    state.currentSession.isDemoSession,
-                    state.selectedCategory,
-                    visibleCategories
-                ) {
-                    if (!state.currentSession.isDemoSession &&
-                        state.selectedCategory != ProductCategory.ALL &&
-                        state.selectedCategory !in visibleCategories
-                    ) {
-                        ProductCategory.ALL
-                    } else {
-                        state.selectedCategory
-                    }
                 }
                 val filteredCount = state.filteredProducts.size
                 val categoryTotal = remember(
@@ -638,29 +610,6 @@ private fun PosSearchAndCategoryHeader(
                         tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(22.dp)
                     )
-                }
-            }
-
-            val visibleCategories = remember(
-                state.isScopeInvalidated,
-                state.currentSession.isDemoSession,
-                state.products,
-                state.productSearchResults
-            ) {
-                state.visibleProductCategories
-            }
-            val effectiveSelectedCategory = remember(
-                state.currentSession.isDemoSession,
-                state.selectedCategory,
-                visibleCategories
-            ) {
-                if (!state.currentSession.isDemoSession &&
-                    state.selectedCategory != ProductCategory.ALL &&
-                    state.selectedCategory !in visibleCategories
-                ) {
-                    ProductCategory.ALL
-                } else {
-                    state.selectedCategory
                 }
             }
 

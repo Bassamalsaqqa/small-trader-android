@@ -156,28 +156,8 @@ fun ProductsCatalogScreen(
         }
         Triple(lowOrOut, outOfStock, nonStock)
     }
-    val visibleCategories = remember(
-        state.isScopeInvalidated,
-        state.currentSession.isDemoSession,
-        state.products,
-        state.productSearchResults
-    ) {
-        state.visibleProductCategories
-    }
-    val effectiveSelectedCategory = remember(
-        state.currentSession.isDemoSession,
-        state.selectedCategory,
-        visibleCategories
-    ) {
-        if (!state.currentSession.isDemoSession &&
-            state.selectedCategory != ProductCategory.ALL &&
-            state.selectedCategory !in visibleCategories
-        ) {
-            ProductCategory.ALL
-        } else {
-            state.selectedCategory
-        }
-    }
+    val visibleCategories = state.visibleProductCategories
+    val effectiveSelectedCategory = state.effectiveSelectedCategory
 
     val displayedProducts = remember(state.filteredProducts, stockFilter) {
         state.filteredProducts.filter { product ->
