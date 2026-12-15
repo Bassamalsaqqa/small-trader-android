@@ -241,8 +241,12 @@ fun SmallTraderApp(
                         }
 
                         TraderScreen.NEW_SALE -> {
+                            androidx.compose.runtime.LaunchedEffect(traderViewModel) {
+                                traderViewModel.loadScreen(TraderScreen.PRODUCTS_CATALOG)
+                            }
                             NewSaleScreen(
                                 state = state,
+                                onRetryCatalog = { traderViewModel.loadScreen(TraderScreen.PRODUCTS_CATALOG, retry = true) },
                                 onSearchQueryChange = traderViewModel::updateSearchQuery,
                                 onSelectCategory = traderViewModel::selectCategory,
                                 onAddProduct = { product -> traderViewModel.addProductToBasket(product, 1) },

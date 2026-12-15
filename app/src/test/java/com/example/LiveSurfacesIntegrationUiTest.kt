@@ -11,6 +11,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -83,6 +84,68 @@ class LiveSurfacesIntegrationUiTest {
 
     @get:Rule
     val composeTestRule = createComposeRule()
+
+    @Test
+    @Config(qualifiers = "w393dp-h852dp-xxhdpi")
+    fun newSaleEmptyCatalogRefreshesOnceRetriesInPlaceAndDoesNotDuplicateOnStockVisit() = verifyCatalogRetry()
+
+    @Test
+    fun newSaleEmptyCatalogRetryFitsSmallScreen() = verifyCatalogRetry()
+
+    private fun verifyCatalogRetry() {
+        val demo = OfflineDemoTraderRepository(initialProducts = emptyList())
+        val productsState = kotlinx.coroutines.flow.MutableStateFlow<List<Product>>(emptyList())
+        val loadedProduct = com.example.data.SampleCatalog.initialProducts.first()
+        var reads = 0
+        val repository = object : com.example.data.TraderRepository by demo {
+            override fun getCurrentSession() = demo.getCurrentSession().copy(isDemoSession = false)
+            override fun getProducts() = productsState.value
+            override val productsFlow = productsState
+            override suspend fun refreshProducts(): Result<Unit> {
+                reads++
+                return if (reads == 1) {
+                    Result.failure(IllegalStateException("private diagnostic"))
+                } else {
+                    productsState.value = listOf(loadedProduct)
+                    Result.success(Unit)
+                }
+            }
+        }
+        val vm = TraderViewModel(repository)
+        composeTestRule.setContent { SmallTraderApp(vm) }
+        composeTestRule.waitForIdle()
+        assertEquals(0, reads)
+
+        composeTestRule.onNodeWithText("EN").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Start New Sale").performClick()
+        composeTestRule.waitForIdle()
+
+        assertEquals(com.example.model.TraderScreen.NEW_SALE, vm.uiState.value.currentScreen)
+        assertEquals(1, reads)
+        composeTestRule.onNodeWithText("Retry").assertIsDisplayed()
+        composeTestRule.onNodeWithText("private diagnostic").assertDoesNotExist()
+        composeTestRule.onNodeWithText("No products in this category").assertDoesNotExist()
+        composeTestRule.onNodeWithText(loadedProduct.nameEn).assertDoesNotExist()
+
+        composeTestRule.onNodeWithText("Retry").performClick()
+        composeTestRule.waitForIdle()
+
+        assertEquals(com.example.model.TraderScreen.NEW_SALE, vm.uiState.value.currentScreen)
+        assertEquals(2, reads)
+        composeTestRule.onNodeWithText("Retry").assertDoesNotExist()
+        composeTestRule.onNodeWithText(loadedProduct.nameEn).assertIsDisplayed()
+
+        composeTestRule.onNodeWithContentDescription("Back").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Stock").performClick()
+        composeTestRule.waitForIdle()
+
+        assertEquals(com.example.model.TraderScreen.PRODUCTS_CATALOG, vm.uiState.value.currentScreen)
+        assertEquals(2, reads)
+        composeTestRule.onNodeWithText("Retry").assertDoesNotExist()
+        composeTestRule.onNodeWithText(loadedProduct.nameEn).assertIsDisplayed()
+    }
 
     @Test
     fun customerReadFailureOffersRealRetryBeforeShowingEmptyDirectory() {

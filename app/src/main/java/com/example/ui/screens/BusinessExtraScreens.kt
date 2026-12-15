@@ -120,7 +120,6 @@ import com.example.data.mobile.merchantread.LiveShiftSummary
 import com.example.data.mobile.merchantread.LiveTreasurySummary
 import com.example.data.mobile.merchantread.TreasuryAccountItem
 import kotlin.math.abs
-import kotlin.math.max
 
 /**
  * Returns an appropriate Material Icon for each ExpenseCategory.
@@ -1049,19 +1048,6 @@ fun AddExpenseDialog(
                 Text(lang.tr("إلغاء", "Cancel"))
             }
         }
-    )
-}
-
-@Composable
-fun AddExpenseDialog(
-    state: TraderUiState,
-    onDismiss: () -> Unit,
-    onConfirmExpense: (String, ExpenseCategory, Double) -> Unit
-) {
-    AddExpenseDialog(
-        state = state,
-        onDismiss = onDismiss,
-        onConfirmExpense = { title, cat, amt, _ -> onConfirmExpense(title, cat, amt.toDouble()) }
     )
 }
 

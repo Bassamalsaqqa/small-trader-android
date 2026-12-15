@@ -94,6 +94,7 @@ import androidx.compose.ui.unit.sp
 import com.example.model.AppLanguage
 import com.example.model.Product
 import com.example.model.ProductCategory
+import com.example.model.TraderScreen
 import com.example.model.WesternFormatters
 import com.example.ui.components.StitchBadge
 import com.example.ui.components.StitchBadgeTone
@@ -101,6 +102,7 @@ import com.example.ui.components.StitchBidiUtils
 import com.example.ui.components.StitchCard
 import com.example.ui.theme.MonoFontFamily
 import com.example.ui.theme.TraderTheme
+import com.example.viewmodel.ReadStatus
 import com.example.viewmodel.ScopedProductAvailability
 import com.example.viewmodel.TraderUiState
 
@@ -136,7 +138,8 @@ fun NewSaleScreen(
     onOpenSaleOptions: () -> Unit = onProceedToInvoiceReview,
     onIncrementLine: ((String) -> Unit)? = null,
     onDecrementLine: ((String) -> Unit)? = null,
-    onRemoveLine: ((String) -> Unit)? = null
+    onRemoveLine: ((String) -> Unit)? = null,
+    onRetryCatalog: (() -> Unit)? = null
 ) {
     val lang = state.language
     var isBasketExpanded by remember { mutableStateOf(false) }
@@ -186,6 +189,7 @@ fun NewSaleScreen(
                         onAddProduct = onAddProduct,
                         onDecrementProduct = onDecrementProduct,
                         onOpenCustomItem = onOpenCustomItem,
+                        onRetryCatalog = onRetryCatalog,
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth()
@@ -244,6 +248,7 @@ fun NewSaleScreen(
                     onAddProduct = onAddProduct,
                     onDecrementProduct = onDecrementProduct,
                     onOpenCustomItem = onOpenCustomItem,
+                    onRetryCatalog = onRetryCatalog,
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
@@ -282,8 +287,10 @@ private fun PosCatalogResultsBody(
     onAddProduct: (Product) -> Unit,
     onDecrementProduct: (String) -> Unit,
     onOpenCustomItem: () -> Unit,
+    onRetryCatalog: (() -> Unit)?,
     modifier: Modifier = Modifier
 ) {
+    val catalogStatus = state.readStatusFor(TraderScreen.PRODUCTS_CATALOG)
     if (state.isScopeInvalidated) {
         Box(
             modifier = modifier.padding(24.dp),
@@ -350,6 +357,10 @@ private fun PosCatalogResultsBody(
                     Text(lang.tr("إعادة المحاولة", "Retry"))
                 }
             }
+        }
+    } else if (state.searchQuery.isBlank() && state.products.isEmpty() && catalogStatus != ReadStatus.READY) {
+        Box(modifier = modifier.padding(horizontal = 16.dp), contentAlignment = Alignment.Center) {
+            CatalogLoadStatus(catalogStatus, lang, onRetryCatalog)
         }
     } else if (state.filteredProducts.isEmpty()) {
         ZeroResultCatalogState(
