@@ -1447,6 +1447,14 @@ fun CashPaymentScreen(
                                 "العملية قيد التحقق — يرجى الانتظار لتأكيد الدفع",
                                 "Payment pending verification — awaiting confirmation"
                             )
+                            state.hasRecoveryScopeMismatch -> lang.tr(
+                                "تغيّر نطاق الجلسة أو المستودع منذ فتح المسودة — ارجع وأعد فتح المسودة للتحقق.",
+                                "Session or warehouse changed since opening draft — return and reopen draft to verify."
+                            )
+                            state.hasInsufficientBasketStock -> lang.tr(
+                                "تتجاوز بعض الأصناف المخزون المتاح — ارجع لتعديل السلة.",
+                                "Some items exceed available stock — return to edit basket."
+                            )
                             state.isCashCollectionUnrepresentable -> lang.tr(
                                 "كسور نقدية غير قابلة للتحصيل — اختر البيع الآجل أو عدّل السلة.",
                                 "Unpayable cash fractions — select credit sale or adjust basket."
@@ -1465,15 +1473,15 @@ fun CashPaymentScreen(
                             )
                         },
                         style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
-                        color = if (state.isPaymentUnverifiedHold || state.isCashCollectionUnrepresentable) financial.warning else if (sufficient) MaterialTheme.colorScheme.onSurfaceVariant else financial.warning,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
+                        color = if (state.isPaymentUnverifiedHold || state.hasRecoveryScopeMismatch || state.hasInsufficientBasketStock || state.isCashCollectionUnrepresentable) financial.warning else if (sufficient) MaterialTheme.colorScheme.onSurfaceVariant else financial.warning,
+                        maxLines = if (state.hasRecoveryScopeMismatch || state.hasInsufficientBasketStock) Int.MAX_VALUE else 2,
+                        overflow = if (state.hasRecoveryScopeMismatch || state.hasInsufficientBasketStock) TextOverflow.Clip else TextOverflow.Ellipsis
                     )
 
                     // Primary confirmation button (ST-10)
                     Button(
                         onClick = onCompleteSale,
-                        enabled = state.basket.isNotEmpty() && sufficient && !state.isCashCollectionUnrepresentable && !state.hasUnresolvedSaleTax && !state.isSubmittingSale && !state.isPaymentUnverifiedHold,
+                        enabled = state.basket.isNotEmpty() && sufficient && !state.hasRecoveryScopeMismatch && !state.hasInsufficientBasketStock && !state.isCashCollectionUnrepresentable && !state.hasUnresolvedSaleTax && !state.isSubmittingSale && !state.isPaymentUnverifiedHold,
                         shape = RoundedCornerShape(10.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = MaterialTheme.colorScheme.primary,
@@ -1509,6 +1517,14 @@ fun CashPaymentScreen(
                     val isConfiguredLimitUnknownBalance = selectedCustomer != null && selectedCustomer.creditLimitExact != null && !state.isCustomerBalanceKnown
                     Text(
                         text = when {
+                            state.hasRecoveryScopeMismatch -> lang.tr(
+                                "تغيّر نطاق الجلسة أو المستودع منذ فتح المسودة — ارجع وأعد فتح المسودة للتحقق.",
+                                "Session or warehouse changed since opening draft — return and reopen draft to verify."
+                            )
+                            state.hasInsufficientBasketStock -> lang.tr(
+                                "تتجاوز بعض الأصناف المخزون المتاح — ارجع لتعديل السلة.",
+                                "Some items exceed available stock — return to edit basket."
+                            )
                             selectedCustomer == null -> lang.tr(
                                 "يلزم اختيار زبون مسجل للبيع الآجل",
                                 "Select a customer for credit sale"
@@ -1535,19 +1551,19 @@ fun CashPaymentScreen(
                             )
                         },
                         style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
-                        color = if (selectedCustomer != null && !overLimit && !isConfiguredLimitUnknownBalance && !isDetailLoading) {
+                        color = if (!state.hasRecoveryScopeMismatch && !state.hasInsufficientBasketStock && selectedCustomer != null && !overLimit && !isConfiguredLimitUnknownBalance && !isDetailLoading) {
                             MaterialTheme.colorScheme.onSurfaceVariant
                         } else {
                             financial.debit
                         },
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        maxLines = if (state.hasRecoveryScopeMismatch || state.hasInsufficientBasketStock) Int.MAX_VALUE else 1,
+                        overflow = if (state.hasRecoveryScopeMismatch || state.hasInsufficientBasketStock) TextOverflow.Clip else TextOverflow.Ellipsis
                     )
 
                     // Primary confirmation button (ST-11)
                     Button(
                         onClick = onCompleteCreditSale,
-                        enabled = selectedCustomer != null && !isDetailLoading && !overLimit && !isConfiguredLimitUnknownBalance && state.basket.isNotEmpty() && !state.hasUnresolvedSaleTax && !state.isSubmittingSale && !state.isPaymentUnverifiedHold,
+                        enabled = selectedCustomer != null && !isDetailLoading && !overLimit && !isConfiguredLimitUnknownBalance && state.basket.isNotEmpty() && !state.hasRecoveryScopeMismatch && !state.hasInsufficientBasketStock && !state.hasUnresolvedSaleTax && !state.isSubmittingSale && !state.isPaymentUnverifiedHold,
                         shape = RoundedCornerShape(10.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = if (selectedCustomer != null && !isDetailLoading && !overLimit && !isConfiguredLimitUnknownBalance) financial.debit else MaterialTheme.colorScheme.surfaceVariant,

@@ -106,6 +106,7 @@ import com.example.ui.theme.TraderTheme
 import com.example.viewmodel.ReadStatus
 import com.example.viewmodel.ScopedProductAvailability
 import com.example.viewmodel.TraderUiState
+import com.example.viewmodel.maxUnitQuantityForBaseStock
 
 /**
  * Rebuilt Native New Sale (POS) Catalog Screen for Small Trader (التاجر الصغير).
@@ -1398,6 +1399,7 @@ private fun BasketStickyBottomSheet(
 
                         TextButton(
                             onClick = onClearBasket,
+                            enabled = !state.isResumingDraft,
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                             modifier = Modifier
                                 .heightIn(min = 48.dp)
@@ -1422,13 +1424,9 @@ private fun BasketStickyBottomSheet(
                         color = MaterialTheme.colorScheme.outlineVariant
                     )
 
-                    val productLineCounts = state.basket.groupingBy { it.product.id }.eachCount()
-                    val baseDemandByProduct = state.basket.groupBy { it.product.id }.mapValues { (_, items) ->
-                        items.fold(BigDecimal.ZERO) { acc, line ->
-                            val conv = line.product.conversionToBaseExact.takeIf { it > BigDecimal.ZERO } ?: BigDecimal.ONE
-                            acc + (line.quantity * conv)
-                        }
-                    }
+                    val productLineCounts = state.basketLineCountByProduct
+                    val baseDemandByProduct = state.basketBaseDemandByProduct
+                    val insufficientIds = state.insufficientStockProductIds
 
                     LazyColumn(
                         modifier = Modifier
@@ -1440,9 +1438,12 @@ private fun BasketStickyBottomSheet(
                             val itemConv = item.product.conversionToBaseExact.takeIf { it > BigDecimal.ZERO } ?: BigDecimal.ONE
                             val baseDemandForProduct = baseDemandByProduct[item.product.id] ?: BigDecimal.ZERO
                             val availability = state.scopedAvailabilityFor(item.product)
+                            val isOverStock = item.product.id in insufficientIds
                             val atMaxStock = availability.isStockTracked &&
                                 (availability.availableQuantityExact - baseDemandForProduct) < itemConv
                             val tagKey = if ((productLineCounts[item.product.id] ?: 0) == 1) item.product.id else item.lineId
+                            val unitLabel = item.product.unit(lang).trim()
+                            val unitSuffix = if (unitLabel.isNotEmpty()) " $unitLabel" else ""
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -1465,24 +1466,26 @@ private fun BasketStickyBottomSheet(
                                         color = MaterialTheme.colorScheme.onSurface
                                     )
                                     Text(
-                                        text = buildString {
-                                            append("${WesternFormatters.formatIls(item.unitPriceExact.toDouble())} × ${WesternFormatters.formatInt(item.quantity)}")
-                                            append(" = ${WesternFormatters.formatIls(item.lineTotal)}")
-                                            if (atMaxStock) {
-                                                append(
-                                                    if (lang == AppLanguage.AR) " • الحد الأقصى"
-                                                    else " • Max stock"
-                                                )
-                                            }
-                                        },
+                                        text = "${WesternFormatters.formatIls(item.unitPriceExact.toDouble())} × ${WesternFormatters.formatQuantity(item.quantity)}$unitSuffix = ${WesternFormatters.formatIls(item.lineTotal)}",
                                         style = MaterialTheme.typography.bodySmall.copy(
                                             textDirection = TextDirection.Ltr
                                         ),
                                         fontWeight = FontWeight.Medium,
-                                        color = if (atMaxStock) financial.warning else MaterialTheme.colorScheme.onSurfaceVariant,
-                                        maxLines = 1,
-                                        softWrap = false
+                                        color = when {
+                                            isOverStock -> MaterialTheme.colorScheme.error
+                                            atMaxStock -> financial.warning
+                                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                        }
                                     )
+                                    if (isOverStock || atMaxStock) {
+                                        BasketLineStockStatusText(
+                                            availability = availability,
+                                            itemConv = itemConv,
+                                            unitSuffix = unitSuffix,
+                                            isOverStock = isOverStock,
+                                            lang = lang
+                                        )
+                                    }
                                 }
 
                                 Row(
@@ -1924,6 +1927,7 @@ private fun WidePersistentCartPane(
             if (hasItems) {
                 TextButton(
                     onClick = onClearBasket,
+                    enabled = !state.isResumingDraft,
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                     modifier = Modifier
                         .heightIn(min = 48.dp)
@@ -1964,13 +1968,9 @@ private fun WidePersistentCartPane(
                 )
             }
         } else {
-            val productLineCounts = state.basket.groupingBy { it.product.id }.eachCount()
-            val baseDemandByProduct = state.basket.groupBy { it.product.id }.mapValues { (_, items) ->
-                items.fold(BigDecimal.ZERO) { acc, line ->
-                    val conv = line.product.conversionToBaseExact.takeIf { it > BigDecimal.ZERO } ?: BigDecimal.ONE
-                    acc + (line.quantity * conv)
-                }
-            }
+            val productLineCounts = state.basketLineCountByProduct
+            val baseDemandByProduct = state.basketBaseDemandByProduct
+            val insufficientIds = state.insufficientStockProductIds
 
             LazyColumn(
                 modifier = Modifier
@@ -1982,9 +1982,12 @@ private fun WidePersistentCartPane(
                     val itemConv = item.product.conversionToBaseExact.takeIf { it > BigDecimal.ZERO } ?: BigDecimal.ONE
                     val baseDemandForProduct = baseDemandByProduct[item.product.id] ?: BigDecimal.ZERO
                     val availability = state.scopedAvailabilityFor(item.product)
+                    val isOverStock = item.product.id in insufficientIds
                     val atMaxStock = availability.isStockTracked &&
                         (availability.availableQuantityExact - baseDemandForProduct) < itemConv
                     val tagKey = if ((productLineCounts[item.product.id] ?: 0) == 1) item.product.id else item.lineId
+                    val unitLabel = item.product.unit(lang).trim()
+                    val unitSuffix = if (unitLabel.isNotEmpty()) " $unitLabel" else ""
 
                     Surface(
                         shape = RoundedCornerShape(10.dp),
@@ -1999,20 +2002,34 @@ private fun WidePersistentCartPane(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
                                 Text(
                                     text = item.product.name(lang),
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
+                                    maxLines = 2,
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = "${WesternFormatters.formatIls(item.unitPriceExact.toDouble())} × ${WesternFormatters.formatInt(item.quantity)} = ${WesternFormatters.formatIls(item.lineTotal)}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.primary,
+                                    text = "${WesternFormatters.formatIls(item.unitPriceExact.toDouble())} × ${WesternFormatters.formatQuantity(item.quantity)}$unitSuffix = ${WesternFormatters.formatIls(item.lineTotal)}",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        textDirection = TextDirection.Ltr
+                                    ),
+                                    color = if (isOverStock) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
                                     fontWeight = FontWeight.Bold
                                 )
+                                if (isOverStock || atMaxStock) {
+                                    BasketLineStockStatusText(
+                                        availability = availability,
+                                        itemConv = itemConv,
+                                        unitSuffix = unitSuffix,
+                                        isOverStock = isOverStock,
+                                        lang = lang
+                                    )
+                                }
                             }
 
                             Row(
@@ -2185,4 +2202,39 @@ private fun WidePersistentCartPane(
             }
         }
     }
+}
+
+@Composable
+private fun BasketLineStockStatusText(
+    availability: ScopedProductAvailability,
+    itemConv: BigDecimal,
+    unitSuffix: String,
+    isOverStock: Boolean,
+    lang: AppLanguage
+) {
+    val financial = TraderTheme.financial
+    val availInUnit = maxUnitQuantityForBaseStock(availability.availableQuantityExact, itemConv)
+    val availWithUnit = "${WesternFormatters.formatQuantity(availInUnit)}$unitSuffix"
+    Text(
+        text = when {
+            isOverStock && availability.availableQuantityExact <= BigDecimal.ZERO -> lang.tr(
+                "غير متوفر بالمخزون (0$unitSuffix)",
+                "Out of stock (0$unitSuffix)"
+            )
+            isOverStock && availInUnit <= BigDecimal.ZERO -> lang.tr(
+                "المتاح أقل من عبوة واحدة (0$unitSuffix)",
+                "Less than 1 package available (0$unitSuffix)"
+            )
+            isOverStock -> lang.tr(
+                "يتجاوز المتاح ($availWithUnit)",
+                "Exceeds available ($availWithUnit)"
+            )
+            else -> lang.tr(
+                "الحد الأقصى ($availWithUnit)",
+                "Max stock ($availWithUnit)"
+            )
+        },
+        style = MaterialTheme.typography.labelSmall,
+        color = if (isOverStock) MaterialTheme.colorScheme.error else financial.warning
+    )
 }

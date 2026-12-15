@@ -281,11 +281,15 @@ fun SmallTraderApp(
                                 },
                                 onSaveDraft = { traderViewModel.saveCurrentBasketAsDraft() },
                                 onResumeDraft = { draftId ->
-                                    traderViewModel.resumeSaleDraft(draftId) { success ->
+                                    traderViewModel.resumeSaleDraft(draftId, allowInsufficientStock = true) { success ->
                                         if (success && traderViewModel.uiState.value.currentScreen != TraderScreen.INVOICE_REVIEW) {
                                             traderViewModel.navigateTo(TraderScreen.INVOICE_REVIEW)
                                         }
                                     }
+                                },
+                                onCancelDraftRecovery = traderViewModel::clearBasket,
+                                onUpdateLineQuantity = { lineId, qty ->
+                                    traderViewModel.updateBasketLineQuantity(lineId, qty)
                                 },
                                 onDeleteDraft = traderViewModel::deleteSaleDraft,
                                 onFormatQuotation = traderViewModel::formatQuotationShareText,

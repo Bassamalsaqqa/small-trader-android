@@ -5,10 +5,16 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.hasScrollToNodeAction
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTextReplacement
 import com.example.data.CurrentAuthScope
 import com.example.data.OfflineDemoTraderRepository
 import com.example.data.ProductionTraderRepository
@@ -19,7 +25,9 @@ import com.example.data.mobile.contract.ServerUlid
 import com.example.data.mobile.contract.TaxPercentage
 import com.example.data.mobile.readclient.BootstrapTax
 import com.example.data.mobile.readclient.http.OkHttpTransport
+import com.example.model.AppLanguage
 import com.example.model.BasketItem
+import com.example.model.Customer
 import com.example.model.DiscountPreset
 import com.example.model.Product
 import com.example.model.ProductCategory
@@ -27,6 +35,7 @@ import com.example.model.SaleDraft
 import com.example.model.TraderScreen
 import com.example.model.UserRole
 import com.example.model.UserSession
+import com.example.ui.screens.CashPaymentScreen
 import com.example.ui.screens.InvoiceReviewScreen
 import com.example.ui.screens.NewSaleScreen
 import com.example.ui.theme.SmallTraderTheme
@@ -894,11 +903,13 @@ class DraftRevalidationRegressionTest {
             }
         }
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("invoice_line_${lineA.lineId}").performScrollTo().assertIsDisplayed()
-        composeTestRule.onNodeWithTag("invoice_line_${lineB.lineId}").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("invoice_line_${lineA.lineId}"))
+        composeTestRule.onNodeWithTag("invoice_line_${lineA.lineId}").assertIsDisplayed()
+        composeTestRule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("invoice_line_${lineB.lineId}"))
+        composeTestRule.onNodeWithTag("invoice_line_${lineB.lineId}").assertIsDisplayed()
 
+        composeTestRule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("inc_line_${lineB.lineId}"))
         composeTestRule.onNodeWithTag("inc_line_${lineB.lineId}")
-            .performScrollTo()
             .assertIsDisplayed()
             .assertIsEnabled()
             .performClick()
@@ -906,8 +917,8 @@ class DraftRevalidationRegressionTest {
         assertEquals(BigDecimal("3"), vm.uiState.value.basket.first { it.lineId == lineA.lineId }.quantity)
         assertEquals(BigDecimal("2"), vm.uiState.value.basket.first { it.lineId == lineB.lineId }.quantity)
 
+        composeTestRule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("remove_line_${lineA.lineId}"))
         composeTestRule.onNodeWithTag("remove_line_${lineA.lineId}")
-            .performScrollTo()
             .assertIsDisplayed()
             .performClick()
         composeTestRule.waitForIdle()
@@ -952,5 +963,615 @@ class DraftRevalidationRegressionTest {
         composeTestRule.waitForIdle()
         assertEquals(BigDecimal("3"), vm.uiState.value.basket.first { it.lineId == lineA.lineId }.quantity)
         assertEquals(BigDecimal("1"), vm.uiState.value.basket.first { it.lineId == lineB.lineId }.quantity)
+    }
+
+    @Test
+    fun insufficientStockDraft_directOpenUsesSingleLookupPreservesDraftThroughCancelHoldFailureAndBlocksNavigationAndPosting() {
+        val ids = validUlidList(3)
+        val lowId = ids[0]
+        val zeroId = ids[1]
+        val okId = ids[2]
+
+        server!!.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                lookupEnvelopeJson(
+                    requestedIds = listOf(lowId, zeroId, okId),
+                    productsJson = listOf(
+                        productJson(lowId, availableQuantity = "2.000000", includeBoxUnit = false),
+                        productJson(zeroId, availableQuantity = "0.000000", includeBoxUnit = false),
+                        productJson(okId, availableQuantity = "10.000000", includeBoxUnit = false)
+                    )
+                )
+            )
+        )
+
+        val vm = TraderViewModel(createProdRepo())
+        vm.setLanguage(AppLanguage.EN)
+        val flow = stateFlow(vm)
+        val pLow = sampleProdProduct(lowId, price = BigDecimal("12.00"), stock = BigDecimal("10"))
+        val pZero = sampleProdProduct(zeroId, price = BigDecimal("8.00"), stock = BigDecimal("10"))
+        val pOk = sampleProdProduct(okId, price = BigDecimal("5.00"), stock = BigDecimal("10"))
+        val lineLow = BasketItem(pLow, BigDecimal("4"), unitPriceExact = BigDecimal("12.00"))
+        val lineZero = BasketItem(pZero, BigDecimal("1"), unitPriceExact = BigDecimal("8.00"))
+        val lineOk = BasketItem(pOk, BigDecimal("1"), unitPriceExact = BigDecimal("5.00"))
+
+        val prodCustomer = Customer(
+            id = "01JCV8X9MCUST0000000000001",
+            nameAr = "زبون اختبار",
+            nameEn = "Test Customer",
+            balanceExact = BigDecimal.ZERO,
+            creditLimitExact = BigDecimal("1000.00"),
+            isDetailLoaded = true
+        )
+        flow.value = flow.value.copy(
+            products = listOf(pLow, pZero, pOk),
+            customers = listOf(prodCustomer),
+            basket = listOf(lineLow, lineZero, lineOk),
+            customerNote = "Keep exact note"
+        )
+        assertTrue(vm.saveCurrentBasketAsDraft("Low stock order"))
+        val draft = vm.uiState.value.savedDrafts.single()
+        assertTrue(vm.uiState.value.basket.isEmpty())
+
+        composeTestRule.setContent {
+            val st by vm.uiState.collectAsState()
+            SmallTraderTheme(darkTheme = st.isDarkTheme, isRtl = st.language.isRtl) {
+                InvoiceReviewScreen(
+                    state = st,
+                    onAddMoreItems = {},
+                    onIncrementProduct = { vm.addProductToBasket(it, 1) },
+                    onDecrementProduct = vm::decrementProductInBasket,
+                    onRemoveProduct = vm::removeProductFromBasket,
+                    onSelectDiscountPreset = vm::selectDiscountPreset,
+                    onUpdateCustomDiscount = vm::updateCustomDiscountText,
+                    onUpdateCustomerNote = vm::updateCustomerNote,
+                    onAssignCustomer = vm::assignCustomerToSale,
+                    onProceedToCashPayment = { vm.navigateTo(TraderScreen.CASH_PAYMENT) },
+                    onSaveDraft = { vm.saveCurrentBasketAsDraft() },
+                    onResumeDraft = { id -> vm.resumeSaleDraft(id, allowInsufficientStock = true) {} },
+                    onDeleteDraft = vm::deleteSaleDraft,
+                    onIncrementLine = vm::incrementBasketLine,
+                    onDecrementLine = vm::decrementBasketLine,
+                    onRemoveLine = vm::removeBasketLine,
+                    onCancelDraftRecovery = vm::clearBasket,
+                    onUpdateLineQuantity = { lineId, qty -> vm.updateBasketLineQuantity(lineId, qty) }
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        fun drainResume() {
+            val deadline = System.currentTimeMillis() + 5000
+            while (vm.uiState.value.isResumingDraft && System.currentTimeMillis() < deadline) {
+                shadowOf(Looper.getMainLooper()).idle()
+                Thread.sleep(10)
+            }
+            composeTestRule.waitForIdle()
+        }
+
+        // Single direct tap performs ONE lookup, loads exact saved lines, and keeps original draft recoverable
+        composeTestRule.onNodeWithTag("resume_draft_${draft.id}").performScrollTo().performClick()
+        drainResume()
+        assertEquals(1, server!!.requestCount)
+        assertEquals(draft.id, vm.uiState.value.activeRecoveryDraftId)
+        assertEquals(listOf(draft), vm.uiState.value.savedDrafts)
+        assertEquals(3, vm.uiState.value.basket.size)
+        assertEquals(BigDecimal("4"), vm.uiState.value.basket.first { it.lineId == lineLow.lineId }.quantity)
+        assertEquals(BigDecimal("1"), vm.uiState.value.basket.first { it.lineId == lineZero.lineId }.quantity)
+        assertEquals("Keep exact note", vm.uiState.value.customerNote)
+        assertTrue(vm.uiState.value.hasInsufficientBasketStock)
+
+        // Navigation to CASH_PAYMENT is blocked while shortage persists
+        vm.navigateTo(TraderScreen.INVOICE_REVIEW)
+        vm.navigateTo(TraderScreen.CASH_PAYMENT)
+        assertEquals(TraderScreen.INVOICE_REVIEW, vm.uiState.value.currentScreen)
+
+        composeTestRule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("line_stock_shortage_${lineLow.lineId}"))
+        composeTestRule.onNodeWithTag("line_stock_shortage_${lineLow.lineId}").assertIsDisplayed()
+        composeTestRule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("line_stock_shortage_${lineZero.lineId}"))
+        composeTestRule.onNodeWithTag("line_stock_shortage_${lineZero.lineId}").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("dock_insufficient_stock_warning").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("proceed_to_cash_payment_button").assertIsNotEnabled()
+        composeTestRule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("inc_line_${lineLow.lineId}"))
+        composeTestRule.onNodeWithTag("inc_line_${lineLow.lineId}").assertIsNotEnabled()
+
+        // All sale entrypoints (cash, credit, offline) refuse with zero writes while shortage persists
+        vm.updateCashInputText("100.00")
+        val invoicesBefore = vm.uiState.value.invoices
+        vm.completeCashSale(asCreditDebt = false)
+        assertEquals(invoicesBefore, vm.uiState.value.invoices)
+        assertEquals(listOf(draft), vm.uiState.value.savedDrafts)
+        assertTrue(vm.uiState.value.checkoutErrorEn.orEmpty().contains("Insufficient stock"))
+
+        vm.assignCustomerToSale(prodCustomer)
+        vm.completeCashSale(asCreditDebt = true)
+        assertEquals(invoicesBefore, vm.uiState.value.invoices)
+        assertEquals(listOf(draft), vm.uiState.value.savedDrafts)
+        assertTrue(vm.uiState.value.checkoutErrorEn.orEmpty().contains("Insufficient stock"))
+
+        vm.setOfflineSalesCapabilityEnabled(true)
+        vm.setNetworkOffline(true)
+        vm.completeCashSale(asCreditDebt = false)
+        assertEquals(invoicesBefore, vm.uiState.value.invoices)
+        assertEquals(listOf(draft), vm.uiState.value.savedDrafts)
+        assertTrue(vm.uiState.value.checkoutErrorEn.orEmpty().contains("Insufficient stock"))
+        vm.setNetworkOffline(false)
+        vm.setOfflineSalesCapabilityEnabled(false)
+
+        // Cancel recovery restores empty basket while preserving original draft intact
+        composeTestRule.onNodeWithTag("cancel_draft_recovery_button").performClick()
+        composeTestRule.waitForIdle()
+        assertTrue(vm.uiState.value.basket.isEmpty())
+        assertNull(vm.uiState.value.activeRecoveryDraftId)
+        assertFalse(vm.uiState.value.isRecoveryStockCheckActive)
+        assertEquals(listOf(draft), vm.uiState.value.savedDrafts)
+
+        // Re-open (1 more lookup), reduce 4 -> 2, remove zero-stock line -> navigation & checkout unblock
+        server!!.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                lookupEnvelopeJson(
+                    requestedIds = listOf(lowId, zeroId, okId),
+                    productsJson = listOf(
+                        productJson(lowId, availableQuantity = "2.000000", includeBoxUnit = false),
+                        productJson(zeroId, availableQuantity = "0.000000", includeBoxUnit = false),
+                        productJson(okId, availableQuantity = "10.000000", includeBoxUnit = false)
+                    )
+                )
+            )
+        )
+        composeTestRule.onNodeWithTag("resume_draft_${draft.id}").performScrollTo().performClick()
+        drainResume()
+        assertEquals(2, server!!.requestCount)
+
+        composeTestRule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("dec_line_${lineLow.lineId}"))
+        composeTestRule.onNodeWithTag("dec_line_${lineLow.lineId}").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("dec_line_${lineLow.lineId}").performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(BigDecimal("2"), vm.uiState.value.basket.first { it.lineId == lineLow.lineId }.quantity)
+        composeTestRule.onNodeWithTag("proceed_to_cash_payment_button").assertIsNotEnabled()
+
+        composeTestRule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("remove_line_${lineZero.lineId}"))
+        composeTestRule.onNodeWithTag("remove_line_${lineZero.lineId}").performClick()
+        composeTestRule.waitForIdle()
+        assertFalse(vm.uiState.value.hasInsufficientBasketStock)
+        assertEquals(listOf(lineLow.lineId, lineOk.lineId), vm.uiState.value.basket.map { it.lineId })
+        composeTestRule.onNodeWithTag("proceed_to_cash_payment_button").assertIsEnabled()
+
+        // Unverified hold or failed post after unblocking still preserves original draft in savedDrafts
+        flow.value = flow.value.copy(isPaymentUnverifiedHold = true)
+        assertTrue(vm.uiState.value.savedDrafts.any { it.id == draft.id })
+        flow.value = flow.value.copy(isPaymentUnverifiedHold = false)
+        vm.navigateTo(TraderScreen.CASH_PAYMENT)
+        assertEquals(TraderScreen.CASH_PAYMENT, vm.uiState.value.currentScreen)
+        // Attempting cash sale against failing server fails cleanly and preserves original draft
+        server!!.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse =
+                MockResponse().setResponseCode(500).setBody("""{"message":"Server error"}""")
+        }
+        vm.updateCashInputText("100.00")
+        vm.completeCashSale(asCreditDebt = false)
+        val postDeadline = System.currentTimeMillis() + 5000
+        while (vm.uiState.value.isSubmittingSale && System.currentTimeMillis() < postDeadline) {
+            shadowOf(Looper.getMainLooper()).idle()
+            Thread.sleep(10)
+        }
+        assertFalse(vm.uiState.value.isSubmittingSale)
+        assertTrue(vm.uiState.value.savedDrafts.any { it.id == draft.id })
+    }
+
+    @Test
+    fun removingOrDecrementingLastLine_detachesRecoverySoUnrelatedSalePreservesOriginalDraft_andSaveEditsUpdatesSameDraft() {
+        val demoRepo = OfflineDemoTraderRepository()
+        val demoVm = TraderViewModel(demoRepo)
+        demoVm.setLanguage(AppLanguage.EN)
+        val demoProducts = demoVm.uiState.value.products.filter { it.isStockTracked && it.stockCountExact >= BigDecimal("3") }
+        val targetProd = demoProducts[0]
+        val unrelatedProd = demoProducts[1]
+
+        // Create low-stock draft with single line (qty 3, then drop live demo stock to 1 in repository)
+        demoVm.addProductToBasket(targetProd, 3)
+        assertTrue(demoVm.saveCurrentBasketAsDraft("Single line low stock"))
+        val originalDraft = demoVm.uiState.value.savedDrafts.first()
+        runBlocking {
+            assertTrue(
+                demoRepo.adjustProductStock(
+                    productId = targetProd.id,
+                    adjustment = -(targetProd.stockCount - 1),
+                    reason = "Simulate shortage",
+                    operator = demoVm.uiState.value.currentSession
+                ).isSuccess
+            )
+        }
+        demoVm.syncFromRepository()
+        assertEquals(BigDecimal.ONE, demoVm.uiState.value.products.first { it.id == targetProd.id }.stockCountExact)
+
+        // 1. Open recovery, remove last line via removeBasketLine -> detaches recovery -> unrelated sale preserves original draft
+        assertTrue(demoVm.resumeSaleDraft(originalDraft.id, allowInsufficientStock = true) {})
+        assertEquals(originalDraft.id, demoVm.uiState.value.activeRecoveryDraftId)
+        val onlyLineId = demoVm.uiState.value.basket.single().lineId
+        demoVm.removeBasketLine(onlyLineId)
+        assertTrue(demoVm.uiState.value.basket.isEmpty())
+        assertNull(demoVm.uiState.value.activeRecoveryDraftId)
+        assertFalse(demoVm.uiState.value.isRecoveryStockCheckActive)
+
+        demoVm.addProductToBasket(unrelatedProd, 1)
+        demoVm.updateCashInputText("500.00")
+        demoVm.completeCashSale(asCreditDebt = false)
+        assertTrue(
+            "Unrelated sale after removing last line must NOT delete original draft",
+            demoVm.uiState.value.savedDrafts.any { it.id == originalDraft.id }
+        )
+
+        // 2. Open recovery, decrement last line to 0 via decrementBasketLine & decrementProductInBasket -> detaches recovery
+        assertTrue(demoVm.resumeSaleDraft(originalDraft.id, allowInsufficientStock = true) {})
+        val lineId2 = demoVm.uiState.value.basket.single().lineId
+        demoVm.decrementBasketLine(lineId2)
+        demoVm.decrementBasketLine(lineId2)
+        assertEquals(BigDecimal.ONE, demoVm.uiState.value.basket.single().quantity)
+        demoVm.decrementBasketLine(lineId2) // removes last line
+        assertTrue(demoVm.uiState.value.basket.isEmpty())
+        assertNull(demoVm.uiState.value.activeRecoveryDraftId)
+        assertFalse(demoVm.uiState.value.isRecoveryStockCheckActive)
+
+        demoVm.addProductToBasket(unrelatedProd, 1)
+        demoVm.updateCashInputText("500.00")
+        demoVm.completeCashSale(asCreditDebt = false)
+        assertTrue(
+            "Unrelated sale after decrementing last line must NOT delete original draft",
+            demoVm.uiState.value.savedDrafts.any { it.id == originalDraft.id }
+        )
+
+        // Also verify removeProductFromBasket detaches recovery when emptying basket
+        assertTrue(demoVm.resumeSaleDraft(originalDraft.id, allowInsufficientStock = true) {})
+        demoVm.removeProductFromBasket(targetProd.id)
+        assertTrue(demoVm.uiState.value.basket.isEmpty())
+        assertNull(demoVm.uiState.value.activeRecoveryDraftId)
+        assertFalse(demoVm.uiState.value.isRecoveryStockCheckActive)
+
+        // 3. Explicit save edits updates SAME draft in-place without creating duplicate
+        val draftsBeforeEdit = demoVm.uiState.value.savedDrafts.size
+        assertTrue(demoVm.resumeSaleDraft(originalDraft.id, allowInsufficientStock = true) {})
+        val lineId3 = demoVm.uiState.value.basket.single().lineId
+        assertTrue(demoVm.updateBasketLineQuantity(lineId3, BigDecimal.ONE))
+        assertFalse(demoVm.uiState.value.hasInsufficientBasketStock)
+        assertTrue(demoVm.saveCurrentBasketAsDraft())
+
+        assertEquals(draftsBeforeEdit, demoVm.uiState.value.savedDrafts.size)
+        assertEquals(1, demoVm.uiState.value.savedDrafts.count { it.id == originalDraft.id })
+        val updatedDraft = demoVm.uiState.value.savedDrafts.first { it.id == originalDraft.id }
+        assertEquals(BigDecimal.ONE, updatedDraft.items.single().quantity)
+        assertNull(demoVm.uiState.value.activeRecoveryDraftId)
+        assertFalse(demoVm.uiState.value.isRecoveryStockCheckActive)
+    }
+
+    @Test
+    fun preventSelfResumeAndCancelDuringResume_andScopeShortageGatesWithFreshValidityAndLiveDemoStock() {
+        val ids = validUlidList(2)
+        val prodId = ids[0]
+        val otherId = ids[1]
+
+        // 1. Stale/unknown cached stock AND stale retained warehouseAvailabilityByProduct on an ORDINARY sale
+        //    (when NOT in recovery) must NEVER block checkout.
+        val vm = TraderViewModel(createProdRepo())
+        vm.setLanguage(AppLanguage.EN)
+        val flow = stateFlow(vm)
+        val staleCachedLine = BasketItem(
+            sampleProdProduct(prodId, price = BigDecimal("10.00"), stock = BigDecimal("1")),
+            BigDecimal("3")
+        )
+        val otherDraft = SaleDraft(
+            id = "d_replace",
+            titleAr = "مسودة بديلة",
+            titleEn = "Replacement Draft",
+            timestamp = "12:00",
+            items = listOf(BasketItem(sampleProdProduct(otherId, stock = BigDecimal("5")), BigDecimal("2"))),
+            warehouseId = warehouseId.value,
+            hasExplicitDiscountIntent = true
+        )
+        val authScope = vm.uiState.value.activeWarehouseScope
+        flow.value = flow.value.copy(
+            basket = listOf(staleCachedLine),
+            savedDrafts = listOf(otherDraft),
+            warehouseAvailabilityScope = authScope,
+            warehouseAvailabilityByProduct = mapOf(
+                prodId to com.example.viewmodel.ScopedProductAvailability(true, BigDecimal("1"))
+            ),
+            cashInputText = "50.00"
+        )
+        assertFalse(vm.uiState.value.isDraftRecoveryActive)
+        assertFalse(vm.uiState.value.hasInsufficientBasketStock)
+
+        val showCashScreen = kotlinx.coroutines.flow.MutableStateFlow(false)
+        composeTestRule.setContent {
+            val st by vm.uiState.collectAsState()
+            val showCash by showCashScreen.collectAsState()
+            SmallTraderTheme(darkTheme = st.isDarkTheme, isRtl = st.language.isRtl) {
+                if (showCash) {
+                    CashPaymentScreen(
+                        state = st,
+                        onSetExactAmount = vm::setCashExactAmount,
+                        onSelectDenomination = vm::setCashQuickDenomination,
+                        onCompleteSale = { vm.completeCashSale(false) },
+                        onCompleteCreditSale = { vm.completeCashSale(true) }
+                    )
+                } else {
+                    InvoiceReviewScreen(
+                        state = st,
+                        onAddMoreItems = {},
+                        onIncrementProduct = {},
+                        onDecrementProduct = {},
+                        onRemoveProduct = {},
+                        onSelectDiscountPreset = {},
+                        onUpdateCustomDiscount = {},
+                        onUpdateCustomerNote = {},
+                        onAssignCustomer = {},
+                        onProceedToCashPayment = { vm.navigateTo(TraderScreen.CASH_PAYMENT) },
+                        onResumeDraft = { id -> vm.resumeSaleDraft(id, allowInsufficientStock = true) {} },
+                        onDeleteDraft = vm::deleteSaleDraft,
+                        onCancelDraftRecovery = vm::clearBasket
+                    )
+                }
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("proceed_to_cash_payment_button").assertIsEnabled()
+
+        showCashScreen.value = true
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("complete_sale_button").assertIsEnabled()
+        showCashScreen.value = false
+        composeTestRule.waitForIdle()
+
+        // 2. Non-empty basket prompts replacement confirmation; cancelling keeps basket & draft untouched with 0 HTTP calls
+        composeTestRule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("toggle_saved_drafts_button"))
+        composeTestRule.onNodeWithTag("toggle_saved_drafts_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("resume_draft_${otherDraft.id}"))
+        composeTestRule.onNodeWithTag("resume_draft_${otherDraft.id}").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("confirm_replace_basket_dialog").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("cancel_replace_basket_button").performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(listOf(staleCachedLine), vm.uiState.value.basket)
+        assertEquals(listOf(otherDraft), vm.uiState.value.savedDrafts)
+        assertEquals(0, server!!.requestCount)
+
+        // 3. During recovery: self-resume is disabled in UI & refused in VM; cancel is disabled while another resume is in flight
+        val recDraft = SaleDraft(
+            id = "d_self_guard",
+            titleAr = "مسودة قيد التعديل",
+            titleEn = "Active Recovery Draft",
+            timestamp = "12:01",
+            items = listOf(BasketItem(sampleProdProduct(prodId, stock = BigDecimal("5")), BigDecimal("4"))),
+            warehouseId = warehouseId.value,
+            hasExplicitDiscountIntent = true
+        )
+        flow.value = flow.value.copy(
+            savedDrafts = listOf(recDraft, otherDraft),
+            basket = listOf(BasketItem(sampleProdProduct(prodId, stock = BigDecimal("1")), BigDecimal("4"))),
+            activeRecoveryDraftId = recDraft.id,
+            isRecoveryStockCheckActive = true,
+            warehouseAvailabilityScope = authScope,
+            warehouseAvailabilityByProduct = mapOf(
+                prodId to com.example.viewmodel.ScopedProductAvailability(true, BigDecimal("1"))
+            )
+        )
+        composeTestRule.waitForIdle()
+        // Self-resume prevented in UI and VM
+        composeTestRule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("resume_draft_${recDraft.id}"))
+        composeTestRule.onNodeWithTag("resume_draft_${recDraft.id}").assertIsNotEnabled()
+        assertFalse(vm.resumeSaleDraft(recDraft.id, allowInsufficientStock = true) {})
+        assertEquals(0, server!!.requestCount)
+
+        // Warehouse/session mismatch during recovery blocks navigation, dock button, CashPayment buttons, and posting
+        val mismatchedScope = authScope!!.copy(warehouseId = otherWarehouseId.value)
+        flow.value = flow.value.copy(warehouseAvailabilityScope = mismatchedScope)
+        composeTestRule.waitForIdle()
+        assertTrue(vm.uiState.value.hasRecoveryScopeMismatch)
+        composeTestRule.onNodeWithTag("recovery_scope_mismatch_warning").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("proceed_to_cash_payment_button").assertIsNotEnabled()
+        vm.navigateTo(TraderScreen.INVOICE_REVIEW)
+        vm.navigateTo(TraderScreen.CASH_PAYMENT)
+        assertEquals(TraderScreen.INVOICE_REVIEW, vm.uiState.value.currentScreen)
+        vm.completeCashSale(false)
+        assertTrue(vm.uiState.value.checkoutErrorEn.orEmpty().contains("Session or warehouse changed"))
+        showCashScreen.value = true
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("complete_sale_button").assertIsNotEnabled()
+        showCashScreen.value = false
+        flow.value = flow.value.copy(warehouseAvailabilityScope = authScope)
+        composeTestRule.waitForIdle()
+
+        // Cancellation during in-flight replacement resume is refused in UI & VM
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        server!!.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                entered.countDown()
+                release.await(5, TimeUnit.SECONDS)
+                return MockResponse().setResponseCode(200).setBody(
+                    lookupEnvelopeJson(listOf(otherId), listOf(productJson(otherId, availableQuantity = "5.000000")))
+                )
+            }
+        }
+        try {
+            var replaceCb: Boolean? = null
+            vm.resumeSaleDraft(otherDraft.id, allowInsufficientStock = true) { replaceCb = it }
+            assertTrue(entered.await(3, TimeUnit.SECONDS))
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithTag("cancel_draft_recovery_button").assertIsNotEnabled()
+            val basketBeforeCancelAttempt = vm.uiState.value.basket
+            vm.clearBasket()
+            assertEquals(basketBeforeCancelAttempt, vm.uiState.value.basket)
+            assertEquals(recDraft.id, vm.uiState.value.activeRecoveryDraftId)
+            release.countDown()
+            val deadline = System.currentTimeMillis() + 5000
+            while (replaceCb == null && System.currentTimeMillis() < deadline) {
+                shadowOf(Looper.getMainLooper()).idle()
+                Thread.sleep(10)
+            }
+            assertEquals(true, replaceCb)
+        } finally {
+            release.countDown()
+        }
+
+        // 4. Even with allowInsufficientStock = true, missing unit or stale conversion MUST still fail closed
+        runBlocking {
+            val unitResponses = java.util.concurrent.ConcurrentLinkedQueue(
+                listOf(
+                    MockResponse().setResponseCode(200).setBody(
+                        lookupEnvelopeJson(listOf(prodId), listOf(productJson(prodId, includeBoxUnit = false)))
+                    ),
+                    MockResponse().setResponseCode(200).setBody(
+                        lookupEnvelopeJson(listOf(prodId), listOf(productJson(prodId, boxConversion = "12.000000")))
+                    )
+                )
+            )
+            server!!.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse =
+                    unitResponses.poll() ?: MockResponse().setResponseCode(404)
+            }
+            val unitDraft = SaleDraft(
+                id = "d_bad_unit",
+                titleAr = "وحدة",
+                titleEn = "Unit Draft",
+                timestamp = "12:05",
+                items = listOf(BasketItem(sampleProdProduct(prodId, unitId = boxUnitId.value, conversion = BigDecimal("6")), BigDecimal("1"))),
+                warehouseId = warehouseId.value,
+                hasExplicitDiscountIntent = true
+            )
+            flow.value = flow.value.copy(savedDrafts = listOf(unitDraft), basket = emptyList(), activeRecoveryDraftId = null, isRecoveryStockCheckActive = false)
+            assertTrue(vm.resumeSaleDraftAsync(unitDraft.id, allowInsufficientStock = true).isFailure)
+            assertTrue(vm.resumeSaleDraftAsync(unitDraft.id, allowInsufficientStock = true).isFailure)
+            assertTrue(vm.uiState.value.basket.isEmpty())
+            assertEquals(listOf(unitDraft), vm.uiState.value.savedDrafts)
+        }
+
+        // 5. Demo mode uses live demo stock: strict fails, adjust opens intact & blocks overselling,
+        //    and live restock unblocks immediately without re-opening draft
+        val demoVm = TraderViewModel(OfflineDemoTraderRepository())
+        val prod = demoVm.uiState.value.products.first { it.isStockTracked && it.stockCountExact >= BigDecimal("3") }
+        demoVm.addProductToBasket(prod, 3)
+        assertTrue(demoVm.saveCurrentBasketAsDraft("Demo stock draft"))
+        val demoDraft = demoVm.uiState.value.savedDrafts.first()
+        val demoFlow = stateFlow(demoVm)
+        demoFlow.value = demoFlow.value.copy(
+            products = demoFlow.value.products.map {
+                if (it.id == prod.id) it.copy(stockCountExact = BigDecimal.ONE, stockCount = 1) else it
+            }
+        )
+        assertFalse(demoVm.resumeSaleDraft(demoDraft.id))
+        assertTrue(demoVm.uiState.value.basket.isEmpty())
+        assertTrue(demoVm.resumeSaleDraft(demoDraft.id, allowInsufficientStock = true) {})
+        assertEquals(BigDecimal("3"), demoVm.uiState.value.basket.single().quantity)
+        assertTrue(demoVm.uiState.value.hasInsufficientBasketStock)
+        assertTrue(demoVm.uiState.value.savedDrafts.any { it.id == demoDraft.id })
+        demoVm.updateCashInputText("500.00")
+        val demoInvoicesBefore = demoVm.uiState.value.invoices
+        demoVm.completeCashSale()
+        assertEquals(demoInvoicesBefore, demoVm.uiState.value.invoices)
+
+        // Restocking live demo products immediately resolves shortage
+        demoFlow.value = demoFlow.value.copy(
+            products = demoFlow.value.products.map {
+                if (it.id == prod.id) it.copy(stockCountExact = BigDecimal("5"), stockCount = 5) else it
+            }
+        )
+        assertFalse(demoVm.uiState.value.hasInsufficientBasketStock)
+        demoVm.navigateTo(TraderScreen.CASH_PAYMENT)
+        assertEquals(TraderScreen.CASH_PAYMENT, demoVm.uiState.value.currentScreen)
+    }
+
+    @Test
+    fun fractionalReductionAndUnitLabels_workInEnAndArWithoutClippedWarnings() {
+        val ids = validUlidList(2)
+        val kgId = ids[0]
+        val subUnitId = ids[1]
+
+        val vm = TraderViewModel(createProdRepo())
+        val flow = stateFlow(vm)
+        val kgProd = sampleProdProduct(kgId, price = BigDecimal("10.00"), stock = BigDecimal("1.25")).copy(
+            unitAr = "كغم",
+            unitEn = "KG"
+        )
+        val subProd = sampleProdProduct(subUnitId, price = BigDecimal("8.00"), stock = BigDecimal("0.5")).copy(
+            unitAr = "لتر",
+            unitEn = "L"
+        )
+        val kgLine = BasketItem(kgProd, BigDecimal("2.5"), unitPriceExact = BigDecimal("10.00"))
+        val subLine = BasketItem(subProd, BigDecimal("0.75"), unitPriceExact = BigDecimal("8.00"))
+        val fracDraft = SaleDraft(
+            id = "d_frac",
+            titleAr = "مسودة كسرية",
+            titleEn = "Fractional Draft",
+            timestamp = "12:15",
+            items = listOf(kgLine, subLine),
+            warehouseId = warehouseId.value,
+            hasExplicitDiscountIntent = true
+        )
+        val authScope = vm.uiState.value.activeWarehouseScope
+        flow.value = flow.value.copy(
+            language = AppLanguage.AR,
+            savedDrafts = listOf(fracDraft),
+            basket = listOf(kgLine, subLine),
+            activeRecoveryDraftId = fracDraft.id,
+            isRecoveryStockCheckActive = true,
+            warehouseAvailabilityScope = authScope,
+            warehouseAvailabilityByProduct = mapOf(
+                kgId to com.example.viewmodel.ScopedProductAvailability(true, BigDecimal("1.25")),
+                subUnitId to com.example.viewmodel.ScopedProductAvailability(true, BigDecimal("0.5"))
+            )
+        )
+
+        composeTestRule.setContent {
+            val st by vm.uiState.collectAsState()
+            SmallTraderTheme(darkTheme = st.isDarkTheme, isRtl = st.language.isRtl) {
+                InvoiceReviewScreen(
+                    state = st,
+                    onAddMoreItems = {},
+                    onIncrementProduct = { vm.addProductToBasket(it, 1) },
+                    onDecrementProduct = vm::decrementProductInBasket,
+                    onRemoveProduct = vm::removeProductFromBasket,
+                    onSelectDiscountPreset = vm::selectDiscountPreset,
+                    onUpdateCustomDiscount = vm::updateCustomDiscountText,
+                    onUpdateCustomerNote = vm::updateCustomerNote,
+                    onAssignCustomer = vm::assignCustomerToSale,
+                    onProceedToCashPayment = {},
+                    onIncrementLine = vm::incrementBasketLine,
+                    onDecrementLine = vm::decrementBasketLine,
+                    onRemoveLine = vm::removeBasketLine,
+                    onCancelDraftRecovery = vm::clearBasket,
+                    onUpdateLineQuantity = { lineId, qty -> vm.updateBasketLineQuantity(lineId, qty) }
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        // AR warning shows exact unit label (1.25 كغم) and precise fractional reduction buttons
+        composeTestRule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("line_stock_shortage_${kgLine.lineId}"))
+        composeTestRule.onNodeWithTag("line_stock_shortage_${kgLine.lineId}").assertTextContains("1.25 كغم", substring = true)
+        composeTestRule.onNodeWithTag("reduce_to_available_${kgLine.lineId}").assertIsDisplayed()
+
+        // Switch to EN and verify unit label + fractional edit dialog (2.5 -> 1.25) and one-tap reduce (0.75 -> 0.5)
+        vm.setLanguage(AppLanguage.EN)
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("line_stock_shortage_${kgLine.lineId}").assertTextContains("1.25 KG", substring = true)
+        composeTestRule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("qty_line_${kgLine.lineId}"))
+        composeTestRule.onNodeWithTag("qty_line_${kgLine.lineId}").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("edit_line_quantity_dialog").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("edit_line_quantity_input").performTextReplacement("1.25")
+        composeTestRule.onNodeWithTag("confirm_line_quantity_button").performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(0, BigDecimal("1.25").compareTo(vm.uiState.value.basket.first { it.lineId == kgLine.lineId }.quantity))
+
+        // Reduce sub-unit 0.75 L -> 0.5 L without deleting the line
+        composeTestRule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("reduce_to_available_${subLine.lineId}"))
+        composeTestRule.onNodeWithTag("reduce_to_available_${subLine.lineId}").performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(0, BigDecimal("0.5").compareTo(vm.uiState.value.basket.first { it.lineId == subLine.lineId }.quantity))
+        assertFalse(vm.uiState.value.hasInsufficientBasketStock)
+        composeTestRule.onNodeWithTag("proceed_to_cash_payment_button").assertIsEnabled()
     }
 }

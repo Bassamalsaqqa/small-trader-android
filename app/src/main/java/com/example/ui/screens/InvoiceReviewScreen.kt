@@ -26,7 +26,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -81,7 +83,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -103,14 +109,16 @@ import com.example.ui.components.SelectAllNumericOutlinedTextField
 import com.example.ui.components.StitchBadge
 import com.example.ui.components.StitchBadgeTone
 import com.example.ui.components.StitchBidiUtils
-import java.math.BigDecimal
 import com.example.ui.components.StitchCard
 import com.example.ui.components.StitchPrimaryButton
 import com.example.ui.components.StitchTonalButton
 import com.example.ui.theme.MonoFontFamily
 import com.example.ui.theme.TraderTheme
 import com.example.viewmodel.TraderUiState
+import com.example.data.mobile.contract.PositiveDecimalQuantity
 import com.example.data.mobile.readclient.BootstrapTax
+import com.example.viewmodel.maxUnitQuantityForBaseStock
+import java.math.BigDecimal
 
 /**
  * Rebuilt Native Invoice Review Screen for Small Trader (التاجر الصغير).
@@ -148,11 +156,33 @@ fun InvoiceReviewScreen(
     onIncrementLine: ((String) -> Unit)? = null,
     onDecrementLine: ((String) -> Unit)? = null,
     onRemoveLine: ((String) -> Unit)? = null,
-    onSelectBasketLineTax: ((String, String?) -> Unit)? = null
+    onSelectBasketLineTax: ((String, String?) -> Unit)? = null,
+    onCancelDraftRecovery: (() -> Unit)? = null,
+    onUpdateLineQuantity: ((String, BigDecimal) -> Unit)? = null
 ) {
     val lang = state.language
     var isCustomerPickerOpen by rememberSaveable { mutableStateOf(false) }
     var isQuotationDialogOpen by rememberSaveable { mutableStateOf(false) }
+    var pendingReplaceDraftId by rememberSaveable { mutableStateOf<String?>(null) }
+    val activePendingDraft = pendingReplaceDraftId?.let { id -> state.savedDrafts.firstOrNull { it.id == id } }
+    if (pendingReplaceDraftId != null && (
+            activePendingDraft == null ||
+                state.basket.isEmpty() ||
+                state.isResumingDraft ||
+                activePendingDraft.id == state.activeRecoveryDraftId
+            )
+    ) {
+        pendingReplaceDraftId = null
+    }
+    var editingQuantityLineId by rememberSaveable { mutableStateOf<String?>(null) }
+    val activeEditingLine = editingQuantityLineId?.let { id -> state.basket.firstOrNull { it.lineId == id } }
+    if (editingQuantityLineId != null && (activeEditingLine == null || state.isResumingDraft || onUpdateLineQuantity == null)) {
+        editingQuantityLineId = null
+    }
+    var editingQuantityText by rememberSaveable(editingQuantityLineId) {
+        mutableStateOf(activeEditingLine?.let { WesternFormatters.formatQuantity(it.quantity) }.orEmpty())
+    }
+    var editingQuantityError by rememberSaveable(editingQuantityLineId) { mutableStateOf<String?>(null) }
 
     Column(
         modifier = Modifier
@@ -167,6 +197,7 @@ fun InvoiceReviewScreen(
                 savedDrafts = state.savedDrafts,
                 isResumingDraft = state.isResumingDraft,
                 resumingDraftId = state.resumingDraftId,
+                activeRecoveryDraftId = state.activeRecoveryDraftId,
                 onReturnToCatalog = onAddMoreItems,
                 onResumeDraft = onResumeDraft,
                 onDeleteDraft = onDeleteDraft,
@@ -179,11 +210,10 @@ fun InvoiceReviewScreen(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth(),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp)
             ) {
                 // 1. Customer Account Selector Card (ST-09 Section 2)
-                item {
+                item(key = "customer_impact_card") {
                     CustomerAndAccountImpactCard(
                         selectedCustomer = state.selectedCustomer,
                         projectedBalanceIfCreditIls = state.projectedCustomerBalanceIfCreditIls,
@@ -199,35 +229,47 @@ fun InvoiceReviewScreen(
                     )
                 }
 
+                item(key = "spacer_after_customer") { Spacer(modifier = Modifier.height(12.dp)) }
+
                 // 2. Editable Invoice Line Items Ledger (ST-09 Section 3)
-                item {
-                    EditableInvoiceLinesSection(
-                        basket = state.basket,
-                        totalUnits = state.basketItemCount,
-                        subtotal = state.basketSubtotalExact.takeUnless { state.hasUnresolvedSaleTax },
-                        currency = state.businessInfo.defaultCurrency,
-                        taxes = state.saleTaxOptions,
-                        onSelectLineTax = onSelectLineTax,
-                        onSelectBasketLineTax = onSelectBasketLineTax,
-                        lang = lang,
-                        onAddMoreItems = onAddMoreItems,
-                        onIncrementProduct = onIncrementProduct,
-                        onDecrementProduct = onDecrementProduct,
-                        onRemoveProduct = onRemoveProduct,
-                        onIncrementLine = onIncrementLine,
-                        onDecrementLine = onDecrementLine,
-                        onRemoveLine = onRemoveLine,
-                        isInteractionLocked = state.isResumingDraft,
-                        availabilityProvider = { state.scopedAvailabilityFor(it) }
-                    )
-                }
+                editableInvoiceLinesItems(
+                    basket = state.basket,
+                    totalUnitsExact = state.basketItemCountExact,
+                    subtotal = state.basketSubtotalExact.takeUnless { state.hasUnresolvedSaleTax },
+                    currency = state.businessInfo.defaultCurrency,
+                    taxes = state.saleTaxOptions,
+                    onSelectLineTax = onSelectLineTax,
+                    onSelectBasketLineTax = onSelectBasketLineTax,
+                    lang = lang,
+                    onAddMoreItems = onAddMoreItems,
+                    onIncrementProduct = onIncrementProduct,
+                    onDecrementProduct = onDecrementProduct,
+                    onRemoveProduct = onRemoveProduct,
+                    onIncrementLine = onIncrementLine,
+                    onDecrementLine = onDecrementLine,
+                    onRemoveLine = onRemoveLine,
+                    onOpenQuantityEditor = if (onUpdateLineQuantity != null) {
+                        { line ->
+                            editingQuantityLineId = line.lineId
+                            editingQuantityText = WesternFormatters.formatQuantity(line.quantity)
+                            editingQuantityError = null
+                        }
+                    } else null,
+                    onUpdateLineQuantity = onUpdateLineQuantity,
+                    isInteractionLocked = state.isResumingDraft,
+                    availabilityProvider = { state.scopedAvailabilityFor(it) },
+                    insufficientStockProductIds = state.insufficientStockProductIds,
+                    baseDemandByProduct = state.basketBaseDemandByProduct,
+                    productLineCounts = state.basketLineCountByProduct
+                )
 
                 // 3. Permitted Discount & Rounding Section (ST-09 Section 4)
                 // In demo mode, show interactive discount/rounding presets and custom input.
                 // In authenticated production V2, hide unsupported controls; if a restored draft contains a nonzero discount,
                 // display an actionable bilingual recovery card with draft intact.
                 if (state.currentSession.isDemoSession && state.currentSession.canApplyDiscounts()) {
-                    item {
+                    item(key = "spacer_before_discount") { Spacer(modifier = Modifier.height(12.dp)) }
+                    item(key = "discount_and_rounding_card") {
                         DiscountAndRoundingCard(
                             state = state,
                             lang = lang,
@@ -236,7 +278,8 @@ fun InvoiceReviewScreen(
                         )
                     }
                 } else if (state.hasUnsupportedProductionDiscount) {
-                    item {
+                    item(key = "spacer_before_discount") { Spacer(modifier = Modifier.height(12.dp)) }
+                    item(key = "restored_unsupported_discount_card") {
                         RestoredUnsupportedDiscountCard(
                             state = state,
                             lang = lang,
@@ -248,17 +291,26 @@ fun InvoiceReviewScreen(
                     }
                 }
 
+                item(key = "spacer_before_drafts") { Spacer(modifier = Modifier.height(12.dp)) }
+
                 // 4. Drafts & Quotation Action Bar + Collapsed Saved Drafts Group (ST-09 Section 5)
-                item {
+                item(key = "drafts_and_quotation_bar") {
                     DraftsAndQuotationBar(
                         savedDrafts = state.savedDrafts,
                         isResumingDraft = state.isResumingDraft,
                         resumingDraftId = state.resumingDraftId,
+                        activeRecoveryDraftId = state.activeRecoveryDraftId,
                         lang = lang,
                         currency = state.businessInfo.defaultCurrency,
                         onSaveDraft = onSaveDraft,
                         onOpenQuotation = { isQuotationDialogOpen = true },
-                        onResumeDraft = onResumeDraft,
+                        onResumeDraft = onResumeDraft?.let { _ ->
+                            { draftId ->
+                                if (!state.isResumingDraft && draftId != state.activeRecoveryDraftId) {
+                                    pendingReplaceDraftId = draftId
+                                }
+                            }
+                        },
                         onDeleteDraft = onDeleteDraft
                     )
                 }
@@ -268,9 +320,80 @@ fun InvoiceReviewScreen(
             ReviewCheckoutDock(
                 state = state,
                 lang = lang,
-                onProceedToCashPayment = onProceedToCashPayment
+                onProceedToCashPayment = onProceedToCashPayment,
+                onCancelDraftRecovery = onCancelDraftRecovery
             )
         }
+    }
+
+    if (activeEditingLine != null && onUpdateLineQuantity != null) {
+        EditLineQuantityDialog(
+            activeEditingLine = activeEditingLine,
+            baseDemandForProduct = state.basketBaseDemandByProduct[activeEditingLine.product.id] ?: BigDecimal.ZERO,
+            availability = state.scopedAvailabilityFor(activeEditingLine.product),
+            editingQuantityText = editingQuantityText,
+            editingQuantityError = editingQuantityError,
+            lang = lang,
+            onTextChange = { raw ->
+                editingQuantityText = WesternFormatters.sanitizeWesternDigits(raw)
+                editingQuantityError = null
+            },
+            onError = { editingQuantityError = it },
+            onConfirm = { qty ->
+                onUpdateLineQuantity(activeEditingLine.lineId, qty)
+                editingQuantityLineId = null
+            },
+            onDismiss = { editingQuantityLineId = null }
+        )
+    }
+
+    if (activePendingDraft != null && onResumeDraft != null) {
+        AlertDialog(
+            onDismissRequest = { pendingReplaceDraftId = null },
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier.testTag("confirm_replace_basket_dialog"),
+            title = {
+                Text(
+                    text = lang.tr("استبدال السلة الحالية؟", "Replace current basket?"),
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                )
+            },
+            text = {
+                Text(
+                    text = lang.tr(
+                        "سيتم استبدال أصناف السلة الحالية بمسودة «${activePendingDraft.titleAr}».",
+                        "Your current basket items will be replaced with \"${activePendingDraft.titleEn}\"."
+                    ),
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val targetId = activePendingDraft.id
+                        pendingReplaceDraftId = null
+                        onResumeDraft(targetId)
+                    },
+                    enabled = !state.isResumingDraft,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("confirm_replace_basket_button")
+                ) {
+                    Text(lang.tr("استبدال وفتح", "Replace & Open"))
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { pendingReplaceDraftId = null },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("cancel_replace_basket_button")
+                ) {
+                    Text(lang.tr("إلغاء", "Cancel"))
+                }
+            }
+        )
     }
 
     // Modal Customer Picker Sheet
@@ -312,6 +435,7 @@ private fun EmptyReviewBasketState(
     savedDrafts: List<SaleDraft>,
     isResumingDraft: Boolean = false,
     resumingDraftId: String? = null,
+    activeRecoveryDraftId: String? = null,
     onReturnToCatalog: () -> Unit,
     onResumeDraft: ((String) -> Unit)? = null,
     onDeleteDraft: ((String) -> Unit)? = null,
@@ -384,6 +508,7 @@ private fun EmptyReviewBasketState(
                     savedDrafts = savedDrafts,
                     isResumingDraft = isResumingDraft,
                     resumingDraftId = resumingDraftId,
+                    activeRecoveryDraftId = activeRecoveryDraftId,
                     lang = lang,
                     currency = currency,
                     onResumeDraft = onResumeDraft,
@@ -674,14 +799,13 @@ private fun CustomerAndAccountImpactCard(
 
 /**
  * Itemized Basket List & Editable Line Items (ST-09 Section 3):
- * - Groups cart lines in a standard StitchCard with dividers.
+ * - Emits header and each basket line as LazyColumn items inside a unified rounded card frame.
  * - Line item displays product name, unit price, quantity, and line total.
  * - Tactile 48dp stepper buttons and remove action.
  */
-@Composable
-private fun EditableInvoiceLinesSection(
+private fun LazyListScope.editableInvoiceLinesItems(
     basket: List<BasketItem>,
-    totalUnits: Int,
+    totalUnitsExact: BigDecimal,
     subtotal: java.math.BigDecimal?,
     currency: String,
     taxes: List<BootstrapTax>,
@@ -695,20 +819,76 @@ private fun EditableInvoiceLinesSection(
     onIncrementLine: ((String) -> Unit)? = null,
     onDecrementLine: ((String) -> Unit)? = null,
     onRemoveLine: ((String) -> Unit)? = null,
+    onOpenQuantityEditor: ((BasketItem) -> Unit)? = null,
+    onUpdateLineQuantity: ((String, BigDecimal) -> Unit)? = null,
     isInteractionLocked: Boolean = false,
     availabilityProvider: (Product) -> com.example.viewmodel.ScopedProductAvailability = {
         com.example.viewmodel.ScopedProductAvailability(it.isStockTracked, it.stockCountExact)
-    }
+    },
+    insufficientStockProductIds: Set<String> = emptySet(),
+    baseDemandByProduct: Map<String, BigDecimal>? = null,
+    productLineCounts: Map<String, Int>? = null
 ) {
-    val financial = TraderTheme.financial
+    // Single-pass fallback if caller omitted precomputed maps
+    val resolvedCounts: Map<String, Int>
+    val resolvedDemand: Map<String, BigDecimal>
+    if (productLineCounts != null && baseDemandByProduct != null) {
+        resolvedCounts = productLineCounts
+        resolvedDemand = baseDemandByProduct
+    } else {
+        val counts = LinkedHashMap<String, Int>()
+        val demand = LinkedHashMap<String, BigDecimal>()
+        for (line in basket) {
+            val pid = line.product.id
+            counts[pid] = (counts[pid] ?: 0) + 1
+            val conv = line.product.conversionToBaseExact.takeIf { it > BigDecimal.ZERO } ?: BigDecimal.ONE
+            demand[pid] = (demand[pid] ?: BigDecimal.ZERO).add(line.quantity.multiply(conv))
+        }
+        resolvedCounts = counts
+        resolvedDemand = demand
+    }
 
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
+    item(key = "basket_lines_header") {
+        val outlineColor = MaterialTheme.colorScheme.outlineVariant
+        val headerShape = if (basket.isEmpty()) {
+            RoundedCornerShape(12.dp)
+        } else {
+            RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp)
+        }
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(headerShape)
+                .background(MaterialTheme.colorScheme.surface)
+                .drawBehind {
+                    val strokePx = 1.dp.toPx()
+                    val half = strokePx / 2f
+                    val r = 12.dp.toPx()
+                    val w = size.width
+                    val h = size.height
+                    val path = Path().apply {
+                        if (basket.isEmpty()) {
+                            moveTo(half, r)
+                            quadraticTo(half, half, r, half)
+                            lineTo(w - r, half)
+                            quadraticTo(w - half, half, w - half, r)
+                            lineTo(w - half, h - r)
+                            quadraticTo(w - half, h - half, w - r, h - half)
+                            lineTo(r, h - half)
+                            quadraticTo(half, h - half, half, h - r)
+                            close()
+                        } else {
+                            moveTo(half, h)
+                            lineTo(half, r)
+                            quadraticTo(half, half, r, half)
+                            lineTo(w - r, half)
+                            quadraticTo(w - half, half, w - half, r)
+                            lineTo(w - half, h)
+                        }
+                    }
+                    drawPath(path, color = outlineColor, style = Stroke(width = strokePx))
+                }
+        ) {
             // Header Row: Summary & Add More Items CTA
             Row(
                 modifier = Modifier
@@ -726,8 +906,8 @@ private fun EditableInvoiceLinesSection(
                     )
                     Text(
                         text = lang.tr(
-                            "${WesternFormatters.formatInt(basket.size)} أصناف • ${WesternFormatters.formatInt(totalUnits)} قطع • المجموع ${StitchBidiUtils.formatHumanMoney2dp(subtotal, currency, lang)}",
-                            "${WesternFormatters.formatInt(basket.size)} items • ${WesternFormatters.formatInt(totalUnits)} units • Total ${StitchBidiUtils.formatHumanMoney2dp(subtotal, currency, lang)}"
+                            "${WesternFormatters.formatInt(basket.size)} أصناف • ${WesternFormatters.formatQuantity(totalUnitsExact)} قطع • المجموع ${StitchBidiUtils.formatHumanMoney2dp(subtotal, currency, lang)}",
+                            "${WesternFormatters.formatInt(basket.size)} items • ${WesternFormatters.formatQuantity(totalUnitsExact)} units • Total ${StitchBidiUtils.formatHumanMoney2dp(subtotal, currency, lang)}"
                         ),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -756,35 +936,79 @@ private fun EditableInvoiceLinesSection(
                 }
             }
 
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-            // Itemized Rows
-            val productLineCounts = basket.groupingBy { it.product.id }.eachCount()
-            val baseDemandByProduct = basket.groupBy { it.product.id }.mapValues { (_, items) ->
-                items.fold(java.math.BigDecimal.ZERO) { acc, line ->
-                    val conv = line.product.conversionToBaseExact.takeIf { it > java.math.BigDecimal.ZERO } ?: java.math.BigDecimal.ONE
-                    acc + (line.quantity * conv)
-                }
+            if (basket.isNotEmpty()) {
+                HorizontalDivider(color = outlineColor)
             }
+        }
+    }
 
-            basket.forEachIndexed { index, item ->
-                androidx.compose.runtime.key(item.lineId) {
-                    val product = item.product
-                    val itemConv = product.conversionToBaseExact.takeIf { it > java.math.BigDecimal.ZERO } ?: java.math.BigDecimal.ONE
-                    val baseDemandForProduct = baseDemandByProduct[product.id] ?: java.math.BigDecimal.ZERO
-                    val availability = availabilityProvider(product)
-                    val isMaxStock = availability.isStockTracked && (availability.availableQuantityExact - baseDemandForProduct) < itemConv
-                    val stockRemainingAfterSale = (availability.availableQuantityExact - baseDemandForProduct).coerceAtLeast(java.math.BigDecimal.ZERO)
-                    val isUniqueProductLine = (productLineCounts[product.id] ?: 0) == 1
+    itemsIndexed(basket, key = { _, item -> item.lineId }) { index, item ->
+        val financial = TraderTheme.financial
+        val outlineColor = MaterialTheme.colorScheme.outlineVariant
+        val isLast = index == basket.lastIndex
+        val rowShape = if (isLast) {
+            RoundedCornerShape(bottomStart = 12.dp, bottomEnd = 12.dp)
+        } else {
+            RectangleShape
+        }
 
-                    if (index > 0) {
-                        HorizontalDivider(
-                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
-                            modifier = Modifier.padding(horizontal = 14.dp)
+        val product = item.product
+        val itemConv = product.conversionToBaseExact.takeIf { it > BigDecimal.ZERO } ?: BigDecimal.ONE
+        val baseDemandForProduct = resolvedDemand[product.id] ?: BigDecimal.ZERO
+        val availability = availabilityProvider(product)
+        val isOverStock = product.id in insufficientStockProductIds
+        val isMaxStock = availability.isStockTracked && (availability.availableQuantityExact - baseDemandForProduct) < itemConv
+        val stockRemainingAfterSale = (availability.availableQuantityExact - baseDemandForProduct).coerceAtLeast(BigDecimal.ZERO)
+        val isUniqueProductLine = (resolvedCounts[product.id] ?: 0) == 1
+        val otherBaseDemand = (baseDemandForProduct - item.quantity.multiply(itemConv)).coerceAtLeast(BigDecimal.ZERO)
+        val remainingBaseForLine = (availability.availableQuantityExact - otherBaseDemand).coerceAtLeast(BigDecimal.ZERO)
+        val maxQtyForLine = maxUnitQuantityForBaseStock(remainingBaseForLine, itemConv)
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(rowShape)
+                .background(MaterialTheme.colorScheme.surface)
+                .drawBehind {
+                    val strokePx = 1.dp.toPx()
+                    val half = strokePx / 2f
+                    val w = size.width
+                    val h = size.height
+                    if (isLast) {
+                        val r = 12.dp.toPx()
+                        val path = Path().apply {
+                            moveTo(half, 0f)
+                            lineTo(half, h - r)
+                            quadraticTo(half, h - half, r, h - half)
+                            lineTo(w - r, h - half)
+                            quadraticTo(w - half, h - half, w - half, h - r)
+                            lineTo(w - half, 0f)
+                        }
+                        drawPath(path, color = outlineColor, style = Stroke(width = strokePx))
+                    } else {
+                        drawLine(
+                            color = outlineColor,
+                            start = androidx.compose.ui.geometry.Offset(half, 0f),
+                            end = androidx.compose.ui.geometry.Offset(half, h),
+                            strokeWidth = strokePx
+                        )
+                        drawLine(
+                            color = outlineColor,
+                            start = androidx.compose.ui.geometry.Offset(w - half, 0f),
+                            end = androidx.compose.ui.geometry.Offset(w - half, h),
+                            strokeWidth = strokePx
                         )
                     }
+                }
+        ) {
+            if (index > 0) {
+                HorizontalDivider(
+                    color = outlineColor.copy(alpha = 0.5f),
+                    modifier = Modifier.padding(horizontal = 14.dp)
+                )
+            }
 
-                    val rowContent: @Composable () -> Unit = {
+            val rowContent: @Composable () -> Unit = {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -891,31 +1115,81 @@ private fun EditableInvoiceLinesSection(
                                     val unitPriceDisplay = StitchBidiUtils.formatHumanMoney2dp(unitPriceExact, currency, lang)
                                     val unitDisplay = product.unit(lang).trim()
                                     val unitSuffix = if (unitDisplay.isNotEmpty()) " ($unitDisplay)" else ""
+                                    val unitLabelInline = if (unitDisplay.isNotEmpty()) " $unitDisplay" else ""
                                     Text(
                                         text = lang.tr(
-                                            "الكمية: ${WesternFormatters.formatInt(item.quantity)} • سعر القطعة: $unitPriceDisplay$unitSuffix",
-                                            "Qty: ${WesternFormatters.formatInt(item.quantity)} • Unit: $unitPriceDisplay$unitSuffix"
+                                            "الكمية: ${WesternFormatters.formatQuantity(item.quantity)} • سعر القطعة: $unitPriceDisplay$unitSuffix",
+                                            "Qty: ${WesternFormatters.formatQuantity(item.quantity)} • Unit: $unitPriceDisplay$unitSuffix"
                                         ),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
 
                                     if (availability.isStockTracked) {
+                                        val availInLineUnit = maxUnitQuantityForBaseStock(availability.availableQuantityExact, itemConv)
+                                        val availWithUnit = "${WesternFormatters.formatQuantity(availInLineUnit)}$unitLabelInline"
+                                        val remainingInLineUnit = maxUnitQuantityForBaseStock(stockRemainingAfterSale, itemConv)
+                                        val remainingWithUnit = "${WesternFormatters.formatQuantity(remainingInLineUnit)}$unitLabelInline"
                                         Text(
-                                            text = if (isMaxStock) {
-                                                lang.tr(
-                                                    "الحد الأقصى بالمخزون (${WesternFormatters.formatInt(product.stockCount)})",
-                                                    "Max available stock (${WesternFormatters.formatInt(product.stockCount)})"
+                                            text = when {
+                                                isOverStock && availability.availableQuantityExact <= BigDecimal.ZERO -> lang.tr(
+                                                    "غير متوفر بالمخزون (0$unitLabelInline) — احذف الصنف للمتابعة",
+                                                    "Out of stock (0$unitLabelInline) — remove item to proceed"
                                                 )
-                                            } else {
-                                                lang.tr(
-                                                    "يتبقى بالمخزون بعد البيع: ${WesternFormatters.formatInt(stockRemainingAfterSale)}",
-                                                    "Remaining after sale: ${WesternFormatters.formatInt(stockRemainingAfterSale)}"
+                                                isOverStock && availInLineUnit <= BigDecimal.ZERO -> lang.tr(
+                                                    "المتاح أقل من عبوة واحدة (0$unitLabelInline) — احذف الصنف أو استخدم وحدة أصغر",
+                                                    "Less than 1 package available (0$unitLabelInline) — remove item or use smaller unit"
+                                                )
+                                                isOverStock && otherBaseDemand > BigDecimal.ZERO && maxQtyForLine <= BigDecimal.ZERO -> lang.tr(
+                                                    "لا يتبقى متاح لهذا السطر ($availWithUnit) — أنقص الأسطر الأخرى أو احذف",
+                                                    "No remaining stock for this line ($availWithUnit) — reduce other lines or remove"
+                                                )
+                                                isOverStock && otherBaseDemand > BigDecimal.ZERO && maxQtyForLine < availInLineUnit -> lang.tr(
+                                                    "يتجاوز المتاح ($availWithUnit؛ المتبقي لهذا السطر ${WesternFormatters.formatQuantity(maxQtyForLine)}$unitLabelInline) — أنقص الكمية أو احذف",
+                                                    "Exceeds available ($availWithUnit; max for line ${WesternFormatters.formatQuantity(maxQtyForLine)}$unitLabelInline) — reduce or remove"
+                                                )
+                                                isOverStock -> lang.tr(
+                                                    "يتجاوز المخزون المتاح ($availWithUnit) — أنقص الكمية أو احذف الصنف",
+                                                    "Exceeds available stock ($availWithUnit) — reduce qty or remove"
+                                                )
+                                                isMaxStock -> lang.tr(
+                                                    "الحد الأقصى بالمخزون ($availWithUnit)",
+                                                    "Max available stock ($availWithUnit)"
+                                                )
+                                                else -> lang.tr(
+                                                    "يتبقى بالمخزون بعد البيع: $remainingWithUnit",
+                                                    "Remaining after sale: $remainingWithUnit"
                                                 )
                                             },
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = if (isMaxStock) financial.warning else MaterialTheme.colorScheme.onSurfaceVariant
+                                            color = when {
+                                                isOverStock -> MaterialTheme.colorScheme.error
+                                                isMaxStock -> financial.warning
+                                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                            },
+                                            modifier = if (isOverStock) {
+                                                Modifier.testTag("line_stock_shortage_${item.lineId}")
+                                            } else {
+                                                Modifier
+                                            }
                                         )
+                                        if (isOverStock && maxQtyForLine > BigDecimal.ZERO && !isInteractionLocked && onUpdateLineQuantity != null) {
+                                            TextButton(
+                                                onClick = { onUpdateLineQuantity(item.lineId, maxQtyForLine) },
+                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                                modifier = Modifier
+                                                    .heightIn(min = 44.dp)
+                                                    .testTag("reduce_to_available_${item.lineId}")
+                                            ) {
+                                                Text(
+                                                    text = lang.tr(
+                                                        "ضبط للمتاح (${WesternFormatters.formatQuantity(maxQtyForLine)}$unitLabelInline)",
+                                                        "Reduce to available (${WesternFormatters.formatQuantity(maxQtyForLine)}$unitLabelInline)"
+                                                    ),
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold)
+                                                )
+                                            }
+                                        }
                                     }
                                 }
 
@@ -959,19 +1233,30 @@ private fun EditableInvoiceLinesSection(
                                                 )
                                             }
 
-                                            Text(
-                                                text = WesternFormatters.formatInt(item.quantity),
-                                                style = MaterialTheme.typography.titleMedium,
-                                                fontWeight = FontWeight.Bold,
-                                                color = MaterialTheme.colorScheme.onSurface,
+                                            Box(
+                                                contentAlignment = Alignment.Center,
                                                 modifier = Modifier
-                                                    .padding(horizontal = 4.dp)
+                                                    .defaultMinSize(minWidth = 44.dp, minHeight = 48.dp)
+                                                    .clip(RoundedCornerShape(6.dp))
+                                                    .clickable(enabled = !isInteractionLocked && onOpenQuantityEditor != null) {
+                                                        onOpenQuantityEditor?.invoke(item)
+                                                    }
+                                                    .padding(horizontal = 6.dp)
                                                     .testTag("qty_line_${item.lineId}")
-                                            )
+                                            ) {
+                                                Text(
+                                                    text = WesternFormatters.formatQuantity(item.quantity),
+                                                    style = MaterialTheme.typography.titleMedium,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                    maxLines = 1,
+                                                    softWrap = false
+                                                )
+                                            }
 
                                             IconButton(
                                                 onClick = { onIncrementLine?.invoke(item.lineId) ?: onIncrementProduct(product) },
-                                                enabled = !isMaxStock && !isInteractionLocked,
+                                                enabled = !isOverStock && !isMaxStock && !isInteractionLocked,
                                                 modifier = Modifier
                                                     .size(48.dp)
                                                     .testTag("inc_line_${item.lineId}")
@@ -979,7 +1264,7 @@ private fun EditableInvoiceLinesSection(
                                                 Icon(
                                                     imageVector = Icons.Default.Add,
                                                     contentDescription = lang.tr("زيادة", "Increase"),
-                                                    tint = if (isMaxStock || isInteractionLocked) {
+                                                    tint = if (isOverStock || isMaxStock || isInteractionLocked) {
                                                         MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
                                                     } else {
                                                         MaterialTheme.colorScheme.primary
@@ -994,17 +1279,150 @@ private fun EditableInvoiceLinesSection(
                         }
                     }
 
-                    if (isUniqueProductLine) {
-                        Box(modifier = Modifier.testTag("invoice_line_${product.id}")) {
-                            rowContent()
-                        }
-                    } else {
-                        rowContent()
-                    }
+            if (isUniqueProductLine) {
+                Box(modifier = Modifier.testTag("invoice_line_${product.id}")) {
+                    rowContent()
                 }
+            } else {
+                rowContent()
             }
         }
     }
+}
+
+@Composable
+private fun EditLineQuantityDialog(
+    activeEditingLine: BasketItem,
+    baseDemandForProduct: BigDecimal,
+    availability: com.example.viewmodel.ScopedProductAvailability,
+    editingQuantityText: String,
+    editingQuantityError: String?,
+    lang: AppLanguage,
+    onTextChange: (String) -> Unit,
+    onError: (String) -> Unit,
+    onConfirm: (BigDecimal) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val editProduct = activeEditingLine.product
+    val editConv = editProduct.conversionToBaseExact.takeIf { it > BigDecimal.ZERO } ?: BigDecimal.ONE
+    val editIsPackaged = editConv.compareTo(BigDecimal.ONE) != 0
+    val editOtherDemand = (baseDemandForProduct - activeEditingLine.quantity.multiply(editConv)).coerceAtLeast(BigDecimal.ZERO)
+    val editRemainingBase = (availability.availableQuantityExact - editOtherDemand).coerceAtLeast(BigDecimal.ZERO)
+    val editMaxQty = maxUnitQuantityForBaseStock(editRemainingBase, editConv)
+    val editUnitLabel = editProduct.unit(lang).trim()
+    val editUnitSuffix = if (editUnitLabel.isNotEmpty()) " $editUnitLabel" else ""
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        shape = RoundedCornerShape(12.dp),
+        modifier = Modifier.testTag("edit_line_quantity_dialog"),
+        title = {
+            Text(
+                text = editProduct.name(lang),
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                SelectAllNumericOutlinedTextField(
+                    value = editingQuantityText,
+                    onValueChange = onTextChange,
+                    label = {
+                        Text(
+                            if (editUnitLabel.isNotEmpty()) {
+                                lang.tr("الكمية ($editUnitLabel)", "Quantity ($editUnitLabel)")
+                            } else {
+                                lang.tr("الكمية", "Quantity")
+                            }
+                        )
+                    },
+                    isError = editingQuantityError != null,
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = if (editIsPackaged) KeyboardType.Number else KeyboardType.Decimal
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("edit_line_quantity_input")
+                )
+                if (availability.isStockTracked) {
+                    Text(
+                        text = lang.tr(
+                            "المتاح لهذا السطر: ${WesternFormatters.formatQuantity(editMaxQty)}$editUnitSuffix",
+                            "Available for line: ${WesternFormatters.formatQuantity(editMaxQty)}$editUnitSuffix"
+                        ),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                if (editingQuantityError != null) {
+                    Text(
+                        text = editingQuantityError,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.testTag("edit_line_quantity_error")
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val sanitized = WesternFormatters.sanitizeWesternDigits(editingQuantityText).trim()
+                    val validChars = sanitized.isNotEmpty() &&
+                        sanitized.all { it in '0'..'9' || it == '.' } &&
+                        sanitized.count { it == '.' } <= 1
+                    val parsed = if (validChars) {
+                        sanitized.toBigDecimalOrNull()?.stripTrailingZeros()
+                    } else {
+                        null
+                    }
+                    when {
+                        parsed == null || parsed <= BigDecimal.ZERO || parsed.scale() > 6 || parsed > PositiveDecimalQuantity.MAX_MAGNITUDE -> {
+                            onError(
+                                lang.tr(
+                                    "أدخل كمية صالحة أكبر من صفر (حتى 6 منازل عشرية)",
+                                    "Enter a valid quantity > 0 (up to 6 decimal places)"
+                                )
+                            )
+                        }
+                        editIsPackaged && parsed.scale() > 0 -> {
+                            onError(
+                                lang.tr(
+                                    "الكميات الكسرية غير مسموحة لهذه العبوة — أدخل عدداً صحيحاً",
+                                    "Fractional quantities are not allowed for this package — enter a whole number"
+                                )
+                            )
+                        }
+                        availability.isStockTracked && parsed > activeEditingLine.quantity && parsed.multiply(editConv) > editRemainingBase -> {
+                            onError(
+                                lang.tr(
+                                    "الكمية تتجاوز المتاح (${WesternFormatters.formatQuantity(editMaxQty)}$editUnitSuffix)",
+                                    "Quantity exceeds available (${WesternFormatters.formatQuantity(editMaxQty)}$editUnitSuffix)"
+                                )
+                            )
+                        }
+                        else -> onConfirm(parsed)
+                    }
+                },
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("confirm_line_quantity_button")
+            ) {
+                Text(lang.tr("تطبيق", "Apply"))
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("cancel_line_quantity_button")
+            ) {
+                Text(lang.tr("إلغاء", "Cancel"))
+            }
+        }
+    )
 }
 
 /**
@@ -1350,6 +1768,7 @@ private fun DraftsAndQuotationBar(
     savedDrafts: List<SaleDraft>,
     isResumingDraft: Boolean = false,
     resumingDraftId: String? = null,
+    activeRecoveryDraftId: String? = null,
     lang: AppLanguage,
     currency: String = "ILS",
     onSaveDraft: (() -> Unit)?,
@@ -1386,7 +1805,11 @@ private fun DraftsAndQuotationBar(
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = lang.tr("حفظ كمسودة", "Save Draft"),
+                        text = if (activeRecoveryDraftId != null) {
+                            lang.tr("حفظ التعديلات", "Save Changes")
+                        } else {
+                            lang.tr("حفظ كمسودة", "Save Draft")
+                        },
                         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
                     )
                 }
@@ -1471,6 +1894,7 @@ private fun DraftsAndQuotationBar(
                     savedDrafts = savedDrafts,
                     isResumingDraft = isResumingDraft,
                     resumingDraftId = resumingDraftId,
+                    activeRecoveryDraftId = activeRecoveryDraftId,
                     lang = lang,
                     currency = currency,
                     onResumeDraft = onResumeDraft,
@@ -1489,6 +1913,7 @@ private fun SavedSaleDraftsCard(
     savedDrafts: List<SaleDraft>,
     isResumingDraft: Boolean = false,
     resumingDraftId: String? = null,
+    activeRecoveryDraftId: String? = null,
     lang: AppLanguage,
     currency: String = "ILS",
     onResumeDraft: (String) -> Unit,
@@ -1541,17 +1966,23 @@ private fun SavedSaleDraftsCard(
                                 draft.netTotalIls,
                                 "(${lang.tr("العملة غير متاحة", "Currency unavailable")})"
                             )
+                            val editingSuffix = if (draft.id == activeRecoveryDraftId) {
+                                lang.tr(" • قيد التعديل", " • Editing")
+                            } else {
+                                ""
+                            }
                             Text(
-                                text = "${WesternFormatters.formatInt(draft.totalQuantity)} ${lang.tr("وحدات", "units")} • $draftTotalDisplay • ${draft.timestamp}",
+                                text = "${WesternFormatters.formatQuantity(draft.totalQuantityDecimal)} ${lang.tr("وحدات", "units")} • $draftTotalDisplay • ${draft.timestamp}$editingSuffix",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = if (draft.id == activeRecoveryDraftId) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             val isThisDraftResuming = isResumingDraft && resumingDraftId == draft.id
+                            val isCurrentRecoveryDraft = draft.id == activeRecoveryDraftId
                             FilledTonalButton(
                                 onClick = { onResumeDraft(draft.id) },
-                                enabled = !isResumingDraft,
+                                enabled = !isResumingDraft && !isCurrentRecoveryDraft,
                                 shape = RoundedCornerShape(8.dp),
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                 modifier = Modifier
@@ -1731,7 +2162,8 @@ private fun QuotationPreviewDialog(
 private fun ReviewCheckoutDock(
     state: TraderUiState,
     lang: AppLanguage,
-    onProceedToCashPayment: () -> Unit
+    onProceedToCashPayment: () -> Unit,
+    onCancelDraftRecovery: (() -> Unit)? = null
 ) {
     val financial = TraderTheme.financial
     val hasDiscount = state.hasDiscount
@@ -1811,8 +2243,8 @@ private fun ReviewCheckoutDock(
                         text = buildString {
                             append(
                                 lang.tr(
-                                    "خصم مخزون: ${WesternFormatters.formatInt(state.stockUnitsToDeduct)} قطع",
-                                    "Stock: -${WesternFormatters.formatInt(state.stockUnitsToDeduct)} units"
+                                    "خصم مخزون: ${WesternFormatters.formatQuantity(state.stockUnitsToDeductExact)} قطع",
+                                    "Stock: -${WesternFormatters.formatQuantity(state.stockUnitsToDeductExact)} units"
                                 )
                             )
                             if (state.customLinesCount > 0) {
@@ -1868,6 +2300,49 @@ private fun ReviewCheckoutDock(
                 )
             }
 
+            if (state.hasRecoveryScopeMismatch) {
+                Text(
+                    text = lang.tr(
+                        "تغيّر نطاق الجلسة أو المستودع منذ فتح المسودة — ألغِ التعديل ثم أعد فتح المسودة للتحقق",
+                        "Session or warehouse changed since opening draft — cancel adjustment and reopen draft to verify"
+                    ),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.testTag("recovery_scope_mismatch_warning")
+                )
+            }
+
+            if (state.hasInsufficientBasketStock) {
+                Text(
+                    text = lang.tr(
+                        "أصناف (${WesternFormatters.formatInt(state.insufficientStockProductIds.size)}) تتجاوز المخزون المتاح — أنقص الكمية أو احذفها للمتابعة",
+                        "${WesternFormatters.formatInt(state.insufficientStockProductIds.size)} item(s) exceed available stock — reduce or remove to proceed"
+                    ),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.testTag("dock_insufficient_stock_warning")
+                )
+            }
+
+            if (state.activeRecoveryDraftId != null && onCancelDraftRecovery != null) {
+                TextButton(
+                    onClick = onCancelDraftRecovery,
+                    enabled = !state.isResumingDraft,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                    modifier = Modifier
+                        .heightIn(min = 44.dp)
+                        .testTag("cancel_draft_recovery_button")
+                ) {
+                    Text(
+                        text = lang.tr(
+                            "إلغاء التعديل والاحتفاظ بالمسودة الأصلية",
+                            "Cancel adjustment & keep original draft"
+                        ),
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold)
+                    )
+                }
+            }
+
             if (state.hasUnresolvedSaleTax) {
                 Text(
                     text = lang.tr("اختر ضريبة كل صنف للمتابعة", "Select a tax treatment for each item to continue"),
@@ -1904,13 +2379,15 @@ private fun ReviewCheckoutDock(
 
                 Button(
                     onClick = {
-                        if (!hasUnsupportedDiscount) {
+                        if (!hasUnsupportedDiscount && !state.hasInsufficientBasketStock && !state.hasRecoveryScopeMismatch) {
                             onProceedToCashPayment()
                         }
                     },
                     enabled = state.basket.isNotEmpty() &&
                         !offlineCustomerUnsupported &&
                         !hasUnsupportedDiscount &&
+                        !state.hasRecoveryScopeMismatch &&
+                        !state.hasInsufficientBasketStock &&
                         !state.hasUnresolvedSaleTax &&
                         !state.isResumingDraft,
                     shape = RoundedCornerShape(10.dp),

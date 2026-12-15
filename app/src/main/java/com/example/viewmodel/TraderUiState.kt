@@ -110,6 +110,8 @@ data class TraderUiState(
     val isResumingDraft: Boolean = false,
     val resumingGeneration: Long? = null,
     val resumingDraftId: String? = null,
+    val activeRecoveryDraftId: String? = null,
+    val isRecoveryStockCheckActive: Boolean = false,
     val activeWarehouseScope: ScopedWarehouseAvailabilityKey? = null,
     val warehouseAvailabilityScope: ScopedWarehouseAvailabilityKey? = null,
     val warehouseAvailabilityByProduct: Map<String, ScopedProductAvailability> = emptyMap(),
@@ -802,25 +804,130 @@ data class TraderUiState(
         basket.filter { it.product.id == productId }
             .fold(BigDecimal.ZERO) { acc, item -> acc.add(item.quantity) }
 
-    fun basketBaseDemandExact(productId: String): BigDecimal =
-        basket.filter { it.product.id == productId }
-            .fold(BigDecimal.ZERO) { acc, item ->
-                acc.add(item.quantity.multiply(item.product.conversionToBaseExact))
-            }
+    val isDraftRecoveryActive: Boolean
+        get() = activeRecoveryDraftId != null || isRecoveryStockCheckActive
 
-    /**
-     * Authoritative stock visibility/cap for [product] in the currently active scope and warehouse.
-     * Prefers retained exact-ID lookup availability when scope, session, generation, and warehouse match;
-     * otherwise falls back safely to the [product]'s own tracked stock metadata.
-     */
-    fun scopedAvailabilityFor(product: Product): ScopedProductAvailability {
-        val retained = if (
-            !isScopeInvalidated &&
+    private fun hasValidScopedAvailabilityKey(): Boolean =
+        !isScopeInvalidated &&
             warehouseAvailabilityScope != null &&
             (activeWarehouseScope == null || warehouseAvailabilityScope == activeWarehouseScope) &&
             warehouseAvailabilityScope.sessionId == currentSession.id &&
             warehouseAvailabilityScope.isDemoSession == currentSession.isDemoSession
+
+    @Volatile
+    private var cachedStockCalc: StockCalcCache? = null
+
+    private fun basketStockSummary(): BasketStockSummary {
+        val cached = cachedStockCalc
+        if (cached != null &&
+            cached.basket === basket &&
+            cached.products === products &&
+            cached.avail === warehouseAvailabilityByProduct &&
+            cached.availScope == warehouseAvailabilityScope &&
+            cached.activeScope == activeWarehouseScope &&
+            cached.scopeInvalidated == isScopeInvalidated &&
+            cached.sessionId == currentSession.id &&
+            cached.isDemo == currentSession.isDemoSession &&
+            cached.activeRecoveryDraftId == activeRecoveryDraftId &&
+            cached.isRecoveryStockCheckActive == isRecoveryStockCheckActive
         ) {
+            return cached.summary
+        }
+        val baseDemand = LinkedHashMap<String, BigDecimal>()
+        val lineCounts = LinkedHashMap<String, Int>()
+        val firstProductById = LinkedHashMap<String, Product>()
+        for (item in basket) {
+            val pid = item.product.id
+            lineCounts[pid] = (lineCounts[pid] ?: 0) + 1
+            firstProductById.putIfAbsent(pid, item.product)
+            val conv = item.product.conversionToBaseExact.takeIf { it > BigDecimal.ZERO } ?: BigDecimal.ONE
+            baseDemand[pid] = (baseDemand[pid] ?: BigDecimal.ZERO).add(item.quantity.multiply(conv))
+        }
+        val recoveryActive = isDraftRecoveryActive
+        val hasValidScope = hasValidScopedAvailabilityKey()
+        val scopeMismatch = recoveryActive && !hasValidScope
+        val insufficient = if (recoveryActive && hasValidScope && baseDemand.isNotEmpty()) {
+            val bad = LinkedHashSet<String>()
+            if (currentSession.isDemoSession) {
+                val liveById = HashMap<String, Product>(baseDemand.size)
+                for (p in products) {
+                    if (p.id in baseDemand) liveById[p.id] = p
+                }
+                for ((pid, demand) in baseDemand) {
+                    val liveProd = liveById[pid] ?: firstProductById[pid] ?: continue
+                    if (liveProd.isStockTracked && demand > liveProd.stockCountExact) {
+                        bad.add(pid)
+                    }
+                }
+            } else {
+                for ((pid, demand) in baseDemand) {
+                    val avail = warehouseAvailabilityByProduct[pid]
+                        ?: firstProductById[pid]?.let { ScopedProductAvailability(it.isStockTracked, it.stockCountExact) }
+                        ?: continue
+                    if (avail.isStockTracked && demand > avail.availableQuantityExact) {
+                        bad.add(pid)
+                    }
+                }
+            }
+            bad
+        } else {
+            emptySet()
+        }
+        val computed = BasketStockSummary(
+            baseDemandByProduct = baseDemand,
+            lineCountByProduct = lineCounts,
+            insufficientStockProductIds = insufficient,
+            hasRecoveryScopeMismatch = scopeMismatch
+        )
+        cachedStockCalc = StockCalcCache(
+            basket = basket,
+            products = products,
+            avail = warehouseAvailabilityByProduct,
+            availScope = warehouseAvailabilityScope,
+            activeScope = activeWarehouseScope,
+            scopeInvalidated = isScopeInvalidated,
+            sessionId = currentSession.id,
+            isDemo = currentSession.isDemoSession,
+            activeRecoveryDraftId = activeRecoveryDraftId,
+            isRecoveryStockCheckActive = isRecoveryStockCheckActive,
+            summary = computed
+        )
+        return computed
+    }
+
+    val basketBaseDemandByProduct: Map<String, BigDecimal>
+        get() = basketStockSummary().baseDemandByProduct
+
+    val basketLineCountByProduct: Map<String, Int>
+        get() = basketStockSummary().lineCountByProduct
+
+    val insufficientStockProductIds: Set<String>
+        get() = basketStockSummary().insufficientStockProductIds
+
+    val hasInsufficientBasketStock: Boolean
+        get() = insufficientStockProductIds.isNotEmpty()
+
+    val hasRecoveryScopeMismatch: Boolean
+        get() = basketStockSummary().hasRecoveryScopeMismatch
+
+    fun basketBaseDemandExact(productId: String): BigDecimal =
+        basketBaseDemandByProduct[productId] ?: BigDecimal.ZERO
+
+    /**
+     * Authoritative stock visibility/cap for [product] in the currently active scope and warehouse.
+     * In demo sessions, reflects live catalog [products] stock; in authenticated sessions, prefers
+     * retained exact-ID lookup availability when scope, session, generation, and warehouse match;
+     * otherwise falls back safely to the [product]'s own tracked stock metadata.
+     */
+    fun scopedAvailabilityFor(product: Product): ScopedProductAvailability {
+        if (currentSession.isDemoSession) {
+            val liveProd = products.firstOrNull { it.id == product.id } ?: product
+            return ScopedProductAvailability(
+                isStockTracked = liveProd.isStockTracked,
+                availableQuantityExact = liveProd.stockCountExact
+            )
+        }
+        val retained = if (hasValidScopedAvailabilityKey()) {
             warehouseAvailabilityByProduct[product.id]
         } else {
             null
@@ -877,5 +984,64 @@ data class ScopedWarehouseAvailabilityKey(
 data class ScopedProductAvailability(
     val isStockTracked: Boolean,
     val availableQuantityExact: BigDecimal
+)
+
+/**
+ * Computes the maximum valid quantity in line units for [availableBase] base-unit stock.
+ * Base units (conversion == 1) allow fractional quantities up to 6 decimal places;
+ * packaged units (conversion != 1) allow whole packages only.
+ */
+fun maxUnitQuantityForBaseStock(
+    availableBase: BigDecimal,
+    unitConversionToBase: BigDecimal
+): BigDecimal {
+    val conv = unitConversionToBase.takeIf { it > BigDecimal.ZERO } ?: BigDecimal.ONE
+    val nonNegativeBase = availableBase.coerceAtLeast(BigDecimal.ZERO)
+    return if (conv.compareTo(BigDecimal.ONE) == 0) {
+        nonNegativeBase.setScale(6, RoundingMode.DOWN).stripTrailingZeros()
+    } else {
+        nonNegativeBase.divideToIntegralValue(conv).stripTrailingZeros()
+    }
+}
+
+/**
+ * Checks whether [availabilityScope] still matches [liveScope].
+ * When [liveScope.companyId] is null (e.g. repository without an auth scope provider),
+ * companyId is not treated as mismatched against a batch-stamped companyId.
+ */
+fun matchesWarehouseScope(
+    availabilityScope: ScopedWarehouseAvailabilityKey?,
+    liveScope: ScopedWarehouseAvailabilityKey
+): Boolean {
+    if (availabilityScope == null) return false
+    val companyMatches = liveScope.companyId == null || availabilityScope.companyId == liveScope.companyId
+    return companyMatches &&
+        availabilityScope.actorId == liveScope.actorId &&
+        availabilityScope.deviceId == liveScope.deviceId &&
+        availabilityScope.generation == liveScope.generation &&
+        availabilityScope.sessionId == liveScope.sessionId &&
+        availabilityScope.isDemoSession == liveScope.isDemoSession &&
+        availabilityScope.warehouseId == liveScope.warehouseId
+}
+
+private data class BasketStockSummary(
+    val baseDemandByProduct: Map<String, BigDecimal>,
+    val lineCountByProduct: Map<String, Int>,
+    val insufficientStockProductIds: Set<String>,
+    val hasRecoveryScopeMismatch: Boolean
+)
+
+private class StockCalcCache(
+    val basket: List<BasketItem>,
+    val products: List<Product>,
+    val avail: Map<String, ScopedProductAvailability>,
+    val availScope: ScopedWarehouseAvailabilityKey?,
+    val activeScope: ScopedWarehouseAvailabilityKey?,
+    val scopeInvalidated: Boolean,
+    val sessionId: String,
+    val isDemo: Boolean,
+    val activeRecoveryDraftId: String?,
+    val isRecoveryStockCheckActive: Boolean,
+    val summary: BasketStockSummary
 )
 
