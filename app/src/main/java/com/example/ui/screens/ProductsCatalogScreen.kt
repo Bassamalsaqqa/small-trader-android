@@ -140,14 +140,43 @@ fun ProductsCatalogScreen(
             onLowStockConsumed()
         }
     }
-    val lowOrOutCount = remember(state.products) {
-        state.products.count { it.isStockTracked && it.isLowStock }
+    val activeProducts = if (state.isScopeInvalidated) emptyList() else state.products
+    val hasMoreCatalog = !state.isScopeInvalidated && state.productsHasMore
+    val (lowOrOutCount, outOfStockCount, nonStockCount) = remember(activeProducts) {
+        var lowOrOut = 0
+        var outOfStock = 0
+        var nonStock = 0
+        for (product in activeProducts) {
+            if (product.isStockTracked) {
+                if (product.isLowStock) lowOrOut++
+                if (product.stockCount <= 0) outOfStock++
+            } else {
+                nonStock++
+            }
+        }
+        Triple(lowOrOut, outOfStock, nonStock)
     }
-    val outOfStockCount = remember(state.products) {
-        state.products.count { it.isStockTracked && it.stockCount <= 0 }
+    val visibleCategories = remember(
+        state.isScopeInvalidated,
+        state.currentSession.isDemoSession,
+        state.products,
+        state.productSearchResults
+    ) {
+        state.visibleProductCategories
     }
-    val nonStockCount = remember(state.products) {
-        state.products.count { !it.isStockTracked }
+    val effectiveSelectedCategory = remember(
+        state.currentSession.isDemoSession,
+        state.selectedCategory,
+        visibleCategories
+    ) {
+        if (!state.currentSession.isDemoSession &&
+            state.selectedCategory != ProductCategory.ALL &&
+            state.selectedCategory !in visibleCategories
+        ) {
+            ProductCategory.ALL
+        } else {
+            state.selectedCategory
+        }
     }
 
     val displayedProducts = remember(state.filteredProducts, stockFilter) {
@@ -160,10 +189,7 @@ fun ProductsCatalogScreen(
             }
         }
     }
-    val isServerSearchEnabled = !state.currentSession.isDemoSession && !state.isScopeInvalidated
-    val isDebouncingOrSearching = isServerSearchEnabled && state.searchQuery.isNotBlank() && (
-        state.isSearchingProducts || (state.productSearchQuery.isNotBlank() && !state.productSearchQuery.trim().equals(state.searchQuery.trim(), ignoreCase = true))
-    )
+    val isDebouncingOrSearching = state.isDebouncingOrSearchingProducts
 
     Column(
         modifier = Modifier
@@ -199,27 +225,27 @@ fun ProductsCatalogScreen(
                             )
                         }
                         Text(
-                            text = if (state.productsHasMore) {
+                            text = if (hasMoreCatalog) {
                                 if (lowOrOutCount > 0) {
                                     lang.tr(
-                                        "${WesternFormatters.formatInt(state.products.size)}+ صنفاً مسجلاً (كتالوج جزئي) — ${WesternFormatters.formatInt(lowOrOutCount)} بحاجة لإعادة طلب",
-                                        "${WesternFormatters.formatInt(state.products.size)}+ registered (partial catalog) — ${WesternFormatters.formatInt(lowOrOutCount)} need reorder"
+                                        "${WesternFormatters.formatInt(activeProducts.size)}+ صنفاً مسجلاً (كتالوج جزئي) — ${WesternFormatters.formatInt(lowOrOutCount)} بحاجة لإعادة طلب",
+                                        "${WesternFormatters.formatInt(activeProducts.size)}+ registered (partial catalog) — ${WesternFormatters.formatInt(lowOrOutCount)} need reorder"
                                     )
                                 } else {
                                     lang.tr(
-                                        "${WesternFormatters.formatInt(state.products.size)}+ صنفاً مسجلاً (كتالوج جزئي)",
-                                        "${WesternFormatters.formatInt(state.products.size)}+ registered (partial catalog)"
+                                        "${WesternFormatters.formatInt(activeProducts.size)}+ صنفاً مسجلاً (كتالوج جزئي)",
+                                        "${WesternFormatters.formatInt(activeProducts.size)}+ registered (partial catalog)"
                                     )
                                 }
                             } else if (lowOrOutCount > 0) {
                                 lang.tr(
-                                    "${WesternFormatters.formatInt(state.products.size)} صنفاً مسجلاً — ${WesternFormatters.formatInt(lowOrOutCount)} بحاجة لإعادة طلب",
-                                    "${WesternFormatters.formatInt(state.products.size)} registered — ${WesternFormatters.formatInt(lowOrOutCount)} need reorder"
+                                    "${WesternFormatters.formatInt(activeProducts.size)} صنفاً مسجلاً — ${WesternFormatters.formatInt(lowOrOutCount)} بحاجة لإعادة طلب",
+                                    "${WesternFormatters.formatInt(activeProducts.size)} registered — ${WesternFormatters.formatInt(lowOrOutCount)} need reorder"
                                 )
                             } else {
                                 lang.tr(
-                                    "${WesternFormatters.formatInt(state.products.size)} صنفاً مسجلاً — المخزون مكتمل",
-                                    "${WesternFormatters.formatInt(state.products.size)} registered — stock full"
+                                    "${WesternFormatters.formatInt(activeProducts.size)} صنفاً مسجلاً — المخزون مكتمل",
+                                    "${WesternFormatters.formatInt(activeProducts.size)} registered — stock full"
                                 )
                             },
                             style = MaterialTheme.typography.bodySmall,
@@ -288,7 +314,9 @@ fun ProductsCatalogScreen(
                             if (state.searchQuery.isNotEmpty()) {
                                 IconButton(
                                     onClick = { onSearchChange("") },
-                                    modifier = Modifier.size(48.dp)
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .testTag("catalog_clear_search_button")
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.Clear,
@@ -380,7 +408,7 @@ fun ProductsCatalogScreen(
                 }
             }
 
-            if (state.productsHasMore && state.searchQuery.isBlank()) {
+            if (hasMoreCatalog && state.searchQuery.isBlank()) {
                 Surface(
                     shape = RoundedCornerShape(8.dp),
                     color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f),
@@ -402,8 +430,8 @@ fun ProductsCatalogScreen(
                         )
                         Text(
                             text = lang.tr(
-                                "يتم عرض أول ${WesternFormatters.formatInt(state.products.size)} صنفاً مسجلاً فقط — استخدم البحث للوصول المباشر إلى بقية الأصناف على الخادم.",
-                                "Showing the first ${WesternFormatters.formatInt(state.products.size)} registered items only — use search to query the full server catalog."
+                                "يتم عرض أول ${WesternFormatters.formatInt(activeProducts.size)} صنفاً مسجلاً فقط — استخدم البحث للوصول المباشر إلى بقية الأصناف على الخادم.",
+                                "Showing the first ${WesternFormatters.formatInt(activeProducts.size)} registered items only — use search to query the full server catalog."
                             ),
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSecondaryContainer
@@ -413,7 +441,6 @@ fun ProductsCatalogScreen(
             }
 
             // Category Browsing Filter Chips (hide unmapped categories in production when none can match)
-            val visibleCategories = state.visibleProductCategories
             if (state.currentSession.isDemoSession || visibleCategories.size > 1) {
                 LazyRow(
                     modifier = Modifier.fillMaxWidth(),
@@ -421,7 +448,7 @@ fun ProductsCatalogScreen(
                 ) {
                     items(visibleCategories, key = { it.name }) { cat ->
                         FilterChip(
-                            selected = state.selectedCategory == cat,
+                            selected = effectiveSelectedCategory == cat,
                             onClick = { onCategorySelect(cat) },
                             label = { Text(cat.label(lang)) },
                             modifier = Modifier.testTag("catalog_category_${cat.name}")
@@ -440,7 +467,7 @@ fun ProductsCatalogScreen(
                         selected = stockFilter == CatalogStockFilter.ALL,
                         onClick = { stockFilter = CatalogStockFilter.ALL },
                         label = {
-                            val allCountStr = if (state.productsHasMore) "${WesternFormatters.formatInt(state.products.size)}+" else WesternFormatters.formatInt(state.products.size)
+                            val allCountStr = if (hasMoreCatalog) "${WesternFormatters.formatInt(activeProducts.size)}+" else WesternFormatters.formatInt(activeProducts.size)
                             Text(
                                 lang.tr(
                                     "كل الأصناف ($allCountStr)",
@@ -516,12 +543,23 @@ fun ProductsCatalogScreen(
                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+            val categoryTotal = remember(
+                state.isScopeInvalidated,
+                state.searchQuery,
+                stockFilter,
+                state.products,
+                effectiveSelectedCategory
+            ) {
+                if (state.searchQuery.isBlank() && stockFilter == CatalogStockFilter.ALL) {
+                    state.categoryProductCount(effectiveSelectedCategory)
+                } else {
+                    0
+                }
+            }
             Text(
                 text = if (state.searchQuery.isBlank() && stockFilter == CatalogStockFilter.ALL) {
-                    val total = state.products.count {
-                        state.selectedCategory == ProductCategory.ALL || it.category == state.selectedCategory
-                    }
-                    val totalSuffix = if (state.productsHasMore) "+" else ""
+                    val total = categoryTotal
+                    val totalSuffix = if (hasMoreCatalog) "+" else ""
                     if (total > displayedProducts.size) lang.tr(
                         "عرض ${WesternFormatters.formatInt(displayedProducts.size)} من أصل ${WesternFormatters.formatInt(total)}$totalSuffix",
                         "Showing ${WesternFormatters.formatInt(displayedProducts.size)} of ${WesternFormatters.formatInt(total)}$totalSuffix"
@@ -544,87 +582,24 @@ fun ProductsCatalogScreen(
         )
 
         // Scannable Product Directory List (Lower area preserved as approved; keeps matching results during debounce)
-        if (state.isScopeInvalidated) {
-            Box(
+        val guardState = state.catalogGuardState(hasDisplayedProducts = displayedProducts.isNotEmpty())
+        if (guardState != null) {
+            CatalogGuardNotice(
+                guardState = guardState,
+                lang = lang,
+                searchQuery = state.searchQuery,
+                searchError = state.productSearchError,
+                onRetrySearch = onSearchChange,
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .padding(24.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = lang.tr("انتهت صلاحية الجلسة أو تغير نطاق الشركة", "Session expired or company scope changed"),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center
-                )
-            }
-        } else if (isDebouncingOrSearching && displayedProducts.isEmpty()) {
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .padding(24.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(32.dp),
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    Text(
-                        text = lang.tr("جاري البحث في الأصناف...", "Searching products..."),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-        } else if (!isDebouncingOrSearching && state.searchQuery.isNotBlank() && state.productSearchError != null) {
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .padding(24.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Warning,
-                        contentDescription = null,
-                        modifier = Modifier.size(40.dp),
-                        tint = MaterialTheme.colorScheme.error
-                    )
-                    Text(
-                        text = lang.tr(
-                            "فشل البحث في الأصناف: ${state.productSearchError}",
-                            "Product search failed: ${state.productSearchError}"
-                        ),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.error,
-                        textAlign = TextAlign.Center
-                    )
-                    Button(
-                        onClick = { onSearchChange(state.searchQuery) },
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .testTag("product_search_retry_button")
-                    ) {
-                        Text(lang.tr("إعادة المحاولة", "Retry"))
-                    }
-                }
-            }
+            )
         } else if (displayedProducts.isEmpty()) {
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .padding(24.dp),
                 contentAlignment = Alignment.Center
             ) {
@@ -632,7 +607,7 @@ fun ProductsCatalogScreen(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    if (readStatus == ReadStatus.LOADING || (readStatus == ReadStatus.FAILED && state.products.isEmpty())) {
+                    if (state.searchQuery.isBlank() && state.products.isEmpty() && readStatus != ReadStatus.READY) {
                         CatalogLoadStatus(readStatus, lang, onRetryRefresh)
                     } else {
                         Text(
@@ -644,7 +619,7 @@ fun ProductsCatalogScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         if (state.searchQuery.isNotBlank() ||
-                            state.selectedCategory != ProductCategory.ALL ||
+                            effectiveSelectedCategory != ProductCategory.ALL ||
                             stockFilter != CatalogStockFilter.ALL
                         ) {
                             TextButton(
@@ -2500,6 +2475,94 @@ private fun LiveStockMovementRow(
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+            }
+        }
+    }
+}
+
+internal enum class CatalogGuardState {
+    SCOPE_INVALIDATED,
+    SEARCHING,
+    SEARCH_ERROR
+}
+
+internal fun TraderUiState.catalogGuardState(hasDisplayedProducts: Boolean): CatalogGuardState? = when {
+    isScopeInvalidated -> CatalogGuardState.SCOPE_INVALIDATED
+    isDebouncingOrSearchingProducts && !hasDisplayedProducts -> CatalogGuardState.SEARCHING
+    !isDebouncingOrSearchingProducts && searchQuery.isNotBlank() && productSearchError != null -> CatalogGuardState.SEARCH_ERROR
+    else -> null
+}
+
+@Composable
+internal fun CatalogGuardNotice(
+    guardState: CatalogGuardState,
+    lang: AppLanguage,
+    searchQuery: String,
+    searchError: String?,
+    onRetrySearch: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Box(
+        modifier = modifier
+            .verticalScroll(rememberScrollState())
+            .padding(24.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        when (guardState) {
+            CatalogGuardState.SCOPE_INVALIDATED -> {
+                Text(
+                    text = lang.tr("انتهت صلاحية الجلسة أو تغير نطاق الشركة", "Session expired or company scope changed"),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
+                )
+            }
+            CatalogGuardState.SEARCHING -> {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(32.dp),
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        text = lang.tr("جاري البحث في الأصناف...", "Searching products..."),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            CatalogGuardState.SEARCH_ERROR -> {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Warning,
+                        contentDescription = null,
+                        modifier = Modifier.size(40.dp),
+                        tint = MaterialTheme.colorScheme.error
+                    )
+                    Text(
+                        text = lang.tr(
+                            "فشل البحث في الأصناف: $searchError",
+                            "Product search failed: $searchError"
+                        ),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.error,
+                        textAlign = TextAlign.Center
+                    )
+                    Button(
+                        onClick = { onRetrySearch(searchQuery) },
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("product_search_retry_button")
+                    ) {
+                        Text(lang.tr("إعادة المحاولة", "Retry"))
+                    }
+                }
             }
         }
     }

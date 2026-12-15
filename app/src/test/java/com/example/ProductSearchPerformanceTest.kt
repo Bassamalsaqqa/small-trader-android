@@ -6,9 +6,12 @@ import com.example.model.Product
 import com.example.model.ProductCategory
 import com.example.model.UserRole
 import com.example.model.UserSession
+import com.example.ui.screens.CatalogGuardState
+import com.example.ui.screens.catalogGuardState
 import com.example.viewmodel.TraderUiState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume
 import org.junit.Test
@@ -785,6 +788,110 @@ class ProductSearchPerformanceTest {
         val invalidated = debouncingState.copy(isScopeInvalidated = true, products = emptyList(), productSearchResults = null)
         assertTrue(invalidated.filteredProducts.isEmpty())
         assertEquals(0, invalidated.allCategoriesMatchCount)
+    }
+
+    @Test
+    fun sharedCatalogGuardAndCounts_preserveDebounceMutableListScopeAndErrorParity() {
+        val prodSession = UserSession(
+            id = "u_prod",
+            name = "Prod Owner",
+            username = "owner",
+            role = UserRole.OWNER,
+            branchNameAr = "الرئيسي",
+            branchNameEn = "Main",
+            isDemoSession = false
+        )
+        val demoSession = UserSession(
+            id = "u_demo",
+            name = "Demo Owner",
+            username = "demo",
+            role = UserRole.OWNER,
+            branchNameAr = "تجريبي",
+            branchNameEn = "Demo",
+            isDemoSession = true
+        )
+        val mutableCatalog = generate10kProducts().take(12).toMutableList()
+        val initialPantryCount = mutableCatalog.count { it.category == ProductCategory.PANTRY }
+
+        val demoBase = TraderUiState(currentSession = demoSession, products = mutableCatalog)
+        assertEquals(mutableCatalog.size, demoBase.categoryProductCount(ProductCategory.ALL))
+        assertEquals(initialPantryCount, demoBase.categoryProductCount(ProductCategory.PANTRY))
+        assertFalse(demoBase.isDebouncingOrSearchingProducts)
+        assertNull(demoBase.catalogGuardState(hasDisplayedProducts = false))
+
+        // Mutable-list contract: in-place mutations on products must immediately reflect in counts
+        mutableCatalog[0] = mutableCatalog[0].copy(category = ProductCategory.PANTRY)
+        mutableCatalog.add(mutableCatalog[0].copy(id = "added_pantry_item", category = ProductCategory.PANTRY))
+        assertEquals(mutableCatalog.size, demoBase.categoryProductCount(ProductCategory.ALL))
+        assertEquals(mutableCatalog.count { it.category == ProductCategory.PANTRY }, demoBase.categoryProductCount(ProductCategory.PANTRY))
+
+        // Demo search error surfaces SEARCH_ERROR retry state rather than spinner
+        val demoError = demoBase.copy(searchQuery = "oil", productSearchError = "Network timeout")
+        assertFalse(demoError.isDebouncingOrSearchingProducts)
+        assertEquals(CatalogGuardState.SEARCH_ERROR, demoError.catalogGuardState(hasDisplayedProducts = false))
+
+        // Blank searchQuery does not trigger SEARCH_ERROR or SEARCHING even if stale error/loading flags exist
+        val blankQueryProd = TraderUiState(
+            currentSession = prodSession,
+            products = mutableCatalog,
+            searchQuery = "   ",
+            isSearchingProducts = true,
+            productSearchError = "stale error"
+        )
+        assertFalse(blankQueryProd.isDebouncingOrSearchingProducts)
+        assertNull(blankQueryProd.catalogGuardState(hasDisplayedProducts = false))
+
+        // Production prefix debounce shows SEARCHING only when displayed results are empty
+        val prodDebouncing = TraderUiState(
+            currentSession = prodSession,
+            products = mutableCatalog,
+            searchQuery = "زيت",
+            productSearchQuery = "ز",
+            isSearchingProducts = true
+        )
+        assertTrue(prodDebouncing.isDebouncingOrSearchingProducts)
+        assertEquals(CatalogGuardState.SEARCHING, prodDebouncing.catalogGuardState(hasDisplayedProducts = false))
+        assertNull(prodDebouncing.catalogGuardState(hasDisplayedProducts = true))
+
+        // Query mismatch alone (even if isSearchingProducts is false) remains debouncing/searching
+        val prodMismatchDebounce = prodDebouncing.copy(isSearchingProducts = false)
+        assertTrue(prodMismatchDebounce.isDebouncingOrSearchingProducts)
+        assertEquals(CatalogGuardState.SEARCHING, prodMismatchDebounce.catalogGuardState(hasDisplayedProducts = false))
+
+        // Committed query (ignoring trim/case) stops debouncing and surfaces SEARCH_ERROR on failure
+        val prodError = TraderUiState(
+            currentSession = prodSession,
+            products = mutableCatalog,
+            searchQuery = "juice",
+            productSearchQuery = " JUICE ",
+            isSearchingProducts = false,
+            productSearchError = "503"
+        )
+        assertFalse(prodError.isDebouncingOrSearchingProducts)
+        assertEquals(CatalogGuardState.SEARCH_ERROR, prodError.catalogGuardState(hasDisplayedProducts = false))
+        assertEquals(CatalogGuardState.SEARCH_ERROR, prodError.catalogGuardState(hasDisplayedProducts = true))
+
+        // Scope invalidation always wins over searching and error states
+        val invalidatedOnError = prodError.copy(isScopeInvalidated = true)
+        assertFalse(invalidatedOnError.isDebouncingOrSearchingProducts)
+        assertEquals(CatalogGuardState.SCOPE_INVALIDATED, invalidatedOnError.catalogGuardState(hasDisplayedProducts = true))
+        assertEquals(0, invalidatedOnError.categoryProductCount(ProductCategory.ALL))
+        assertEquals(0, invalidatedOnError.categoryProductCount(ProductCategory.PANTRY))
+        assertEquals(listOf(ProductCategory.ALL), invalidatedOnError.visibleProductCategories)
+        val invalidatedWhileSearching = prodDebouncing.copy(isScopeInvalidated = true)
+        assertFalse(invalidatedWhileSearching.isDebouncingOrSearchingProducts)
+        assertEquals(CatalogGuardState.SCOPE_INVALIDATED, invalidatedWhileSearching.catalogGuardState(hasDisplayedProducts = false))
+
+        // Unmapped category in production falls back consistently for both filteredProducts and categoryProductCount()
+        val pantryOnly = mutableCatalog.filter { it.category == ProductCategory.PANTRY }
+        val unmappedCatState = TraderUiState(
+            currentSession = prodSession,
+            products = pantryOnly,
+            selectedCategory = ProductCategory.BEVERAGES
+        )
+        assertEquals(ProductCategory.ALL, unmappedCatState.effectiveSelectedCategory)
+        assertEquals(pantryOnly.size, unmappedCatState.categoryProductCount())
+        assertEquals(0, unmappedCatState.categoryProductCount(ProductCategory.BEVERAGES))
     }
 
     private fun generateNonRepeatingProducts(count: Int): List<Product> {

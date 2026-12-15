@@ -2,7 +2,6 @@ package com.example.ui.screens
 
 import java.math.BigDecimal
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material.icons.filled.Warning
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -36,11 +35,13 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.ReceiptLong
@@ -144,10 +145,7 @@ fun NewSaleScreen(
     val lang = state.language
     var isBasketExpanded by remember { mutableStateOf(false) }
     val showBarcodeInRows = state.searchQuery.any { it.isDigit() }
-    val isServerSearchEnabled = !state.currentSession.isDemoSession && !state.isScopeInvalidated
-    val isDebouncingOrSearching = isServerSearchEnabled && state.searchQuery.isNotBlank() && (
-        state.isSearchingProducts || (state.productSearchQuery.isNotBlank() && !state.productSearchQuery.trim().equals(state.searchQuery.trim(), ignoreCase = true))
-    )
+    val isDebouncingOrSearching = state.isDebouncingOrSearchingProducts
 
     BoxWithConstraints(
         modifier = Modifier
@@ -181,7 +179,6 @@ fun NewSaleScreen(
 
                     PosCatalogResultsBody(
                         state = state,
-                        isDebouncingOrSearching = isDebouncingOrSearching,
                         showBarcodeInRows = showBarcodeInRows,
                         lang = lang,
                         onSearchQueryChange = onSearchQueryChange,
@@ -240,7 +237,6 @@ fun NewSaleScreen(
 
                 PosCatalogResultsBody(
                     state = state,
-                    isDebouncingOrSearching = isDebouncingOrSearching,
                     showBarcodeInRows = showBarcodeInRows,
                     lang = lang,
                     onSearchQueryChange = onSearchQueryChange,
@@ -279,7 +275,6 @@ fun NewSaleScreen(
 @Composable
 private fun PosCatalogResultsBody(
     state: TraderUiState,
-    isDebouncingOrSearching: Boolean,
     showBarcodeInRows: Boolean,
     lang: AppLanguage,
     onSearchQueryChange: (String) -> Unit,
@@ -291,87 +286,45 @@ private fun PosCatalogResultsBody(
     modifier: Modifier = Modifier
 ) {
     val catalogStatus = state.readStatusFor(TraderScreen.PRODUCTS_CATALOG)
-    if (state.isScopeInvalidated) {
-        Box(
-            modifier = modifier.padding(24.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Text(
-                text = lang.tr("انتهت صلاحية الجلسة أو تغير نطاق الشركة", "Session expired or company scope changed"),
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center
-            )
-        }
-    } else if (isDebouncingOrSearching && state.filteredProducts.isEmpty()) {
-        Box(
-            modifier = modifier.padding(24.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                CircularProgressIndicator(
-                    modifier = Modifier.size(32.dp),
-                    color = MaterialTheme.colorScheme.primary
-                )
-                Text(
-                    text = lang.tr("جاري البحث في الأصناف...", "Searching products..."),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
-    } else if (!isDebouncingOrSearching && state.searchQuery.isNotBlank() && state.productSearchError != null) {
-        Box(
-            modifier = modifier.padding(24.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Warning,
-                    contentDescription = null,
-                    modifier = Modifier.size(40.dp),
-                    tint = MaterialTheme.colorScheme.error
-                )
-                Text(
-                    text = lang.tr(
-                        "فشل البحث في الأصناف: ${state.productSearchError}",
-                        "Product search failed: ${state.productSearchError}"
-                    ),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.error,
-                    textAlign = TextAlign.Center
-                )
-                Button(
-                    onClick = { onSearchQueryChange(state.searchQuery) },
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .testTag("product_search_retry_button")
-                ) {
-                    Text(lang.tr("إعادة المحاولة", "Retry"))
-                }
-            }
-        }
+    val filteredProducts = state.filteredProducts
+    val guardState = state.catalogGuardState(hasDisplayedProducts = filteredProducts.isNotEmpty())
+    if (guardState != null) {
+        CatalogGuardNotice(
+            guardState = guardState,
+            lang = lang,
+            searchQuery = state.searchQuery,
+            searchError = state.productSearchError,
+            onRetrySearch = onSearchQueryChange,
+            modifier = modifier
+        )
     } else if (state.searchQuery.isBlank() && state.products.isEmpty() && catalogStatus != ReadStatus.READY) {
-        Box(modifier = modifier.padding(horizontal = 16.dp), contentAlignment = Alignment.Center) {
+        Box(
+            modifier = modifier
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            contentAlignment = Alignment.Center
+        ) {
             CatalogLoadStatus(catalogStatus, lang, onRetryCatalog)
         }
-    } else if (state.filteredProducts.isEmpty()) {
+    } else if (filteredProducts.isEmpty()) {
+        val effectiveSelectedCategory = remember(
+            state.isScopeInvalidated,
+            state.currentSession.isDemoSession,
+            state.selectedCategory,
+            state.products,
+            state.productSearchResults
+        ) {
+            state.effectiveSelectedCategory
+        }
         ZeroResultCatalogState(
             searchQuery = state.searchQuery,
-            selectedCategory = state.selectedCategory,
-            allCategoriesMatchCount = state.allCategoriesMatchCount,
+            selectedCategory = effectiveSelectedCategory,
+            allCategoriesMatchCount = if (effectiveSelectedCategory != ProductCategory.ALL) state.allCategoriesMatchCount else 0,
             lang = lang,
             onShowAllCategories = { onSelectCategory(ProductCategory.ALL) },
             onClearSearch = {
                 onSearchQueryChange("")
-                if (state.selectedCategory != ProductCategory.ALL) {
+                if (effectiveSelectedCategory != ProductCategory.ALL) {
                     onSelectCategory(ProductCategory.ALL)
                 }
             },
@@ -386,7 +339,7 @@ private fun PosCatalogResultsBody(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            items(state.filteredProducts, key = { it.id }) { product ->
+            items(filteredProducts, key = { it.id }) { product ->
                 val selectedLines = basketByProduct[product.id].orEmpty()
                 val qtyInBasket = selectedLines.fold(BigDecimal.ZERO) { total, item -> total + item.quantity }
                 val availability = state.scopedAvailabilityFor(product)
@@ -495,20 +448,46 @@ private fun PosSearchAndCategoryHeader(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                val categoryTotal = if (state.selectedCategory == ProductCategory.ALL) {
-                    state.products.size
-                } else {
-                    state.products.count { it.category == state.selectedCategory }
+                val visibleCategories = remember(
+                    state.isScopeInvalidated,
+                    state.currentSession.isDemoSession,
+                    state.products,
+                    state.productSearchResults
+                ) {
+                    state.visibleProductCategories
                 }
-                val badgeText = if (state.searchQuery.isBlank() && categoryTotal > state.filteredProducts.size) {
+                val effectiveSelectedCategory = remember(
+                    state.currentSession.isDemoSession,
+                    state.selectedCategory,
+                    visibleCategories
+                ) {
+                    if (!state.currentSession.isDemoSession &&
+                        state.selectedCategory != ProductCategory.ALL &&
+                        state.selectedCategory !in visibleCategories
+                    ) {
+                        ProductCategory.ALL
+                    } else {
+                        state.selectedCategory
+                    }
+                }
+                val filteredCount = state.filteredProducts.size
+                val categoryTotal = remember(
+                    state.isScopeInvalidated,
+                    state.searchQuery,
+                    state.products,
+                    effectiveSelectedCategory
+                ) {
+                    if (state.searchQuery.isBlank()) state.categoryProductCount(effectiveSelectedCategory) else 0
+                }
+                val badgeText = if (state.searchQuery.isBlank() && categoryTotal > filteredCount) {
                     lang.tr(
-                        "عرض ${WesternFormatters.formatInt(state.filteredProducts.size)} من أصل ${WesternFormatters.formatInt(categoryTotal)}",
-                        "Showing ${WesternFormatters.formatInt(state.filteredProducts.size)} of ${WesternFormatters.formatInt(categoryTotal)}"
+                        "عرض ${WesternFormatters.formatInt(filteredCount)} من أصل ${WesternFormatters.formatInt(categoryTotal)}",
+                        "Showing ${WesternFormatters.formatInt(filteredCount)} of ${WesternFormatters.formatInt(categoryTotal)}"
                     )
                 } else {
                     lang.tr(
-                        "${WesternFormatters.formatInt(state.filteredProducts.size)} صنفاً",
-                        "${WesternFormatters.formatInt(state.filteredProducts.size)} items"
+                        "${WesternFormatters.formatInt(filteredCount)} صنفاً",
+                        "${WesternFormatters.formatInt(filteredCount)} items"
                     )
                 }
                 StitchBadge(
@@ -661,6 +640,29 @@ private fun PosSearchAndCategoryHeader(
                 }
             }
 
+            val visibleCategories = remember(
+                state.isScopeInvalidated,
+                state.currentSession.isDemoSession,
+                state.products,
+                state.productSearchResults
+            ) {
+                state.visibleProductCategories
+            }
+            val effectiveSelectedCategory = remember(
+                state.currentSession.isDemoSession,
+                state.selectedCategory,
+                visibleCategories
+            ) {
+                if (!state.currentSession.isDemoSession &&
+                    state.selectedCategory != ProductCategory.ALL &&
+                    state.selectedCategory !in visibleCategories
+                ) {
+                    ProductCategory.ALL
+                } else {
+                    state.selectedCategory
+                }
+            }
+
             // Category Filter Pills & Custom Item Trigger (ST-06 horizontal scroll)
             LazyRow(
                 modifier = Modifier.fillMaxWidth(),
@@ -700,8 +702,8 @@ private fun PosSearchAndCategoryHeader(
                 }
 
                 // Category Filter Pills (hide unmapped categories in production when none can match)
-                items(state.visibleProductCategories, key = { it.name }) { category ->
-                    val isSelected = state.selectedCategory == category
+                items(visibleCategories, key = { it.name }) { category ->
+                    val isSelected = effectiveSelectedCategory == category
                     val pillBg = if (isSelected) {
                         MaterialTheme.colorScheme.primaryContainer
                     } else {
@@ -818,6 +820,7 @@ private fun ZeroResultCatalogState(
     Box(
         modifier = modifier
             .background(MaterialTheme.colorScheme.surface)
+            .verticalScroll(rememberScrollState())
             .padding(horizontal = 24.dp, vertical = 24.dp)
             .testTag("zero_result_search_state"),
         contentAlignment = Alignment.Center

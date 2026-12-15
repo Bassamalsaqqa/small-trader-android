@@ -250,19 +250,81 @@ data class TraderUiState(
     fun readStatusFor(screen: TraderScreen): ReadStatus =
         readStatus[screen] ?: if (currentSession.isDemoSession) ReadStatus.READY else ReadStatus.LOADING
 
+    val isDebouncingOrSearchingProducts: Boolean
+        get() = !currentSession.isDemoSession &&
+            !isScopeInvalidated &&
+            searchQuery.isNotBlank() && (
+                isSearchingProducts ||
+                    (productSearchQuery.isNotBlank() &&
+                        !productSearchQuery.trim().equals(searchQuery.trim(), ignoreCase = true))
+            )
+
+    fun categoryProductCount(category: ProductCategory = effectiveSelectedCategory): Int {
+        if (isScopeInvalidated) return 0
+        return if (category == ProductCategory.ALL) products.size else products.count { it.category == category }
+    }
+
     private fun matchesSearchQuery(product: Product, normalizedQuery: String): Boolean {
         if (normalizedQuery.isEmpty()) return true
         return ProductSearch.computeScore(product, normalizedQuery) > 0
     }
 
+    @Volatile
+    private var cachedVisibleCategoriesProductsRef: List<Product>? = null
+    @Volatile
+    private var cachedVisibleCategoriesSearchRef: List<Product>? = null
+    @Volatile
+    private var cachedVisibleCategoriesResult: List<ProductCategory>? = null
+
     val visibleProductCategories: List<ProductCategory>
         get() {
+            if (isScopeInvalidated) return listOf(ProductCategory.ALL)
             if (currentSession.isDemoSession) return ProductCategory.entries
-            val nonAllPresent = buildSet {
-                products.forEach { if (it.category != ProductCategory.ALL) add(it.category) }
-                productSearchResults?.forEach { if (it.category != ProductCategory.ALL) add(it.category) }
+            val serverResults = productSearchResults
+            val cached = cachedVisibleCategoriesResult
+            if (cached != null &&
+                cachedVisibleCategoriesProductsRef === products &&
+                cachedVisibleCategoriesSearchRef === serverResults
+            ) {
+                return cached
             }
-            return ProductCategory.entries.filter { it == ProductCategory.ALL || it in nonAllPresent }
+            val nonAllCount = ProductCategory.entries.size - 1
+            val nonAllPresent = HashSet<ProductCategory>(nonAllCount * 2)
+            for (product in products) {
+                val cat = product.category
+                if (cat != ProductCategory.ALL && nonAllPresent.add(cat) && nonAllPresent.size == nonAllCount) {
+                    cachedVisibleCategoriesProductsRef = products
+                    cachedVisibleCategoriesSearchRef = serverResults
+                    cachedVisibleCategoriesResult = ProductCategory.entries
+                    return ProductCategory.entries
+                }
+            }
+            if (serverResults != null) {
+                for (product in serverResults) {
+                    val cat = product.category
+                    if (cat != ProductCategory.ALL && nonAllPresent.add(cat) && nonAllPresent.size == nonAllCount) {
+                        cachedVisibleCategoriesProductsRef = products
+                        cachedVisibleCategoriesSearchRef = serverResults
+                        cachedVisibleCategoriesResult = ProductCategory.entries
+                        return ProductCategory.entries
+                    }
+                }
+            }
+            val computed = ProductCategory.entries.filter { it == ProductCategory.ALL || it in nonAllPresent }
+            cachedVisibleCategoriesProductsRef = products
+            cachedVisibleCategoriesSearchRef = serverResults
+            cachedVisibleCategoriesResult = computed
+            return computed
+        }
+
+    val effectiveSelectedCategory: ProductCategory
+        get() = if (!currentSession.isDemoSession &&
+            selectedCategory != ProductCategory.ALL &&
+            selectedCategory !in visibleProductCategories
+        ) {
+            ProductCategory.ALL
+        } else {
+            selectedCategory
         }
 
     private fun effectiveProductSearchSource(currentQuery: String): List<Product> {
@@ -296,15 +358,7 @@ data class TraderUiState(
         get() {
             if (isScopeInvalidated) return emptyList()
             val currentQuery = searchQuery
-            val rawCategory = selectedCategory
-            val currentCategory = if (!currentSession.isDemoSession &&
-                rawCategory != ProductCategory.ALL &&
-                rawCategory !in visibleProductCategories
-            ) {
-                ProductCategory.ALL
-            } else {
-                rawCategory
-            }
+            val currentCategory = effectiveSelectedCategory
             val sourceProducts = effectiveProductSearchSource(currentQuery)
             val cachedResult = cachedFilteredResult
             if (cachedResult != null &&
