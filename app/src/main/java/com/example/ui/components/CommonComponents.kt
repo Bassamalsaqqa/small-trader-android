@@ -1092,8 +1092,8 @@ fun SimulatedBarcodeScannerSheet(
                     ) {
                         Text(
                             text = bannerText ?: lang.tr(
-                                "السلة الحالية: ${WesternFormatters.formatInt(state.basketItemCount)} أصناف (${WesternFormatters.formatIls(state.basketSubtotalIls)})",
-                                "Current basket: ${WesternFormatters.formatInt(state.basketItemCount)} items (${WesternFormatters.formatIls(state.basketSubtotalIls)})"
+                                "السلة الحالية: ${WesternFormatters.formatQuantity(state.basketItemCountExact)} أصناف (${WesternFormatters.formatIls(state.basketSubtotalIls)})",
+                                "Current basket: ${WesternFormatters.formatQuantity(state.basketItemCountExact)} items (${WesternFormatters.formatIls(state.basketSubtotalIls)})"
                             ),
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Bold,
@@ -1108,8 +1108,8 @@ fun SimulatedBarcodeScannerSheet(
                         if (bannerText != null) {
                             Text(
                                 text = lang.tr(
-                                    "إجمالي السلة: ${WesternFormatters.formatInt(state.basketItemCount)} أصناف • ${WesternFormatters.formatIls(state.basketSubtotalIls)}",
-                                    "Basket total: ${WesternFormatters.formatInt(state.basketItemCount)} items • ${WesternFormatters.formatIls(state.basketSubtotalIls)}"
+                                    "إجمالي السلة: ${WesternFormatters.formatQuantity(state.basketItemCountExact)} أصناف • ${WesternFormatters.formatIls(state.basketSubtotalIls)}",
+                                    "Basket total: ${WesternFormatters.formatQuantity(state.basketItemCountExact)} items • ${WesternFormatters.formatIls(state.basketSubtotalIls)}"
                                 ),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1176,7 +1176,7 @@ fun SimulatedBarcodeScannerSheet(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     items(state.products, key = { it.id }) { product ->
-                        val qtyInBasket = state.quantityInBasket(product.id)
+                        val qtyInBasket = state.quantityInBasketExact(product.id)
                         val avail = state.scopedAvailabilityFor(product)
                         val unitConv = product.conversionToBaseExact.takeIf { it > java.math.BigDecimal.ZERO } ?: java.math.BigDecimal.ONE
                         val baseDemand = state.basketBaseDemandExact(product.id)
@@ -1191,7 +1191,7 @@ fun SimulatedBarcodeScannerSheet(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .background(
-                                        if (qtyInBasket > 0) {
+                                        if (qtyInBasket > java.math.BigDecimal.ZERO) {
                                             MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f)
                                         } else {
                                             Color.Transparent
@@ -1212,7 +1212,7 @@ fun SimulatedBarcodeScannerSheet(
                                     Text(
                                         text = product.name(lang),
                                         style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = if (qtyInBasket > 0) FontWeight.Bold else FontWeight.SemiBold,
+                                        fontWeight = if (qtyInBasket > java.math.BigDecimal.ZERO) FontWeight.Bold else FontWeight.SemiBold,
                                         color = if (isOutOfStock) {
                                             MaterialTheme.colorScheme.onSurfaceVariant
                                         } else {
@@ -1266,13 +1266,13 @@ fun SimulatedBarcodeScannerSheet(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    if (qtyInBasket > 0) {
+                                    if (qtyInBasket > java.math.BigDecimal.ZERO) {
                                         Surface(
                                             shape = RoundedCornerShape(8.dp),
                                             color = MaterialTheme.colorScheme.primary
                                         ) {
                                             Text(
-                                                text = "×${WesternFormatters.formatInt(qtyInBasket)}",
+                                                text = "×${WesternFormatters.formatQuantity(qtyInBasket)}",
                                                 style = MaterialTheme.typography.labelMedium.copy(
                                                     fontFamily = MonoFontFamily,
                                                     fontWeight = FontWeight.Bold

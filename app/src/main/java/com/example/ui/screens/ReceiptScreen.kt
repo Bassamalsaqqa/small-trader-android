@@ -1469,10 +1469,10 @@ fun ReceiptScreen(
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = if (state.basketItemCount > 0) {
+                        text = if (state.basketItemCountExact > BigDecimal.ZERO) {
                             lang.tr(
-                                "متابعة السلة (${WesternFormatters.formatInt(state.basketItemCount)})",
-                                "Resume Sale (${WesternFormatters.formatInt(state.basketItemCount)})"
+                                "متابعة السلة (${WesternFormatters.formatQuantity(state.basketItemCountExact)})",
+                                "Resume Sale (${WesternFormatters.formatQuantity(state.basketItemCountExact)})"
                             )
                         } else {
                             lang.tr("بدء بيع جديد", "Start New Sale")

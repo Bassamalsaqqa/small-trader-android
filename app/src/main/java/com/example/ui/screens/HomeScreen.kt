@@ -120,7 +120,7 @@ fun HomeScreen(
     val lang = state.language
     val canViewReports = state.currentSession.canViewReports()
     val canManageSuppliers = state.currentSession.canManageSuppliers()
-    val hasActiveBasket = state.basketItemCount > 0
+    val hasActiveBasket = state.basketItemCountExact > BigDecimal.ZERO
     val isDark = state.isDarkTheme
     var isSummaryExpanded by rememberSaveable { mutableStateOf(false) }
 
@@ -324,8 +324,8 @@ fun HomeScreen(
                             Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
                                 Text(
                                     text = lang.tr(
-                                        "متابعة البيع (${state.basketItemCount})",
-                                        "Resume Sale (${state.basketItemCount})"
+                                        "متابعة البيع (${WesternFormatters.formatQuantity(state.basketItemCountExact)})",
+                                        "Resume Sale (${WesternFormatters.formatQuantity(state.basketItemCountExact)})"
                                     ),
                                     style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.sp),
                                     fontWeight = FontWeight.Bold

@@ -11,6 +11,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -89,6 +90,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
@@ -1100,99 +1102,127 @@ private fun LazyListScope.editableInvoiceLinesItems(
                             }
 
                             // Bottom Row: Unit Price & Stock Note | Stepper Controls
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .padding(end = 8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                                ) {
-                                    val unitPriceExact = if (product.priceExact != null) item.unitPriceExact else null
-                                    val unitPriceDisplay = StitchBidiUtils.formatHumanMoney2dp(unitPriceExact, currency, lang)
-                                    val unitDisplay = product.unit(lang).trim()
-                                    val unitSuffix = if (unitDisplay.isNotEmpty()) " ($unitDisplay)" else ""
-                                    val unitLabelInline = if (unitDisplay.isNotEmpty()) " $unitDisplay" else ""
-                                    Text(
-                                        text = lang.tr(
-                                            "الكمية: ${WesternFormatters.formatQuantity(item.quantity)} • سعر القطعة: $unitPriceDisplay$unitSuffix",
-                                            "Qty: ${WesternFormatters.formatQuantity(item.quantity)} • Unit: $unitPriceDisplay$unitSuffix"
-                                        ),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                            val unitPriceExact = if (product.priceExact != null) item.unitPriceExact else null
+                            val unitPriceDisplay = StitchBidiUtils.formatHumanMoney2dp(unitPriceExact, currency, lang)
+                            val unitDisplay = product.unit(lang).trim()
+                            val unitSuffix = if (unitDisplay.isNotEmpty()) " ($unitDisplay)" else ""
+                            val unitLabelInline = if (unitDisplay.isNotEmpty()) " $unitDisplay" else ""
+                            val qtyAndPriceText = lang.tr(
+                                "الكمية: ${WesternFormatters.formatQuantity(item.quantity)} • سعر القطعة: $unitPriceDisplay$unitSuffix",
+                                "Qty: ${WesternFormatters.formatQuantity(item.quantity)} • Unit: $unitPriceDisplay$unitSuffix"
+                            )
+                            val availInLineUnit = if (availability.isStockTracked) {
+                                maxUnitQuantityForBaseStock(availability.availableQuantityExact, itemConv)
+                            } else {
+                                BigDecimal.ZERO
+                            }
+                            val availWithUnit = "${WesternFormatters.formatQuantity(availInLineUnit)}$unitLabelInline"
+                            val remainingInLineUnit = if (availability.isStockTracked) {
+                                maxUnitQuantityForBaseStock(stockRemainingAfterSale, itemConv)
+                            } else {
+                                BigDecimal.ZERO
+                            }
+                            val remainingWithUnit = "${WesternFormatters.formatQuantity(remainingInLineUnit)}$unitLabelInline"
+                            val stockStatusMessage = if (availability.isStockTracked) {
+                                when {
+                                    isOverStock && availability.availableQuantityExact <= BigDecimal.ZERO -> lang.tr(
+                                        "غير متوفر بالمخزون (0$unitLabelInline) — احذف الصنف للمتابعة",
+                                        "Out of stock (0$unitLabelInline) — remove item to proceed"
                                     )
+                                    isOverStock && availInLineUnit <= BigDecimal.ZERO -> lang.tr(
+                                        "المتاح أقل من عبوة واحدة (0$unitLabelInline) — احذف الصنف أو استخدم وحدة أصغر",
+                                        "Less than 1 package available (0$unitLabelInline) — remove item or use smaller unit"
+                                    )
+                                    isOverStock && otherBaseDemand > BigDecimal.ZERO && maxQtyForLine <= BigDecimal.ZERO -> lang.tr(
+                                        "لا يتبقى متاح لهذا السطر ($availWithUnit) — أنقص الأسطر الأخرى أو احذف",
+                                        "No remaining stock for this line ($availWithUnit) — reduce other lines or remove"
+                                    )
+                                    isOverStock && otherBaseDemand > BigDecimal.ZERO && maxQtyForLine < availInLineUnit -> lang.tr(
+                                        "يتجاوز المتاح ($availWithUnit؛ المتبقي لهذا السطر ${WesternFormatters.formatQuantity(maxQtyForLine)}$unitLabelInline) — أنقص الكمية أو احذف",
+                                        "Exceeds available ($availWithUnit; max for line ${WesternFormatters.formatQuantity(maxQtyForLine)}$unitLabelInline) — reduce or remove"
+                                    )
+                                    isOverStock -> lang.tr(
+                                        "يتجاوز المخزون المتاح ($availWithUnit) — أنقص الكمية أو احذف الصنف",
+                                        "Exceeds available stock ($availWithUnit) — reduce qty or remove"
+                                    )
+                                    isMaxStock -> lang.tr(
+                                        "الحد الأقصى بالمخزون ($availWithUnit)",
+                                        "Max available stock ($availWithUnit)"
+                                    )
+                                    else -> lang.tr(
+                                        "يتبقى بالمخزون بعد البيع: $remainingWithUnit",
+                                        "Remaining after sale: $remainingWithUnit"
+                                    )
+                                }
+                            } else {
+                                null
+                            }
+                            val canReduceToAvailable = availability.isStockTracked &&
+                                isOverStock &&
+                                maxQtyForLine > BigDecimal.ZERO &&
+                                !isInteractionLocked &&
+                                onUpdateLineQuantity != null
 
-                                    if (availability.isStockTracked) {
-                                        val availInLineUnit = maxUnitQuantityForBaseStock(availability.availableQuantityExact, itemConv)
-                                        val availWithUnit = "${WesternFormatters.formatQuantity(availInLineUnit)}$unitLabelInline"
-                                        val remainingInLineUnit = maxUnitQuantityForBaseStock(stockRemainingAfterSale, itemConv)
-                                        val remainingWithUnit = "${WesternFormatters.formatQuantity(remainingInLineUnit)}$unitLabelInline"
-                                        Text(
-                                            text = when {
-                                                isOverStock && availability.availableQuantityExact <= BigDecimal.ZERO -> lang.tr(
-                                                    "غير متوفر بالمخزون (0$unitLabelInline) — احذف الصنف للمتابعة",
-                                                    "Out of stock (0$unitLabelInline) — remove item to proceed"
-                                                )
-                                                isOverStock && availInLineUnit <= BigDecimal.ZERO -> lang.tr(
-                                                    "المتاح أقل من عبوة واحدة (0$unitLabelInline) — احذف الصنف أو استخدم وحدة أصغر",
-                                                    "Less than 1 package available (0$unitLabelInline) — remove item or use smaller unit"
-                                                )
-                                                isOverStock && otherBaseDemand > BigDecimal.ZERO && maxQtyForLine <= BigDecimal.ZERO -> lang.tr(
-                                                    "لا يتبقى متاح لهذا السطر ($availWithUnit) — أنقص الأسطر الأخرى أو احذف",
-                                                    "No remaining stock for this line ($availWithUnit) — reduce other lines or remove"
-                                                )
-                                                isOverStock && otherBaseDemand > BigDecimal.ZERO && maxQtyForLine < availInLineUnit -> lang.tr(
-                                                    "يتجاوز المتاح ($availWithUnit؛ المتبقي لهذا السطر ${WesternFormatters.formatQuantity(maxQtyForLine)}$unitLabelInline) — أنقص الكمية أو احذف",
-                                                    "Exceeds available ($availWithUnit; max for line ${WesternFormatters.formatQuantity(maxQtyForLine)}$unitLabelInline) — reduce or remove"
-                                                )
-                                                isOverStock -> lang.tr(
-                                                    "يتجاوز المخزون المتاح ($availWithUnit) — أنقص الكمية أو احذف الصنف",
-                                                    "Exceeds available stock ($availWithUnit) — reduce qty or remove"
-                                                )
-                                                isMaxStock -> lang.tr(
-                                                    "الحد الأقصى بالمخزون ($availWithUnit)",
-                                                    "Max available stock ($availWithUnit)"
-                                                )
-                                                else -> lang.tr(
-                                                    "يتبقى بالمخزون بعد البيع: $remainingWithUnit",
-                                                    "Remaining after sale: $remainingWithUnit"
-                                                )
-                                            },
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = when {
-                                                isOverStock -> MaterialTheme.colorScheme.error
-                                                isMaxStock -> financial.warning
-                                                else -> MaterialTheme.colorScheme.onSurfaceVariant
-                                            },
-                                            modifier = if (isOverStock) {
-                                                Modifier.testTag("line_stock_shortage_${item.lineId}")
-                                            } else {
-                                                Modifier
-                                            }
-                                        )
-                                        if (isOverStock && maxQtyForLine > BigDecimal.ZERO && !isInteractionLocked && onUpdateLineQuantity != null) {
-                                            TextButton(
-                                                onClick = { onUpdateLineQuantity(item.lineId, maxQtyForLine) },
-                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                                modifier = Modifier
-                                                    .heightIn(min = 44.dp)
-                                                    .testTag("reduce_to_available_${item.lineId}")
-                                            ) {
-                                                Text(
-                                                    text = lang.tr(
-                                                        "ضبط للمتاح (${WesternFormatters.formatQuantity(maxQtyForLine)}$unitLabelInline)",
-                                                        "Reduce to available (${WesternFormatters.formatQuantity(maxQtyForLine)}$unitLabelInline)"
-                                                    ),
-                                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold)
-                                                )
-                                            }
+                            val stockStatusText: @Composable (Modifier) -> Unit = { statusModifier ->
+                                if (stockStatusMessage != null) {
+                                    Text(
+                                        text = stockStatusMessage,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = when {
+                                            isOverStock -> MaterialTheme.colorScheme.error
+                                            isMaxStock -> financial.warning
+                                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        modifier = if (isOverStock) {
+                                            statusModifier.testTag("line_stock_shortage_${item.lineId}")
+                                        } else {
+                                            statusModifier
+                                        }
+                                    )
+                                }
+                            }
+
+                            val reduceActionButton: @Composable (Boolean) -> Unit = { fullWidth ->
+                                if (canReduceToAvailable) {
+                                    val reduceLabel = lang.tr(
+                                        "ضبط للمتاح (${WesternFormatters.formatQuantity(maxQtyForLine)}$unitLabelInline)",
+                                        "Reduce to available (${WesternFormatters.formatQuantity(maxQtyForLine)}$unitLabelInline)"
+                                    )
+                                    if (fullWidth) {
+                                        OutlinedButton(
+                                            onClick = { onUpdateLineQuantity?.invoke(item.lineId, maxQtyForLine) },
+                                            shape = RoundedCornerShape(10.dp),
+                                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(min = 44.dp)
+                                                .testTag("reduce_to_available_${item.lineId}")
+                                        ) {
+                                            Text(
+                                                text = reduceLabel,
+                                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                                textAlign = TextAlign.Center
+                                            )
+                                        }
+                                    } else {
+                                        TextButton(
+                                            onClick = { onUpdateLineQuantity?.invoke(item.lineId, maxQtyForLine) },
+                                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                            modifier = Modifier
+                                                .heightIn(min = 44.dp)
+                                                .testTag("reduce_to_available_${item.lineId}")
+                                        ) {
+                                            Text(
+                                                text = reduceLabel,
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold)
+                                            )
                                         }
                                     }
                                 }
+                            }
 
+                            val stepperControls: @Composable () -> Unit = {
                                 // Stepper Action Group (Min 48dp touch hit targets)
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
@@ -1272,6 +1302,73 @@ private fun LazyListScope.editableInvoiceLinesItems(
                                                     modifier = Modifier.size(18.dp)
                                                 )
                                             }
+                                        }
+                                    }
+                                }
+                            }
+
+                            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                                val fontScale = LocalDensity.current.fontScale
+                                val isNarrowRow = maxWidth < 360.dp || fontScale > 1.15f
+                                val stackQtyAboveStepper = maxWidth < 290.dp || fontScale > 1.15f
+
+                                Column(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    if (stackQtyAboveStepper) {
+                                        Text(
+                                            text = qtyAndPriceText,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                        if (availability.isStockTracked && !isOverStock) {
+                                            stockStatusText(Modifier.fillMaxWidth())
+                                        }
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.End,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            stepperControls()
+                                        }
+                                    } else {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .padding(end = 8.dp),
+                                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                                            ) {
+                                                Text(
+                                                    text = qtyAndPriceText,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                                if (!isNarrowRow && availability.isStockTracked) {
+                                                    stockStatusText(Modifier)
+                                                    reduceActionButton(false)
+                                                }
+                                            }
+                                            stepperControls()
+                                        }
+                                        if (isNarrowRow && availability.isStockTracked && !isOverStock) {
+                                            stockStatusText(Modifier.fillMaxWidth())
+                                        }
+                                    }
+
+                                    if (isNarrowRow && availability.isStockTracked && isOverStock) {
+                                        Column(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            stockStatusText(Modifier.fillMaxWidth())
+                                            reduceActionButton(true)
                                         }
                                     }
                                 }

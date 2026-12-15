@@ -13,11 +13,18 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import com.example.data.OfflineDemoTraderRepository
 import com.example.data.SampleCatalog
+import com.example.model.AppLanguage
+import com.example.model.BasketItem
+import com.example.model.Product
+import com.example.model.ProductCategory
 import com.example.model.TraderScreen
 import com.example.model.UserRole
 import com.example.ui.screens.HomeScreen
 import com.example.ui.theme.SmallTraderTheme
+import com.example.viewmodel.TraderUiState
 import com.example.viewmodel.TraderViewModel
+import java.math.BigDecimal
+import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
@@ -326,5 +333,71 @@ class MerchantHomeTest {
 
         // Assert no persistent demo banners on normal merchant workflow
         composeTestRule.onNodeWithText("نسخة تجريبية — البيانات على الجهاز فقط", substring = true).assertDoesNotExist()
+    }
+
+    @Test
+    fun homeScreen_fractionalBasket075_showsResumeSaleWithExact075CountAndTotal() {
+        val weightedProduct = Product(
+            id = "p_weighted_cheese",
+            nameAr = "جبنة بلدية",
+            nameEn = "Local Cheese",
+            category = ProductCategory.PANTRY,
+            barcode = "62500001",
+            priceExact = BigDecimal("20.00"),
+            unitAr = "كغم",
+            unitEn = "KG",
+            stockCount = 5,
+            accentHex = 0xFF1D4E89,
+            isStockTracked = true,
+            stockCountExact = BigDecimal("5.00"),
+            conversionToBaseExact = BigDecimal.ONE
+        )
+        val stateFlow = MutableStateFlow(
+            TraderUiState(
+                currentSession = SampleCatalog.demoStaff.first(),
+                products = listOf(weightedProduct),
+                basket = listOf(BasketItem(weightedProduct, BigDecimal("0.75"))),
+                language = AppLanguage.AR
+            )
+        )
+
+        composeTestRule.setContent {
+            val state by stateFlow.collectAsState()
+            SmallTraderTheme(
+                darkTheme = state.isDarkTheme,
+                isRtl = state.language.isRtl
+            ) {
+                HomeScreen(
+                    state = state,
+                    onStartNewSale = {},
+                    onOpenScanner = {},
+                    onOpenPrinter = {},
+                    onOpenCustomItem = {},
+                    onReviewBasket = {},
+                    onOpenInvoice = {},
+                    onViewAllInvoices = {},
+                    onRestockProduct = {},
+                    onAddProductToSale = {},
+                    onNavigateToCatalog = {},
+                    onNavigateToCustomers = {},
+                    onNavigateToSuppliers = {},
+                    onNavigateToExpenses = {},
+                    onNavigateToReports = {},
+                    onNavigateToSettings = {}
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("home_resume_review_button").assertIsDisplayed().assertIsEnabled()
+        composeTestRule.onNodeWithText("متابعة البيع (0.75)").assertIsDisplayed()
+        composeTestRule.onNodeWithText("15.00 ₪").assertIsDisplayed()
+        composeTestRule.onNodeWithText("متابعة البيع (0)").assertDoesNotExist()
+
+        stateFlow.value = stateFlow.value.copy(language = AppLanguage.EN)
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Resume Sale (0.75)").assertIsDisplayed()
+        composeTestRule.onNodeWithText("15.00 ₪").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Resume Sale (0)").assertDoesNotExist()
     }
 }

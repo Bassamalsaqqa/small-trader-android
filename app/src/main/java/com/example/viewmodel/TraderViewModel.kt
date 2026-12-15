@@ -490,6 +490,8 @@ class TraderViewModel(
 
     fun switchUserSession(user: UserSession) {
         if (!ensureActiveScope()) return
+        val currentState = _uiState.value
+        if (currentState.isPaymentUnverifiedHold || currentState.isSubmittingSale) return
         productSearchJob?.cancel()
         productSearchGeneration++
         customerSearchJob?.cancel()
@@ -511,8 +513,9 @@ class TraderViewModel(
         resumeDraftGeneration++
 
         _uiState.update { state ->
+            if (state.isPaymentUnverifiedHold || state.isSubmittingSale) return@update state
             val safe = TraderNavigationPolicy.allows(user, state.currentScreen)
-            val nextScreen = if (safe) state.currentScreen else TraderScreen.HOME
+            val baseNextScreen = if (safe) state.currentScreen else TraderScreen.HOME
             val allowCustomerDetail = TraderNavigationPolicy.allows(user, TraderScreen.CUSTOMER_DETAIL) &&
                 (user.permissions == null || "customers.view" in user.permissions)
             val allowProductDetail = TraderNavigationPolicy.allows(user, TraderScreen.PRODUCT_DETAIL)
@@ -524,30 +527,46 @@ class TraderViewModel(
             } else {
                 nextBaseScope
             }
-            val clearRecovery = clearDemoDraftsForProd || !preserveAvailability || user != state.currentSession
-            state.copy(
+            val clearRecovery = clearDemoDraftsForProd ||
+                !preserveAvailability ||
+                user != state.currentSession ||
+                state.hasRecoveryScopeMismatch
+            val resetRecoveryBasket = clearRecovery && state.isDraftRecoveryActive
+            val nextScreen = if (resetRecoveryBasket && baseNextScreen == TraderScreen.CASH_PAYMENT) {
+                TraderScreen.NEW_SALE
+            } else {
+                baseNextScreen
+            }
+            val baseState = if (resetRecoveryBasket) resetSaleBasketState(state) else state
+            val filteredHistory = baseState.screenHistory.filter { TraderNavigationPolicy.allows(user, it) }
+            val nextHistory = if (resetRecoveryBasket && baseNextScreen == TraderScreen.CASH_PAYMENT) {
+                filteredHistory.filterNot { it == TraderScreen.CASH_PAYMENT || it == TraderScreen.INVOICE_REVIEW }
+            } else {
+                filteredHistory
+            }
+            baseState.copy(
                 currentSession = user,
                 activeWarehouseScope = nextScope,
-                warehouseAvailabilityScope = if (preserveAvailability) state.warehouseAvailabilityScope else null,
-                warehouseAvailabilityByProduct = if (preserveAvailability) state.warehouseAvailabilityByProduct else emptyMap(),
-                savedDrafts = if (clearDemoDraftsForProd) emptyList() else state.savedDrafts,
+                warehouseAvailabilityScope = if (preserveAvailability) baseState.warehouseAvailabilityScope else null,
+                warehouseAvailabilityByProduct = if (preserveAvailability) baseState.warehouseAvailabilityByProduct else emptyMap(),
+                savedDrafts = if (clearDemoDraftsForProd) emptyList() else baseState.savedDrafts,
                 isResumingDraft = false,
                 resumingDraftId = null,
                 resumingGeneration = null,
-                activeRecoveryDraftId = if (clearRecovery) null else state.activeRecoveryDraftId,
-                isRecoveryStockCheckActive = if (clearRecovery) false else state.isRecoveryStockCheckActive,
+                activeRecoveryDraftId = if (clearRecovery) null else baseState.activeRecoveryDraftId,
+                isRecoveryStockCheckActive = if (clearRecovery) false else baseState.isRecoveryStockCheckActive,
                 currentScreen = nextScreen,
-                selectedRoot = if (safe) state.selectedRoot else TraderScreen.HOME,
-                screenHistory = state.screenHistory.filter { TraderNavigationPolicy.allows(user, it) },
+                selectedRoot = if (safe) baseState.selectedRoot else TraderScreen.HOME,
+                screenHistory = nextHistory,
                 searchQuery = when (nextScreen) {
-                    TraderScreen.PRODUCTS_CATALOG -> state.inventorySearchQuery
-                    TraderScreen.NEW_SALE -> state.saleSearchQuery
-                    else -> state.searchQuery
+                    TraderScreen.PRODUCTS_CATALOG -> baseState.inventorySearchQuery
+                    TraderScreen.NEW_SALE -> baseState.saleSearchQuery
+                    else -> baseState.searchQuery
                 },
                 selectedCategory = when (nextScreen) {
-                    TraderScreen.PRODUCTS_CATALOG -> state.inventoryCategory
-                    TraderScreen.NEW_SALE -> state.saleCategory
-                    else -> state.selectedCategory
+                    TraderScreen.PRODUCTS_CATALOG -> baseState.inventoryCategory
+                    TraderScreen.NEW_SALE -> baseState.saleCategory
+                    else -> baseState.selectedCategory
                 },
                 pendingAction = null,
                 isQuickActionOpen = false,
@@ -555,11 +574,11 @@ class TraderViewModel(
                 isReceivePurchaseDialogOpen = false,
                 isAddExpenseDialogOpen = false,
                 selectedSupplierForDetail = null,
-                selectedCustomerForDetail = if (allowCustomerDetail) state.selectedCustomerForDetail else null,
+                selectedCustomerForDetail = if (allowCustomerDetail) baseState.selectedCustomerForDetail else null,
                 selectedCustomerStatement = null,
                 isLoadingCustomerStatement = false,
                 customerStatementError = null,
-                selectedProductForDetail = if (allowProductDetail) state.selectedProductForDetail else null,
+                selectedProductForDetail = if (allowProductDetail) baseState.selectedProductForDetail else null,
                 selectedProductHistory = null,
                 isLoadingProductHistory = false,
                 productHistoryError = null,
@@ -588,6 +607,7 @@ class TraderViewModel(
             )
         }
         val after = _uiState.value
+        if (after.isPaymentUnverifiedHold || after.isSubmittingSale) return
         syncProductSearchForScreen(after.currentScreen)
         if (repository !is OfflineDemoTraderRepository && !after.currentSession.isDemoSession) {
             if (after.currentScreen == TraderScreen.CUSTOMER_DETAIL) {
@@ -1930,25 +1950,26 @@ class TraderViewModel(
         }
     }
 
+    private fun resetSaleBasketState(state: TraderUiState): TraderUiState =
+        state.copy(
+            basket = emptyList(),
+            activeRecoveryDraftId = null,
+            isRecoveryStockCheckActive = false,
+            currentSaleClientEventId = java.util.UUID.randomUUID().toString(),
+            saleSessionId = state.saleSessionId + 1,
+            discountPreset = DiscountPreset.NONE,
+            customDiscountText = "",
+            customerNote = "",
+            selectedCustomerId = null,
+            cashInputText = "",
+            isSubmittingSale = false,
+            checkoutErrorAr = null,
+            checkoutErrorEn = null
+        )
+
     fun clearBasket() {
         if (_uiState.value.isPaymentUnverifiedHold || _uiState.value.isSubmittingSale || _uiState.value.isResumingDraft) return
-        _uiState.update { state ->
-            state.copy(
-                basket = emptyList(),
-                activeRecoveryDraftId = null,
-                isRecoveryStockCheckActive = false,
-                currentSaleClientEventId = java.util.UUID.randomUUID().toString(),
-                saleSessionId = state.saleSessionId + 1,
-                discountPreset = DiscountPreset.NONE,
-                customDiscountText = "",
-                customerNote = "",
-                selectedCustomerId = null,
-                cashInputText = "",
-                isSubmittingSale = false,
-                checkoutErrorAr = null,
-                checkoutErrorEn = null
-            )
-        }
+        _uiState.update(::resetSaleBasketState)
     }
 
     fun openCustomItemDialog(open: Boolean) {

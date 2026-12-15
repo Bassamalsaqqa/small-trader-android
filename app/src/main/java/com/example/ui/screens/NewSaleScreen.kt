@@ -1559,11 +1559,16 @@ private fun BasketStickyBottomSheet(
                                 Surface(
                                     shape = RoundedCornerShape(10.dp),
                                     color = MaterialTheme.colorScheme.primaryContainer,
-                                    modifier = Modifier.size(36.dp)
+                                    modifier = Modifier
+                                        .defaultMinSize(minWidth = 36.dp, minHeight = 36.dp)
+                                        .height(36.dp)
                                 ) {
-                                    Box(contentAlignment = Alignment.Center) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier.padding(horizontal = 6.dp)
+                                    ) {
                                         Text(
-                                            text = WesternFormatters.formatInt(state.basketItemCount),
+                                            text = WesternFormatters.formatQuantity(state.basketItemCountExact),
                                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                                             color = MaterialTheme.colorScheme.primary,
                                             maxLines = 1,
@@ -1587,8 +1592,8 @@ private fun BasketStickyBottomSheet(
                                                 hasDiscount -> lang.tr("الصافي بعد الخصم", "Net after discount")
                                                 linkedCustomer != null -> linkedCustomer.name(lang)
                                                 else -> lang.tr(
-                                                    "${WesternFormatters.formatInt(state.basketItemCount)} قطع في السلة",
-                                                    "${WesternFormatters.formatInt(state.basketItemCount)} units in basket"
+                                                    "${WesternFormatters.formatQuantity(state.basketItemCountExact)} قطع في السلة",
+                                                    "${WesternFormatters.formatQuantity(state.basketItemCountExact)} units in basket"
                                                 )
                                             },
                                             style = MaterialTheme.typography.labelSmall,
@@ -1698,11 +1703,16 @@ private fun BasketStickyBottomSheet(
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
                                 color = MaterialTheme.colorScheme.primaryContainer,
-                                modifier = Modifier.size(40.dp)
+                                modifier = Modifier
+                                    .defaultMinSize(minWidth = 40.dp, minHeight = 40.dp)
+                                    .height(40.dp)
                             ) {
-                                Box(contentAlignment = Alignment.Center) {
+                                Box(
+                                    contentAlignment = Alignment.Center,
+                                    modifier = Modifier.padding(horizontal = 6.dp)
+                                ) {
                                     Text(
-                                        text = WesternFormatters.formatInt(state.basketItemCount),
+                                        text = WesternFormatters.formatQuantity(state.basketItemCountExact),
                                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                                         color = MaterialTheme.colorScheme.primary,
                                         maxLines = 1,
@@ -1725,8 +1735,8 @@ private fun BasketStickyBottomSheet(
                                             hasDiscount -> lang.tr("الصافي بعد الخصم", "Net after discount")
                                             linkedCustomer != null -> linkedCustomer.name(lang)
                                             else -> lang.tr(
-                                                "${WesternFormatters.formatInt(state.basketItemCount)} قطع في السلة",
-                                                "${WesternFormatters.formatInt(state.basketItemCount)} units in basket"
+                                                "${WesternFormatters.formatQuantity(state.basketItemCountExact)} قطع في السلة",
+                                                "${WesternFormatters.formatQuantity(state.basketItemCountExact)} units in basket"
                                             )
                                         },
                                         style = MaterialTheme.typography.labelMedium,
@@ -1854,8 +1864,8 @@ private fun WidePersistentCartPane(
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = lang.tr(
-                        "سلة البيع (${WesternFormatters.formatInt(state.basket.size)} أصناف • ${WesternFormatters.formatInt(state.basketItemCount)} وحدات)",
-                        "Active Cart (${WesternFormatters.formatInt(state.basket.size)} items • ${WesternFormatters.formatInt(state.basketItemCount)} units)"
+                        "سلة البيع (${WesternFormatters.formatInt(state.basket.size)} أصناف • ${WesternFormatters.formatQuantity(state.basketItemCountExact)} وحدات)",
+                        "Active Cart (${WesternFormatters.formatInt(state.basket.size)} items • ${WesternFormatters.formatQuantity(state.basketItemCountExact)} units)"
                     ),
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,

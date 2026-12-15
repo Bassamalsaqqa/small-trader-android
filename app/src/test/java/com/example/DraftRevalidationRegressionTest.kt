@@ -6,6 +6,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -15,6 +16,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.unit.dp
 import com.example.data.CurrentAuthScope
 import com.example.data.OfflineDemoTraderRepository
 import com.example.data.ProductionTraderRepository
@@ -29,6 +31,7 @@ import com.example.model.AppLanguage
 import com.example.model.BasketItem
 import com.example.model.Customer
 import com.example.model.DiscountPreset
+import com.example.model.InvoiceRecord
 import com.example.model.Product
 import com.example.model.ProductCategory
 import com.example.model.SaleDraft
@@ -1571,6 +1574,305 @@ class DraftRevalidationRegressionTest {
         composeTestRule.onNodeWithTag("reduce_to_available_${subLine.lineId}").performClick()
         composeTestRule.waitForIdle()
         assertEquals(0, BigDecimal("0.5").compareTo(vm.uiState.value.basket.first { it.lineId == subLine.lineId }.quantity))
+        assertFalse(vm.uiState.value.hasInsufficientBasketStock)
+        composeTestRule.onNodeWithTag("proceed_to_cash_payment_button").assertIsEnabled()
+    }
+
+    @Test
+    fun switchUserSession_clearsRecoveryBasketAndPrivateDetailsAcrossActorOrScopeTransitions_preservesDraftOrdinaryBasketAndHeldOutbox() {
+        // 1. Demo actor switch during active overstock recovery resets recovery basket & private details,
+        //    preserves original draft within rightful scope, and blocks subsequent payment attempt.
+        val demoRepo = OfflineDemoTraderRepository()
+        val demoVm = TraderViewModel(demoRepo)
+        val owner = demoVm.uiState.value.currentSession
+        val cashier = demoVm.uiState.value.availableUsers.first { it.role == UserRole.CASHIER }
+        val demoProd = demoVm.uiState.value.products.first { it.isStockTracked && it.stockCountExact >= BigDecimal("4") }
+        val demoCustomer = demoVm.uiState.value.customers.first()
+
+        demoVm.addProductToBasket(demoProd, 4)
+        demoVm.assignCustomerToSale(demoCustomer)
+        demoVm.updateCustomerNote("Private VIP delivery note")
+        demoVm.selectDiscountPreset(DiscountPreset.PERCENT_10)
+        assertTrue(demoVm.saveCurrentBasketAsDraft("Owner overstock draft"))
+        val demoDraft = demoVm.uiState.value.savedDrafts.first()
+
+        runBlocking {
+            assertTrue(
+                demoRepo.adjustProductStock(
+                    productId = demoProd.id,
+                    adjustment = -(demoProd.stockCount - 1),
+                    reason = "Simulate shortage",
+                    operator = owner
+                ).isSuccess
+            )
+        }
+        demoVm.syncFromRepository()
+        assertTrue(demoVm.resumeSaleDraft(demoDraft.id, allowInsufficientStock = true) {})
+        demoVm.updateCashInputText("250.00")
+        demoVm.navigateTo(TraderScreen.INVOICE_REVIEW)
+        assertTrue(demoVm.uiState.value.isDraftRecoveryActive)
+        assertTrue(demoVm.uiState.value.hasInsufficientBasketStock)
+        assertEquals(demoCustomer.id, demoVm.uiState.value.selectedCustomerId)
+        assertEquals("Private VIP delivery note", demoVm.uiState.value.customerNote)
+        assertEquals(DiscountPreset.PERCENT_10, demoVm.uiState.value.discountPreset)
+
+        // Switch actor while overstock recovery basket is loaded
+        demoVm.switchUserSession(cashier)
+        val afterActorSwitch = demoVm.uiState.value
+        assertEquals(cashier, afterActorSwitch.currentSession)
+        assertFalse(afterActorSwitch.isDraftRecoveryActive)
+        assertNull(afterActorSwitch.activeRecoveryDraftId)
+        assertFalse(afterActorSwitch.isRecoveryStockCheckActive)
+        assertTrue("Overstock recovery basket must NOT carry over across actor switch", afterActorSwitch.basket.isEmpty())
+        assertNull("Customer selection must NOT carry over across actor switch", afterActorSwitch.selectedCustomerId)
+        assertEquals("Customer note must NOT carry over across actor switch", "", afterActorSwitch.customerNote)
+        assertEquals(DiscountPreset.NONE, afterActorSwitch.discountPreset)
+        assertEquals("", afterActorSwitch.customDiscountText)
+        assertEquals("", afterActorSwitch.cashInputText)
+        assertTrue("Original draft must remain preserved within demo scope", afterActorSwitch.savedDrafts.any { it.id == demoDraft.id })
+
+        // New actor payment attempt after switch must post zero sales
+        val demoInvoicesBefore = afterActorSwitch.invoices.size
+        demoVm.updateCashInputText("500.00")
+        demoVm.navigateTo(TraderScreen.CASH_PAYMENT)
+        demoVm.completeCashSale(asCreditDebt = false)
+        demoVm.completeCashSale(asCreditDebt = true)
+        assertEquals(demoInvoicesBefore, demoVm.uiState.value.invoices.size)
+        assertTrue(demoVm.uiState.value.basket.isEmpty())
+        assertTrue(demoVm.uiState.value.savedDrafts.any { it.id == demoDraft.id })
+
+        // Switching back to original actor still preserves original draft in savedDrafts
+        demoVm.switchUserSession(owner)
+        assertTrue(demoVm.uiState.value.savedDrafts.any { it.id == demoDraft.id })
+
+        // 2. Ordinary non-recovery basket remains preserved across actor switch per existing policy
+        val okProd = demoVm.uiState.value.products.first { it.isStockTracked && it.stockCountExact >= BigDecimal("2") && it.id != demoProd.id }
+        demoVm.addProductToBasket(okProd, 1)
+        assertFalse(demoVm.uiState.value.isDraftRecoveryActive)
+        demoVm.switchUserSession(cashier)
+        assertEquals(1, demoVm.uiState.value.basket.size)
+        assertEquals(okProd.id, demoVm.uiState.value.basket.single().product.id)
+
+        // 3. Production scope transition (warehouse change with same UserSession) clears recovery basket
+        //    and private details, preserves original draft in savedDrafts, and blocks payment attempt.
+        val prodId = validUlidList(1).single()
+        server!!.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                lookupEnvelopeJson(
+                    requestedIds = listOf(prodId),
+                    productsJson = listOf(productJson(prodId, availableQuantity = "1.000000", includeBoxUnit = false))
+                )
+            )
+        )
+        var currentWh = warehouseId.value
+        val baseProdRepo = createProdRepo()
+        val scopedRepo = object : TraderRepository by baseProdRepo {
+            override fun activeWarehouseId(): String? = currentWh
+        }
+        val prodVm = TraderViewModel(scopedRepo)
+        val prodFlow = stateFlow(prodVm)
+        val prodItem = sampleProdProduct(prodId, stock = BigDecimal("5"))
+        val prodCustomer = Customer(
+            id = "01JCV8X9MCUST0000000000002",
+            nameAr = "زبون إنتاج",
+            nameEn = "Prod Customer",
+            balanceExact = BigDecimal.ZERO,
+            creditLimitExact = BigDecimal("500.00"),
+            isDetailLoaded = true
+        )
+        val prodDraft = SaleDraft(
+            id = "prod_rec_draft",
+            titleAr = "مسودة إنتاج",
+            titleEn = "Prod Recovery Draft",
+            timestamp = "12:40",
+            items = listOf(BasketItem(prodItem, BigDecimal("4"))),
+            customerId = prodCustomer.id,
+            customerNote = "Prod private note",
+            discountPreset = DiscountPreset.NONE,
+            warehouseId = warehouseId.value,
+            hasExplicitDiscountIntent = true
+        )
+        prodFlow.value = prodFlow.value.copy(
+            products = listOf(prodItem),
+            customers = listOf(prodCustomer),
+            savedDrafts = listOf(prodDraft)
+        )
+        assertTrue(runBlocking { prodVm.resumeSaleDraftAsync(prodDraft.id, allowInsufficientStock = true).isSuccess })
+        prodVm.updateCashInputText("100.00")
+        assertTrue(prodVm.uiState.value.isDraftRecoveryActive)
+        assertTrue(prodVm.uiState.value.hasInsufficientBasketStock)
+
+        // Warehouse transition with same session object
+        currentWh = otherWarehouseId.value
+        prodVm.switchUserSession(prodVm.uiState.value.currentSession)
+        val afterScopeSwitch = prodVm.uiState.value
+        assertFalse(afterScopeSwitch.isDraftRecoveryActive)
+        assertNull(afterScopeSwitch.activeRecoveryDraftId)
+        assertFalse(afterScopeSwitch.isRecoveryStockCheckActive)
+        assertTrue("Recovery basket must NOT carry over across warehouse scope change", afterScopeSwitch.basket.isEmpty())
+        assertNull(afterScopeSwitch.selectedCustomerId)
+        assertEquals("", afterScopeSwitch.customerNote)
+        assertEquals("", afterScopeSwitch.cashInputText)
+        assertEquals(listOf(prodDraft), afterScopeSwitch.savedDrafts)
+
+        // Payment attempt after scope transition does nothing and makes zero extra server calls
+        val reqCountBeforePay = server!!.requestCount
+        val prodInvoicesBefore = prodVm.uiState.value.invoices.size
+        prodVm.updateCashInputText("100.00")
+        prodVm.completeCashSale(asCreditDebt = false)
+        assertEquals(prodInvoicesBefore, prodVm.uiState.value.invoices.size)
+        assertEquals(reqCountBeforePay, server!!.requestCount)
+
+        // 4. Held / outbox protection: switchUserSession must not wipe held or submitting sale state
+        val heldEventId = "550e8400-e29b-41d4-a716-446655440099"
+        val heldLine = BasketItem(prodItem, BigDecimal("1"))
+        val heldReceipt = InvoiceRecord(
+            id = "held_inv_1",
+            invoiceNumber = 1099,
+            timestamp = "12:45",
+            items = listOf(heldLine),
+            subtotalExact = BigDecimal("10.00"),
+            discountExact = BigDecimal.ZERO,
+            netTotalExact = BigDecimal("10.00"),
+            cashReceivedExact = BigDecimal("10.00"),
+            changeReturnedExact = BigDecimal.ZERO,
+            customerId = prodCustomer.id,
+            customerNote = "Held customer",
+            cashierNameAr = "أمين الصندوق",
+            cashierNameEn = "Cashier",
+            clientEventId = heldEventId,
+            outboxStatus = "unknown_ack"
+        )
+        prodFlow.value = prodFlow.value.copy(
+            basket = listOf(heldLine),
+            activeReceipt = heldReceipt,
+            isPaymentUnverifiedHold = true,
+            isSubmittingSale = false,
+            currentSaleClientEventId = heldEventId,
+            activeRecoveryDraftId = prodDraft.id,
+            selectedCustomerId = prodCustomer.id,
+            currentScreen = TraderScreen.CASH_PAYMENT
+        )
+        val otherActor = UserSession(
+            id = "01JCV8X9M8T1V2W3X4Y5Z67899",
+            name = "Other Cashier",
+            username = "other_cashier",
+            role = UserRole.CASHIER,
+            branchNameAr = "الفرع",
+            branchNameEn = "Branch",
+            isDemoSession = false,
+            permissions = setOf("pos.sale")
+        )
+        val snapshotBeforeHeldSwitch = prodVm.uiState.value
+        prodVm.switchUserSession(otherActor)
+        assertEquals("Held/outbox sale must block actor switch and preserve state", snapshotBeforeHeldSwitch, prodVm.uiState.value)
+
+        prodFlow.value = prodFlow.value.copy(isPaymentUnverifiedHold = false, isSubmittingSale = true)
+        val snapshotBeforeSubmitSwitch = prodVm.uiState.value
+        prodVm.switchUserSession(otherActor)
+        assertEquals("In-flight sale submission must block actor switch and preserve state", snapshotBeforeSubmitSwitch, prodVm.uiState.value)
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "ar-rEG-w320dp-h640dp-mdpi")
+    fun invoiceReviewScreen_narrow320dp_shortageStatusAndReduceActionSpanFullWidthInArAndEn() {
+        val id = validUlidList(1).single()
+        val vm = TraderViewModel(createProdRepo())
+        val flow = stateFlow(vm)
+        val kgProd = sampleProdProduct(id, price = BigDecimal("10.00"), stock = BigDecimal("1.25")).copy(
+            unitAr = "كغم",
+            unitEn = "KG"
+        )
+        val kgLine = BasketItem(kgProd, BigDecimal("2.5"), unitPriceExact = BigDecimal("10.00"))
+        val draft = SaleDraft(
+            id = "d_320dp",
+            titleAr = "مسودة ضيقة",
+            titleEn = "Narrow Draft",
+            timestamp = "12:20",
+            items = listOf(kgLine),
+            warehouseId = warehouseId.value,
+            hasExplicitDiscountIntent = true
+        )
+        val authScope = vm.uiState.value.activeWarehouseScope
+        flow.value = flow.value.copy(
+            language = AppLanguage.AR,
+            savedDrafts = listOf(draft),
+            basket = listOf(kgLine),
+            activeRecoveryDraftId = draft.id,
+            isRecoveryStockCheckActive = true,
+            warehouseAvailabilityScope = authScope,
+            warehouseAvailabilityByProduct = mapOf(
+                id to com.example.viewmodel.ScopedProductAvailability(true, BigDecimal("1.25"))
+            )
+        )
+
+        composeTestRule.setContent {
+            val st by vm.uiState.collectAsState()
+            SmallTraderTheme(darkTheme = st.isDarkTheme, isRtl = st.language.isRtl) {
+                InvoiceReviewScreen(
+                    state = st,
+                    onAddMoreItems = {},
+                    onIncrementProduct = { vm.addProductToBasket(it, 1) },
+                    onDecrementProduct = vm::decrementProductInBasket,
+                    onRemoveProduct = vm::removeProductFromBasket,
+                    onSelectDiscountPreset = vm::selectDiscountPreset,
+                    onUpdateCustomDiscount = vm::updateCustomDiscountText,
+                    onUpdateCustomerNote = vm::updateCustomerNote,
+                    onAssignCustomer = vm::assignCustomerToSale,
+                    onProceedToCashPayment = {},
+                    onIncrementLine = vm::incrementBasketLine,
+                    onDecrementLine = vm::decrementBasketLine,
+                    onRemoveLine = vm::removeBasketLine,
+                    onCancelDraftRecovery = vm::clearBasket,
+                    onUpdateLineQuantity = { lineId, qty -> vm.updateBasketLineQuantity(lineId, qty) }
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        // AR (RTL) at 320dp: shortage status & reduce action span full row width with >=44dp touch targets
+        composeTestRule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("line_stock_shortage_${kgLine.lineId}"))
+        val lineBoundsAr = composeTestRule.onNodeWithTag("invoice_line_${kgLine.lineId}", useUnmergedTree = true).getBoundsInRoot()
+        val shortageBoundsAr = composeTestRule.onNodeWithTag("line_stock_shortage_${kgLine.lineId}", useUnmergedTree = true).getBoundsInRoot()
+        composeTestRule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("reduce_to_available_${kgLine.lineId}"))
+        val reduceBoundsAr = composeTestRule.onNodeWithTag("reduce_to_available_${kgLine.lineId}", useUnmergedTree = true).getBoundsInRoot()
+        val lineWidthAr = (lineBoundsAr.right - lineBoundsAr.left).value
+        val shortageWidthAr = (shortageBoundsAr.right - shortageBoundsAr.left).value
+        val reduceWidthAr = (reduceBoundsAr.right - reduceBoundsAr.left).value
+        val reduceHeightAr = (reduceBoundsAr.bottom - reduceBoundsAr.top).value
+
+        composeTestRule.onNodeWithTag("line_stock_shortage_${kgLine.lineId}").assertIsDisplayed().assertTextContains("1.25 كغم", substring = true)
+        composeTestRule.onNodeWithTag("reduce_to_available_${kgLine.lineId}").assertIsDisplayed().assertIsEnabled()
+        assertTrue("AR 320dp: shortage status ($shortageWidthAr) must span full row ($lineWidthAr)", shortageWidthAr >= lineWidthAr * 0.8f)
+        assertTrue("AR 320dp: reduce button ($reduceWidthAr) must span full row ($lineWidthAr)", reduceWidthAr >= lineWidthAr * 0.8f)
+        assertTrue("AR 320dp: reduce button height ($reduceHeightAr) must be >= 44dp", reduceHeightAr >= 44f)
+        for (tag in listOf("remove_line_${kgLine.lineId}", "dec_line_${kgLine.lineId}", "qty_line_${kgLine.lineId}", "inc_line_${kgLine.lineId}")) {
+            val b = composeTestRule.onNodeWithTag(tag, useUnmergedTree = true).getBoundsInRoot()
+            assertTrue("AR 320dp: $tag must stay >= 44dp tall", (b.bottom - b.top) >= 44.dp)
+            assertTrue("AR 320dp: $tag must stay >= 44dp wide", (b.right - b.left) >= 44.dp)
+        }
+
+        // EN (LTR) at 320dp: shortage status & reduce action stay full width and reduce resolves shortage
+        vm.setLanguage(AppLanguage.EN)
+        composeTestRule.waitForIdle()
+        composeTestRule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("line_stock_shortage_${kgLine.lineId}"))
+        val lineBoundsEn = composeTestRule.onNodeWithTag("invoice_line_${kgLine.lineId}", useUnmergedTree = true).getBoundsInRoot()
+        val shortageBoundsEn = composeTestRule.onNodeWithTag("line_stock_shortage_${kgLine.lineId}", useUnmergedTree = true).getBoundsInRoot()
+        composeTestRule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("reduce_to_available_${kgLine.lineId}"))
+        val reduceBoundsEn = composeTestRule.onNodeWithTag("reduce_to_available_${kgLine.lineId}", useUnmergedTree = true).getBoundsInRoot()
+        val lineWidthEn = (lineBoundsEn.right - lineBoundsEn.left).value
+        val shortageWidthEn = (shortageBoundsEn.right - shortageBoundsEn.left).value
+        val reduceWidthEn = (reduceBoundsEn.right - reduceBoundsEn.left).value
+        val reduceHeightEn = (reduceBoundsEn.bottom - reduceBoundsEn.top).value
+
+        composeTestRule.onNodeWithTag("line_stock_shortage_${kgLine.lineId}").assertIsDisplayed().assertTextContains("1.25 KG", substring = true)
+        assertTrue("EN 320dp: shortage status ($shortageWidthEn) must span full row ($lineWidthEn)", shortageWidthEn >= lineWidthEn * 0.8f)
+        assertTrue("EN 320dp: reduce button ($reduceWidthEn) must span full row ($lineWidthEn)", reduceWidthEn >= lineWidthEn * 0.8f)
+        assertTrue("EN 320dp: reduce button height ($reduceHeightEn) must be >= 44dp", reduceHeightEn >= 44f)
+
+        composeTestRule.onNodeWithTag("reduce_to_available_${kgLine.lineId}").performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(0, BigDecimal("1.25").compareTo(vm.uiState.value.basket.single().quantity))
         assertFalse(vm.uiState.value.hasInsufficientBasketStock)
         composeTestRule.onNodeWithTag("proceed_to_cash_payment_button").assertIsEnabled()
     }
