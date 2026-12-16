@@ -1228,8 +1228,8 @@ class PairedProductionSaleTest {
                                         vm.resumeSaleDraftAsync(savedDraft.id, allowInsufficientStock = true).getOrThrow()
                                         assertTrue(
                                             observedExchanges.any {
-                                                it.method == HttpMethod.POST &&
-                                                    it.path.endsWith("/products/lookup") &&
+                                                it.method == HttpMethod.GET &&
+                                                    it.path.endsWith("/products") &&
                                                     it.statusCode == 200
                                             }
                                         )
