@@ -193,44 +193,46 @@ fun ProductsCatalogScreen(
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                         color = MaterialTheme.colorScheme.onSurface
                     )
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        if (lowOrOutCount > 0) {
-                            Box(
-                                modifier = Modifier
-                                    .size(8.dp)
-                                    .background(TraderTheme.financial.warning, shape = RoundedCornerShape(4.dp))
-                            )
-                        }
-                        Text(
-                            text = if (hasMoreCatalog) {
-                                if (lowOrOutCount > 0) {
+                    if (!state.isScopeInvalidated) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            if (lowOrOutCount > 0) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .background(TraderTheme.financial.warning, shape = RoundedCornerShape(4.dp))
+                                )
+                            }
+                            Text(
+                                text = if (hasMoreCatalog) {
+                                    if (lowOrOutCount > 0) {
+                                        lang.tr(
+                                            "${WesternFormatters.formatInt(activeProducts.size)}+ صنفاً مسجلاً (كتالوج جزئي) — ${WesternFormatters.formatInt(lowOrOutCount)} بحاجة لإعادة طلب",
+                                            "${WesternFormatters.formatInt(activeProducts.size)}+ registered (partial catalog) — ${WesternFormatters.formatInt(lowOrOutCount)} need reorder"
+                                        )
+                                    } else {
+                                        lang.tr(
+                                            "${WesternFormatters.formatInt(activeProducts.size)}+ صنفاً مسجلاً (كتالوج جزئي)",
+                                            "${WesternFormatters.formatInt(activeProducts.size)}+ registered (partial catalog)"
+                                        )
+                                    }
+                                } else if (lowOrOutCount > 0) {
                                     lang.tr(
-                                        "${WesternFormatters.formatInt(activeProducts.size)}+ صنفاً مسجلاً (كتالوج جزئي) — ${WesternFormatters.formatInt(lowOrOutCount)} بحاجة لإعادة طلب",
-                                        "${WesternFormatters.formatInt(activeProducts.size)}+ registered (partial catalog) — ${WesternFormatters.formatInt(lowOrOutCount)} need reorder"
+                                        "${WesternFormatters.formatInt(activeProducts.size)} صنفاً مسجلاً — ${WesternFormatters.formatInt(lowOrOutCount)} بحاجة لإعادة طلب",
+                                        "${WesternFormatters.formatInt(activeProducts.size)} registered — ${WesternFormatters.formatInt(lowOrOutCount)} need reorder"
                                     )
                                 } else {
                                     lang.tr(
-                                        "${WesternFormatters.formatInt(activeProducts.size)}+ صنفاً مسجلاً (كتالوج جزئي)",
-                                        "${WesternFormatters.formatInt(activeProducts.size)}+ registered (partial catalog)"
+                                        "${WesternFormatters.formatInt(activeProducts.size)} صنفاً مسجلاً — المخزون مكتمل",
+                                        "${WesternFormatters.formatInt(activeProducts.size)} registered — stock full"
                                     )
-                                }
-                            } else if (lowOrOutCount > 0) {
-                                lang.tr(
-                                    "${WesternFormatters.formatInt(activeProducts.size)} صنفاً مسجلاً — ${WesternFormatters.formatInt(lowOrOutCount)} بحاجة لإعادة طلب",
-                                    "${WesternFormatters.formatInt(activeProducts.size)} registered — ${WesternFormatters.formatInt(lowOrOutCount)} need reorder"
-                                )
-                            } else {
-                                lang.tr(
-                                    "${WesternFormatters.formatInt(activeProducts.size)} صنفاً مسجلاً — المخزون مكتمل",
-                                    "${WesternFormatters.formatInt(activeProducts.size)} registered — stock full"
-                                )
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                                },
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                 }
 
@@ -438,73 +440,75 @@ fun ProductsCatalogScreen(
             }
 
             // Inventory Availability Filter Chips
-            LazyRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                item {
-                    FilterChip(
-                        selected = stockFilter == CatalogStockFilter.ALL,
-                        onClick = { stockFilter = CatalogStockFilter.ALL },
-                        label = {
-                            val allCountStr = if (hasMoreCatalog) "${WesternFormatters.formatInt(activeProducts.size)}+" else WesternFormatters.formatInt(activeProducts.size)
-                            Text(
-                                lang.tr(
-                                    "كل الأصناف ($allCountStr)",
-                                    "All ($allCountStr)"
-                                )
-                            )
-                        },
-                        modifier = Modifier.testTag("catalog_stock_filter_ALL")
-                    )
-                }
-                item {
-                    FilterChip(
-                        selected = stockFilter == CatalogStockFilter.LOW_OR_OUT,
-                        onClick = { stockFilter = CatalogStockFilter.LOW_OR_OUT },
-                        label = {
-                            Text(
-                                lang.tr(
-                                    "نواقص (${WesternFormatters.formatInt(lowOrOutCount)})",
-                                    "Needs Restock (${WesternFormatters.formatInt(lowOrOutCount)})"
-                                )
-                            )
-                        },
-                        modifier = Modifier.testTag("catalog_stock_filter_LOW")
-                    )
-                }
-                if (outOfStockCount > 0) {
+            if (!state.isScopeInvalidated) {
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     item {
                         FilterChip(
-                            selected = stockFilter == CatalogStockFilter.OUT_OF_STOCK,
-                            onClick = { stockFilter = CatalogStockFilter.OUT_OF_STOCK },
+                            selected = stockFilter == CatalogStockFilter.ALL,
+                            onClick = { stockFilter = CatalogStockFilter.ALL },
                             label = {
+                                val allCountStr = if (hasMoreCatalog) "${WesternFormatters.formatInt(activeProducts.size)}+" else WesternFormatters.formatInt(activeProducts.size)
                                 Text(
                                     lang.tr(
-                                        "نفد المخزون (${WesternFormatters.formatInt(outOfStockCount)})",
-                                        "Out of Stock (${WesternFormatters.formatInt(outOfStockCount)})"
+                                        "كل الأصناف ($allCountStr)",
+                                        "All ($allCountStr)"
                                     )
                                 )
                             },
-                            modifier = Modifier.testTag("catalog_stock_filter_OUT")
+                            modifier = Modifier.testTag("catalog_stock_filter_ALL")
                         )
                     }
-                }
-                if (nonStockCount > 0) {
                     item {
                         FilterChip(
-                            selected = stockFilter == CatalogStockFilter.NON_STOCK,
-                            onClick = { stockFilter = CatalogStockFilter.NON_STOCK },
+                            selected = stockFilter == CatalogStockFilter.LOW_OR_OUT,
+                            onClick = { stockFilter = CatalogStockFilter.LOW_OR_OUT },
                             label = {
                                 Text(
                                     lang.tr(
-                                        "بدون جرد (${WesternFormatters.formatInt(nonStockCount)})",
-                                        "Non-Stock (${WesternFormatters.formatInt(nonStockCount)})"
+                                        "نواقص (${WesternFormatters.formatInt(lowOrOutCount)})",
+                                        "Needs Restock (${WesternFormatters.formatInt(lowOrOutCount)})"
                                     )
                                 )
                             },
-                            modifier = Modifier.testTag("catalog_stock_filter_NON_STOCK")
+                            modifier = Modifier.testTag("catalog_stock_filter_LOW")
                         )
+                    }
+                    if (outOfStockCount > 0) {
+                        item {
+                            FilterChip(
+                                selected = stockFilter == CatalogStockFilter.OUT_OF_STOCK,
+                                onClick = { stockFilter = CatalogStockFilter.OUT_OF_STOCK },
+                                label = {
+                                    Text(
+                                        lang.tr(
+                                            "نفد المخزون (${WesternFormatters.formatInt(outOfStockCount)})",
+                                            "Out of Stock (${WesternFormatters.formatInt(outOfStockCount)})"
+                                        )
+                                    )
+                                },
+                                modifier = Modifier.testTag("catalog_stock_filter_OUT")
+                            )
+                        }
+                    }
+                    if (nonStockCount > 0) {
+                        item {
+                            FilterChip(
+                                selected = stockFilter == CatalogStockFilter.NON_STOCK,
+                                onClick = { stockFilter = CatalogStockFilter.NON_STOCK },
+                                label = {
+                                    Text(
+                                        lang.tr(
+                                            "بدون جرد (${WesternFormatters.formatInt(nonStockCount)})",
+                                            "Non-Stock (${WesternFormatters.formatInt(nonStockCount)})"
+                                        )
+                                    )
+                                },
+                                modifier = Modifier.testTag("catalog_stock_filter_NON_STOCK")
+                            )
+                        }
                     }
                 }
             }
@@ -523,37 +527,39 @@ fun ProductsCatalogScreen(
                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
-            val categoryTotal = remember(
-                state.isScopeInvalidated,
-                state.searchQuery,
-                stockFilter,
-                state.products,
-                effectiveSelectedCategory
-            ) {
-                if (state.searchQuery.isBlank() && stockFilter == CatalogStockFilter.ALL) {
-                    state.categoryProductCount(effectiveSelectedCategory)
-                } else {
-                    0
+            if (!state.isScopeInvalidated) {
+                val categoryTotal = remember(
+                    state.isScopeInvalidated,
+                    state.searchQuery,
+                    stockFilter,
+                    state.products,
+                    effectiveSelectedCategory
+                ) {
+                    if (state.searchQuery.isBlank() && stockFilter == CatalogStockFilter.ALL) {
+                        state.categoryProductCount(effectiveSelectedCategory)
+                    } else {
+                        0
+                    }
                 }
+                Text(
+                    text = if (state.searchQuery.isBlank() && stockFilter == CatalogStockFilter.ALL) {
+                        val total = categoryTotal
+                        val totalSuffix = if (hasMoreCatalog) "+" else ""
+                        if (total > displayedProducts.size) lang.tr(
+                            "عرض ${WesternFormatters.formatInt(displayedProducts.size)} من أصل ${WesternFormatters.formatInt(total)}$totalSuffix",
+                            "Showing ${WesternFormatters.formatInt(displayedProducts.size)} of ${WesternFormatters.formatInt(total)}$totalSuffix"
+                        ) else lang.tr(
+                            "${WesternFormatters.formatInt(displayedProducts.size)}$totalSuffix صنف",
+                            "${WesternFormatters.formatInt(displayedProducts.size)}$totalSuffix items"
+                        )
+                    } else lang.tr(
+                        "${WesternFormatters.formatInt(displayedProducts.size)} صنف",
+                        "${WesternFormatters.formatInt(displayedProducts.size)} items"
+                    ),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
-            Text(
-                text = if (state.searchQuery.isBlank() && stockFilter == CatalogStockFilter.ALL) {
-                    val total = categoryTotal
-                    val totalSuffix = if (hasMoreCatalog) "+" else ""
-                    if (total > displayedProducts.size) lang.tr(
-                        "عرض ${WesternFormatters.formatInt(displayedProducts.size)} من أصل ${WesternFormatters.formatInt(total)}$totalSuffix",
-                        "Showing ${WesternFormatters.formatInt(displayedProducts.size)} of ${WesternFormatters.formatInt(total)}$totalSuffix"
-                    ) else lang.tr(
-                        "${WesternFormatters.formatInt(displayedProducts.size)}$totalSuffix صنف",
-                        "${WesternFormatters.formatInt(displayedProducts.size)}$totalSuffix items"
-                    )
-                } else lang.tr(
-                    "${WesternFormatters.formatInt(displayedProducts.size)} صنف",
-                    "${WesternFormatters.formatInt(displayedProducts.size)} items"
-                ),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
         }
 
         HorizontalDivider(

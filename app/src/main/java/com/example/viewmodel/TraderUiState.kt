@@ -266,11 +266,6 @@ data class TraderUiState(
         return if (category == ProductCategory.ALL) products.size else products.count { it.category == category }
     }
 
-    private fun matchesSearchQuery(product: Product, normalizedQuery: String): Boolean {
-        if (normalizedQuery.isEmpty()) return true
-        return ProductSearch.computeScore(product, normalizedQuery) > 0
-    }
-
     @Volatile
     private var cachedVisibleCategoriesProductsRef: List<Product>? = null
     @Volatile
@@ -421,11 +416,11 @@ data class TraderUiState(
             return count
         }
 
-    val basketItemCount: Int
-        get() = basket.fold(BigDecimal.ZERO) { acc, item -> acc + item.quantity }.toInt()
-
     val basketItemCountExact: BigDecimal
         get() = basket.fold(BigDecimal.ZERO) { acc, item -> acc + item.quantity }
+
+    val basketItemCount: Int
+        get() = basketItemCountExact.toInt()
 
     val basketSubtotalExact: BigDecimal
         get() = basket.fold(BigDecimal.ZERO) { acc, item ->
@@ -840,7 +835,7 @@ data class TraderUiState(
             val pid = item.product.id
             lineCounts[pid] = (lineCounts[pid] ?: 0) + 1
             firstProductById.putIfAbsent(pid, item.product)
-            val conv = item.product.conversionToBaseExact.takeIf { it > BigDecimal.ZERO } ?: BigDecimal.ONE
+            val conv = item.product.normalizedConversionToBase()
             baseDemand[pid] = (baseDemand[pid] ?: BigDecimal.ZERO).add(item.quantity.multiply(conv))
         }
         val recoveryActive = isDraftRecoveryActive
@@ -912,6 +907,15 @@ data class TraderUiState(
 
     fun basketBaseDemandExact(productId: String): BigDecimal =
         basketBaseDemandByProduct[productId] ?: BigDecimal.ZERO
+
+    internal fun otherBaseDemandForLine(line: BasketItem): BigDecimal {
+        val conv = line.product.normalizedConversionToBase()
+        return (basketBaseDemandExact(line.product.id) - line.quantity.multiply(conv))
+            .coerceAtLeast(BigDecimal.ZERO)
+    }
+
+    internal fun remainingBaseForLine(line: BasketItem, availableBase: BigDecimal): BigDecimal =
+        (availableBase - otherBaseDemandForLine(line)).coerceAtLeast(BigDecimal.ZERO)
 
     /**
      * Authoritative stock visibility/cap for [product] in the currently active scope and warehouse.
@@ -985,6 +989,37 @@ data class ScopedProductAvailability(
     val isStockTracked: Boolean,
     val availableQuantityExact: BigDecimal
 )
+
+internal fun Product.normalizedConversionToBase(): BigDecimal =
+    conversionToBaseExact.takeIf { it > BigDecimal.ZERO } ?: BigDecimal.ONE
+
+internal fun Product.isPackagedUnit(): Boolean =
+    normalizedConversionToBase().compareTo(BigDecimal.ONE) != 0
+
+internal fun Product.withScopedAvailability(availability: ScopedProductAvailability): Product =
+    copy(
+        isStockTracked = availability.isStockTracked,
+        stockCountExact = availability.availableQuantityExact,
+        stockCount = availability.availableQuantityExact.toInt()
+    )
+
+internal fun isValidPositiveQuantityScaleAndMagnitude(normalizedQty: BigDecimal): Boolean =
+    normalizedQty > BigDecimal.ZERO &&
+        normalizedQty.scale() <= 6 &&
+        normalizedQty <= com.example.data.mobile.contract.PositiveDecimalQuantity.MAX_MAGNITUDE
+
+internal fun isValidPositiveLineQuantity(normalizedQty: BigDecimal, isPackagedUnit: Boolean): Boolean =
+    isValidPositiveQuantityScaleAndMagnitude(normalizedQty) &&
+        (!isPackagedUnit || normalizedQty.scale() <= 0)
+
+internal fun formatQuantityWithUnit(quantity: BigDecimal, product: Product, lang: AppLanguage): String {
+    val unitLabel = product.unit(lang).trim()
+    return if (unitLabel.isEmpty()) {
+        WesternFormatters.formatQuantity(quantity)
+    } else {
+        "${WesternFormatters.formatQuantity(quantity)} $unitLabel"
+    }
+}
 
 /**
  * Computes the maximum valid quantity in line units for [availableBase] base-unit stock.

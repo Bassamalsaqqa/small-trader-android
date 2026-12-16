@@ -437,7 +437,7 @@ class SharedCatalogSearchAndRetryUiTest {
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithText("جاري البحث في الأصناف...").assertIsDisplayed()
 
-        // Scope invalidation hides limited banner and must not leak 35+ or 0+ counts
+        // Scope invalidation hides limited banner, stock summary, and item counts while keeping session notice visible
         stateHolder.value = stateHolder.value.copy(
             searchQuery = "",
             productSearchQuery = "",
@@ -450,7 +450,8 @@ class SharedCatalogSearchAndRetryUiTest {
         composeTestRule.onNodeWithTag("catalog_limited_banner").assertDoesNotExist()
         composeTestRule.onNodeWithText("35+ registered", substring = true).assertDoesNotExist()
         composeTestRule.onNodeWithText("0+ registered", substring = true).assertDoesNotExist()
-        composeTestRule.onNodeWithText("0 registered — stock full").performScrollTo().assertIsDisplayed()
-        composeTestRule.onNodeWithText("0 items").assertIsDisplayed()
+        composeTestRule.onNodeWithText("0 registered — stock full").assertDoesNotExist()
+        composeTestRule.onNodeWithText("0 items").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("catalog_stock_filter_ALL").assertDoesNotExist()
     }
 }
