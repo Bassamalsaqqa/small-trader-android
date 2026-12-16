@@ -61,3 +61,14 @@ See [Release Playbook](docs/RELEASING.md) for signed release builds and [Paired 
 - **Blockers & Proposals (Historical / Not Live):** [Shift Count Blocker & Discount Gate](docs/SHIFT_COUNT_CONTRACT_BLOCKER.md), [Financial Tax Protocol Proposal](docs/integration/financial-tax-protocol-proposal.md).
 - **Historical Integration & Milestone Reports:** [Integration Candidate](docs/integration/android-integration-candidate.md), [Paired Read Pilot](docs/integration/paired-read-pilot.md), [Offline Persistence Handoff](docs/OFFLINE_PERSISTENCE_CORRECTION_HANDOFF.md), [Offline Review Correction](docs/integration/offline-review-correction-075d5bc.md), [Remember Session Handoff](docs/REMEMBER_SESSION_HANDOFF.md), [Revision 2](docs/integration/mobile-v1-revision-2-decisions.md), [Revision 3](docs/integration/mobile-v1-revision-3-decisions.md), and module foundation notes (`docs/integration/android-*.md`).
 - **Historical Prototype / UX Archives:** [Candidate v3](docs/CANDIDATE_V3_HANDOFF.md), [Stitch Native](docs/STITCH_NATIVE_HANDOFF.md), `docs/PHASE1_*.md`, `docs/PR3_*.md`, `docs/*_IMPLEMENTATION.md`, [Brand Provenance](docs/PARENT_BRAND_PROVENANCE.md), `docs/android-merchant-ux-reset/`, and evidence directories (`docs/integration/*-evidence/`, `docs/candidate-v3/`, `docs/phase1-evidence/`).
+
+### Historical build reports
+
+The [release scoreboard](https://github.com/Bassamalsaqqa/account/issues/112#issuecomment-7373955277) tracks current status. Earlier handoffs document their own revisions. For raw Gradle logs, JUnit XML and lint reports cited there, run from the repository root with the original history available. This restores only archived reports into a new temporary directory and verifies their hashes.
+
+```sh
+root=$PWD
+dest=$(mktemp -d)
+cut -c67- docs/historical-reports.sha256 | xargs -d '\n' git archive 711be4a5d09681ae69a9ac5f327055e5968d760d -- | tar -x -C "$dest"
+(cd "$dest" && sha256sum -c "$root/docs/historical-reports.sha256")
+```
