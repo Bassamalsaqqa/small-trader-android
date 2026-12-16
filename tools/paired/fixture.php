@@ -95,7 +95,7 @@ $specs = [
         'with_low_stock' => true,
         'with_online_reject_stock' => true,
         'with_extra_members' => true,
-        'expected_sales' => 6,
+        'expected_sales' => 7,
         'expected_rejected_online_receipts' => 3,
     ],
     [

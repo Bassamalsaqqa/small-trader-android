@@ -79,7 +79,7 @@ $fixtureSpecs = [
     'ils_exclusive' => [
         'currency' => 'ILS',
         'minor_units' => 2,
-        'expected_sales' => 6,
+        'expected_sales' => 7,
         'expected_rejected_online_receipts' => 3,
         'main_opening_stock' => '100.000000',
         'main_remaining_stock' => '92.750000',
@@ -87,7 +87,8 @@ $fixtureSpecs = [
         'low_remaining_stock' => '1.000000',
         'online_reject_opening_stock' => '1.000000',
         'online_reject_adjustment_stock' => '5.000000',
-        'online_reject_remaining_stock' => '4.000000',
+        'online_reject_adjustment_decrease_stock' => '-2.250000',
+        'online_reject_remaining_stock' => '0.500000',
         'vectors' => [
             [
                 'name' => 'ils_online_exclusive_1_5',
@@ -174,6 +175,21 @@ $fixtureSpecs = [
                 'grand_total' => '23.200000',
                 'payment' => '23.200000',
             ],
+            [
+                'name' => 'ils_online_exclusive_draft_recovered_1_25',
+                'product_role' => 'online_reject',
+                'representation' => 'v2_online_sale_intent',
+                'quantity' => '1.250000',
+                'unit_price' => '10.000000',
+                'tax_mode' => 'exclusive',
+                'tax_rate' => '16.000000',
+                'tax_inclusive' => false,
+                'subtotal' => '12.500000',
+                'discount' => '0.000000',
+                'tax' => '2.000000',
+                'grand_total' => '14.500000',
+                'payment' => '14.500000',
+            ],
         ],
         'rejected_online_vectors' => [
             [
@@ -234,6 +250,7 @@ $fixtureSpecs = [
         'low_remaining_stock' => null,
         'online_reject_opening_stock' => null,
         'online_reject_adjustment_stock' => null,
+        'online_reject_adjustment_decrease_stock' => null,
         'online_reject_remaining_stock' => null,
         'vectors' => [
             [
@@ -320,6 +337,7 @@ $fixtureSpecs = [
         'low_remaining_stock' => null,
         'online_reject_opening_stock' => null,
         'online_reject_adjustment_stock' => null,
+        'online_reject_adjustment_decrease_stock' => null,
         'online_reject_remaining_stock' => null,
         'vectors' => [
             [
@@ -394,6 +412,7 @@ foreach ($fixtureSpecs as $specKey => $spec) {
     if ($spec['online_reject_remaining_stock'] !== null) {
         $expectedRejectRemain = (string) BigDecimal::of($spec['online_reject_opening_stock'])
             ->plus($spec['online_reject_adjustment_stock'])
+            ->plus($spec['online_reject_adjustment_decrease_stock'] ?? '0.000000')
             ->minus($onlineRejectSoldQty)
             ->toScale(6, RoundingMode::UNNECESSARY);
         if ($expectedRejectRemain !== $spec['online_reject_remaining_stock']) {
@@ -547,6 +566,7 @@ $assertFixtureExactStockAndSnapshots = static function (Company $company, array 
             ->get();
         $rejOpeningCount = 0;
         $rejAdjCount = 0;
+        $rejAdjDecCount = 0;
         $rejSaleCount = 0;
         $rejNetQty = BigDecimal::zero();
         $rejSaleQty = BigDecimal::zero();
@@ -563,6 +583,14 @@ $assertFixtureExactStockAndSnapshots = static function (Company $company, array 
                     ->where('source_id', $mv->id)
                     ->value('id');
                 $assertBalancedPostingBatch($company, $adjBatchId !== null ? (int) $adjBatchId : null, 'stock_adjustment', (int) $mv->id, "{$key}.online_reject_adjustment");
+            } elseif ($mv->movement_type === StockMovement::TYPE_ADJUSTMENT_DECREASE) {
+                $rejAdjDecCount++;
+                $assertExactDecimal($spec['online_reject_adjustment_decrease_stock'], (string) $mv->quantity_delta_base, "{$key}.online_reject_adjustment_decrease");
+                $adjDecBatchId = PostingBatch::where('company_id', $company->id)
+                    ->where('source_type', 'stock_adjustment')
+                    ->where('source_id', $mv->id)
+                    ->value('id');
+                $assertBalancedPostingBatch($company, $adjDecBatchId !== null ? (int) $adjDecBatchId : null, 'stock_adjustment', (int) $mv->id, "{$key}.online_reject_adjustment_decrease");
             } elseif ($mv->movement_type === StockMovement::TYPE_SALE) {
                 $rejSaleCount++;
                 $rejSaleQty = $rejSaleQty->plus((string) $mv->quantity_delta_base);
@@ -571,8 +599,9 @@ $assertFixtureExactStockAndSnapshots = static function (Company $company, array 
             }
         }
         $expectedRejSales = count(array_filter($spec['vectors'], static fn (array $v): bool => ($v['product_role'] ?? 'main') === 'online_reject'));
-        if ($rejOpeningCount !== 1 || $rejAdjCount !== 1 || $rejSaleCount !== $expectedRejSales) {
-            throw new RuntimeException("Unexpected online_reject movement counts in {$key}: opening={$rejOpeningCount}, adj={$rejAdjCount}, sale={$rejSaleCount}.");
+        $expectedRejAdjDec = $spec['online_reject_adjustment_decrease_stock'] !== null ? 1 : 0;
+        if ($rejOpeningCount !== 1 || $rejAdjCount !== 1 || $rejAdjDecCount !== $expectedRejAdjDec || $rejSaleCount !== $expectedRejSales) {
+            throw new RuntimeException("Unexpected online_reject movement counts in {$key}: opening={$rejOpeningCount}, adj_inc={$rejAdjCount}, adj_dec={$rejAdjDecCount}, sale={$rejSaleCount}.");
         }
         $assertExactDecimal($spec['online_reject_remaining_stock'], (string) $rejNetQty->toScale(6, RoundingMode::UNNECESSARY), "{$key}.online_reject_movement_sum");
     }

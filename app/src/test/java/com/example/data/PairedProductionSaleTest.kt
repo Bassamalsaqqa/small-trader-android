@@ -1,7 +1,10 @@
 package com.example.data
 
 import android.content.Context
+import android.os.Looper
 import android.util.AtomicFile
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
 import androidx.test.core.app.ApplicationProvider
 import com.example.BuildConfig
 import com.example.data.mobile.client.MobileMerchantApiClient
@@ -22,6 +25,8 @@ import com.example.data.mobile.sync.HttpSaleSyncGateway
 import com.example.data.mobile.sync.SyncDiagnostics
 import com.example.data.mobile.sync.SyncStatusOutcome
 import com.example.model.*
+import com.example.viewmodel.TraderViewModel
+import com.example.viewmodel.TraderViewModelFactory
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -30,6 +35,7 @@ import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import java.io.File
 import java.math.BigDecimal
@@ -1145,6 +1151,163 @@ class PairedProductionSaleTest {
                                     assertFalse(serverHistory.any { it.clientEventId == rejEventId.value || it.clientEventId == oldConfEventId.value })
                                 }
                                 runOnlineRejectionScenarios()
+
+                                // Draft #33 paired follow-up: save draft -> canonical stock reduction -> real recovery -> checkout blocked -> reduce qty -> post once
+                                suspend fun runDraftShortageRecoveryScenario() {
+                                    suspend fun pumpMainUntil(timeoutMs: Long = 15_000L, predicate: () -> Boolean) {
+                                        withTimeout(timeoutMs) {
+                                            while (!predicate()) {
+                                                shadowOf(Looper.getMainLooper()).idle()
+                                                delay(10)
+                                            }
+                                            shadowOf(Looper.getMainLooper()).idle()
+                                        }
+                                    }
+
+                                    val draftProductId = requireNotNull(fixture.optionalString("online_reject_product"))
+                                    repo.prepareOfflineCatalog(2, 30) {}.getOrThrow()
+
+                                    val vmStore = ViewModelStore()
+                                    val vm = ViewModelProvider(vmStore, TraderViewModelFactory(repo))[TraderViewModel::class.java]
+                                    try {
+                                        pumpMainUntil { !vm.uiState.value.isSubmittingSale && !vm.uiState.value.isPaymentUnverifiedHold }
+                                        vm.setLanguage(AppLanguage.EN)
+
+                                        val draftProd = vm.uiState.value.products.single { it.id == draftProductId }
+                                        assertEquals(0, BigDecimal("4.000000").compareTo(draftProd.stockCountExact))
+
+                                        vm.addProductToBasket(draftProd, BigDecimal("3"))
+                                        val draftLine = vm.uiState.value.basket.single()
+                                        vm.selectBasketLineTax(draftLine.lineId, exclTax.id.value)
+                                        assertTrue(vm.saveCurrentBasketAsDraft("Paired draft shortage recovery"))
+                                        val savedDraft = vm.uiState.value.savedDrafts.single()
+                                        assertTrue(vm.uiState.value.basket.isEmpty())
+
+                                        // Lower stock via canonical synthetic manager adjustment (4.000000 - 2.250000 = 1.750000)
+                                        val mgrLogin = loginRealStaff(
+                                            client,
+                                            managerDevice,
+                                            credentials.require("manager_email").asString(),
+                                            credentials.require("manager_password").asString()
+                                        )
+                                        val (mgrDbFile, mgrDb, mgrPair) = openScopedSessionRepo(
+                                            mgrLogin,
+                                            managerDevice,
+                                            company,
+                                            "paired-mgr-draft-reduce"
+                                        )
+                                        val (_, mgrRepo) = mgrPair
+                                        try {
+                                            val mgrSession = UserSession(
+                                                id = mgrLogin.actor.id.value,
+                                                name = mgrRepo.actorName,
+                                                username = mgrLogin.actor.email,
+                                                role = UserRole.MANAGER,
+                                                branchNameAr = "الفرع الرئيسي",
+                                                branchNameEn = "Main Branch",
+                                                isDemoSession = false,
+                                                deviceSessionName = managerDevice.value
+                                            )
+                                            val decMovement = mgrRepo.adjustProductStockExact(
+                                                productId = draftProductId,
+                                                deltaExact = BigDecimal("-2.250000"),
+                                                reason = "Paired draft shortage stock reduction",
+                                                operator = mgrSession
+                                            ).getOrThrow()
+                                            assertEquals(0, BigDecimal("-2.250000").compareTo(decMovement.deltaExact))
+                                            assertEquals(0, BigDecimal("1.750000").compareTo(requireNotNull(decMovement.resultingStockExact)))
+                                        } finally {
+                                            mgrRepo.close()
+                                            mgrDb.close()
+                                            context.deleteDatabase(mgrDbFile.absolutePath)
+                                            requireSuccess(client.authLogout(mgrLogin.token, AuthLogoutRequest(managerDevice)))
+                                        }
+
+                                        // Resume using real recovery (HTTP lookup confirms lowered 1.750000 stock)
+                                        observedExchanges.clear()
+                                        vm.resumeSaleDraftAsync(savedDraft.id, allowInsufficientStock = true).getOrThrow()
+                                        assertTrue(
+                                            observedExchanges.any {
+                                                it.method == HttpMethod.POST &&
+                                                    it.path.endsWith("/products/lookup") &&
+                                                    it.statusCode == 200
+                                            }
+                                        )
+                                        val resumedState = vm.uiState.value
+                                        assertEquals(savedDraft.id, resumedState.activeRecoveryDraftId)
+                                        assertTrue(resumedState.isRecoveryStockCheckActive)
+                                        assertTrue(resumedState.hasInsufficientBasketStock)
+                                        assertEquals(listOf(savedDraft), resumedState.savedDrafts)
+                                        val resumedLine = resumedState.basket.single()
+                                        assertEquals(0, BigDecimal("3").compareTo(resumedLine.quantity))
+                                        assertEquals(
+                                            0,
+                                            BigDecimal("1.750000").compareTo(resumedState.scopedAvailabilityFor(resumedLine.product).availableQuantityExact)
+                                        )
+
+                                        // Confirm checkout blocked while shortage persists
+                                        vm.navigateTo(TraderScreen.INVOICE_REVIEW)
+                                        vm.navigateTo(TraderScreen.CASH_PAYMENT)
+                                        assertEquals(TraderScreen.INVOICE_REVIEW, vm.uiState.value.currentScreen)
+                                        val postsBeforeBlocked = observedExchanges.count {
+                                            it.method == HttpMethod.POST && it.path.endsWith("/sales/online-cash")
+                                        }
+                                        vm.updateCashInputText("50.00")
+                                        vm.completeCashSale(asCreditDebt = false)
+                                        assertEquals(
+                                            postsBeforeBlocked,
+                                            observedExchanges.count { it.method == HttpMethod.POST && it.path.endsWith("/sales/online-cash") }
+                                        )
+                                        assertTrue(vm.uiState.value.checkoutErrorEn.orEmpty().contains("Insufficient stock"))
+                                        assertEquals(listOf(savedDraft), vm.uiState.value.savedDrafts)
+
+                                        // Reduce quantity below available 1.750000 -> 1.25 -> unblock checkout -> post once
+                                        assertTrue(vm.updateBasketLineQuantity(resumedLine.lineId, BigDecimal("1.25")))
+                                        assertFalse(vm.uiState.value.hasInsufficientBasketStock)
+                                        assertEquals(0, BigDecimal("1.25").compareTo(vm.uiState.value.basket.single().quantity))
+                                        vm.navigateTo(TraderScreen.CASH_PAYMENT)
+                                        assertEquals(TraderScreen.CASH_PAYMENT, vm.uiState.value.currentScreen)
+
+                                        vm.updateCashInputText("14.50")
+                                        observedExchanges.clear()
+                                        vm.completeCashSale(asCreditDebt = false)
+                                        pumpMainUntil {
+                                            !vm.uiState.value.isSubmittingSale && vm.uiState.value.currentScreen == TraderScreen.RECEIPT
+                                        }
+                                        assertEquals(
+                                            1,
+                                            observedExchanges.count { it.method == HttpMethod.POST && it.path.endsWith("/sales/online-cash") }
+                                        )
+
+                                        val postedReceipt = requireNotNull(vm.uiState.value.activeReceipt)
+                                        assertEquals("CONFIRMED", postedReceipt.outboxStatus)
+                                        val postedInvoiceId = requireNotNull(postedReceipt.serverInvoiceUlid)
+                                        val postedPaymentId = requireNotNull(postedReceipt.serverPaymentUlid)
+                                        assertNotEquals(postedInvoiceId, postedPaymentId)
+                                        assertEquals(1, postedReceipt.items.size)
+                                        assertEquals(0, BigDecimal("1.25").compareTo(postedReceipt.items.single().quantity))
+                                        assertOnlineWireTotals(requireNotNull(postedReceipt.clientEventId), "14.500000")
+                                        assertTrue(vm.uiState.value.savedDrafts.none { it.id == savedDraft.id })
+                                        assertNull(vm.uiState.value.activeRecoveryDraftId)
+                                        assertFalse(vm.uiState.value.isRecoveryStockCheckActive)
+
+                                        // Verify matching invoice line at reduced quantity, payment, stock movement, and remaining balance (0.500000)
+                                        val invDetail = repo.getSalesInvoiceDetail(postedInvoiceId).getOrThrow()
+                                        assertEquals("posted", invDetail.status)
+                                        assertEquals("paid", invDetail.paymentStatus)
+                                        assertEquals(1, invDetail.lines.size)
+                                        val invLine = invDetail.lines.single()
+                                        assertEquals(ServerUlid.parse(draftProductId), invLine.productId)
+                                        assertEquals(0, BigDecimal("1.250000").compareTo(invLine.quantity))
+                                        assertEquals(0, BigDecimal("14.50").compareTo(invDetail.total))
+                                        assertEquals(0, BigDecimal("14.50").compareTo(invDetail.paid))
+                                        assertEquals(0, BigDecimal.ZERO.compareTo(invDetail.remaining))
+                                        assertEquals(7, repo.refreshInvoices().getOrThrow().size)
+                                    } finally {
+                                        vmStore.clear()
+                                    }
+                                }
+                                runDraftShortageRecoveryScenario()
                             }
 
                             "jod_inclusive" -> {
