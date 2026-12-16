@@ -1294,7 +1294,7 @@ class PairedProductionSaleTest {
                                         // Verify matching invoice line at reduced quantity, payment, stock movement, and remaining balance (0.500000)
                                         val invDetail = repo.getSalesInvoiceDetail(postedInvoiceId).getOrThrow()
                                         assertEquals("posted", invDetail.status)
-                                        assertEquals("paid", invDetail.paymentStatus)
+                                        assertEquals("PAID_CASH", invDetail.paymentStatus)
                                         assertEquals(1, invDetail.lines.size)
                                         val invLine = invDetail.lines.single()
                                         assertEquals(ServerUlid.parse(draftProductId), invLine.productId)
