@@ -143,6 +143,8 @@ android {
 
 dependencies {
   implementation(platform(libs.androidx.compose.bom))
+  // Preserve the animation/runtime versions previously selected by Navigation.
+  implementation("androidx.compose.animation:animation:1.7.2")
   implementation(libs.androidx.activity.compose)
   implementation(libs.androidx.compose.material.icons.core)
   implementation(libs.androidx.compose.material.icons.extended)
