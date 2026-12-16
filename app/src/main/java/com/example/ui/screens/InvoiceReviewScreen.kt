@@ -93,9 +93,12 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -956,11 +959,17 @@ private fun LazyListScope.editableInvoiceLinesItems(
 
         val product = item.product
         val itemConv = product.conversionToBaseExact.takeIf { it > BigDecimal.ZERO } ?: BigDecimal.ONE
+        val isPackagedUnit = itemConv.compareTo(BigDecimal.ONE) != 0
         val baseDemandForProduct = resolvedDemand[product.id] ?: BigDecimal.ZERO
         val availability = availabilityProvider(product)
         val isOverStock = product.id in insufficientStockProductIds
-        val isMaxStock = availability.isStockTracked && (availability.availableQuantityExact - baseDemandForProduct) < itemConv
-        val stockRemainingAfterSale = (availability.availableQuantityExact - baseDemandForProduct).coerceAtLeast(BigDecimal.ZERO)
+        val remainingBaseAfterSale = availability.availableQuantityExact - baseDemandForProduct
+        val cannotIncrementByOne = availability.isStockTracked && remainingBaseAfterSale < itemConv
+        val isMaxStock = availability.isStockTracked && (
+            remainingBaseAfterSale <= BigDecimal.ZERO ||
+                (isPackagedUnit && remainingBaseAfterSale < itemConv)
+            )
+        val stockRemainingAfterSale = remainingBaseAfterSale.coerceAtLeast(BigDecimal.ZERO)
         val isUniqueProductLine = (resolvedCounts[product.id] ?: 0) == 1
         val otherBaseDemand = (baseDemandForProduct - item.quantity.multiply(itemConv)).coerceAtLeast(BigDecimal.ZERO)
         val remainingBaseForLine = (availability.availableQuantityExact - otherBaseDemand).coerceAtLeast(BigDecimal.ZERO)
@@ -1286,7 +1295,7 @@ private fun LazyListScope.editableInvoiceLinesItems(
 
                                             IconButton(
                                                 onClick = { onIncrementLine?.invoke(item.lineId) ?: onIncrementProduct(product) },
-                                                enabled = !isOverStock && !isMaxStock && !isInteractionLocked,
+                                                enabled = !isOverStock && !cannotIncrementByOne && !isInteractionLocked,
                                                 modifier = Modifier
                                                     .size(48.dp)
                                                     .testTag("inc_line_${item.lineId}")
@@ -1294,7 +1303,7 @@ private fun LazyListScope.editableInvoiceLinesItems(
                                                 Icon(
                                                     imageVector = Icons.Default.Add,
                                                     contentDescription = lang.tr("زيادة", "Increase"),
-                                                    tint = if (isOverStock || isMaxStock || isInteractionLocked) {
+                                                    tint = if (isOverStock || cannotIncrementByOne || isInteractionLocked) {
                                                         MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
                                                     } else {
                                                         MaterialTheme.colorScheme.primary
@@ -2320,61 +2329,109 @@ private fun ReviewCheckoutDock(
             }
 
             // Transaction Consequence Strip (Stock & Account Debt Impact)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Inventory2,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(15.dp)
+            val stockText = buildString {
+                append(
+                    lang.tr(
+                        "خصم مخزون: ${WesternFormatters.formatQuantity(state.stockUnitsToDeductExact)} قطع",
+                        "Stock: -${WesternFormatters.formatQuantity(state.stockUnitsToDeductExact)} units"
                     )
+                )
+                if (state.customLinesCount > 0) {
+                    append(
+                        lang.tr(
+                            " (+${WesternFormatters.formatInt(state.customLinesCount)} حرة)",
+                            " (+${WesternFormatters.formatInt(state.customLinesCount)} custom)"
+                        )
+                    )
+                }
+            }
+            val accountText = if (linkedCustomer != null) {
+                lang.tr(
+                    "الحساب: ${linkedCustomer.name(lang)}",
+                    "Account: ${linkedCustomer.name(lang)}"
+                )
+            } else {
+                lang.tr("القيد: زبون نقدي مباشر", "Account: Walk-in (Cash only)")
+            }
+            val accountColor = if (linkedCustomer != null) {
+                MaterialTheme.colorScheme.primary
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            }
+            val stockStyle = MaterialTheme.typography.labelSmall
+            val accountStyle = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold)
+            val textMeasurer = rememberTextMeasurer()
+            val density = LocalDensity.current
+
+            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                val fontScale = density.fontScale
+                val separationGap = 12.dp
+                val stockWidthDp = with(density) {
+                    textMeasurer.measure(text = stockText, style = stockStyle).size.width.toDp()
+                } + 20.dp
+                val remainingForAccount = maxWidth - stockWidthDp - separationGap
+                val shouldStack = maxWidth < 325.dp || fontScale > 1.15f || remainingForAccount < 140.dp
+
+                val stockSummary: @Composable (Modifier, Int) -> Unit = { rowModifier, maxLines ->
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        modifier = rowModifier.testTag("dock_stock_impact")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Inventory2,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = stockText,
+                            style = stockStyle,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = maxLines,
+                            softWrap = maxLines > 1,
+                            modifier = Modifier.testTag("dock_stock_impact_text")
+                        )
+                    }
+                }
+
+                val accountSummary: @Composable (Modifier, TextAlign, Int) -> Unit = { textModifier, textAlign, maxLines ->
                     Text(
-                        text = buildString {
-                            append(
-                                lang.tr(
-                                    "خصم مخزون: ${WesternFormatters.formatQuantity(state.stockUnitsToDeductExact)} قطع",
-                                    "Stock: -${WesternFormatters.formatQuantity(state.stockUnitsToDeductExact)} units"
-                                )
-                            )
-                            if (state.customLinesCount > 0) {
-                                append(
-                                    lang.tr(
-                                        " (+${WesternFormatters.formatInt(state.customLinesCount)} حرة)",
-                                        " (+${WesternFormatters.formatInt(state.customLinesCount)} custom)"
-                                    )
-                                )
-                            }
-                        },
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        text = accountText,
+                        style = accountStyle,
+                        color = accountColor,
+                        textAlign = textAlign,
+                        maxLines = maxLines,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = textModifier
+                            .semantics { contentDescription = accountText }
+                            .testTag("dock_account_impact_text")
                     )
                 }
 
-                Text(
-                    text = if (linkedCustomer != null) {
-                        lang.tr(
-                            "الحساب: ${linkedCustomer.name(lang)}",
-                            "Account: ${linkedCustomer.name(lang)}"
-                        )
-                    } else {
-                        lang.tr("القيد: زبون نقدي مباشر", "Account: Walk-in (Cash only)")
-                    },
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.SemiBold,
-                    color = if (linkedCustomer != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                if (shouldStack) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        stockSummary(Modifier.fillMaxWidth(), 2)
+                        accountSummary(Modifier.fillMaxWidth(), TextAlign.Start, 2)
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(separationGap),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        stockSummary(Modifier, 1)
+                        Box(
+                            modifier = Modifier.weight(1f),
+                            contentAlignment = Alignment.CenterEnd
+                        ) {
+                            accountSummary(Modifier, TextAlign.End, 1)
+                        }
+                    }
+                }
             }
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
