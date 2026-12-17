@@ -4,7 +4,8 @@ Arabic-first (RTL) / English (LTR) Kotlin + Jetpack Compose (Material 3) POS, me
 
 ## Current Release & Verification Reality
 
-- **Private acceptance build.** v1.4.9 (code 15) is frozen at `257313f74a0c6983ed6e744a52037687d5aa039c`. Its signed APK SHA-256 is `210d08477a467797493d5a7a528b7d2368ab45c1d0a048d038f191f095def62f`. The application ID remains `com.aistudio.smalltrader.psdukx`. Source changes after that commit require a new version code before distribution. Keep signing and recovery material outside Git.
+- **Private acceptance build.** v1.4.9 (code 15) is frozen at `257313f74a0c6983ed6e744a52037687d5aa039c`. Its signed APK SHA-256 is `210d08477a467797493d5a7a528b7d2368ab45c1d0a048d038f191f095def62f`. The application ID remains `com.aistudio.smalltrader.psdukx`. Keep signing and recovery material outside Git.
+- **Unissued source candidate.** v1.4.10 (code 16) has no signed APK or distribution approval. Code 15 evidence does not qualify this source. Physical acceptance under #26 remains pending.
 - **Live backend.** On 11 December 2026, Account `d9901069` served Mobile V1, merchant API and V2 at `https://account.palsync.net`. Online cash posting, offline sales and subscription enforcement were disabled. Disposable pairing fixtures enable isolated capabilities for testing only.
 - **Critical Signing & Outbox Safety:** The release signing certificate is **incompatible** with debug builds (`INSTALL_FAILED_UPDATE_INCOMPATIBLE`). **Preserve pending offline outbox records; NEVER uninstall an installation that has pending outbox data.**
 - **Default-OFF Flags (`gradle.properties` / `app/build.gradle.kts`):** `smalltrader.staffReadWorkspace=false`, `smalltrader.staffAllowHttpLoopback=false`, `smalltrader.offlineOwnerPilot=false`, `smalltrader.allowInsecureDebugSigningForRelease=false` (backend mobile & offline APIs also default **OFF**).
