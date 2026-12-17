@@ -340,6 +340,41 @@ class OkHttpTransportLoopbackServerTest {
         assertEquals(errorJson, response.body)
     }
 
+    @Test fun invalidUtf8Preserves401() = unusableBody(401, 1)
+    @Test fun oversizedPreserves401() = unusableBody(401, OkHttpTransport.MAX_PAYLOAD_BYTES + 1L)
+    @Test fun truncatedPreserves401() = unusableBody(401, 8)
+    @Test fun invalidUtf8StillRejects403() = unusableBody(403, 1, HttpTransportException.CATEGORY_MALFORMED_UTF8)
+    @Test fun oversizedStillRejects503() =
+        unusableBody(503, OkHttpTransport.MAX_PAYLOAD_BYTES + 1L, HttpTransportException.CATEGORY_PAYLOAD_TOO_LARGE)
+
+    private fun unusableBody(status: Int, length: Long, category: String? = null) {
+        val path = "/api/mobile/v1/companies/${validCompanyUlid.value}/products"
+        val attempts = java.util.concurrent.atomic.AtomicInteger()
+        server!!.createContext(path) { exchange ->
+            attempts.incrementAndGet()
+            exchange.responseHeaders.set("Connection", "close")
+            exchange.responseHeaders.set("X-Test", "received")
+            exchange.sendResponseHeaders(status, length)
+            try {
+                exchange.responseBody.write(if (length == 1L) 0xff else 65)
+                exchange.responseBody.flush()
+            } finally {
+                exchange.close()
+            }
+        }
+        val transport = OkHttpTransport(baseOrigin, allowHttpLoopback = true, readTimeoutMs = 1500)
+        val request = TransportRequest(HttpMethod.GET, path, baseOrigin, headers = mapOf("Authorization" to "Bearer $validToken"))
+        if (category == null) {
+            val response = transport.execute(request)
+            assertEquals(401, response.statusCode)
+            assertEquals("", response.body)
+            assertEquals("received", response.headers.entries.single { it.key.equals("X-Test", true) }.value)
+        } else {
+            assertEquals(category, assertThrows(HttpTransportException::class.java) { transport.execute(request) }.category)
+        }
+        assertEquals(1, attempts.get())
+    }
+
     @Test
     fun testRealLoopbackEmpty401ResponseReturnsAuthoritativeStatusCode() {
         server!!.createContext("/api/mobile/v1/companies/${validCompanyUlid.value}/bootstrap", HttpHandler { exchange ->

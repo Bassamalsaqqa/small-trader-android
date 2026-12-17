@@ -201,11 +201,11 @@ class OkHttpMockWebServerTest {
     }
 
     @Test
-    fun testMockWebServerMidStreamDisconnectionDoesNotSwallowIntoEmptyBody() {
-        // Server sends 401 status and then disconnects mid-stream
+    fun testMockWebServerMidStreamDisconnectionStillRejects403() {
+        // Server sends 403 status and then disconnects mid-stream
         server!!.enqueue(
             MockResponse()
-                .setResponseCode(401)
+                .setResponseCode(403)
                 .setHeader("Content-Type", "application/json")
                 .setBody("{\"partial\":\"error_data_that_disconnects\"}")
                 .setSocketPolicy(SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY)
@@ -226,7 +226,7 @@ class OkHttpMockWebServerTest {
             headers = mapOf("Accept" to "application/json")
         )
 
-        // Must NOT swallow stream error into an empty 401 response; must throw
+        // Must NOT swallow stream error into an empty 403 response; must throw
         val ex = assertThrows(HttpTransportException::class.java) {
             transport.execute(req)
         }

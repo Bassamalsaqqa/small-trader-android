@@ -269,6 +269,34 @@ class AuthDenialOutboxLockIntegrationTest {
         assertNotNull(scope())
     }
 
+    @Test fun loopbackRequiresOptInAndDenialMatchesOnlyTheConfiguredPort() = runBlocking(Dispatchers.IO) {
+        persistValidSession()
+        val coordinator = createCoordinator()
+        assertTrue(coordinator.restoreSession() is CoordinatorResult.Success)
+        val ready = coordinator.authState as StaffAuthState.ReadReady
+        val scope = WorkspaceScope(coordinator, { coordinator }, ready, coordinator.currentGeneration)
+        val commands = RoomMerchantCommandStore(database, cryptoEngine)
+        val origin = "http://127.0.0.1:8080"
+        val delegate = object : ReadClientTransport {
+            override fun execute(request: TransportRequest) = TransportResponse(401, body = "")
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            scope.guardMerchantRequests(delegate, "$origin/", commands) {}
+        }
+        var notifications = 0
+        val guarded = scope.guardMerchantRequests(delegate, "$origin/", commands, allowHttpLoopback = true) {
+            notifications++
+        }
+        val request = TransportRequest(HttpMethod.GET, "/api/mobile/v1/companies/${testCompanyUlid.value}/products",
+            origin, headers = mapOf("Authorization" to "Bearer ${ready.session.token}"))
+        guarded.execute(request.copy(baseOrigin = "http://127.0.0.1:8081"))
+        assertTrue(coordinator.authState === ready)
+        assertEquals(0, notifications)
+        guarded.execute(request)
+        assertTrue(coordinator.authState is StaffAuthState.Locked)
+        assertEquals(1, notifications)
+    }
+
     @Test fun overlappingStaffAndMerchant401DeliverOneDenial() = runBlocking(Dispatchers.IO) {
         persistValidSession()
         var locks = 0
@@ -296,7 +324,10 @@ class AuthDenialOutboxLockIntegrationTest {
         assertTrue(coordinator.authState is StaffAuthState.Locked)
     }
 
-    @Test fun customerPost401PersistsUnknownAckBeforeTeardownWithoutReplay() = runBlocking(Dispatchers.IO) {
+    @Test fun customerPost401PersistsUnknownAckBeforeTeardownWithoutReplay() = customerPost(baseOrigin)
+    @Test fun trailingSlashPost401PreservesPendingCommand() = customerPost("$baseOrigin/")
+
+    private fun customerPost(baseOrigin: String) = runBlocking(Dispatchers.IO) {
         persistValidSession()
         val coordinator = createCoordinator()
         assertTrue(coordinator.restoreSession() is CoordinatorResult.Success)
@@ -313,6 +344,7 @@ class AuthDenialOutboxLockIntegrationTest {
         var digest = ""
         val delegate = object : ReadClientTransport {
             override fun execute(request: TransportRequest): TransportResponse {
+                assertEquals(this@AuthDenialOutboxLockIntegrationTest.baseOrigin, request.baseOrigin)
                 if (request.path.endsWith("/settings/business")) return TransportResponse(200, body = "{}")
                 assertEquals(HttpMethod.POST, request.method)
                 assertTrue(request.path.endsWith("/customers"))
@@ -356,7 +388,11 @@ class AuthDenialOutboxLockIntegrationTest {
     @Test fun settings403KeepsSession() = merchantRead(settingsStatus = 403)
     @Test fun delayedInvoice401PreservesReplacement() = merchantRead(replace = true)
 
-    private fun merchantRead(settingsStatus: Int = 200, readStatus: Int = 401, replace: Boolean = false, route: String = "sales/invoices") =
+    @Test fun trailingSlashInvoice401LocksWorkspace() = merchantRead(baseOrigin = "$baseOrigin/")
+    @Test fun trailingSlashProducts401LocksWorkspace() = merchantRead(route = "products", baseOrigin = "$baseOrigin/")
+    @Test fun trailingSlash503KeepsWorkspace() = merchantRead(readStatus = 503, baseOrigin = "$baseOrigin/")
+
+    private fun merchantRead(settingsStatus: Int = 200, readStatus: Int = 401, replace: Boolean = false, route: String = "sales/invoices", baseOrigin: String = this.baseOrigin) =
         runBlocking(Dispatchers.IO) {
             var invalidations = 0
             val coordinator = DefaultStaffSessionCoordinator(
@@ -383,6 +419,7 @@ class AuthDenialOutboxLockIntegrationTest {
                         return TransportResponse(settingsStatus, body = """{"default_currency_minor_units":2}""")
                     }
                     assertTrue(request.path.endsWith("/$route"))
+                    assertEquals(this@AuthDenialOutboxLockIntegrationTest.baseOrigin, request.baseOrigin)
                     if (replace) {
                         persistValidSession(token = "synthetic-replacement")
                         assertTrue(coordinator.restoreSession() is CoordinatorResult.Success)

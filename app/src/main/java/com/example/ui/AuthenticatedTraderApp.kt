@@ -3,6 +3,7 @@ package com.example.ui
 import com.example.data.mobile.client.extractCompanyIdFromPath
 import com.example.data.mobile.outbox.CommandStatus
 import com.example.data.mobile.outbox.MerchantCommandStore
+import com.example.data.mobile.readclient.EndpointSecurity
 import com.example.data.mobile.readclient.HttpMethod
 import com.example.data.mobile.readclient.ReadClientTransport
 import com.example.data.mobile.readclient.TransportRequest
@@ -332,16 +333,23 @@ internal class WorkspaceScope(
         delegate: ReadClientTransport,
         origin: String,
         commands: MerchantCommandStore,
+        allowHttpLoopback: Boolean = false,
         onDenied: () -> Unit
     ): ReadClientTransport = object : ReadClientTransport {
+        private val validatedOrigin = EndpointSecurity.validateBaseOrigin(origin, allowHttpLoopback)
+
         override fun execute(request: TransportRequest): TransportResponse {
+            // Merchant writes can carry the configured spelling while reads use the validated origin.
+            val requestOrigin = EndpointSecurity.validateBaseOrigin(request.baseOrigin, allowHttpLoopback)
             val ready = original.authState as? StaffAuthState.ReadReady
-            if (ready == null || request.baseOrigin != origin ||
+            if (ready == null || requestOrigin != validatedOrigin ||
                 extractCompanyIdFromPath(request.path) != company.value ||
                 request.headers["Authorization"] != "Bearer ${ready.session.token}" || invoke() == null
             ) return delegate.execute(request)
 
-            val response = delegate.execute(request)
+            val response = delegate.execute(
+                if (request.baseOrigin == validatedOrigin) request else request.copy(baseOrigin = validatedOrigin)
+            )
             if (response.statusCode == 401 && invoke() != null &&
                 original.denyMerchantRequest(generation, ready) !is CoordinatorResult.StaleOperation
             ) {
@@ -405,7 +413,9 @@ internal suspend fun openWorkspaceRepository(
                 ProductionTraderRepository.fromReadReady(
                     readReady = readyState,
                     outboxRepository = outboxRepo,
-                    transport = authScopeProvider.guardMerchantRequests(transport, configuredOrigin, commandStore, onDenied),
+                    transport = authScopeProvider.guardMerchantRequests(
+                        transport, configuredOrigin, commandStore, allowHttpLoopback, onDenied
+                    ),
                     syncTransport = transport,
                     baseOrigin = configuredOrigin,
                     allowHttpLoopback = allowHttpLoopback,
