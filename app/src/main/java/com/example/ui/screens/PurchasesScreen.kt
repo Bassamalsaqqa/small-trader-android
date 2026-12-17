@@ -1282,12 +1282,7 @@ private fun PurchaseBillDetailView(
                 },
                 onConfirmGrnExactWithResult = if (onConfirmPhysicalGoodsReceiptWithResult != null) {
                     { operationId, productId, receivedQty, batchNote, lineId, onComplete ->
-                        onConfirmPhysicalGoodsReceiptWithResult(bill.id, productId, receivedQty, batchNote, operationId, lineId) { res ->
-                            if (res.isSuccess) {
-                                isGrnDialogOpen = false
-                            }
-                            onComplete(res)
-                        }
+                        onConfirmPhysicalGoodsReceiptWithResult(bill.id, productId, receivedQty, batchNote, operationId, lineId, onComplete)
                     }
                 } else null
             )

@@ -110,6 +110,15 @@ class MainActivity : ComponentActivity() {
 fun SmallTraderApp(
     traderViewModel: TraderViewModel = viewModel()
 ) {
+    androidx.compose.runtime.CompositionLocalProvider(
+        com.example.ui.screens.LocalReceiptSession provides traderViewModel.receiptSession
+    ) {
+        TraderContent(traderViewModel)
+    }
+}
+
+@Composable
+private fun TraderContent(traderViewModel: TraderViewModel) {
     val state by traderViewModel.uiState.collectAsStateWithLifecycle()
 
     val screenStates = rememberSaveableStateHolder()

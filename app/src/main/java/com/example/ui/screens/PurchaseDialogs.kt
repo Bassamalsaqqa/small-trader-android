@@ -53,6 +53,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -991,6 +992,8 @@ fun PaySupplierDialog(
     )
 }
 
+internal val LocalReceiptSession = androidx.compose.runtime.staticCompositionLocalOf<com.example.viewmodel.ReceiptSession?> { null }
+
 @Composable
 fun PhysicalGoodsReceiptDialog(
     bill: PurchaseBill,
@@ -1003,7 +1006,8 @@ fun PhysicalGoodsReceiptDialog(
     onConfirmGrnExactResult: ((operationId: String, productId: String, receivedQty: BigDecimal, batchNote: String, lineId: String?) -> Result<StockMovement>)? = null,
     onConfirmGrnExactWithResult: ((operationId: String, productId: String, receivedQty: BigDecimal, batchNote: String, lineId: String?, onComplete: (Result<StockMovement>) -> Unit) -> Unit)? = null
 ) {
-    var submissionId by rememberSaveable(bill.id) { mutableStateOf(UUID.randomUUID().toString()) }
+    val session = LocalReceiptSession.current
+    val observed = session?.state?.collectAsState()?.value
 
     // Multi-line support: select active line
     val lines = bill.effectiveLines
@@ -1015,6 +1019,24 @@ fun PhysicalGoodsReceiptDialog(
         lines.firstOrNull { it.id == selectedLineId } ?: lines.firstOrNull()
     }
 
+    val lineKey = selectedLine?.id.orEmpty()
+    val attempt = observed?.takeIf { it.bill == bill.id && it.line == lineKey }
+    LaunchedEffect(session, bill.id, lineKey, observed?.busy) {
+        if (attempt == null) session?.open(bill.id, lineKey)
+    }
+    fun closeReceipt() {
+        session?.dismiss(attempt)
+        onDismiss()
+    }
+    LaunchedEffect(attempt?.confirmed) {
+        if (attempt?.confirmed == true) closeReceipt()
+    }
+    val pending = attempt?.pending
+    val ready = session == null || (attempt != null && !attempt.loading && !attempt.blocked && !attempt.confirmed)
+    val submissionId = attempt?.operation ?: if (session == null) {
+        rememberSaveable(bill.id, lineKey) { UUID.randomUUID().toString() }
+    } else ""
+
     val expectedProduct = remember(products, selectedLine) {
         products.firstOrNull { it.id == selectedLine?.productId && it.isStockTracked }
     }
@@ -1025,22 +1047,25 @@ fun PhysicalGoodsReceiptDialog(
         bill.pendingQuantityExact.coerceAtLeast(BigDecimal.ZERO)
     }
     val maxReceivableQty = maxReceivableQtyExact.toInt().coerceAtLeast(0)
-    var receivingQtyText by rememberSaveable(bill.id, selectedLineId) {
+    var editableQty by rememberSaveable(bill.id, selectedLineId) {
         mutableStateOf(maxReceivableQtyExact.stripTrailingZeros().toPlainString())
     }
+    val receivingQtyText = pending?.quantity?.stripTrailingZeros()?.toPlainString() ?: editableQty
     val receivingQtyExact = receivingQtyText.toBigDecimalOrNull()
-    val isQtyValid = receivingQtyExact != null && receivingQtyExact > BigDecimal.ZERO && receivingQtyExact <= maxReceivableQtyExact &&
+    val isQtyValid = receivingQtyExact != null && receivingQtyExact > BigDecimal.ZERO && (pending != null || receivingQtyExact <= maxReceivableQtyExact) &&
         receivingQtyExact.stripTrailingZeros().scale() <= 6 &&
         (onConfirmGrnExactWithResult != null || onConfirmGrnExactResult != null ||
             runCatching { receivingQtyExact.intValueExact() }.isSuccess)
     val receivingQty = receivingQtyExact?.toInt() ?: 0
 
-    var batchNote by rememberSaveable(bill.id) {
+    var editableNote by rememberSaveable(bill.id) {
         mutableStateOf("استلام مخزني مطابق للفاتورة ${WesternFormatters.formatBillCode(bill.billNumber)}")
     }
-    var isSubmittingGrn by rememberSaveable(bill.id) { mutableStateOf(false) }
+    val batchNote = pending?.note ?: editableNote
+    var localBusy by remember(bill.id) { mutableStateOf(false) }
+    val isSubmittingGrn = observed?.busy == true || localBusy
     var grnInlineError by rememberSaveable(bill.id) { mutableStateOf(errorMessage) }
-    val canConfirm = !bill.isReceived && expectedProduct != null && maxReceivableQtyExact > BigDecimal.ZERO
+    val canConfirm = ready && expectedProduct != null && (pending != null || (!bill.isReceived && maxReceivableQtyExact > BigDecimal.ZERO))
 
     val previouslyReceivedExact = selectedLine?.receivedQuantityExact ?: bill.receivedQuantityExact
     val previouslyReceived = previouslyReceivedExact.toInt()
@@ -1050,7 +1075,7 @@ fun PhysicalGoodsReceiptDialog(
     AlertDialog(
         onDismissRequest = {
             if (!isSubmittingGrn) {
-                onDismiss()
+                closeReceipt()
             }
         },
         shape = RoundedCornerShape(12.dp),
@@ -1068,7 +1093,20 @@ fun PhysicalGoodsReceiptDialog(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                val currentError = grnInlineError ?: errorMessage
+                val currentError = when {
+                    attempt?.blocked == true -> lang.tr(
+                        "تعذر التحقق من الاستلام السابق. راجع سجل الاستلام مع المسؤول قبل المتابعة.",
+                        "Cannot verify the previous receipt. Check receipt history with a manager before continuing."
+                    )
+                    pending != null -> lang.tr(
+                        "الاستلام غير مؤكد. أعد المحاولة بنفس البيانات فقط. التاريخ ${pending.date}، المستودع ${pending.warehouse}",
+                        "Receipt unconfirmed. Retry only the original receipt dated ${pending.date} for warehouse ${pending.warehouse}."
+                    )
+                    attempt?.failed == true -> lang.tr("لم يتم الاستلام. راجع البيانات وصححها ثم أعد المحاولة.",
+                        "Receipt unsuccessful. Check and correct the details before trying again.")
+                    session != null -> null
+                    else -> grnInlineError ?: errorMessage
+                }
                 if (!currentError.isNullOrBlank()) {
                     Surface(
                         shape = RoundedCornerShape(8.dp),
@@ -1104,9 +1142,10 @@ fun PhysicalGoodsReceiptDialog(
                             val linePendingExact = line.pendingQuantityExact
                             FilterChip(
                                 selected = line.id == selectedLineId,
+                                enabled = !isSubmittingGrn,
                                 onClick = {
                                     selectedLineId = line.id
-                                    receivingQtyText = linePendingExact.stripTrailingZeros().toPlainString()
+                                    editableQty = linePendingExact.stripTrailingZeros().toPlainString()
                                 },
                                 label = {
                                     Text("${line.name(lang)} (${linePendingExact.stripTrailingZeros().toPlainString()})")
@@ -1191,11 +1230,12 @@ fun PhysicalGoodsReceiptDialog(
                         }
                     }
 
-                    if (maxReceivableQtyExact > BigDecimal.ZERO) {
+                    if (pending != null || maxReceivableQtyExact > BigDecimal.ZERO) {
                         SelectAllNumericOutlinedTextField(
                             value = receivingQtyText,
+                            enabled = ready && pending == null && !isSubmittingGrn,
                             onValueChange = {
-                                receivingQtyText = WesternFormatters.sanitizeWesternDigits(it)
+                                editableQty = WesternFormatters.sanitizeWesternDigits(it)
                                 grnInlineError = null
                             },
                             label = { Text(lang.tr("الكمية المستلمة الآن", "Quantity Received Now")) },
@@ -1210,7 +1250,8 @@ fun PhysicalGoodsReceiptDialog(
 
                         OutlinedTextField(
                             value = batchNote,
-                            onValueChange = { batchNote = it },
+                            enabled = ready && pending == null && !isSubmittingGrn,
+                            onValueChange = { editableNote = it },
                             label = { Text(lang.tr("ملاحظة الاستلام المخزني", "Receipt Note")) },
                             singleLine = true,
                             shape = RoundedCornerShape(10.dp),
@@ -1257,15 +1298,22 @@ fun PhysicalGoodsReceiptDialog(
                 onClick = {
                     val prod = expectedProduct
                     if (!isSubmittingGrn && canConfirm && prod != null) {
-                        isSubmittingGrn = true
+                        if (session != null && attempt != null && onConfirmGrnExactWithResult != null) {
+                            session.submit(attempt) { complete ->
+                                onConfirmGrnExactWithResult(submissionId, prod.id, checkNotNull(receivingQtyExact),
+                                    batchNote, lineKey) { complete(it.isSuccess) }
+                            }
+                            return@Button
+                        }
+                        localBusy = true
                         grnInlineError = null
                         val lineIdToConfirm = selectedLine?.id?.takeIf { it.isNotBlank() } ?: bill.lines.firstOrNull()?.id
                         val finalQtyExact = receivingQtyExact ?: BigDecimal.valueOf(receivingQty.toLong())
                         if (onConfirmGrnExactWithResult != null) {
                             onConfirmGrnExactWithResult(submissionId, prod.id, finalQtyExact, batchNote, lineIdToConfirm) { result ->
-                                isSubmittingGrn = false
+                                localBusy = false
                                 if (result.isSuccess) {
-                                    onDismiss()
+                                    closeReceipt()
                                 } else {
                                     val rawErr = result.exceptionOrNull()?.message ?: lang.tr(
                                         "فشل تأكيد الاستلام المخزني، يُرجى التحقق وإعادة المحاولة",
@@ -1281,9 +1329,9 @@ fun PhysicalGoodsReceiptDialog(
                             }
                         } else if (onConfirmGrnExactResult != null) {
                             val result = onConfirmGrnExactResult(submissionId, prod.id, finalQtyExact, batchNote, lineIdToConfirm)
-                            isSubmittingGrn = false
+                            localBusy = false
                             if (result.isSuccess) {
-                                onDismiss()
+                                closeReceipt()
                             } else {
                                 val rawErr = result.exceptionOrNull()?.message ?: lang.tr(
                                     "فشل تأكيد الاستلام المخزني، يُرجى التحقق وإعادة المحاولة",
@@ -1298,9 +1346,9 @@ fun PhysicalGoodsReceiptDialog(
                             }
                         } else if (onConfirmGrnWithResult != null) {
                             onConfirmGrnWithResult(submissionId, prod.id, receivingQty, batchNote, lineIdToConfirm) { result ->
-                                isSubmittingGrn = false
+                                localBusy = false
                                 if (result.isSuccess) {
-                                    onDismiss()
+                                    closeReceipt()
                                 } else {
                                     val rawErr = result.exceptionOrNull()?.message ?: lang.tr(
                                         "فشل تأكيد الاستلام المخزني، يُرجى التحقق وإعادة المحاولة",
@@ -1316,9 +1364,9 @@ fun PhysicalGoodsReceiptDialog(
                             }
                         } else if (onConfirmGrnResult != null) {
                             val result = onConfirmGrnResult(submissionId, prod.id, receivingQty, batchNote, lineIdToConfirm)
-                            isSubmittingGrn = false
+                            localBusy = false
                             if (result.isSuccess) {
-                                onDismiss()
+                                closeReceipt()
                             } else {
                                 val rawErr = result.exceptionOrNull()?.message ?: lang.tr(
                                     "فشل تأكيد الاستلام المخزني، يُرجى التحقق وإعادة المحاولة",
@@ -1345,7 +1393,11 @@ fun PhysicalGoodsReceiptDialog(
                     .testTag("confirm_grn_submit_button")
             ) {
                 Text(
-                    text = lang.tr("تأكيد الاستلام المخزني", "Confirm Goods Receipt"),
+                    text = when {
+                        isSubmittingGrn -> lang.tr("جارٍ الإرسال…", "Submitting…")
+                        pending != null -> lang.tr("إعادة محاولة الاستلام السابق", "Retry original receipt")
+                        else -> lang.tr("تأكيد الاستلام المخزني", "Confirm Goods Receipt")
+                    },
                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
                 )
             }
@@ -1354,7 +1406,7 @@ fun PhysicalGoodsReceiptDialog(
             TextButton(
                 onClick = {
                     if (!isSubmittingGrn) {
-                        onDismiss()
+                        closeReceipt()
                     }
                 },
                 enabled = !isSubmittingGrn,

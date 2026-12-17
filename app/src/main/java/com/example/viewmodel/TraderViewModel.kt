@@ -81,6 +81,7 @@ class TraderViewModel(
 ) : ViewModel() {
 
     private val productionRepository = repository as? ProductionTraderRepository
+    internal val receiptSession = productionRepository?.let { ReceiptSession(viewModelScope, it::pendingReceipt) }
     private val recoverSales = productionRepository?.takeIf { it.supportsSaleRecovery }
     private val initialSession = repository.getCurrentSession()
     private val initialProducts = repository.getProducts()
@@ -115,7 +116,8 @@ class TraderViewModel(
             isSupplierPaymentRecovering = repository.isDraftRecovering("supplier_payment"),
             draftCustomerCreateOperationId = repository.getDraftOperationId("customer_create"),
             draftSupplierCreateOperationId = repository.getDraftOperationId("supplier_create"),
-            draftGrnOperationId = repository.getDraftOperationId("goods_receipt_note"),
+            draftGrnOperationId = if (productionRepository == null) repository.getDraftOperationId("goods_receipt_note")
+                else java.util.UUID.randomUUID().toString(),
             draftShiftCloseOperationId = repository.getDraftOperationId("shift_close"),
             activeShiftCloseDraft = repository.getActiveDraftPayload("shift_close"),
             isShiftCloseRecovering = repository.isDraftRecovering("shift_close"),
@@ -6177,7 +6179,9 @@ class TraderViewModel(
             return err
         }
 
-        val opId = if (operationId.isNotBlank()) operationId else _uiState.value.draftGrnOperationId
+        val opId = operationId.ifBlank {
+            if (productionRepository == null) _uiState.value.draftGrnOperationId else java.util.UUID.randomUUID().toString()
+        }
         val session = _uiState.value.currentSession
 
         if (repository is OfflineDemoTraderRepository) {
@@ -6226,7 +6230,12 @@ class TraderViewModel(
         viewModelScope.launch {
             try {
                 val result = kotlinx.coroutines.withContext(Dispatchers.IO) {
-                    repository.confirmPhysicalGoodsReceipt(billId, productId, receivedQty, batchNote, session, opId, lineId)
+                    val attempt = receiptSession?.state?.value
+                    if (productionRepository != null && attempt?.operation == opId && attempt.pending != null) {
+                        productionRepository.submitReceipt(billId, productId, receivedQty, batchNote, opId, lineId, recovering = true)
+                    } else {
+                        repository.confirmPhysicalGoodsReceipt(billId, productId, receivedQty, batchNote, session, opId, lineId)
+                    }
                 }
                 if (result.isSuccess) {
                     val updatedProducts = repository.getProducts()
@@ -6234,7 +6243,7 @@ class TraderViewModel(
                     val updatedBills = repository.getPurchaseBills()
                     _uiState.update { state ->
                         state.copy(
-                            draftGrnOperationId = repository.rotateDraftOperationId("goods_receipt_note"),
+                            draftGrnOperationId = java.util.UUID.randomUUID().toString(),
                             products = updatedProducts,
                             stockMovements = repository.getStockMovements(),
                             suppliers = updatedSuppliers,
@@ -6261,6 +6270,7 @@ class TraderViewModel(
                 }
                 onComplete(result)
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                onComplete(Result.failure(cancelled))
                 throw cancelled
             } catch (e: Exception) {
                 val err = Result.failure<StockMovement>(e)

@@ -65,6 +65,8 @@ data class MerchantCommandRecord(
 }
 
 interface MerchantCommandStore {
+    fun pendingReceipts(companyId: String, actorId: String, deviceId: String): List<MerchantCommandRecord>
+
     fun editedProductIds(companyId: String, actorId: String, deviceId: String): Set<String>
 
     fun recordPendingCommand(
@@ -408,6 +410,15 @@ class RoomMerchantCommandStore internal constructor(
         cipher = MerchantCommandCipher(cryptoEngine)
     )
 
+    override fun pendingReceipts(companyId: String, actorId: String, deviceId: String) =
+        dbProvider().query(
+            "SELECT company_id, command_id, actor_id, device_id, command_type, idempotency_key, " +
+                "payload_digest, payload_bytes, status, response_snapshot, error_message, created_at, updated_at " +
+                "FROM merchant_commands WHERE company_id = ? AND actor_id = ? AND device_id = ? " +
+                "AND command_type IN ('purchase.grn','goods_receipt_note') AND status IN ('PENDING','SUBMITTED','UNKNOWN_ACK')",
+            arrayOf(companyId, actorId, deviceId)
+        ).use { cursor -> buildList { while (cursor.moveToNext()) add(readRecordFromCursor(cursor)) } }
+
     override fun recordPendingCommand(
         companyId: String,
         commandId: String,
@@ -422,6 +433,9 @@ class RoomMerchantCommandStore internal constructor(
         db.beginTransaction()
         try {
             // Find existing by company_id and idempotency_key
+            if (commandType == "purchase.grn") {
+                checkReceiptAdmission(companyId, actorId, deviceId, commandId, canonicalPayloadBytes)
+            }
             val cursor = db.query(
                 "SELECT company_id, command_id, actor_id, device_id, command_type, idempotency_key, " +
                     "payload_digest, payload_bytes, status, response_snapshot, error_message, created_at, updated_at " +
@@ -1146,6 +1160,13 @@ class InMemoryMerchantCommandStore : MerchantCommandStore {
     private val draftIntents = ConcurrentHashMap<String, String>()
     private val lock = Any()
 
+    override fun pendingReceipts(companyId: String, actorId: String, deviceId: String) = synchronized(lock) {
+        records.values.filter {
+            it.companyId == companyId && it.actorId == actorId && it.deviceId == deviceId &&
+                it.commandType in candidateCommandTypes("purchase.grn") && it.status != CommandStatus.COMPLETED && it.status != CommandStatus.FAILED
+        }
+    }
+
     override fun recordPendingCommand(
         companyId: String,
         commandId: String,
@@ -1158,6 +1179,9 @@ class InMemoryMerchantCommandStore : MerchantCommandStore {
     ): MerchantCommandRecord = synchronized(lock) {
         val key = "$companyId:$idempotencyKey"
         val existing = records[key]
+        if (commandType == "purchase.grn") {
+            checkReceiptAdmission(companyId, actorId, deviceId, commandId, canonicalPayloadBytes)
+        }
         if (existing != null) {
             if (existing.actorId != actorId || existing.deviceId != deviceId) {
                 throw SecurityException("Cross-actor or cross-device idempotency key replay denied")

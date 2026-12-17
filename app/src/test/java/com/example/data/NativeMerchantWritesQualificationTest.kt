@@ -269,13 +269,25 @@ class NativeMerchantWritesQualificationTest {
         assertEquals(wire.properties + ("purchase_id" to StrictJsonString(bill.id)), saved.properties)
 
         val prior = saved.properties + ("receipt_date" to StrictJsonString("2020-01-02"))
-        seed("retry", CanonicalJsonSerializer.serializeToUtf8Bytes(StrictJsonObject(prior)))
+        submit("reopened")
+        submit("changed", qty = "0.2")
+        assertEquals(1, posts.size)
+        assertTrue(store.markCompleted(companyId.value, "first", """{"id":"first"}""".toByteArray()))
         seed("legacy", CanonicalJsonSerializer.serializeToUtf8Bytes(saved.require("lines")))
         submit("legacy")
+        submit("new-after-legacy")
+        assertNull(store.findCommand(companyId.value, actorId.value, deviceId.value, "grn-new-after-legacy"))
+        val unrelated = CanonicalJsonSerializer.serialize(saved.require("lines"))
+            .replace(bill.lines.single().id, "01JCV8X9M2NQW3TYZ4R5S00013").toByteArray()
+        seed("other-line", unrelated)
+        assertTrue(store.pendingReceipts(companyId.value, actorId.value, "other-device").isEmpty())
+        assertTrue(store.pendingReceipts(companyId.value, "other-actor", deviceId.value).isEmpty())
+        assertTrue(store.pendingReceipts("other-company", actorId.value, deviceId.value).isEmpty())
         assertTrue(store.markCompleted(companyId.value, "legacy", """{"id":"old"}""".toByteArray()))
         submit("legacy")
         assertEquals(CommandStatus.COMPLETED, store.findCommand(companyId.value, actorId.value, deviceId.value, "grn-legacy")?.status)
 
+        seed("retry", CanonicalJsonSerializer.serializeToUtf8Bytes(StrictJsonObject(prior)))
         fun unreadable(error: Exception) = object : MerchantCommandStore by store {
             override fun decryptPayload(record: MerchantCommandRecord): ByteArray = throw error
         }

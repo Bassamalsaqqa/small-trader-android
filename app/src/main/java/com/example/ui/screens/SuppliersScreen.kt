@@ -1434,12 +1434,7 @@ fun SupplierDetailScreen(
             },
             onConfirmGrnExactWithResult = if (onConfirmGoodsReceiptWithResult != null) {
                 { operationId, productId, receivedQty, batchNote, lineId, onComplete ->
-                    onConfirmGoodsReceiptWithResult(currentGrnBill.id, productId, receivedQty, batchNote, operationId, lineId) { res ->
-                        if (res.isSuccess) {
-                            activeBillForGrn = null
-                        }
-                        onComplete(res)
-                    }
+                    onConfirmGoodsReceiptWithResult(currentGrnBill.id, productId, receivedQty, batchNote, operationId, lineId, onComplete)
                 }
             } else null,
             errorMessage = if (state.isSupplierActionError) state.supplierActionMessage(lang) else null

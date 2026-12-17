@@ -1,5 +1,8 @@
 package com.example
 
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performScrollTo
@@ -28,6 +31,73 @@ import org.robolectric.RobolectricTestRunner
 
 @RunWith(RobolectricTestRunner::class)
 class MerchantRound3ComposeUiTest {
+    @Test
+    fun physicalGoodsReceiptDialog_restoredWhileBusyHandlesRejectionLossDismissalAndSuccess() {
+        val repo = OfflineDemoTraderRepository()
+        val bill = repo.getPurchaseBills().first { it.expectedProductId != null && it.pendingQuantity > 2 }
+        val visible = androidx.compose.runtime.mutableStateOf(true)
+        var pending: com.example.data.ProductionTraderRepository.ReceiptDraft? = null
+        val session = com.example.viewmodel.ReceiptSession(
+            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined)
+        ) { _, _ -> pending }
+        val keys = mutableListOf<String>()
+        lateinit var complete: (Result<StockMovement>) -> Unit
+        val restoration = androidx.compose.ui.test.junit4.StateRestorationTester(composeTestRule)
+        restoration.setContent {
+            SmallTraderTheme(darkTheme = false, isRtl = false) {
+                androidx.compose.runtime.CompositionLocalProvider(com.example.ui.screens.LocalReceiptSession provides session) {
+                    if (visible.value) PhysicalGoodsReceiptDialog(
+                        bill = bill, products = repo.getProducts(), lang = AppLanguage.EN,
+                        onDismiss = { visible.value = false },
+                        onConfirmGrnExactWithResult = { key, _, _, _, _, callback ->
+                            keys.add(key)
+                            complete = callback
+                        }
+                    )
+                }
+            }
+        }
+        val submit = composeTestRule.onNodeWithTag("confirm_grn_submit_button")
+        val qty = composeTestRule.onNodeWithTag("grn_qty_input")
+        submit.performClick()
+        restoration.emulateSavedInstanceStateRestore()
+        submit.assertIsNotEnabled()
+        submit.performClick()
+        composeTestRule.runOnIdle {
+            assertEquals(1, keys.size)
+            complete(Result.failure(IllegalArgumentException("Rejected")))
+        }
+        submit.assertIsEnabled()
+        qty.performTextClearance()
+        qty.performTextInput("1")
+        submit.performClick()
+        composeTestRule.runOnIdle {
+            assertTrue(keys.first() != keys.last())
+            pending = com.example.data.ProductionTraderRepository.ReceiptDraft(
+                keys.last(), java.math.BigDecimal.ONE, "Lot A", "2026-01-01", "W1"
+            )
+            complete(Result.failure(IllegalStateException("Lost ACK")))
+        }
+        composeTestRule.onNodeWithText("Cancel").performClick()
+        composeTestRule.runOnIdle { visible.value = true }
+        qty.assertIsNotEnabled().assertTextContains("1")
+        composeTestRule.onNodeWithTag("grn_note_input").assertTextContains("Lot A")
+        submit.performClick()
+        restoration.emulateSavedInstanceStateRestore()
+        submit.assertIsNotEnabled()
+        composeTestRule.runOnIdle {
+            assertEquals(3, keys.size)
+            assertEquals(keys[1], keys[2])
+            pending = null
+            complete(Result.success(StockMovement("ok", "p", "2026-01-01", 1, "", "", 1)))
+        }
+        composeTestRule.runOnIdle { assertFalse(visible.value) }
+        composeTestRule.runOnIdle { visible.value = true }
+        submit.assertIsEnabled()
+        submit.performClick()
+        composeTestRule.runOnIdle { assertTrue(keys[3] != keys[2]) }
+    }
+
 
     @get:Rule
     val composeTestRule = createComposeRule()

@@ -7,6 +7,7 @@ import com.example.data.mobile.contract.ClientUuid
 import com.example.data.mobile.contract.ContractConstants
 import com.example.data.mobile.contract.MoneyAmount
 import com.example.data.mobile.contract.PositiveDecimalQuantity
+import com.example.data.mobile.outbox.receiptsForLine
 import com.example.data.mobile.contract.ServerUlid
 import com.example.data.mobile.contract.TaxPercentage
 import com.example.data.mobile.contract.v2.OfflineSaleEventV2
@@ -261,7 +262,7 @@ class ProductionTraderRepository(
             )
 
             // A retired purchase must never be claimed by a stale submitter.
-            if (singleGroup == "purchase" && record.status == CommandStatus.FAILED) {
+            if ((singleGroup == "purchase" || commandType == "purchase.grn") && record.status == CommandStatus.FAILED) {
                 return Result.failure(IllegalStateException("Purchase operation is closed"))
             }
             if (record.status == CommandStatus.COMPLETED) {
@@ -4088,6 +4089,29 @@ class ProductionTraderRepository(
         Result.failure(error)
     }
 
+    internal data class ReceiptDraft(
+        val operation: String,
+        val quantity: BigDecimal,
+        val note: String,
+        val date: String,
+        val warehouse: String
+    )
+
+    internal suspend fun pendingReceipt(bill: String, line: String): ReceiptDraft? = withContext(ioDispatcher) {
+        requireActiveScope()
+        val matches = commandStore.receiptsForLine(companyId.value, actorId.value, deviceId.value, line)
+        if (matches.isEmpty()) return@withContext null
+        // Multiple historical attempts and legacy arrays need manual reconciliation.
+        val record = matches.single()
+        check(record.commandType == "purchase.grn" && record.idempotencyKey == "grn-${record.commandId}")
+        val body = StrictJsonParser.parseObject(commandStore.decryptPayload(record).decodeToString())
+        check(body.require("purchase_id").asString() == bill)
+        val item = body.require("lines").asArray().elements.single().asObject()
+        ReceiptDraft(record.commandId, item.require("quantity").asString().toBigDecimal(),
+            body.properties["notes"]?.asString().orEmpty(), body.require("receipt_date").asString(),
+            body.require("destination_warehouse_id").asString())
+    }
+
     override suspend fun confirmPhysicalGoodsReceipt(
         billId: String,
         productId: String,
@@ -4114,6 +4138,11 @@ class ProductionTraderRepository(
         operator: UserSession,
         operationId: String,
         lineId: String?
+    ): Result<StockMovement> = submitReceipt(billId, productId, receivedQty, batchNote, operationId, lineId)
+
+    internal suspend fun submitReceipt(
+        billId: String, productId: String, receivedQty: BigDecimal, batchNote: String,
+        operationId: String, lineId: String?, recovering: Boolean = false
     ): Result<StockMovement> = withContext(ioDispatcher) {
         requireActiveScope()
         if (!ServerUlid.isValid(billId)) {
@@ -4149,11 +4178,11 @@ class ProductionTraderRepository(
             candidateLines.first()
         }
 
-        if (existingBill.isReceived || targetLine.pendingQuantityExact <= BigDecimal.ZERO) {
+        if (!recovering && (existingBill.isReceived || targetLine.pendingQuantityExact <= BigDecimal.ZERO)) {
             return@withContext Result.failure(IllegalStateException("Line [${targetLine.id}] has already been fully received."))
         }
 
-        if (receivedQty > targetLine.pendingQuantityExact) {
+        if (!recovering && receivedQty > targetLine.pendingQuantityExact) {
             return@withContext Result.failure(IllegalArgumentException("Requested quantity ($receivedQty) exceeds pending line quantity (${targetLine.pendingQuantityExact})"))
         }
 
@@ -4169,11 +4198,15 @@ class ProductionTraderRepository(
             "purchase_line_id" to StrictJsonString(targetLine.id),
             "quantity" to StrictJsonString(quantity)
         ))))
-        val warehouse = defaultWarehouse.id
         val notes = batchNote.ifBlank { null }
         val durableRes = try {
             val existing = commandStore.findCommand(companyId.value, actorId.value, deviceId.value, idempotencyKey)
             val original = existing?.let { commandStore.decryptPayload(it) }
+            check(existing?.status != CommandStatus.FAILED)
+            val warehouse = if (recovering) {
+                val saved = StrictJsonParser.parseObject(checkNotNull(original).decodeToString())
+                ServerUlid.parse(saved.require("destination_warehouse_id").asString())
+            } else defaultWarehouse.id
             // Legacy line arrays cannot establish the original date, warehouse or notes.
             val receiptDate = if (original == null) WesternFormatters.currentDate() else {
                 val date = runCatching {
@@ -4214,6 +4247,12 @@ class ProductionTraderRepository(
 
             executeDurableCommand(
                 commandType = "purchase.grn",
+                validateResponse = { response ->
+                    runCatching {
+                        require(response.require("id").asString().isNotBlank())
+                        response
+                    }
+                },
                 commandId = commandId,
                 idempotencyKey = idempotencyKey,
                 canonicalPayloadBytes = payloadBytes,

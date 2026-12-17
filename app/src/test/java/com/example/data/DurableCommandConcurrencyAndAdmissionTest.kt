@@ -44,6 +44,62 @@ import java.util.concurrent.atomic.AtomicInteger
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class DurableCommandConcurrencyAndAdmissionTest {
+    @Test
+    fun grnRestartAndDismissalRequireExplicitOriginalReplayThenAllowAnotherPartial() = runBlocking {
+        val posts = mutableListOf<TransportRequest>()
+        val transport = object : ReadClientTransport {
+            override fun execute(request: TransportRequest): TransportResponse {
+                if (request.method != HttpMethod.POST) return TransportResponse(404, body = "{}")
+                posts.add(request)
+                return when (posts.size) {
+                    1 -> TransportResponse(503, body = "{}")
+                    3 -> TransportResponse(422, headers = mapOf("Content-Type" to "application/json"),
+                        body = """{"error":{"code":"VALIDATION_FAILED","message":"Invalid quantity"}}""")
+                    else -> TransportResponse(200, body = """{"id":"01JCV8X9M2NQW3TYZ4R5S00071"}""")
+                }
+            }
+        }
+        val line = com.example.model.PurchaseLineItem(
+            id = "01JCV8X9M2NQW3TYZ4R5S00012", productId = "01JCV8X9M2NQW3TYZ4R5S00014",
+            quantityExact = BigDecimal.TEN, unitCostExact = BigDecimal.ONE
+        )
+        val bill = com.example.model.PurchaseBill(
+            id = "01JCV8X9M2NQW3TYZ4R5S00004", billNumber = "B-1", totalExact = BigDecimal.TEN,
+            supplierId = "01JCV8X9M2NQW3TYZ4R5S00015", lines = listOf(line)
+        )
+        fun repo(db: OutboxDatabase, warehouse: ServerUlid) = ProductionTraderRepository.forTesting(
+            apiClient = MobileMerchantApiClient(transport, "https://api.example.com") { validToken },
+            companyId = companyId, actorId = actorId, deviceId = deviceId, warehouseId = warehouse,
+            commandStore = RoomMerchantCommandStore(db, cryptoEngine), authScopeProvider = { validScope }
+        ).apply { seedPurchaseBill(bill) }
+        suspend fun ProductionTraderRepository.send(key: String, qty: String = "2") =
+            confirmPhysicalGoodsReceipt(bill.id, line.productId, BigDecimal(qty), "lot", getCurrentSession(), key, line.id)
+        withDatabase { db ->
+            val first = repo(db, actorId)
+            assertTrue(first.send("original").isFailure)
+            assertTrue(first.send("reopen").isFailure)
+            assertEquals(1, posts.size)
+        }
+        ProductionTraderRepository.clearInFlightForTest()
+        withDatabase { db ->
+            val restarted = repo(db, companyId)
+            assertTrue(restarted.send("changed", "3").isFailure)
+            assertEquals(1, posts.size)
+            val draft = checkNotNull(restarted.pendingReceipt(bill.id, line.id))
+            assertEquals("original", draft.operation)
+            assertEquals(actorId.value, draft.warehouse)
+            restarted.submitReceipt(bill.id, line.productId, draft.quantity, draft.note,
+                draft.operation, line.id, recovering = true).getOrThrow()
+            assertEquals(posts.first().body, posts.last().body)
+            assertEquals(posts.first().headers["Idempotency-Key"], posts.last().headers["Idempotency-Key"])
+            assertNull(restarted.pendingReceipt(bill.id, line.id))
+            assertTrue(restarted.send("next").isFailure)
+            assertNull(restarted.pendingReceipt(bill.id, line.id))
+            restarted.send("corrected", "1").getOrThrow()
+            assertEquals(4, posts.size)
+        }
+    }
+
 
     private lateinit var context: Context
     private lateinit var dbFile: File
