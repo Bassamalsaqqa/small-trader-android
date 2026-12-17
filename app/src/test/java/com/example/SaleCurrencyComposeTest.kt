@@ -51,7 +51,7 @@ class SaleCurrencyComposeTest {
         )
         val basket = listOf(BasketItem(product, BigDecimal.ONE))
         val initial = TraderUiState(language = language, products = listOf(product), basket = basket)
-        val state = initial.copy(
+        val resolved = initial.copy(
             currentSession = initial.currentSession.copy(isDemoSession = false),
             readStatus = TraderScreen.entries.associateWith { ReadStatus.READY },
             businessInfo = initial.businessInfo.copy(
@@ -66,7 +66,9 @@ class SaleCurrencyComposeTest {
             currency = currency, currencyMinorUnits = scale
         )
         val step = mutableStateOf(Step.HOME)
+        val current = mutableStateOf(resolved)
         compose.setContent {
+            val state = current.value
             SmallTraderTheme(darkTheme = false, isRtl = language.isRtl) {
                 when (step.value) {
                     Step.HOME -> HomeScreen(
@@ -107,7 +109,29 @@ class SaleCurrencyComposeTest {
         fun total(tag: String) = compose.onNodeWithTag(tag, useUnmergedTree = true)
             .assertTextContains(expected, substring = true)
 
-        compose.onNodeWithTag("home_resume_review_button").assertTextContains(expected, substring = true)
+        fun scannerSummary() = compose.onNodeWithText(
+            "1 " + (if (language == AppLanguage.AR) "أصناف" else "items"),
+            substring = true, useUnmergedTree = true
+        )
+        val home = compose.onNodeWithTag("home_resume_review_button")
+        if (jod) {
+            val pending = product.copy(taxRateExact = null)
+            val estimate = language.tr("تقديري", "Est.") + " \u2066$expected\u2069"
+            val missing = language.tr("السعر قيد التحديد", "Price pending")
+            for ((sku, label) in listOf(pending to estimate, pending.copy(priceExact = null) to missing)) {
+                compose.runOnIdle {
+                    current.value = resolved.copy(basket = listOf(BasketItem(sku, BigDecimal.ONE)))
+                }
+                home.assertTextContains(label)
+                for (scan in listOf(Step.SCAN, Step.FEEDBACK)) {
+                    show(scan)
+                    scannerSummary().assertTextContains(label, substring = true)
+                }
+                show(Step.HOME)
+            }
+            compose.runOnIdle { current.value = resolved }
+        }
+        home.assertTextContains("\u2066$expected\u2069")
         show(Step.SALE)
         total("basket_subtotal_text")
         compose.onNodeWithTag("toggle_basket_drawer_button").performClick()
@@ -115,8 +139,7 @@ class SaleCurrencyComposeTest {
             .assertTextContains("= \u2066$expected", substring = true)
         for (scan in listOf(Step.SCAN, Step.FEEDBACK)) {
             show(scan)
-            compose.onNodeWithText("1 " + (if (language == AppLanguage.AR) "أصناف" else "items"),
-                substring = true, useUnmergedTree = true).assertTextContains(expected, substring = true)
+            scannerSummary().assertTextContains(expected, substring = true)
         }
         show(Step.REVIEW)
         total("invoice_net_total_text")

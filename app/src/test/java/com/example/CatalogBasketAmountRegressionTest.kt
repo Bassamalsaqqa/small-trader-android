@@ -1,5 +1,7 @@
 package com.example
 
+import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
@@ -12,6 +14,9 @@ import com.example.ui.screens.NewSaleScreen
 import com.example.ui.theme.SmallTraderTheme
 import com.example.viewmodel.TraderUiState
 import java.math.BigDecimal
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -74,7 +79,9 @@ class CatalogBasketAmountRegressionTest {
         val unresolved = product.copy(priceExact = null, taxRateExact = null)
         render(AppLanguage.EN, listOf(BasketItem(unresolved, BigDecimal.ONE)))
         compose.onNodeWithTag("product_basket_total_${product.id}", useUnmergedTree = true)
-            .assertIsDisplayed().assertTextContains("Price or tax pending", substring = true)
+            .assertIsDisplayed().assertTextContains("Price pending", substring = true)
+        compose.onNodeWithTag("basket_subtotal_text", useUnmergedTree = true)
+            .assertTextContains("Price pending")
     }
 
     @Test
@@ -82,7 +89,7 @@ class CatalogBasketAmountRegressionTest {
         val unresolvedTax = product.copy(priceExact = BigDecimal("40.00"), taxRateId = null, taxRateExact = null, saleCurrencyMinorUnits = 2)
         render(AppLanguage.EN, listOf(BasketItem(unresolvedTax, BigDecimal.ONE)))
         compose.onNodeWithTag("product_basket_total_${product.id}", useUnmergedTree = true)
-            .assertIsDisplayed().assertTextContains("Price or tax pending", substring = true)
+            .assertIsDisplayed().assertTextContains("Tax pending", substring = true)
     }
 
     @Test
@@ -95,18 +102,64 @@ class CatalogBasketAmountRegressionTest {
 
     @Test
     fun storedTotalRemainsVisibleEvenWhenCurrentTaxIsUnavailable() {
-        render(AppLanguage.AR, listOf(BasketItem(product.copy(taxRateExact = null), BigDecimal.ONE,
+        render(AppLanguage.AR, listOf(BasketItem(product.copy(priceExact = null, taxRateExact = null), BigDecimal.ONE,
             precomputedLineTotalExact = BigDecimal("17.25"))))
         compose.onNodeWithTag("product_basket_total_${product.id}", useUnmergedTree = true)
             .assertIsDisplayed().assertTextContains("17.25", substring = true)
+        compose.onNodeWithTag("basket_subtotal_text", useUnmergedTree = true)
+            .assertTextContains("17.25", substring = true)
     }
 
-    private fun render(language: AppLanguage, basket: List<BasketItem>) {
-        val state = TraderUiState(language = language, products = listOf(product), basket = basket)
+    @Test
+    fun pairedJodEnglish() = checkPairedJod(AppLanguage.EN, "Tax pending", "Est.")
+
+    @Test
+    fun pairedJodArabic() = checkPairedJod(AppLanguage.AR, "الضريبة قيد التحديد", "تقديري")
+
+    private fun checkPairedJod(language: AppLanguage, pending: String, estimate: String) {
+        // The paired company's inclusive offline default is absent from the online product payload.
+        val sku = product.copy(
+            sku = "PAIRED-JOD_INCLUSIVE", priceExact = BigDecimal("10.000000"),
+            taxRateId = null, taxRateExact = null, isTaxInclusive = false, saleCurrencyMinorUnits = 3
+        )
+        val line = BasketItem(sku, BigDecimal.ONE)
+        val initial = TraderUiState(language = language, products = listOf(sku), basket = listOf(line))
+        val state = initial.copy(
+            businessInfo = initial.businessInfo.copy(defaultCurrency = "JOD", defaultCurrencyMinorUnits = 3)
+        )
+        assertTrue(state.hasUnresolvedSaleTax)
+        assertEquals(0, state.basketSubtotalExact.compareTo(BigDecimal("10.000000")))
+        val update = render(state)
+        compose.onNodeWithTag("product_basket_total_${sku.id}", useUnmergedTree = true)
+            .assertIsDisplayed().assertTextContains(pending)
+        compose.onNodeWithTag("basket_subtotal_text", useUnmergedTree = true)
+            .assertIsDisplayed().assertTextContains(estimate, substring = true)
+            .assertTextContains("10.00 JOD", substring = true)
+
+        val inclusive = line.copy(
+            quantity = BigDecimal("1.375"), taxRateId = "VAT16IN",
+            taxRateExact = BigDecimal("16.000000"), isTaxInclusive = true
+        )
+        val resolved = state.copy(basket = listOf(inclusive))
+        assertFalse(resolved.hasUnresolvedSaleTax)
+        assertEquals(0, resolved.basketNetTotalExact.compareTo(BigDecimal("13.750")))
+        compose.runOnIdle { update.value = resolved }
+        compose.onNodeWithTag("product_basket_total_${sku.id}", useUnmergedTree = true)
+            .assertTextContains("13.75 JOD", substring = true)
+        compose.onNodeWithTag("basket_subtotal_text", useUnmergedTree = true)
+            .assertTextContains("\u206613.75 JOD\u2069")
+    }
+
+    private fun render(language: AppLanguage, basket: List<BasketItem>) =
+        render(TraderUiState(language = language, products = listOf(product), basket = basket))
+
+    private fun render(state: TraderUiState): MutableState<TraderUiState> {
+        val current = mutableStateOf(state)
+        val language = state.language
         compose.setContent {
             SmallTraderTheme(darkTheme = false, isRtl = language.isRtl) {
                 NewSaleScreen(
-                    state = state,
+                    state = current.value,
                     onSearchQueryChange = {}, onSelectCategory = {}, onAddProduct = {},
                     onDecrementProduct = {}, onRemoveProduct = {}, onClearBasket = {},
                     onOpenScanner = {}, onOpenCustomItem = {}, onProceedToInvoiceReview = {}
@@ -114,5 +167,6 @@ class CatalogBasketAmountRegressionTest {
             }
         }
         compose.waitForIdle()
+        return current
     }
 }

@@ -937,9 +937,7 @@ fun SimulatedBarcodeScannerSheet(
     val lang = state.language
     val financial = TraderTheme.financial
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val basketSubtotal = StitchBidiUtils.formatHumanMoney2dp(
-        state.basketSubtotalExact, state.businessInfo.defaultCurrency, lang
-    )
+    val basketSubtotal = state.basketPreview(state.basketSubtotalExact, state.basket.pendingAmount())
     val bannerText = if (lang == AppLanguage.AR) state.lastScannedBannerAr else state.lastScannedBannerEn
 
     ModalBottomSheet(

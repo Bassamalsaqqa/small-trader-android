@@ -99,13 +99,18 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.model.AppLanguage
+import com.example.model.BasketItem
 import com.example.model.Product
 import com.example.model.ProductCategory
 import com.example.model.TraderScreen
 import com.example.model.WesternFormatters
 import com.example.ui.components.StitchBadge
 import com.example.ui.components.StitchBadgeTone
+import com.example.ui.components.PendingAmount
 import com.example.ui.components.StitchBidiUtils
+import com.example.ui.components.basketPreview
+import com.example.ui.components.pendingAmount
+import com.example.ui.components.saleMoney
 import com.example.ui.components.StitchCard
 import com.example.ui.theme.MonoFontFamily
 import com.example.ui.theme.TraderTheme
@@ -351,10 +356,7 @@ private fun PosCatalogResultsBody(
                     quantityInBasket = qtyInBasket,
                     selectedLineCount = selectedLines.size,
                     hasMixedPackaging = selectedLines.map { it.product.productUnitId to it.product.conversionToBaseExact }.distinct().size > 1,
-                    hasPendingAmount = selectedLines.any {
-                        it.precomputedLineTotalExact == null &&
-                            (it.product.priceExact == null || (it.product.saleCurrencyMinorUnits != null && !it.hasResolvedTax))
-                    },
+                    pendingAmount = selectedLines.pendingAmount(),
                     baseDemandExact = selectedLines.fold(BigDecimal.ZERO) { total, item ->
                         total + item.quantity.multiply(item.product.conversionToBaseExact)
                     },
@@ -906,7 +908,7 @@ private fun ProductSaleCatalogRow(
     quantityInBasket: BigDecimal,
     selectedLineCount: Int,
     hasMixedPackaging: Boolean,
-    hasPendingAmount: Boolean,
+    pendingAmount: PendingAmount?,
     baseDemandExact: BigDecimal,
     basketTotalExact: BigDecimal,
     currencyCode: String,
@@ -983,8 +985,8 @@ private fun ProductSaleCatalogRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text(
-                            text = if (hasPendingAmount) lang.tr("السعر أو الضريبة قيد التحديد", "Price or tax pending")
-                                else StitchBidiUtils.formatHumanMoney2dp(basketTotalExact, currencyCode, lang),
+                            text = pendingAmount?.label(lang)
+                                ?: StitchBidiUtils.formatHumanMoney2dp(basketTotalExact, currencyCode, lang),
                             modifier = Modifier.testTag("product_basket_total_${product.id}"),
                             style = MaterialTheme.typography.bodyMedium.copy(
                                 textDirection = TextDirection.Ltr
@@ -1207,8 +1209,13 @@ private fun ProductSaleCatalogRow(
     }
 }
 
-private fun TraderUiState.saleMoney(amount: BigDecimal?): String =
-    StitchBidiUtils.formatHumanMoney2dp(amount, businessInfo.defaultCurrency, language)
+private fun TraderUiState.linePreview(item: BasketItem, unitSuffix: String): String {
+    val pending = item.pendingAmount()
+    if (pending == PendingAmount.PRICE) return pending.label(language)
+    if (item.precomputedLineTotalExact != null) return saleMoney(item.precomputedLineTotalExact)
+    val operator = if (pending == PendingAmount.TAX) "≈" else "="
+    return "${saleMoney(item.unitPriceExact)} × ${WesternFormatters.formatQuantity(item.quantity)}$unitSuffix $operator ${saleMoney(item.lineTotalExact)}"
+}
 
 /**
  * Sticky Bottom Basket Dock & Bounded Expandable Drawer (ST-07):
@@ -1235,6 +1242,7 @@ private fun BasketStickyBottomSheet(
     val lang = state.language
     val financial = TraderTheme.financial
     val hasItems = state.basket.isNotEmpty()
+    val pending = state.basket.pendingAmount()
     val hasDiscount = state.hasDiscount
     val linkedCustomer = state.selectedCustomer
 
@@ -1447,7 +1455,7 @@ private fun BasketStickyBottomSheet(
                                         color = MaterialTheme.colorScheme.onSurface
                                     )
                                     Text(
-                                        text = "${state.saleMoney(item.unitPriceExact)} × ${WesternFormatters.formatQuantity(item.quantity)}$unitSuffix = ${state.saleMoney(item.lineTotalExact)}",
+                                        text = state.linePreview(item, unitSuffix),
                                         style = MaterialTheme.typography.bodySmall.copy(
                                             textDirection = TextDirection.Ltr
                                         ),
@@ -1534,13 +1542,15 @@ private fun BasketStickyBottomSheet(
                     }
 
                     if (hasDiscount) {
+                        val subtotal = state.basketPreview(state.basketSubtotalExact, pending)
+                        val discount = state.saleMoney(state.calculatedDiscountExact)
                         HorizontalDivider(
                             color = MaterialTheme.colorScheme.outlineVariant
                         )
                         Text(
                             text = lang.tr(
-                                "المجموع الفرعي ${state.saleMoney(state.basketSubtotalExact)} • خصم -${state.saleMoney(state.calculatedDiscountExact)}",
-                                "Subtotal ${state.saleMoney(state.basketSubtotalExact)} • Discount -${state.saleMoney(state.calculatedDiscountExact)}"
+                                "المجموع الفرعي $subtotal • خصم -$discount",
+                                "Subtotal $subtotal • Discount -$discount"
                             ),
                             style = MaterialTheme.typography.bodySmall.copy(
                                 textDirection = TextDirection.Ltr
@@ -1642,7 +1652,7 @@ private fun BasketStickyBottomSheet(
                                     }
 
                                     Text(
-                                        text = state.saleMoney(state.basketNetTotalExact),
+                                        text = state.basketPreview(state.basketNetTotalExact, pending),
                                         style = MaterialTheme.typography.titleMedium.copy(
                                             fontWeight = FontWeight.Bold,
                                             textDirection = TextDirection.Ltr
@@ -1784,7 +1794,7 @@ private fun BasketStickyBottomSheet(
                                     )
                                 }
                                 Text(
-                                    text = state.saleMoney(state.basketNetTotalExact),
+                                    text = state.basketPreview(state.basketNetTotalExact, pending),
                                     style = MaterialTheme.typography.titleLarge.copy(
                                         fontWeight = FontWeight.Bold,
                                         textDirection = TextDirection.Ltr
@@ -1879,6 +1889,7 @@ private fun WidePersistentCartPane(
     val lang = state.language
     val financial = TraderTheme.financial
     val hasItems = state.basket.isNotEmpty()
+    val pending = state.basket.pendingAmount()
     val hasDiscount = state.hasDiscount
     val linkedCustomer = state.selectedCustomer
 
@@ -2005,7 +2016,7 @@ private fun WidePersistentCartPane(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = "${state.saleMoney(item.unitPriceExact)} × ${WesternFormatters.formatQuantity(item.quantity)}$unitSuffix = ${state.saleMoney(item.lineTotalExact)}",
+                                    text = state.linePreview(item, unitSuffix),
                                     style = MaterialTheme.typography.labelSmall.copy(
                                         textDirection = TextDirection.Ltr
                                     ),
@@ -2095,7 +2106,7 @@ private fun WidePersistentCartPane(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Text(
-                        text = state.saleMoney(state.basketSubtotalExact),
+                        text = state.basketPreview(state.basketSubtotalExact, pending),
                         style = MaterialTheme.typography.bodySmall
                     )
                 }
@@ -2122,12 +2133,13 @@ private fun WidePersistentCartPane(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = lang.tr("المبلغ المطلوب", "Total Due"),
+                    text = if (pending == null) lang.tr("المبلغ المطلوب", "Total Due")
+                        else lang.tr("المجموع", "Total"),
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = state.saleMoney(state.basketNetTotalExact),
+                    text = state.basketPreview(state.basketNetTotalExact, pending),
                     style = MaterialTheme.typography.titleLarge.copy(
                         textDirection = TextDirection.Ltr
                     ),

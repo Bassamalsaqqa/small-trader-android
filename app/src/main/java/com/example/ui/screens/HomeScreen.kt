@@ -66,6 +66,8 @@ import com.example.ui.components.StitchBadge
 import com.example.ui.components.StitchBadgeTone
 import com.example.ui.components.StitchBidiUtils
 import com.example.ui.components.StitchCard
+import com.example.ui.components.basketPreview
+import com.example.ui.components.pendingAmount
 import com.example.ui.theme.MonoFontFamily
 import com.example.ui.theme.TraderTheme
 import com.example.viewmodel.TraderUiState
@@ -339,7 +341,7 @@ fun HomeScreen(
                         }
 
                         Text(
-                            text = StitchBidiUtils.formatHumanMoney2dp(state.basketNetTotalExact, state.businessInfo.defaultCurrency, lang),
+                            text = state.basketPreview(state.basketNetTotalExact, state.basket.pendingAmount()),
                             style = MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp),
                             fontWeight = FontWeight.Bold
                         )
