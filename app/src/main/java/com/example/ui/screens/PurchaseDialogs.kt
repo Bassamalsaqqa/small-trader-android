@@ -75,7 +75,6 @@ import androidx.compose.ui.unit.dp
 import com.example.model.AppLanguage
 import com.example.model.Product
 import com.example.model.PurchaseBill
-import com.example.model.TraderScreen
 import com.example.model.PurchaseLineItem
 import com.example.model.structuredTotal
 import com.example.model.purchaseMoneyMax
@@ -1498,8 +1497,7 @@ fun ReceivePurchaseBillDialog(
 
     var billMode by rememberSaveable { mutableStateOf(PurchaseBillMode.STRUCTURED) }
     var selectedSupplierId by rememberSaveable {
-        val detailSupplier = state.selectedSupplierForDetail.takeIf { state.currentScreen == TraderScreen.SUPPLIER_DETAIL }
-        mutableStateOf(detailSupplier?.id ?: suppliers.firstOrNull()?.id ?: state.supplierSearchResults?.firstOrNull()?.id ?: "")
+        mutableStateOf(state.purchaseFormSupplierId ?: suppliers.firstOrNull()?.id ?: state.supplierSearchResults?.firstOrNull()?.id ?: "")
     }
     var purchaseDesc by rememberSaveable { mutableStateOf("") }
     var freeformTotal by rememberSaveable { mutableStateOf("") }
@@ -1551,7 +1549,9 @@ fun ReceivePurchaseBillDialog(
         purchaseDesc.trim()
     }
 
-    val isFormValid = selectedSupplierId.isNotBlank() && (if (billMode == PurchaseBillMode.STRUCTURED) {
+    val selectedSupplier = suppliers.firstOrNull { it.id == selectedSupplierId }
+        ?: state.supplierSearchResults?.firstOrNull { it.id == selectedSupplierId }
+    val isFormValid = selectedSupplier != null && selectedSupplier.id.isNotBlank() && (if (billMode == PurchaseBillMode.STRUCTURED) {
         structuredLines.isNotEmpty() && totalVal > BigDecimal.ZERO && isPaidValid && effectiveDesc.isNotBlank()
     } else {
         effectiveDesc.isNotBlank() && totalVal > BigDecimal.ZERO && isPaidValid
@@ -1645,17 +1645,9 @@ fun ReceivePurchaseBillDialog(
                     } else suppliers
                 }
 
-                val allKnownSuppliers = remember(suppliers, state.supplierSearchResults) {
-                    (suppliers + (state.supplierSearchResults ?: emptyList())).distinctBy { it.id }
-                }
-                val finalChips = remember(displayedSuppliers, selectedSupplierId, allKnownSuppliers) {
-                    if (selectedSupplierId.isNotBlank() && displayedSuppliers.none { it.id == selectedSupplierId }) {
-                        val selectedSup = allKnownSuppliers.find { it.id == selectedSupplierId }
-                        if (selectedSup != null) listOf(selectedSup) + displayedSuppliers else displayedSuppliers
-                    } else {
-                        displayedSuppliers
-                    }
-                }
+                val finalChips = if (selectedSupplier != null && displayedSuppliers.none { it.id == selectedSupplier.id }) {
+                    listOf(selectedSupplier) + displayedSuppliers
+                } else displayedSuppliers
 
                 if (onSearchSuppliers != null) {
                     Column(
@@ -2250,7 +2242,7 @@ fun ReceivePurchaseBillDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    if (!isSubmitting && isFormValid) {
+                    if (!isSubmitting && isFormValid && selectedSupplier != null) {
                         isSubmitting = true
                         inlineError = null
 
@@ -2261,7 +2253,7 @@ fun ReceivePurchaseBillDialog(
                                 return@Button
                             }
                             if (onConfirmStructuredBillWithResult != null) {
-                                onConfirmStructuredBillWithResult(selectedSupplierId, structuredLines.toList(), paidVal, effectiveDesc) { res ->
+                                onConfirmStructuredBillWithResult(selectedSupplier.id, structuredLines.toList(), paidVal, effectiveDesc) { res ->
                                     isSubmitting = false
                                     if (res.isSuccess) {
                                         onDismiss()
@@ -2270,7 +2262,7 @@ fun ReceivePurchaseBillDialog(
                                     }
                                 }
                             } else if (onConfirmStructuredBill != null) {
-                                val res = onConfirmStructuredBill(selectedSupplierId, structuredLines.toList(), paidVal.toDouble(), effectiveDesc)
+                                val res = onConfirmStructuredBill(selectedSupplier.id, structuredLines.toList(), paidVal.toDouble(), effectiveDesc)
                                 isSubmitting = false
                                 if (res.isSuccess) {
                                     onDismiss()
@@ -2284,7 +2276,7 @@ fun ReceivePurchaseBillDialog(
                         } else {
                             if (onConfirmBillWithResult != null) {
                                 onConfirmBillWithResult(
-                                    selectedSupplierId,
+                                    selectedSupplier.id,
                                     effectiveDesc,
                                     totalVal.toDouble(),
                                     paidVal.toDouble(),
@@ -2302,7 +2294,7 @@ fun ReceivePurchaseBillDialog(
                                 }
                             } else if (onConfirmBill != null) {
                                 val success = onConfirmBill(
-                                    selectedSupplierId,
+                                    selectedSupplier.id,
                                     effectiveDesc,
                                     totalVal.toDouble(),
                                     paidVal.toDouble(),

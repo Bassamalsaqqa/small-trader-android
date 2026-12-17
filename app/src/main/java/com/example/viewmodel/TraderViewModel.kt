@@ -353,6 +353,7 @@ class TraderViewModel(
                 isAddCustomerDialogOpen = false,
                 isAddExpenseDialogOpen = false,
                 purchaseFormId = UUID.randomUUID().toString(),
+                purchaseFormSupplierId = null,
                 isReceivePurchaseDialogOpen = false,
                 productSearchQuery = "",
                 productSearchResults = null,
@@ -574,6 +575,7 @@ class TraderViewModel(
                 isQuickActionOpen = false,
                 isPaymentCollectionDialogOpen = false,
                 purchaseFormId = UUID.randomUUID().toString(),
+                purchaseFormSupplierId = null,
                 isReceivePurchaseDialogOpen = false,
                 isAddExpenseDialogOpen = false,
                 selectedSupplierForDetail = null,
@@ -3406,9 +3408,19 @@ class TraderViewModel(
         val recovery = open && repository.needsPurchaseRecovery()
         val op = if (recovery) repository.getDraftOperationId("purchase") else _uiState.value.draftPurchaseOperationId
         val review = if (recovery) runCatching { repository.purchaseReview(op) }.getOrNull() else null
-        _uiState.update { it.copy(isReceivePurchaseDialogOpen = open, purchaseRecoveryRequired = recovery,
-            draftPurchaseOperationId = op, purchaseReview = review,
-            recoveredPurchase = null, purchaseCheckFailed = false) }
+        _uiState.update { state ->
+            val supplierId = if (open && !recovery) {
+                state.selectedSupplierForDetail?.id.takeIf { state.currentScreen == TraderScreen.SUPPLIER_DETAIL }
+            } else state.purchaseFormSupplierId
+            state.copy(
+                purchaseFormSupplierId = supplierId,
+                purchaseFormId = if (supplierId == state.purchaseFormSupplierId) state.purchaseFormId
+                    else UUID.randomUUID().toString(),
+                isReceivePurchaseDialogOpen = open, purchaseRecoveryRequired = recovery,
+                draftPurchaseOperationId = op, purchaseReview = review,
+                recoveredPurchase = null, purchaseCheckFailed = false
+            )
+        }
     }
 
     fun recordPurchaseBill(

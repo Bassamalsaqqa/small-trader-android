@@ -52,6 +52,64 @@ class MerchantPurchaseAccountingRegressionTest {
     val composeTestRule = createComposeRule()
 
     @Test
+    fun billUsesOpeningSupplierEvenWhenDetailIsLeftBeforeComposition() {
+        val vm = TraderViewModel(OfflineDemoTraderRepository())
+        val supplier = vm.uiState.value.suppliers[1]
+        vm.selectSupplierForDetail(supplier)
+        vm.openReceivePurchaseDialog(true)
+        vm.navigateTo(com.example.model.TraderScreen.PURCHASES)
+        assertEquals(com.example.model.TraderScreen.PURCHASES, vm.uiState.value.currentScreen)
+        composeTestRule.setContent { SmallTraderApp(vm) }
+        composeTestRule.onNodeWithTag("purchase_supplier_chip_${supplier.id}").assertIsSelected()
+    }
+
+    @Test
+    fun newBillFromAnotherSupplierDiscardsDismissedLinesAndPayment() {
+        val demo = OfflineDemoTraderRepository()
+        val suppliers = kotlinx.coroutines.flow.MutableStateFlow(demo.getSuppliers())
+        val vm = TraderViewModel(object : TraderRepository by demo {
+            override val suppliersFlow = suppliers
+        })
+        val (a, b) = suppliers.value
+        val product = vm.uiState.value.products.first { it.isStockTracked }
+        vm.selectSupplierForDetail(a)
+        vm.openReceivePurchaseDialog(true)
+        composeTestRule.setContent { SmallTraderApp(vm) }
+        fun node(tag: String) = composeTestRule.onNodeWithTag(tag)
+        fun addLine() {
+            node("chip_product_${product.id}").performSemanticsAction(SemanticsActions.OnClick)
+            node("purchase_bill_linked_qty_input").apply { performTextClearance() }.performTextInput("2")
+            node("purchase_bill_unit_cost_input").apply { performTextClearance() }.performTextInput("10")
+            node("add_purchase_bill_line_button").assertIsEnabled().performSemanticsAction(SemanticsActions.OnClick)
+        }
+        node("purchase_supplier_chip_${a.id}").assertIsSelected()
+        addLine()
+        node("purchase_bill_paid_input").apply { performTextClearance() }.performTextInput("5")
+        node("confirm_purchase_bill_button").assertIsEnabled()
+        composeTestRule.runOnIdle { vm.openReceivePurchaseDialog(false) }
+        node("purchase_bill_paid_input").assertDoesNotExist()
+        composeTestRule.runOnIdle {
+            suppliers.value = listOf(b)
+            vm.selectSupplierForDetail(b)
+            vm.openReceivePurchaseDialog(true)
+        }
+        node("purchase_supplier_chip_${a.id}").assertDoesNotExist()
+        node("purchase_supplier_chip_${b.id}").assertIsSelected()
+        node("structured_purchase_lines_container").assertDoesNotExist()
+        node("purchase_bill_paid_input").assertTextContains("0")
+        node("confirm_purchase_bill_button").assertIsNotEnabled()
+
+        addLine()
+        node("confirm_purchase_bill_button").assertIsEnabled()
+        composeTestRule.runOnIdle { suppliers.value = listOf(a) }
+        node("purchase_supplier_chip_${b.id}").assertDoesNotExist()
+        node("confirm_purchase_bill_button").assertIsNotEnabled()
+        node("purchase_supplier_chip_${a.id}").performSemanticsAction(SemanticsActions.OnClick)
+        node("purchase_supplier_chip_${a.id}").assertIsSelected()
+        node("confirm_purchase_bill_button").assertIsEnabled()
+    }
+
+    @Test
     fun rejectedPurchaseKeepsEditorAcrossRestoreAndSubmitsCorrectionUnderNewKey() {
         val demo = OfflineDemoTraderRepository()
         val keys = mutableListOf<String>()
@@ -106,6 +164,10 @@ class MerchantPurchaseAccountingRegressionTest {
             node("purchase_bill_total_input").assertTextContains("25.00", substring = true)
             node("structured_purchase_line_${submissions.first().single().id}").assertExists()
         }
+        assertEditor()
+        composeTestRule.runOnIdle { vm.openReceivePurchaseDialog(false) }
+        node("purchase_bill_paid_input").assertDoesNotExist()
+        composeTestRule.runOnIdle { vm.openReceivePurchaseDialog(true) }
         assertEditor()
         restoration.emulateSavedInstanceStateRestore()
         assertEditor()

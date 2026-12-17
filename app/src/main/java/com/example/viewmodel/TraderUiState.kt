@@ -131,6 +131,8 @@ data class TraderUiState(
     val checkingPurchase: Boolean = false,
     val purchaseCheckFailed: Boolean = false,
     // A rejected submission gets a new operation ID while the merchant edits the same form.
+    // Opening context stays fixed when the merchant changes the selected chip.
+    val purchaseFormSupplierId: String? = null,
     val purchaseFormId: String = java.util.UUID.randomUUID().toString(),
     val draftPurchaseOperationId: String = java.util.UUID.randomUUID().toString(),
     val draftSupplierPaymentOperationId: String = java.util.UUID.randomUUID().toString(),
