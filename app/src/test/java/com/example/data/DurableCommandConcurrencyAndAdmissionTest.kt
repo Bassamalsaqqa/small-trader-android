@@ -81,6 +81,106 @@ class DurableCommandConcurrencyAndAdmissionTest {
     }
 
     @Test
+    fun catalogPriceRestartUsesStoredKeyAndPriceEvenAfterCacheDrift() = runBlocking {
+        val id = "01JCV8X9M2NQW3TYZ4R5S6789D"
+        val transport = ProductionTraderRepositoryReadWireTest.QueueMockTransport()
+        val product = com.example.model.Product(
+            id = id, nameAr = "سكر", nameEn = "Sugar", category = com.example.model.ProductCategory.PANTRY,
+            barcode = "0001", priceExact = BigDecimal("10.00"), productUnitId = actorId.value,
+            unitAr = "كغم", unitEn = "kg", stockCount = 1, accentHex = 0xFF2E7D32
+        )
+        fun repo(db: OutboxDatabase) = ProductionTraderRepository.forTesting(
+            apiClient = MobileMerchantApiClient(transport, "https://api.example.com", tokenProvider = { validToken }),
+            companyId = companyId, actorId = actorId, deviceId = deviceId,
+            permissions = setOf("inventory.product.manage"),
+            commandStore = RoomMerchantCommandStore(db, cryptoEngine), authScopeProvider = { validScope }
+        )
+        withDatabase { db ->
+            val first = repo(db)
+            transport.responseQueue += TransportResponse(200, body = """
+                {"id":"$id","base_unit":{"id":"${actorId.value}"},"barcode":null,
+                "sale_unit_id":"${actorId.value}","can_edit_sale_price":true}
+            """.trimIndent())
+            assertTrue(first.updateProductPrice(product, BigDecimal("12"), first.getCurrentSession()).isFailure)
+        }
+        withDatabase { db ->
+            val reopened = repo(db)
+            reopened.seedProduct(product.copy(priceExact = BigDecimal("15")))
+            transport.responseQueue += TransportResponse(200, body = """{"id":"$id","sale_price":"12.00"}""")
+            reopened.updateProductPrice(product, BigDecimal("12"), reopened.getCurrentSession()).getOrThrow()
+            val writes = transport.requests.filter { it.method == HttpMethod.PUT }
+            assertEquals(2, writes.size)
+            assertEquals(writes.first().body, writes.last().body)
+            assertEquals(writes.first().headers["Idempotency-Key"], writes.last().headers["Idempotency-Key"])
+            assertNull(reopened.findProductById(id))
+        }
+    }
+
+    @Test
+    fun catalogLostAckReopensOriginalAndRefreshesInterveningEdits() = runBlocking {
+        val id = "01JCV8X9M2NQW3TYZ4R5S6789D"
+        val piece = actorId.value
+        val box = "01JCV8X9MC6789ABCDEFGHJKMN"
+        val transport = ProductionTraderRepositoryReadWireTest.QueueMockTransport()
+        fun repo(db: OutboxDatabase) = ProductionTraderRepository.forTesting(
+            apiClient = MobileMerchantApiClient(transport, "https://api.example.com", tokenProvider = { validToken }),
+            companyId = companyId, actorId = actorId, deviceId = deviceId,
+            permissions = setOf("inventory.product.manage"),
+            commandStore = RoomMerchantCommandStore(db, cryptoEngine), authScopeProvider = { validScope }
+        )
+        fun detail(name: String, code: String) = TransportResponse(200, body = """
+            {"id":"$id","base_unit":{"id":"$piece"},"name_ar":null,"name_en":"$name","barcode":"$code",
+            "can_edit_names":true,"can_edit_barcode":true,"sale_unit_id":"$box","sale_barcode":null,"can_edit_sale_price":false}
+        """.trimIndent())
+        val lookup = TransportResponse(200, body = """
+            {"company_id":"${companyId.value}","generated_at":"2026-12-01T10:00:00Z",
+            "lookup_context":{"mode":"exact_ids","schema_version":"1","warehouse_id":"01JMB000000000000000000003","requested_ids":["$id"]},
+            "products":[{"id":"$id","sku":"S","barcode":"piece-new","name":"Later","unit_price":"10.000000",
+            "tax_rate":null,"tax_rate_id":null,"is_tracked":true,"available_quantity":"25.000000",
+            "base_unit":{"id":"$piece","code":"PCS","name":"Piece"},
+            "default_unit":{"unit_id":"$box","product_unit_id":"$box","conversion_to_base":"6.000000","sale_price":"60.000000"},
+            "units":[{"unit_id":"$piece","product_unit_id":"$piece","code":"PCS","name":"Piece","conversion_to_base":"1.000000",
+            "is_base":true,"is_default_sale":false,"sale_price":"10.000000"},
+            {"unit_id":"$box","product_unit_id":"$box","code":"BOX","name":"Case","conversion_to_base":"6.000000",
+            "is_base":false,"is_default_sale":true,"sale_price":"60.000000"}]}]}
+        """.trimIndent())
+        val draft = com.example.model.CatalogDraft("", "First", "piece-first", null)
+        withDatabase { db ->
+            val first = repo(db)
+            transport.responseQueue += detail("Old", "piece-old")
+            val original = first.loadProductEdit(id)
+            assertFalse(original.supportsPrice(box))
+            assertTrue(runCatching { first.saveProductEdit(original, draft) }.isFailure)
+            val store = RoomMerchantCommandStore(db, cryptoEngine)
+            val pending = requireNotNull(store.getActiveDraftRecord(companyId.value, actorId.value, deviceId.value, "product.edit.$id"))
+            assertEquals(CommandStatus.UNKNOWN_ACK, pending.status)
+            assertFalse(pending.payloadBytes.decodeToString().contains("piece-first"))
+        }
+        withDatabase { db ->
+            val reopened = repo(db)
+            transport.responseQueue += detail("Later", "piece-new")
+            val original = reopened.loadProductEdit(id)
+            val ack = TransportResponse(200, body = """{"id":"$id","catalog_saved":true,"barcode":"piece-first"}""")
+            transport.responseQueue.addAll(listOf(ack, lookup, detail("Later", "piece-new")))
+            val outcome = runCatching { reopened.saveProductEdit(original, draft.copy(nameEn = "Replacement")) }
+            assertTrue(outcome.exceptionOrNull()?.message.orEmpty().contains("Previous edit confirmed"))
+            val writes = transport.requests.filter { it.method == HttpMethod.PUT }
+            assertEquals(2, writes.size)
+            assertEquals(writes.first().body, writes.last().body)
+            assertEquals(writes.first().headers["Idempotency-Key"], writes.last().headers["Idempotency-Key"])
+            val fresh = requireNotNull(reopened.findProductById(id))
+            assertEquals("Later", fresh.nameEn)
+            assertEquals(box, fresh.productUnitId)
+            assertEquals("", fresh.barcode)
+            assertNull(fresh.catalogBarcodeHint)
+            transport.responseQueue.addAll(listOf(ack, lookup, TransportResponse(404, body = "{}")))
+            reopened.saveProductEdit(original, draft)
+            assertEquals("", reopened.findProductById(id)?.barcode)
+            assertNull(reopened.findProductById(id)?.catalogBarcodeHint)
+        }
+    }
+
+    @Test
     fun customerCachedCompletionRecoversBeforeFirstDraftLookupCanRotate() = runBlocking {
         verifyCachedPaymentRecovery(supplier = false)
     }

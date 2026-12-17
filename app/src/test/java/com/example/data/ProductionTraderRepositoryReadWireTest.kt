@@ -17,6 +17,9 @@ import com.example.model.BasketItem
 import com.example.model.InvoiceRecord
 import com.example.model.Product
 import com.example.model.ProductCategory
+import com.example.model.CatalogDraft
+import com.example.data.mobile.contract.StrictJsonParser
+import com.example.data.mobile.contract.StrictJsonNull
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -60,7 +63,8 @@ class ProductionTraderRepositoryReadWireTest {
 
     private fun createRepository(
         transport: ReadClientTransport,
-        generation: Long = 1L
+        generation: Long = 1L,
+        editPermissions: Set<String>? = null
     ): Pair<ProductionTraderRepository, MerchantReadClient> {
         val tokenProvider = MerchantReadTokenProvider { reqComp, reqGen ->
             if (reqComp == companyId && (reqGen == null || reqGen == generation)) validToken else null
@@ -92,6 +96,8 @@ class ProductionTraderRepositoryReadWireTest {
                     generation = generation
                 )
             },
+            permissions = editPermissions ?: setOf("pos.sale", "purchases.manage", "purchasing.purchase.create",
+                "purchasing.purchase.post", "purchasing.purchase.view", "purchasing.cost.view", "money.expense.view", "money.expense.manage", "reports.financial.view"),
             merchantReadClient = readClient
         )
 
@@ -102,7 +108,7 @@ class ProductionTraderRepositoryReadWireTest {
     @Test
     fun confirmedPriceRejectsCacheDriftAndPreservesExactWireValues() = runBlocking {
         val transport = QueueMockTransport()
-        val (repo, _) = createRepository(transport)
+        val (repo, _) = createRepository(transport, editPermissions = setOf("inventory.product.manage"))
         val confirmed = Product(
             id = productId.value, nameAr = "سكر", nameEn = "Sugar", category = ProductCategory.PANTRY,
             barcode = "7290001234567", priceExact = BigDecimal("10.123400"), productUnitId = actorId.value,
@@ -123,26 +129,92 @@ class ProductionTraderRepositoryReadWireTest {
         }
         assertTrue(transport.requests.isEmpty())
         cache.value = listOf(confirmed.copy(priceExact = BigDecimal("10.1234")))
+        val detail = """{"id":"${productId.value}","base_unit":{"id":"${actorId.value}"},"barcode":null,"sale_unit_id":"${actorId.value}","can_edit_sale_price":true}"""
+        transport.responseQueue += TransportResponse(200, body = detail.replace("true", "false"))
+        assertTrue(submit().isFailure)
+        assertTrue(transport.requests.none { it.method == HttpMethod.PUT })
+        transport.responseQueue += TransportResponse(200, body = detail)
+        assertTrue(submit().isFailure)
+        val firstKey = transport.requests.single { it.method == HttpMethod.PUT }.headers.getValue("Idempotency-Key")
+        cache.value = emptyList()
         transport.defaultResponse = TransportResponse(200, body = """{"id":"${productId.value}","sale_price":"12.00"}""")
         submit().getOrThrow()
-        val request = transport.requests.single()
+        val request = transport.requests.last { it.method == HttpMethod.PUT }
+        assertEquals(firstKey, request.headers.getValue("Idempotency-Key"))
         assertEquals(HttpMethod.PUT, request.method)
-        assertEquals("""{"sale_price_change":{"unit_id":"${actorId.value}","previous":"10.123400","price":"12.00"}}""", request.body)
+        assertEquals("""{"sale_price_change":{"previous":"10.123400","price":"12.00","unit_id":"${actorId.value}"}}""", request.body)
     }
 
     @Test
-    fun metadataEditCannotSubmitASalePriceOrUnit() {
+    fun catalogRetryUsesDetailAndRequiresAcknowledgmentWithoutCachedProduct() = runBlocking {
         val transport = QueueMockTransport()
-        val api = MobileMerchantApiClient(transport, "https://api.example.com") { validToken }
-        api.updateProduct(companyId, productId, "سكر", "Sugar", "123", null).getOrThrow()
-        val body = requireNotNull(transport.requests.single().body)
-        val fields = com.example.data.mobile.contract.StrictJsonParser.parseObject(body).properties
-        assertEquals(setOf("name_ar", "name_en", "barcode"), fields.keys)
-        java.util.UUID.fromString(transport.requests.single().headers.getValue("Idempotency-Key"))
-        api.updateProduct(companyId, productId, "سكر", "", "123", java.math.BigDecimal("0.00")).getOrThrow()
-        val edited = com.example.data.mobile.contract.StrictJsonParser.parseObject(requireNotNull(transport.requests.last().body))
-        assertEquals(setOf("name_ar", "barcode", "cost_ils"), edited.properties.keys)
-        assertEquals("0.00", (edited.properties.getValue("cost_ils") as com.example.data.mobile.contract.StrictJsonString).value)
+        val (repo, _) = createRepository(transport, editPermissions = setOf("inventory.product.manage", "inventory.cost.view"))
+        transport.defaultResponse = TransportResponse(200, body = """
+            {"id":"${productId.value}","base_unit":{"id":"${actorId.value}"},"name_ar":null,"name_en":"Sugar",
+             "barcode":"00123","cost_ils":"30.123456","can_edit_names":true,"can_edit_cost":true,"can_edit_barcode":true}
+        """.trimIndent())
+        val original = repo.loadProductEdit(productId.value)
+        assertNull(original.nameAr)
+        assertEquals("Sugar", original.nameEn)
+        assertEquals(HttpMethod.GET, transport.requests.single().method)
+        val draft = CatalogDraft("سكر", "Sugar", "00.4,56", BigDecimal.ZERO)
+        transport.defaultResponse = TransportResponse(200, body = """{"id":"${productId.value}"}""")
+        assertTrue(runCatching { repo.saveProductEdit(original, draft) }.isFailure)
+        val first = transport.requests.last { it.method == HttpMethod.PUT }
+        assertEquals(HttpMethod.PUT, first.method)
+        assertEquals(transport.requests.first().path, first.path)
+        val key = first.headers.getValue("Idempotency-Key")
+        java.util.UUID.fromString(key)
+        val root = StrictJsonParser.parseObject(requireNotNull(first.body)).properties
+        assertEquals(setOf("catalog_edit"), root.keys)
+        val edit = root.getValue("catalog_edit").asObject().properties
+        assertEquals(setOf("unit_id", "name_ar", "barcode", "cost"), edit.keys)
+        assertEquals(actorId.value, edit.getValue("unit_id").asString())
+        fun change(field: String) = edit.getValue(field).asObject().properties
+        assertEquals(StrictJsonNull, change("name_ar").getValue("previous"))
+        assertEquals("سكر", change("name_ar").getValue("value").asString())
+        assertEquals("30.123456", change("cost").getValue("previous").asString())
+        assertEquals("0.00", change("cost").getValue("value").asString())
+        assertEquals("00123", change("barcode").getValue("previous").asString())
+        assertEquals("00.4,56", change("barcode").getValue("value").asString())
+        transport.defaultResponse = TransportResponse(200, body = """{"id":"${productId.value}","catalog_saved":true}""")
+        assertTrue(runCatching { repo.saveProductEdit(original, draft) }.isFailure)
+        assertTrue(runCatching { repo.saveProductEdit(original, draft.copy(barcode = "00123")) }.isFailure)
+        transport.defaultResponse = TransportResponse(200, body = """{"id":"${productId.value}","catalog_saved":true,"barcode":"00.4,56"}""")
+        repo.saveProductEdit(original, draft)
+        val writes = transport.requests.filter { it.method == HttpMethod.PUT }
+        assertEquals(4, writes.size)
+        assertTrue(writes.all { it.headers["Idempotency-Key"] == key && it.body == first.body })
+        assertNull(repo.findProductById(productId.value))
+    }
+
+    @Test
+    fun missingCapabilitiesAndOtherSessionCannotWrite() = runBlocking {
+        val transport = QueueMockTransport()
+        val grants = setOf("inventory.product.manage")
+        val (repo, _) = createRepository(transport, editPermissions = grants)
+        transport.defaultResponse = TransportResponse(200, body = """
+            {"id":"${productId.value}","base_unit":{"id":"${actorId.value}"},"barcode":null,
+             "can_edit_cost":true,"cost_ils":"200.00","can_edit_barcode":true}
+        """.trimIndent())
+        val original = repo.loadProductEdit(productId.value)
+        assertFalse(original.canEditNames)
+        assertFalse(original.canEditCost)
+        assertNull(original.cost)
+        val draft = CatalogDraft("", "", "00-A", null)
+        val (other, _) = createRepository(transport, generation = 2L, editPermissions = grants)
+        assertTrue(runCatching { other.saveProductEdit(original, draft) }.isFailure)
+        assertTrue(runCatching { repo.saveProductEdit(original, draft.copy(nameEn = "New")) }.isFailure)
+        assertTrue(runCatching { repo.saveProductEdit(original, draft.copy(cost = BigDecimal.ONE)) }.isFailure)
+        assertTrue(runCatching { repo.saveProductEdit(original, draft.copy(barcode = "")) }.isFailure)
+        assertEquals(1, transport.requests.size)
+    }
+
+    @Test
+    fun clearingCostRequiresExistingCostAndBlankInput() {
+        assertTrue(com.example.model.clearingCost(BigDecimal.ZERO, ""))
+        assertFalse(com.example.model.clearingCost(null, ""))
+        assertFalse(com.example.model.clearingCost(BigDecimal.ONE, "0"))
     }
 
     // 1. Invoices Refresh & Outbox Merge Test

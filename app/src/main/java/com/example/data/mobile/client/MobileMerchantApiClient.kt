@@ -1,5 +1,7 @@
 package com.example.data.mobile.client
 
+import com.example.model.ProductEditSnapshot
+import com.example.model.CatalogDraft
 import com.example.data.mobile.contract.CanonicalJsonSerializer
 import com.example.data.mobile.contract.ClientUuid
 import com.example.data.mobile.contract.MoneyAmount
@@ -333,34 +335,50 @@ class MobileMerchantApiClient(
         productId: ServerUlid,
         unitId: ServerUlid,
         previous: BigDecimal?,
-        price: BigDecimal
+        price: BigDecimal,
+        key: String = UUID.randomUUID().toString()
     ): Result<StrictJsonObject> {
-        val path = "/api/mobile/v1/companies/${companyId.value}/products/${productId.value}"
-        val prior = previous?.let { "\"${it.toPlainString()}\"" } ?: "null"
-        val body = """{"sale_price_change":{"unit_id":"${unitId.value}","previous":$prior,"price":"${price.toPlainString()}"}}"""
-        return execute(HttpMethod.PUT, path, body = body, idempotencyKey = UUID.randomUUID().toString())
+        return putProduct(companyId, productId, pricePayload(unitId, previous, price), key)
     }
 
-    fun updateProduct(
-        companyId: ServerUlid,
-        productId: ServerUlid,
-        nameAr: String,
-        nameEn: String,
-        barcode: String,
-        costIls: BigDecimal?
-    ): Result<StrictJsonObject> {
+    internal fun putProduct(companyId: ServerUlid, productId: ServerUlid, body: String, key: String): Result<StrictJsonObject> {
         val path = "/api/mobile/v1/companies/${companyId.value}/products/${productId.value}"
-        val payload = buildString {
-            append("{")
-            append("\"name_ar\":\"").append(escapeJson(nameAr)).append("\",")
-            if (nameEn.isNotBlank()) append("\"name_en\":\"").append(escapeJson(nameEn)).append("\",")
-            append("\"barcode\":\"").append(escapeJson(barcode)).append("\"")
-            if (costIls != null) {
-                append(",\"cost_ils\":\"").append(costIls.toPlainString()).append("\"")
-            }
-            append("}")
+        return execute(HttpMethod.PUT, path, body = body, idempotencyKey = key)
+    }
+
+    internal fun pricePayload(unitId: ServerUlid, previous: BigDecimal?, price: BigDecimal): String {
+        val prior = previous?.let { "\"${it.toPlainString()}\"" } ?: "null"
+        return """{"sale_price_change":{"unit_id":"${unitId.value}","previous":$prior,"price":"${price.toPlainString()}"}}"""
+    }
+
+    internal fun catalogPayload(original: ProductEditSnapshot, draft: CatalogDraft): String {
+        val changeCode = draft.barcode != original.barcode.orEmpty()
+        val changeAr = draft.nameAr != original.nameAr.orEmpty()
+        val changeEn = draft.nameEn != original.nameEn.orEmpty()
+        val cost = draft.cost?.takeUnless { original.cost?.compareTo(it) == 0 }
+        fun invalid(text: String) = text.isBlank() || text != text.trim() || text.any { it.isISOControl() }
+        if (!ServerUlid.isValid(original.baseUnitId) ||
+            (!changeAr && !changeEn && !changeCode && cost == null) ||
+            (changeAr && (!original.canEditNames || invalid(draft.nameAr))) ||
+            (changeEn && (!original.canEditNames || invalid(draft.nameEn))) ||
+            (changeCode && (!original.canEditBarcode || invalid(draft.barcode) || draft.barcode.length > 128)) ||
+            (cost != null && (!original.canEditCost || cost.signum() < 0 || cost.stripTrailingZeros().scale() > 2))) {
+            throw IllegalArgumentException("راجع التعديلات | Check changes")
         }
-        return execute(HttpMethod.PUT, path, body = payload, idempotencyKey = UUID.randomUUID().toString())
+        fun quoted(value: String?) = value?.let { "\"" + escapeJson(it) + "\"" } ?: "null"
+        val payload = buildString {
+            append("{\"catalog_edit\":{\"unit_id\":").append(quoted(original.baseUnitId))
+            fun change(field: String, previous: String?, value: String) {
+                append(",\"$field\":{\"previous\":").append(quoted(previous))
+                append(",\"value\":").append(quoted(value)).append("}")
+            }
+            if (changeAr) change("name_ar", original.nameAr, draft.nameAr)
+            if (changeEn) change("name_en", original.nameEn, draft.nameEn)
+            if (changeCode) change("barcode", original.barcode, draft.barcode)
+            if (cost != null) change("cost", original.cost?.toPlainString(), cost.setScale(2, RoundingMode.UNNECESSARY).toPlainString())
+            append("}}")
+        }
+        return payload
     }
 
     fun getProduct(companyId: ServerUlid, productId: ServerUlid): Result<StrictJsonObject> {

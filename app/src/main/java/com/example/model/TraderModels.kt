@@ -104,6 +104,29 @@ enum class ProductCategory(val labelAr: String, val labelEn: String) {
     fun label(lang: AppLanguage): String = lang.tr(labelAr, labelEn)
 }
 
+// Null cost is a real prior value only when canEditCost is true.
+data class ProductEditSnapshot(
+    val productId: String,
+    val baseUnitId: String,
+    val barcode: String?,
+    val canEditBarcode: Boolean,
+    val cost: BigDecimal?,
+    val canEditCost: Boolean,
+    val nameAr: String?,
+    val nameEn: String?,
+    val canEditNames: Boolean,
+    internal val scope: Any,
+    val saleUnitId: String? = null,
+    val saleBarcode: String? = null,
+    val canEditSalePrice: Boolean = false
+) {
+    fun supportsPrice(unit: String?) = canEditSalePrice && unit == saleUnitId && unit == baseUnitId
+}
+
+internal fun clearingCost(previous: BigDecimal?, input: String) = previous != null && input.isBlank()
+
+data class CatalogDraft(val nameAr: String, val nameEn: String, val barcode: String, val cost: BigDecimal?)
+
 data class Product(
     val id: String,
     val nameAr: String,
@@ -130,7 +153,8 @@ data class Product(
     val minStockThresholdExact: BigDecimal? = BigDecimal.valueOf(minStockThreshold.toLong()),
     val conversionToBaseExact: BigDecimal = BigDecimal.ONE,
     val sku: String? = null,
-    val saleCurrencyMinorUnits: Int? = null
+    val saleCurrencyMinorUnits: Int? = null,
+    internal val catalogBarcodeHint: String? = null
 ) {
     val code: String? get() = sku
     constructor(
@@ -249,8 +273,10 @@ data class Product(
     val isLowStock: Boolean
         get() = isStockTracked && stockCountExact <= (minStockThresholdExact ?: BigDecimal.valueOf(8))
 
-    val normalizedSearchTokens: String = ProductSearch.normalize("$nameAr $nameEn $unitAr $unitEn $barcode ${sku ?: ""} ${category.labelAr} ${category.labelEn}")
-    val normalizedBarcode: String = ProductSearch.normalize(barcode)
+    // Local discovery only. Scans must resolve the raw code against the sale unit.
+    private val searchBarcode get() = barcode.ifEmpty { catalogBarcodeHint.orEmpty() }
+    val normalizedSearchTokens: String = ProductSearch.normalize("$nameAr $nameEn $unitAr $unitEn $searchBarcode ${sku ?: ""} ${category.labelAr} ${category.labelEn}")
+    val normalizedBarcode: String = ProductSearch.normalize(searchBarcode)
     val normalizedSku: String = ProductSearch.normalize(sku ?: "")
     val normalizedNameAr: String = ProductSearch.normalize(nameAr)
     val normalizedNameEn: String = ProductSearch.normalize(nameEn)

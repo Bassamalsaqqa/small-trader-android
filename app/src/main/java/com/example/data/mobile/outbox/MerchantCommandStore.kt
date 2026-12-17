@@ -65,6 +65,8 @@ data class MerchantCommandRecord(
 }
 
 interface MerchantCommandStore {
+    fun editedProductIds(companyId: String, actorId: String, deviceId: String): Set<String>
+
     fun recordPendingCommand(
         companyId: String,
         commandId: String,
@@ -358,6 +360,7 @@ internal class MerchantCommandCipher internal constructor(private val engine: Se
 }
 
 internal fun singleDraftFormGroup(commandType: String): String? {
+    if (commandType.startsWith("product.edit.")) return commandType
     return when (commandType) {
         "purchase", "purchase.bill" -> "purchase"
         "customer_payment", "customer.payment" -> "customer_payment"
@@ -893,6 +896,15 @@ class RoomMerchantCommandStore internal constructor(
         rotateDraftOperationId(companyId, actorId, deviceId, formType)
     }
 
+    override fun editedProductIds(companyId: String, actorId: String, deviceId: String): Set<String> =
+        dbProvider().query(
+            "SELECT DISTINCT command_type FROM merchant_commands WHERE company_id = ? AND actor_id = ? " +
+                "AND device_id = ? AND command_type LIKE 'product.edit.%' AND status != 'FAILED'",
+            arrayOf(companyId, actorId, deviceId)
+        ).use { cursor ->
+            buildSet { while (cursor.moveToNext()) add(cursor.getString(0).removePrefix("product.edit.")) }
+        }
+
     override fun getActiveDraftRecord(
         companyId: String,
         actorId: String,
@@ -1393,6 +1405,13 @@ class InMemoryMerchantCommandStore : MerchantCommandStore {
     ) = synchronized(lock) {
         rotateDraftOperationId(companyId, actorId, deviceId, formType)
         Unit
+    }
+
+    override fun editedProductIds(companyId: String, actorId: String, deviceId: String): Set<String> = synchronized(lock) {
+        records.values.filter {
+            it.companyId == companyId && it.actorId == actorId && it.deviceId == deviceId &&
+                it.commandType.startsWith("product.edit.") && it.status != CommandStatus.FAILED
+        }.mapTo(mutableSetOf()) { it.commandType.removePrefix("product.edit.") }
     }
 
     override fun getActiveDraftRecord(

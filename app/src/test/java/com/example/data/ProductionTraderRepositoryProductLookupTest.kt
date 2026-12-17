@@ -10,6 +10,7 @@ import com.example.model.ProductCategory
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.Dispatcher
@@ -133,6 +134,7 @@ class ProductionTraderRepositoryProductLookupTest {
     private fun createRepo(
         generationProvider: () -> Long? = { 1L },
         leaseStore: InMemoryOfflineLeaseStore = InMemoryOfflineLeaseStore(),
+        permissions: Set<String> = setOf("inventory.stock.view", "sales.invoice.create"),
         bootstrapUnits: List<com.example.data.mobile.readclient.BootstrapUnit> = emptyList()
     ): ProductionTraderRepository {
         val transport = OkHttpTransport(baseOrigin, allowHttpLoopback = true)
@@ -144,6 +146,7 @@ class ProductionTraderRepositoryProductLookupTest {
             deviceId = deviceId,
             warehouseId = warehouseId,
             bootstrapUnits = bootstrapUnits,
+            permissions = permissions,
             authScopeProvider = {
                 val gen = generationProvider() ?: return@forTesting null
                 CurrentAuthScope(
@@ -338,6 +341,84 @@ class ProductionTraderRepositoryProductLookupTest {
     }
 
     @Test
+    fun restoredSingleUnitNeedsProofAndRejectsOldDetailOrNullAssociation() = runBlocking {
+        val id = validUlidList(1).single()
+        val unit = "01JCV8X9MBV4W5X6Y7Z8012345"
+        val product = productJson(id, "SKU-ONLY").substringBeforeLast("},") + "}]}"
+        val page = """
+            {"company_id":"${companyId.value}","catalog_snapshot_version":"snap-1",
+            "generated_at":"2026-12-01T10:00:00Z","next_cursor":null,"has_more":false,
+            "products":[${product.replace("\"barcode\": null", "\"barcode\": \"00123\"")}]}
+        """.trimIndent()
+        val store = InMemoryOfflineLeaseStore()
+        store.saveCatalogPages(companyId, actorId, deviceId, "snap-1", listOf(page.toByteArray()))
+        val repo = createRepo(leaseStore = store)
+        val restored = kotlinx.coroutines.withTimeout(3000) { repo.productsFlow.first { it.isNotEmpty() } }.single()
+        assertEquals("", restored.barcode)
+        repo.isNetworkOffline = true
+        assertEquals(listOf(restored), repo.searchProducts("00123"))
+        assertNull(repo.resolveSaleBarcode("00123"))
+        assertEquals(0, server!!.requestCount)
+        repo.isNetworkOffline = false
+        val offline = com.example.viewmodel.TraderUiState(
+            currentSession = repo.getCurrentSession(), products = listOf(restored),
+            searchQuery = "00123", isNetworkOffline = true,
+            productSearchQuery = "00123", productSearchResults = emptyList()
+        )
+        assertEquals(listOf(restored), offline.filteredProducts)
+        assertEquals(listOf(restored), ProductSearch.search(offline.products, "0012"))
+        assertTrue(offline.copy(isScopeInvalidated = true).filteredProducts.isEmpty())
+        val s = server!!
+        fun detail(fields: String) = s.enqueue(MockResponse().setBody("""{"id":"$id","barcode":"00123",$fields}"""))
+        detail(""""sale_unit_id":"$unit"""")
+        assertNull(repo.resolveSaleBarcode("00123"))
+        detail(""""sale_unit_id":null,"sale_barcode":"00123"""")
+        assertNull(repo.resolveSaleBarcode("00123"))
+        detail(""""sale_unit_id":"$unit","sale_barcode":null""")
+        assertNull(repo.resolveSaleBarcode("00123"))
+        assertEquals("", repo.getProducts().single().barcode)
+        assertEquals(3, s.requestCount)
+    }
+
+    @Test
+    fun suffixSkuAndDuplicateListCodesCannotSelectAPackage() = runBlocking {
+        val s = server!!
+        val ids = validUlidList(2)
+        val products = ids.joinToString(",") {
+            productJson(it, "SKU-$it").replace("\"barcode\": null", "\"barcode\": \"00123\"")
+        }
+        val page = """
+            {"company_id":"${companyId.value}","catalog_snapshot_version":"snap-1",
+            "generated_at":"2026-12-01T10:00:00Z","next_cursor":null,"has_more":false,
+            "products":[$products]}
+        """.trimIndent()
+        repeat(3) { s.enqueue(MockResponse().setBody(page)) }
+        val repo = createRepo()
+        repo.refreshProducts().getOrThrow()
+        assertNull(repo.resolveSaleBarcode("00123"))
+        assertEquals(1, s.requestCount)
+        assertNull(repo.resolveSaleBarcode("123"))
+        assertNull(repo.resolveSaleBarcode("SKU-${ids.first()}"))
+        s.enqueue(MockResponse().setBody(page.replace(ids.last(), ids.first())))
+        repo.refreshProducts().getOrThrow()
+        assertNull(repo.resolveSaleBarcode("00123"))
+        assertEquals(4, s.requestCount)
+    }
+
+    @Test
+    fun scannerRequiresSaleAndCatalogPermissionsAndLiveScope() = runBlocking {
+        val s = server!!
+        for (permission in listOf("inventory.stock.view", "sales.invoice.create")) {
+            assertNull(createRepo(permissions = setOf(permission)).resolveSaleBarcode("00123"))
+        }
+        var generation = 1L
+        val repo = createRepo(generationProvider = { generation })
+        generation++
+        assertNull(repo.resolveSaleBarcode("00123"))
+        assertEquals(0, s.requestCount)
+    }
+
+    @Test
     fun catalogMappingUsesSelectedDefaultSalePackagingLabelInsteadOfBaseUnit() = runBlocking {
         val prodId = "01JCV8X9M6A1B2C3D4E5F60199"
         val baseUnitId = "01JCV8X9MBV4W5X6Y7Z8012345"
@@ -356,7 +437,7 @@ class ProductionTraderRepositoryProductLookupTest {
                     {
                       "id": "$prodId",
                       "sku": "PKG-BOX",
-                      "barcode": null,
+                      "barcode": "00.4,56",
                       "name": "Boxed Tea",
                       "unit_price": "10.000000",
                       "tax_rate": null,
@@ -402,7 +483,8 @@ class ProductionTraderRepositoryProductLookupTest {
                 """.trimIndent()
             )
         )
-        val repo = createRepo()
+        var generation = 1L
+        val repo = createRepo(generationProvider = { generation })
         repo.refreshProducts().getOrThrow()
         val mapped = repo.getProducts().single()
         assertEquals(boxUnitId, mapped.productUnitId)
@@ -410,6 +492,31 @@ class ProductionTraderRepositoryProductLookupTest {
         assertEquals(0, BigDecimal("58.000000").compareTo(mapped.priceExact!!))
         assertEquals("صندوق", mapped.unitAr)
         assertEquals("BOX", mapped.unitEn)
+        assertEquals("", mapped.barcode)
+        assertEquals(listOf(mapped), ProductSearch.search(repo.getProducts(), "00.4,56"))
+        assertEquals(1, s.requestCount)
+        fun detail(unit: String, code: String) = s.enqueue(MockResponse().setBody(
+            """{"id":"$prodId","sale_unit_id":"$unit","sale_barcode":"$code"}"""
+        ))
+        detail(baseUnitId, "00.4,56")
+        assertNull(repo.resolveSaleBarcode("00.4,56"))
+        detail(boxUnitId, "piece-only")
+        assertNull(repo.resolveSaleBarcode("00.4,56"))
+        detail(boxUnitId, "00.4,56")
+        val scanned = requireNotNull(repo.resolveSaleBarcode("00.4,56"))
+        assertEquals(boxUnitId, scanned.productUnitId)
+        assertEquals(0, BigDecimal("6").compareTo(scanned.conversionToBaseExact))
+        assertEquals(scanned, repo.resolveSaleBarcode("00.4,56"))
+        assertEquals(4, s.requestCount)
+        for (other in listOf("4,56", "00456", "PKG-BOX")) {
+            s.enqueue(MockResponse().setResponseCode(404))
+            assertNull(repo.resolveSaleBarcode(other))
+        }
+        repo.isNetworkOffline = true
+        assertEquals(scanned, repo.resolveSaleBarcode("00.4,56"))
+        generation++
+        assertNull(repo.resolveSaleBarcode("00.4,56"))
+        assertEquals(7, s.requestCount)
     }
 
     @Test

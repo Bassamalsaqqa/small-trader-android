@@ -172,7 +172,7 @@ foreach ($specs as $spec) {
         'decimal_places' => 6,
     ]);
 
-    $createStockProduct = static function (string $sku, string $nameEn, string $openingQty) use ($company, $unit, $warehouse, $owner): Product {
+    $createStockProduct = static function (string $sku, string $nameEn, string $openingQty, ?string $purchaseCost = null) use ($company, $unit, $warehouse, $owner): Product {
         $product = app(ProductCatalogService::class)->createProduct($company, [
             'base_unit_id' => $unit->id,
             'name_ar' => 'اختبار',
@@ -181,6 +181,7 @@ foreach ($specs as $spec) {
             'product_type' => Product::TYPE_STOCK,
             'track_stock' => true,
             'default_sale_price_base' => '10.000000',
+            'default_purchase_cost_base' => $purchaseCost,
             'active' => true,
         ], (int) $owner->id);
         app(PostOpeningStockAction::class)->execute(
@@ -200,7 +201,7 @@ foreach ($specs as $spec) {
         ? $createStockProduct('PAIRED-LOW-'.strtoupper($spec['key']), 'Synthetic limited stock', '1.000000')
         : null;
     $onlineRejectProduct = !empty($spec['with_online_reject_stock'])
-        ? $createStockProduct('PAIRED-ONLINE-REJECT-'.strtoupper($spec['key']), 'Synthetic online reject stock', '1.000000')
+        ? $createStockProduct('PAIRED-ONLINE-REJECT-'.strtoupper($spec['key']), 'Synthetic online reject stock', '1.000000', '2.123456')
         : null;
 
     $taxExclusive = null;

@@ -336,7 +336,7 @@ data class TraderUiState(
     private fun effectiveProductSearchSource(currentQuery: String): List<Product> {
         if (isScopeInvalidated) return emptyList()
         val trimmedCurrent = currentQuery.trim()
-        if (trimmedCurrent.isBlank()) return products
+        if (isNetworkOffline || trimmedCurrent.isBlank()) return products
         val committedQuery = productSearchQuery.trim()
         val serverResults = productSearchResults
         return when {

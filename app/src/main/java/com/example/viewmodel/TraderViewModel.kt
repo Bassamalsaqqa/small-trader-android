@@ -10,6 +10,8 @@ import com.example.data.OfflineDemoTraderRepository
 import com.example.data.SampleCatalog
 import com.example.data.TraderRepository
 import com.example.data.ProductionTraderRepository
+import com.example.model.CatalogDraft
+import com.example.model.ProductEditSnapshot
 import com.example.data.mobile.contract.ContractConstants
 import com.example.data.mobile.contract.ServerUlid
 import com.example.data.mobile.contract.v2.PaymentDecimalConsistency
@@ -794,7 +796,7 @@ class TraderViewModel(
         if (current.isQuickActionOpen) { setQuickActionOpen(false); return true }
         if (current.pendingAction != null) { consumeAction(); return true }
         if (current.isScannerSheetOpen) {
-            _uiState.update { it.copy(isScannerSheetOpen = false) }
+            setScannerSheetOpen(false)
             return true
         }
         if (current.isPrinterSheetOpen) {
@@ -1404,13 +1406,12 @@ class TraderViewModel(
                 val result = kotlinx.coroutines.withContext(Dispatchers.IO) {
                     repository.updateProductPrice(expected, newPriceIls, session)
                 }
+                syncEditedProduct(expected.id)
                 val success = if (result.isSuccess) {
-                    syncFromRepository()
-                    val formattedPrice = WesternFormatters.formatCurrency(newPriceIls, _uiState.value.businessInfo.defaultCurrency)
                     _uiState.update {
                         it.copy(
-                            lastInventoryActionMessageAr = "تم تحديث سعر البيع إلى $formattedPrice",
-                            lastInventoryActionMessageEn = "Selling price updated to $formattedPrice",
+                            lastInventoryActionMessageAr = "تم تأكيد تعديل سعر البيع",
+                            lastInventoryActionMessageEn = "Selling price change confirmed",
                             isInventoryActionError = false
                         )
                     }
@@ -1909,7 +1910,10 @@ class TraderViewModel(
     }
 
     // Barcode Scanner & Flashlight Hardware Control
+    private var scanJob: Job? = null
+
     fun setScannerSheetOpen(open: Boolean) {
+        if (!open) scanJob?.cancel()
         _uiState.update { it.copy(isScannerSheetOpen = open) }
     }
 
@@ -1918,13 +1922,58 @@ class TraderViewModel(
     }
 
     fun updateManualBarcodeInput(input: String) {
-        _uiState.update { it.copy(manualBarcodeInput = WesternFormatters.sanitizeWesternDigits(input)) }
+        if (input != _uiState.value.manualBarcodeInput) scanJob?.cancel()
+        _uiState.update { it.copy(manualBarcodeInput = if (it.currentSession.isDemoSession) WesternFormatters.sanitizeWesternDigits(input) else input) }
     }
 
     fun simulateBarcodeScan(product: Product) {
         if (!ensureActiveScope()) return
         val currentState = _uiState.value
         if (currentState.isPaymentUnverifiedHold || currentState.isSubmittingSale) return
+        if (!currentState.currentSession.isDemoSession) {
+            requestSaleScan(product.barcode.ifEmpty { product.catalogBarcodeHint.orEmpty() }, product)
+            return
+        }
+        applyScan(product)
+    }
+
+    private fun requestSaleScan(code: String, selected: Product? = null): Boolean {
+        val production = productionRepository ?: return false
+        val start = _uiState.value
+        if (scanJob?.isActive == true || start.isActionBusy || start.isSubmittingSale ||
+            start.isPaymentUnverifiedHold || !MerchantAction.SALE.allowed(start.currentSession)) return false
+        scanJob = viewModelScope.launch {
+            val verified = try {
+                production.resolveSaleBarcode(code)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
+            }
+            val now = _uiState.value
+            if (!ensureActiveScope() || now.currentSession != start.currentSession ||
+                now.saleSessionId != start.saleSessionId || now.currentScreen != start.currentScreen ||
+                now.isActionBusy || now.isSubmittingSale ||
+                now.isPaymentUnverifiedHold || now.manualBarcodeInput != start.manualBarcodeInput) return@launch
+            val local = now.products + now.productSearchResults.orEmpty() + listOfNotNull(selected)
+            if (verified == null || verified.productUnitId == null || local.any {
+                    if (it.id != verified.id) it.barcode == code || it.catalogBarcodeHint == code
+                    else it.productUnitId != verified.productUnitId ||
+                        it.conversionToBaseExact.compareTo(verified.conversionToBaseExact) != 0 ||
+                        (it.barcode.isNotEmpty() && it.barcode != code)
+                } || (selected != null && selected.id != verified.id)) {
+                showBanner("تعذر تأكيد الباركود والوحدة. اختر الصنف يدوياً",
+                    "Could not verify barcode and unit. Select the product manually.", isError = true)
+                return@launch
+            }
+            applyScan(verified)
+            if (selected == null) _uiState.update { it.copy(manualBarcodeInput = "") }
+        }
+        return true
+    }
+
+    private fun applyScan(product: Product) {
+        val currentState = _uiState.value
         val productInCatalog = currentState.products.firstOrNull { it.id == product.id }
             ?: currentState.productSearchResults?.firstOrNull { it.id == product.id }
             ?: product
@@ -1960,6 +2009,7 @@ class TraderViewModel(
     }
 
     fun simulateRandomBarcodeScan() {
+        if (!_uiState.value.currentSession.isDemoSession) return
         if (!ensureActiveScope()) return
         val state = _uiState.value
         if (state.isPaymentUnverifiedHold || state.isSubmittingSale) return
@@ -1977,12 +2027,13 @@ class TraderViewModel(
     fun submitManualBarcode(): Boolean {
         if (!ensureActiveScope()) return false
         val state = _uiState.value
-        val code = WesternFormatters.sanitizeWesternDigits(state.manualBarcodeInput.trim())
-        if (code.isEmpty()) return false
-        val candidates = (state.products + state.productSearchResults.orEmpty() + state.basket.map { it.product })
-            .distinctBy { it.id }
-        val matched = candidates.firstOrNull {
-            it.barcode.isNotBlank() && (it.barcode == code || it.barcode.endsWith(code))
+        val demo = state.currentSession.isDemoSession
+        val code = if (demo) WesternFormatters.sanitizeWesternDigits(state.manualBarcodeInput.trim()) else state.manualBarcodeInput
+        if (code.isBlank()) return false
+        if (!demo) return requestSaleScan(code)
+        val candidates = state.products + state.productSearchResults.orEmpty()
+        val matched = (candidates + state.basket.map { it.product }).distinctBy { it.id }.firstOrNull {
+            it.barcode.isNotBlank() && it.barcode.endsWith(code)
         }
         return if (matched != null) {
             simulateBarcodeScan(matched)
@@ -4558,6 +4609,46 @@ class TraderViewModel(
     // Interactive Demo Extensions: Product CRUD, Drafts, Quotations, GRN & Shift
     // =========================================================================
 
+    private fun syncEditedProduct(id: String) {
+        if (!ensureActiveScope()) return
+        productSearchJob?.cancel()
+        productSearchGeneration++
+        _uiState.update { state ->
+            val current = repository.findProductById(id)
+            state.copy(
+                products = repository.getProducts(),
+                productSearchResults = state.productSearchResults?.mapNotNull { if (it.id == id) current else it },
+                isSearchingProducts = false,
+                selectedProductForDetail = state.selectedProductForDetail?.let { if (it.id == id) current else it }
+            )
+        }
+    }
+
+    suspend fun loadProductEdit(id: String): ProductEditSnapshot =
+        (repository as ProductionTraderRepository).loadProductEdit(id)
+
+    suspend fun saveProductEdit(original: ProductEditSnapshot, draft: CatalogDraft) {
+        val live = repository as ProductionTraderRepository
+        check(acquireActionLock())
+        try {
+            try {
+                live.saveProductEdit(original, draft)
+            } finally {
+                syncEditedProduct(original.productId)
+            }
+            check(live.isScopeActive())
+            _uiState.update { state ->
+                state.copy(
+                    isInventoryActionError = false,
+                    lastInventoryActionMessageAr = "تم حفظ تعديلات الصنف",
+                    lastInventoryActionMessageEn = "Product changes saved"
+                )
+            }
+        } finally {
+            releaseActionLock()
+        }
+    }
+
     fun saveProduct(
         productId: String?,
         nameAr: String,
@@ -5249,7 +5340,8 @@ class TraderViewModel(
                 nameAr = freshItem.name,
                 nameEn = freshItem.name,
                 sku = freshItem.sku,
-                barcode = freshItem.barcode ?: freshItem.sku,
+                barcode = "",
+                catalogBarcodeHint = null,
                 isStockTracked = freshItem.isTracked,
                 stockCountExact = freshItem.availableQuantity.value,
                 stockCount = freshItem.availableQuantity.value.toInt(),
@@ -5955,7 +6047,7 @@ class TraderViewModel(
     fun searchProductsOnServer(query: String) {
         if (!ensureActiveScope()) return
         val session = _uiState.value.currentSession
-        if (session.isDemoSession) {
+        if (session.isDemoSession || _uiState.value.isNetworkOffline) {
             productSearchJob?.cancel()
             productSearchGeneration++
             _uiState.update {

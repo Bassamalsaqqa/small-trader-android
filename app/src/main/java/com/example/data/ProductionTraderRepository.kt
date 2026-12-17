@@ -1,5 +1,6 @@
 package com.example.data
 
+import com.example.model.ProductEditSnapshot
 import com.example.data.mobile.client.MobileMerchantApiClient
 import com.example.data.mobile.contract.CanonicalJsonSerializer
 import com.example.data.mobile.contract.ClientUuid
@@ -105,7 +106,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.flow.updateAndGet
+import com.example.model.CatalogDraft
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.example.data.mobile.outbox.OutboxStatus
@@ -586,6 +587,7 @@ class ProductionTraderRepository(
 
     // Reactive StateFlows for all domain entities
     private val _productsFlow = MutableStateFlow<List<Product>>(emptyList())
+    private val catalogVersion = java.util.concurrent.atomic.AtomicLong()
     override val productsFlow: StateFlow<List<Product>> = _productsFlow.asStateFlow()
 
     private val _customersFlow = MutableStateFlow<List<Customer>>(emptyList())
@@ -680,12 +682,23 @@ class ProductionTraderRepository(
             try {
                 val pages = offlineLeaseStore.getCatalogPages(companyId, actorId, deviceId)
                 if (pages.isNotEmpty()) {
-                    val products = pages.flatMap { bytes -> com.example.data.mobile.readclient.ProductCatalogResponse.fromStrictJson(StrictJsonParser.parseObject(String(bytes, Charsets.UTF_8))).products }
+                    val products = pages.flatMap { bytes ->
+                        val page = com.example.data.mobile.readclient.ProductCatalogResponse.fromStrictJson(
+                            StrictJsonParser.parseObject(String(bytes, Charsets.UTF_8))
+                        )
+                        require(page.companyId == companyId)
+                        page.products
+                    }
                     requireOfflineScope()
-                    _productsFlow.value = products.map { mapProductFromCatalog(it) }
+                    val edited = commandStore.editedProductIds(companyId.value, actorId.value, deviceId.value)
+                    val cached = products.map {
+                        val row = mapProductFromCatalog(it)
+                        if (row.id in edited) row.copy(barcode = "", catalogBarcodeHint = null) else row
+                    }
+                    _productsFlow.update { if (catalogVersion.get() == 0L) cached else it }
                 }
             } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
-            catch (_: Exception) { _productsFlow.value = emptyList() }
+            catch (_: Exception) { /* Never erase a newer online refresh. */ }
         }
         if (autoRefresh) refreshFromBackend()
     }
@@ -739,6 +752,7 @@ class ProductionTraderRepository(
             requireActiveScope()
             require(isOfflineSalesCapabilityEnabled && !isNetworkOffline)
             require(maxPages > 0 && maxProducts > 0)
+            val started = catalogVersion.get()
             val pages = ArrayList<ByteArray>()
             val products = ArrayList<Product>()
             val cursors = HashSet<String>()
@@ -761,8 +775,9 @@ class ProductionTraderRepository(
                 if (cursor != null) require(cursors.add(cursor)) { "Catalog cursor repeated" }
             } while (cursor != null)
             requireActiveScope()
+            check(started == catalogVersion.get())
             offlineLeaseStore.saveCatalogPages(companyId, actorId, deviceId, requireNotNull(version), pages)
-            _productsFlow.value = products
+            _productsFlow.update { if (started == catalogVersion.get()) products else it }
             Result.success(Unit)
         } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
         catch (error: Exception) { Result.failure(error) }
@@ -771,11 +786,14 @@ class ProductionTraderRepository(
     override suspend fun refreshProducts(): Result<Unit> = withContext(ioDispatcher) {
         try {
             requireActiveScope()
+            val version = catalogVersion.incrementAndGet()
             var verifiedPage: ByteArray? = null
             val page = apiClient.getProducts(companyId, limit = 50, verifiedBytes = { verifiedPage = it }).getOrThrow()
             require(page.companyId == companyId)
             val mapped = page.products.map { item -> mapProductFromCatalog(item) }
-            _productsFlow.value = mapped
+            requireActiveScope()
+            _productsFlow.update { if (version == catalogVersion.get()) mapped else it }
+            if (version != catalogVersion.get()) return@withContext Result.success(Unit)
             _productsHasMoreFlow.value = page.hasMore
             if (!page.hasMore && offlineLeaseStore.getLease(companyId, actorId, deviceId) == null) offlineLeaseStore.saveCatalogPages(companyId, actorId, deviceId,
                 page.catalogSnapshotVersion, listOf(requireNotNull(verifiedPage)))
@@ -859,11 +877,60 @@ class ProductionTraderRepository(
         }
     }
 
+    // Preserve the last verified search result even when it is outside the first page.
+    @Volatile private var verifiedSearch: Pair<Long, Product>? = null
+
+    private fun verifiesSaleCode(row: Product, code: String, scope: CurrentAuthScope): Boolean {
+        val unit = row.productUnitId ?: return false
+        val detail = apiClient.getProduct(companyId, ServerUlid.parse(row.id)).getOrNull()?.properties
+        check(requireActiveScope() == scope)
+        return (detail?.get("id") as? StrictJsonString)?.value == row.id &&
+            (detail?.get("sale_unit_id") as? StrictJsonString)?.value == unit &&
+            (detail?.get("sale_barcode") as? StrictJsonString)?.value == code
+    }
+
+    internal suspend fun resolveSaleBarcode(code: String): Product? = withContext(ioDispatcher) {
+        if (code.isBlank() || code != code.trim() || code.length > 128 || !isScopeActive() ||
+            "sales.invoice.create" !in permissions ||
+            ("inventory.stock.view" !in permissions && "inventory.product.manage" !in permissions)
+        ) return@withContext null
+        val version = catalogVersion.get()
+        val rows = _productsFlow.value
+        val candidates = rows.filter { it.barcode == code || it.catalogBarcodeHint == code }
+        val row = candidates.singleOrNull()
+        if (row == null && candidates.isNotEmpty()) return@withContext null
+        if (row != null && rows.count { it.id == row.id } != 1) return@withContext null
+        // Only a detail-confirmed mapping in this scoped catalog survives a network outage.
+        if (row != null && (row.catalogBarcodeHint != code || row.productUnitId == null)) return@withContext null
+        if (row != null && row.barcode == code) return@withContext row
+        val previous = verifiedSearch?.takeIf { it.first == version && it.second.barcode == code }?.second
+        if (previous != null && (row?.copy(barcode = code) == previous ||
+                (row == null && rows.none { it.id == previous.id }))) return@withContext previous
+        if (isNetworkOffline) return@withContext null
+        val before = requireActiveScope()
+        val verified = if (row != null && !_productsHasMoreFlow.value) {
+            if (!verifiesSaleCode(row, code, before)) return@withContext null
+            row.copy(barcode = code)
+        } else {
+            // A partial catalog cannot establish uniqueness. Search once, never per row.
+            searchProductsOnServer(code).getOrNull()?.singleOrNull { it.barcode == code }
+                ?: return@withContext null
+        }
+        check(requireActiveScope() == before)
+        if (version != catalogVersion.get() || rows !== _productsFlow.value) return@withContext null
+        if (row != null) {
+            if (row.copy(barcode = code) != verified) return@withContext null
+            if (!_productsFlow.compareAndSet(rows, rows.map { if (it === row) verified else it })) return@withContext null
+        } else if (rows.any { it.id == verified.id }) return@withContext null
+        verified
+    }
+
     override suspend fun searchProductsOnServer(query: String, limit: Int): Result<List<Product>> = withContext(ioDispatcher) {
         if (authScopeProvider != null && !isScopeActive()) {
             return@withContext Result.failure(SecurityException("Scope validation failed: current session is superseded or revoked."))
         }
         val before = requireActiveScope()
+        val version = catalogVersion.get()
         val trimmed = query.trim()
         if (trimmed.isBlank()) {
             return@withContext Result.success(_productsFlow.value.take(limit))
@@ -874,7 +941,16 @@ class ProductionTraderRepository(
                 kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.let { if (!it.isActive) throw kotlinx.coroutines.CancellationException() }
                 check(requireActiveScope() == before) { "Session changed during product search" }
                 val page = res.getOrThrow()
+                require(page.companyId == companyId)
                 val list = page.products.map { item -> mapProductFromCatalog(item) }
+                val exact = page.products.singleOrNull { it.barcode == trimmed }
+                val candidate = list.singleOrNull { it.id == exact?.id?.value && it.catalogBarcodeHint == trimmed }
+                if (!page.hasMore && candidate != null && list.count { it.id == candidate.id } == 1 &&
+                    verifiesSaleCode(candidate, trimmed, before)) {
+                    val verified = candidate.copy(barcode = trimmed)
+                    if (catalogVersion.get() == version) verifiedSearch = version to verified
+                    return@withContext Result.success(list.map { if (it === candidate) verified else it })
+                }
                 Result.success(list)
             } else {
                 Result.failure(res.exceptionOrNull() ?: RuntimeException("Failed to search products"))
@@ -1171,7 +1247,15 @@ class ProductionTraderRepository(
             nameAr = item.name,
             nameEn = item.name,
             category = ProductCategory.ALL,
-            barcode = item.barcode ?: item.sku,
+            // Lists (including restored pages) may describe a different or unspecified package.
+            barcode = "",
+            catalogBarcodeHint = item.barcode?.takeIf {
+                val unit = item.units.singleOrNull { it.isDefaultSale }
+                unit != null && unit.productUnitId == item.defaultUnit.productUnitId &&
+                    unit.unitId == item.defaultUnit.unitId && unit.unitId == unit.productUnitId &&
+                    unit.conversionToBase.value.compareTo(item.defaultUnit.conversionToBase.value) == 0 &&
+                    item.units.count { it.unitId == unit.unitId || it.productUnitId == unit.productUnitId } == 1
+            },
             priceExact = priceExact,
             costExact = null,
             unitAr = resolvedUnitAr,
@@ -1229,14 +1313,89 @@ class ProductionTraderRepository(
 
     override fun findProductById(id: String): Product? = _productsFlow.value.firstOrNull { it.id == id }
 
+    // Snapshots belong to one authenticated generation. Pending writes survive it.
+    private val editScope = Any()
+
+    internal class PreviousEditConfirmed : IllegalStateException(
+        "تم تأكيد التعديل السابق. راجع الصنف مجدداً | Previous edit confirmed. Review the product again."
+    )
+
+    private suspend fun submitProductEdit(id: String, payload: String, beforeNew: suspend () -> Unit = {}) {
+        val scope = requireActiveScope()
+        val type = "product.edit.$id"
+        val pending = commandStore.getActiveDraftRecord(companyId.value, actorId.value, deviceId.value, type)
+        val requested = CanonicalJsonSerializer.serializeToUtf8Bytes(StrictJsonParser.parseObject(payload))
+        val bytes = pending?.let(commandStore::decryptPayload) ?: requested
+        val key = pending?.idempotencyKey ?: UUID.randomUUID().toString()
+        val body = bytes.decodeToString()
+        val fields = StrictJsonParser.parseObject(body).properties
+        val price = fields["sale_price_change"]?.asObject()?.properties?.getValue("price")?.asString()
+        val edit = fields["catalog_edit"]?.asObject()?.properties
+        val code = edit?.get("barcode")?.asObject()?.properties?.getValue("value")?.asString()
+        check(price != null || edit != null)
+        check(edit?.containsKey("cost") != true || currentSession.canViewCost())
+        if (pending == null) beforeNew()
+        check(requireActiveScope() == scope)
+        val result = executeDurableCommand(type, pending?.commandId ?: key, key, bytes, validateResponse = { response ->
+            runCatching {
+                val ack = response.properties
+                check(ack["id"]?.asString() == id)
+                if (price != null) {
+                    check(ack["sale_price"]?.asString()?.toBigDecimal()?.compareTo(price.toBigDecimal()) == 0)
+                } else {
+                    check((ack["catalog_saved"] as? StrictJsonBoolean)?.value == true)
+                    check(code == null || ack["barcode"]?.asString() == code)
+                }
+                response
+            }
+        }) { originalKey -> apiClient.putProduct(companyId, ServerUlid.parse(id), body, originalKey) }
+        refreshEditedProduct(id, scope)
+        result.getOrThrow()
+        if (!bytes.contentEquals(requested)) throw PreviousEditConfirmed()
+    }
+
+    private suspend fun refreshEditedProduct(id: String, scope: CurrentAuthScope) {
+        // An acknowledgement describes the original write, possibly before later edits.
+        val version = catalogVersion.incrementAndGet()
+        _productsFlow.update { rows ->
+            rows.map { if (it.id == id) it.copy(barcode = "", catalogBarcodeHint = null) else it }
+        }
+        val item = lookupProductsByIds(listOf(id), defaultWarehouse.id.value).getOrNull()?.productsById?.get(id)
+        val detail = item?.let {
+            try { loadProductEdit(id) }
+            catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled }
+            catch (_: Exception) { null }
+        }
+        val fresh = item?.let { mapProductFromCatalog(it) }?.let { row ->
+            val confirmedCode = row.catalogBarcodeHint?.takeIf {
+                detail?.saleUnitId == row.productUnitId && detail?.saleBarcode == it
+            }
+            row.copy(
+                nameAr = detail?.nameAr ?: row.nameAr,
+                nameEn = detail?.nameEn ?: row.nameEn,
+                costExact = detail?.cost,
+                barcode = confirmedCode.orEmpty(),
+                catalogBarcodeHint = confirmedCode
+            )
+        }
+        check(requireActiveScope() == scope)
+        _productsFlow.update { rows ->
+            if (version != catalogVersion.get()) rows
+            else if (fresh == null) rows.filterNot { it.id == id }
+            else if (rows.none { it.id == id }) rows + fresh
+            else rows.map { if (it.id == id) fresh else it }
+        }
+    }
+
     override suspend fun updateProductPrice(expected: Product, newPriceIls: BigDecimal, operator: UserSession): Result<Unit> = withContext(ioDispatcher) {
         val currentScope = authScopeProvider?.invoke()
         if (authScopeProvider != null && (currentScope == null || currentScope.companyId != companyId || currentScope.actorId != actorId || currentScope.deviceId != deviceId)) {
             return@withContext Result.failure(SecurityException("Scope validation failed: current session is superseded or revoked."))
         }
+        if (!isScopeActive() || operator.id != currentSession.id || operator.isDemoSession || !operator.canEditProducts() || !currentSession.canEditProducts()) {
+            return@withContext Result.failure(SecurityException("Session changed"))
+        }
         val productId = expected.id
-        val currentProd = findProductById(productId)
-        if (currentProd == null || !expected.matchesSalePrice(currentProd)) return@withContext stalePriceFailure()
         if (!ServerUlid.isValid(productId)) {
             return@withContext Result.failure(IllegalArgumentException("Invalid product ULID: $productId"))
         }
@@ -1245,20 +1404,15 @@ class ProductionTraderRepository(
             return@withContext Result.failure(IllegalArgumentException("راجع الوحدة والسعر | Check the unit and price"))
         }
         val newPriceExact = newPriceIls.setScale(currencyMinorUnits, RoundingMode.UNNECESSARY)
-        val res = apiClient.changeSalePrice(companyId, ServerUlid.parse(productId), ServerUlid.parse(unit), expected.priceExact, newPriceExact)
-        if (res.isSuccess) {
-            requireActiveScope()
-            val fields = res.getOrThrow().properties
-            if (fields["id"]?.asString() != productId || fields["sale_price"]?.asString()?.toBigDecimalOrNull()?.compareTo(newPriceExact) != 0) {
-                return@withContext Result.failure(IllegalStateException("لم يتم تأكيد السعر | Price not confirmed"))
+        runCatching {
+            submitProductEdit(productId, apiClient.pricePayload(ServerUlid.parse(unit), expected.priceExact, newPriceExact)) {
+                val cached = findProductById(productId)
+                if (cached != null && !expected.matchesSalePrice(cached)) stalePriceFailure().getOrThrow()
+                check(loadProductEdit(productId).supportsPrice(unit)) {
+                    "لا يمكن تعديل سعر هذه الوحدة | This unit’s price cannot be edited"
+                }
             }
-            _productsFlow.update { list ->
-                list.map { if (expected.matchesSalePrice(it)) it.copy(priceExact = newPriceExact) else it }
-            }
-            Result.success(Unit)
-        } else {
-            Result.failure(res.exceptionOrNull() ?: RuntimeException("Price update failed"))
-        }
+        }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
     }
 
     override suspend fun adjustProductStock(
@@ -1447,6 +1601,32 @@ class ProductionTraderRepository(
         _purchasesFlow.update { listOf(bill) + it.filter { b -> b.id != bill.id } }
     }
 
+    suspend fun loadProductEdit(productId: String): ProductEditSnapshot = withContext(ioDispatcher) {
+        check(isScopeActive() && currentSession.canEditProducts())
+        val fields = apiClient.getProduct(companyId, ServerUlid.parse(productId)).getOrThrow().properties
+        check(isScopeActive() && fields.getValue("id").asString() == productId)
+        fun enabled(key: String) = (fields[key] as? StrictJsonBoolean)?.value == true
+        fun nullable(key: String) = fields.getValue(key).let { if (it is StrictJsonNull) null else it.asString() }
+        val visible = currentSession.canViewCost() && enabled("can_edit_cost")
+        val names = enabled("can_edit_names")
+        ProductEditSnapshot(
+            productId, fields.getValue("base_unit").asObject().properties.getValue("id").asString(),
+            nullable("barcode")?.ifEmpty { null }, enabled("can_edit_barcode"),
+            if (visible) nullable("cost_ils")?.toBigDecimal() else null, visible,
+            if (names) nullable("name_ar") else null, if (names) nullable("name_en") else null,
+            names, editScope,
+            (fields["sale_unit_id"] as? StrictJsonString)?.value,
+            (fields["sale_barcode"] as? StrictJsonString)?.value,
+            enabled("can_edit_sale_price")
+        )
+    }
+
+    suspend fun saveProductEdit(original: ProductEditSnapshot, draft: CatalogDraft) = withContext(ioDispatcher) {
+        check(isScopeActive() && original.scope === editScope && currentSession.canEditProducts())
+        check(draft.cost == null || (currentSession.canViewCost() && original.canEditCost))
+        submitProductEdit(original.productId, apiClient.catalogPayload(original, draft))
+    }
+
     override suspend fun saveProduct(
         productId: String?,
         nameAr: String,
@@ -1475,30 +1655,8 @@ class ProductionTraderRepository(
         }
         val costExact = costIls
 
-        if (productId != null && ServerUlid.isValid(productId)) {
-            val res = apiClient.updateProduct(
-                companyId = companyId,
-                productId = ServerUlid.parse(productId),
-                nameAr = nameAr,
-                nameEn = nameEn,
-                barcode = barcode,
-                costIls = costExact
-            )
-            if (res.isSuccess) {
-                // Metadata responses cannot establish a new sale price or unit.
-                val updated = _productsFlow.updateAndGet { list ->
-                    list.map { current ->
-                        if (current.id != productId) current else current.copy(
-                            nameAr = nameAr, nameEn = nameEn.ifBlank { current.nameEn },
-                            costExact = costExact ?: current.costExact
-                        )
-                    }
-                }.firstOrNull { it.id == productId }
-                    ?: return@withContext Result.failure(IllegalStateException("Reload the catalog"))
-                Result.success(updated)
-            } else {
-                Result.failure(res.exceptionOrNull() ?: RuntimeException("Product update failed"))
-            }
+        if (productId != null) {
+            Result.failure(IllegalStateException("أعد تحميل الصنف | Reload the product"))
         } else {
             val priceExact = priceIls
             val baseUnitId = bootstrapUnits.firstOrNull()?.id
@@ -1663,7 +1821,7 @@ class ProductionTraderRepository(
             nameAr = resolvedNameAr,
             nameEn = resolvedNameEn,
             category = ProductCategory.ALL,
-            barcode = cachedItem?.barcode ?: cachedItem?.sku ?: "",
+            barcode = cachedItem?.barcode.orEmpty(),
             priceExact = unitPrice,
             unitAr = resolvedUnitAr,
             unitEn = resolvedUnitEn,

@@ -70,14 +70,80 @@ class PairedProductionSaleTest {
         val body: String
     )
 
-    private fun qualifyLegacyPurchase(
-        transport: ReadClientTransport, origin: String, company: ServerUlid,
-        fixture: StrictJsonObject, token: () -> String
+    private fun qualifyCatalogReplay(
+        transport: ReadClientTransport, origin: String, company: ServerUlid, productId: String, token: String
     ) {
+        val client = MobileMerchantApiClient(transport, origin) { token }
+        fun read(expected: String): String {
+            val detail = client.getProduct(company, ServerUlid.parse(productId)).getOrThrow()
+            assertEquals(productId, detail.require("id").asString())
+            assertEquals(expected, detail.require("name_en").asString())
+            assertEquals("اختبار", detail.require("name_ar").asString())
+            assertEquals("2.123456", detail.require("purchase_cost").asString())
+            assertEquals("10.000000", detail.require("sale_price").asString())
+            return detail.require("base_unit").asObject().require("id").asString()
+        }
+
+        val original = "Synthetic online reject stock"
+        val unit = read(original)
+        fun rename(previous: String, value: String, key: String = java.util.UUID.randomUUID().toString()) =
+            TransportRequest(
+                method = HttpMethod.PUT,
+                path = "/api/mobile/v1/companies/${company.value}/products/$productId",
+                baseOrigin = origin,
+                headers = mapOf("Accept" to "application/json", "Authorization" to "Bearer $token", "Idempotency-Key" to key),
+                body = """{"catalog_edit":{"unit_id":"$unit","name_en":{"previous":"$previous","value":"$value"}}}"""
+            )
+
+        fun saved(response: TransportResponse): StrictJsonObject {
+            assertEquals(200, response.statusCode)
+            val result = StrictJsonParser.parseObject(response.body)
+            assertEquals(productId, result.require("id").asString())
+            assertEquals(StrictJsonBoolean(true), result.require("catalog_saved"))
+            return result
+        }
+
+        val key = java.util.UUID.randomUUID().toString()
+        val first = rename(original, "First rename", key)
+        var committed: StrictJsonObject? = null
+        val losingTransport = object : ReadClientTransport {
+            override fun execute(request: TransportRequest): TransportResponse {
+                committed = saved(transport.execute(request))
+                throw HttpTransportException(HttpTransportException.CATEGORY_NETWORK_IO, "Dropped catalog ACK")
+            }
+        }
+        val lost = runCatching { losingTransport.execute(first) }.exceptionOrNull()
+        assertEquals(HttpTransportException.CATEGORY_NETWORK_IO, (lost as? HttpTransportException)?.category)
+        read("First rename")
+        saved(transport.execute(rename("First rename", "Latest rename")))
+        assertEquals(checkNotNull(committed), saved(transport.execute(first)))
+        read("Latest rename")
+        val conflict = transport.execute(rename("Latest rename", "Unexpected rename", key))
+        assertEquals(409, conflict.statusCode)
+        assertEquals("IDEMPOTENCY_KEY_CONFLICT", StrictJsonParser.parseObject(conflict.body)
+            .require("error").asObject().require("code").asString())
+        read("Latest rename")
+        saved(transport.execute(rename("Latest rename", original)))
+        read(original)
+    }
+
+    private suspend fun qualifyLegacyPurchase(
+        transport: ReadClientTransport, origin: String, company: ServerUlid,
+        fixture: StrictJsonObject, repo: ProductionTraderRepository,
+        exchanges: List<RecordedHttpExchange>, token: () -> String
+    ) {
+        val store = repo.commandStore
+        val start = exchanges.size
         val key = "purch-${java.util.UUID.randomUUID()}"
         val product = fixture.require("purchase_product").asString()
         // ec26974f persisted only these UTF-8 bytes and the original key.
         val retained = """[{"product_id":"$product","quantity":"1.000000","unit_cost_ils":"100.000000"}]""".toByteArray()
+        val op = repo.getDraftOperationId("purchase")
+        val digest = "sha256:" + java.security.MessageDigest.getInstance("SHA-256")
+            .digest(retained).joinToString("") { "%02x".format(it) }
+        store.recordPendingCommand(company.value, op, repo.actorId.value, repo.deviceId.value, "purchase.bill",
+            key, digest, retained)
+        assertTrue(store.markSubmitted(company.value, op))
         var committed: StrictJsonObject? = null
         val losingTransport = object : ReadClientTransport {
             override fun execute(request: TransportRequest): TransportResponse {
@@ -93,15 +159,37 @@ class PairedProductionSaleTest {
             retained.decodeToString(), paidNow = BigDecimal("0.000000"), idempotencyKey = key
         )
         assertTrue(lost.isFailure)
+        assertTrue(store.markUnknownAck(company.value, op, "Dropped purchase ACK"))
+        assertTrue(repo.needsPurchaseRecovery())
         val receipt = checkNotNull(committed)
         assertEquals("100.00", receipt.require("total_ils").asString())
-        val body = StrictJsonObject(mapOf(
-            "idempotency_key" to StrictJsonString(key),
-            "lines" to StrictJsonParser.parse(retained.decodeToString()).asArray()
-        ))
-        val recovered = MobileMerchantApiClient(transport, origin, token)
-            .recoverPurchase(company, CanonicalJsonSerializer.serialize(body)).getOrThrow()
-        assertEquals(receipt, recovered)
+
+        // The paired verifier expects one read-only proof. Check the repository's own lookup below.
+        val bill = repo.recoverPurchase(op).getOrThrow()
+        assertEquals(receipt.require("id").asString(), bill.id)
+        assertEquals(receipt.require("bill_number").asString(), bill.billNumber)
+        assertEquals(fixture.require("purchase_vendor").asString(), bill.supplierId)
+        assertEquals(fixture.require("currency").asString(), bill.currency)
+        assertEquals(2, bill.currencyMinorUnits)
+        assertEquals(0, BigDecimal("100.00").compareTo(bill.totalExact))
+        assertEquals(0, bill.paidExact.signum())
+        val line = bill.lines.single()
+        assertEquals(product, line.productId)
+        assertEquals(0, BigDecimal.ONE.compareTo(line.quantityExact))
+        assertEquals(0, line.receivedQuantityExact.signum())
+        assertEquals(0, BigDecimal("100.000000").compareTo(requireNotNull(line.unitCostExact)))
+        assertEquals(CommandStatus.COMPLETED,
+            store.findCommand(company.value, repo.actorId.value, repo.deviceId.value, key)?.status)
+        assertTrue(repo.needsPurchaseRecovery())
+        assertNotEquals(op, repo.rotateDraftOperationId("purchase"))
+        assertFalse(repo.needsPurchaseRecovery())
+
+        val calls = exchanges.drop(start)
+        val path = "/api/mobile/v1/companies/${company.value}/purchases"
+        assertEquals(1, calls.count { it.method == HttpMethod.POST && it.path == path })
+        val lookup = calls.single { it.method == HttpMethod.POST && it.path == "$path/recovery" }
+        assertEquals(receipt, StrictJsonParser.parseObject(lookup.body))
+        assertEquals(200, calls.single { it.method == HttpMethod.GET && it.path == "$path/${bill.id}" }.statusCode)
     }
 
     private fun privateJson(path: String): StrictJsonObject {
@@ -920,7 +1008,8 @@ class PairedProductionSaleTest {
                                     )
                                     val (_, mgrRepo) = mgrPair
                                     try {
-                                        qualifyLegacyPurchase(transport, origin, company, fixture) { managerLogin.token }
+                                        qualifyCatalogReplay(transport, origin, company, onlineRejectId, managerLogin.token)
+                                        qualifyLegacyPurchase(transport, origin, company, fixture, mgrRepo, allExchanges) { managerLogin.token }
                                         // Exercise the same on-demand reads as the live expense screen.
                                         val utilities = mgrRepo.loadExpenseCategories().getOrThrow().single { it.code == "PAIR-UTIL" }
                                         mgrRepo.refreshExpenses().getOrThrow()

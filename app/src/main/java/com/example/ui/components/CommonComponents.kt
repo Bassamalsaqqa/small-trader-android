@@ -1014,7 +1014,7 @@ fun SimulatedBarcodeScannerSheet(
                     shape = RoundedCornerShape(12.dp),
                     placeholder = {
                         Text(
-                            text = lang.tr(
+                            text = if (!state.currentSession.isDemoSession) lang.tr("الباركود الكامل", "Full barcode") else lang.tr(
                                 "رقم الباركود أو آخر 4 أرقام (مثال: 1014)",
                                 "Full barcode or last 4 digits (e.g. 1014)"
                             ),
@@ -1037,7 +1037,7 @@ fun SimulatedBarcodeScannerSheet(
                         fontWeight = FontWeight.SemiBold
                     ),
                     keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Number,
+                        keyboardType = if (state.currentSession.isDemoSession) KeyboardType.Number else KeyboardType.Text,
                         imeAction = ImeAction.Done
                     ),
                     keyboardActions = KeyboardActions(onDone = { onSubmitManual() })
@@ -1117,7 +1117,7 @@ fun SimulatedBarcodeScannerSheet(
                         }
                     }
 
-                    OutlinedButton(
+                    if (state.currentSession.isDemoSession) OutlinedButton(
                         onClick = onScanRandom,
                         shape = RoundedCornerShape(10.dp),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
