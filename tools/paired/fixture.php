@@ -81,6 +81,8 @@ $assignManagerMember = static function (Company $company, User $member): void {
         'money.receipt.view',
         'inventory.stock.view',
         'inventory.stock.adjust',
+        'purchasing.purchase.view', 'purchasing.cost.view',
+        'purchasing.purchase.create', 'purchasing.purchase.post',
         'money.expense.view',
         'money.expense.manage',
     ]);
@@ -251,7 +253,18 @@ foreach ($specs as $spec) {
         'max_offline_total_amount' => '1000.000000',
     ]);
 
+    $purchase = [];
+    if ($spec['with_extra_members']) {
+        $vendor = app(App\Services\Purchasing\VendorCatalogService::class)->save($company, $owner, [
+            'name_ar' => 'مورد تجريبي', 'name_en' => 'Paired vendor', 'default_currency_code' => $currency,
+        ]);
+        $purchase = [
+            'purchase_vendor' => (string) $vendor->public_id,
+            'purchase_product' => (string) $createStockProduct('PAIR-PURCH', 'Purchase only', '1.000000')->public_id,
+        ];
+    }
     $fixtures[] = [
+        ...$purchase,
         'key' => $spec['key'],
         'company' => (string) $company->public_id,
         'currency' => $currency,

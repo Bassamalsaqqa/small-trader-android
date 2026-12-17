@@ -935,6 +935,13 @@ $assertFixtureExactStockAndSnapshots = static function (Company $company, array 
 };
 
 CompanyScope::executeWithoutScope(function () use ($handoff, $fixtureSpecs, $assertCompanyCountsAndRecon, $assertFixtureExactStockAndSnapshots): void {
+    $proof = file_get_contents(getenv('PAIRED_PRIVATE_DIR').'/purchase-proof');
+    $db = Illuminate\Support\Facades\DB::class;
+    if (! preg_match('/\A([a-f0-9]{64}) \1\n\z/', (string) $proof)
+        || $db::table('purchases')->count() !== 1 || $db::table('purchase_lines')->count() !== 1
+        || $db::table('vendor_payments')->exists() || $db::table('vendor_payment_allocations')->exists()) {
+        throw new RuntimeException('Missing or non-unique read-only purchase recovery proof.');
+    }
     $seenKeys = [];
     $summary = ['fixtures' => [], 'reconciliations' => [
         'AccountingReconciliationService',
@@ -958,6 +965,29 @@ CompanyScope::executeWithoutScope(function () use ($handoff, $fixtureSpecs, $ass
         }
         $company = $assertCompanyCountsAndRecon((string) $fixture['company'], $spec['expected_sales'], $spec['expected_rejected_online_receipts']);
         $assertFixtureExactStockAndSnapshots($company, $fixture, $spec);
+        if (isset($fixture['purchase_product'])) {
+            $bill = $db::table('purchases')->where('company_id', $company->id)->where('is_staged', true)
+                ->whereNotNull('posted_at')->whereNotNull('posting_batch_id')->sole();
+            $product = Product::where('company_id', $company->id)->where('public_id', $fixture['purchase_product'])->firstOrFail();
+            $movement = StockMovement::where('company_id', $company->id)->where('product_id', $product->id)
+                ->where('movement_type', StockMovement::TYPE_PURCHASE)->sole();
+            $transit = $db::table('warehouses')->where('company_id', $company->id)
+                ->where('id', $bill->warehouse_id)->where('is_transit', true)->sole();
+            $line = $db::table('purchase_lines')->where('purchase_id', $bill->id)
+                ->where('product_id', $product->id)->sole();
+            $balances = InventoryBalance::where('company_id', $company->id)->where('product_id', $product->id)->get();
+            $inTransit = $balances->where('warehouse_id', $transit->id)->sole();
+            $available = $balances->where('warehouse_id', '!=', $transit->id)->sole();
+            if ((int) $movement->warehouse_id !== (int) $transit->id
+                || (int) $line->stock_movement_id !== (int) $movement->id
+                || ! BigDecimal::of($inTransit->quantity_base)->isEqualTo('1')
+                || ! BigDecimal::of($available->quantity_base)->isEqualTo('1')
+                || ! BigDecimal::of($movement->quantity_delta_base)->isEqualTo('1.000000')
+                || ! BigDecimal::of($bill->grand_total_currency)->isEqualTo('100.000000')) {
+                throw new RuntimeException('Unexpected staged purchase movement, transit balance, available stock or total.');
+            }
+            $summary['legacy_credit_recovered'] = true;
+        }
         $summary['fixtures'][$key] = [
             'currency' => $spec['currency'],
             'sales_invoices' => $spec['expected_sales'],
@@ -979,6 +1009,9 @@ CompanyScope::executeWithoutScope(function () use ($handoff, $fixtureSpecs, $ass
         throw new RuntimeException('Handoff fixture keys do not match expected specification set.');
     }
 
+    if (empty($summary["legacy_credit_recovered"])) {
+        throw new RuntimeException("Missing legacy credit fixture.");
+    }
     $foreignCompany = $assertCompanyCountsAndRecon((string) $handoff['foreign_company'], 0);
     if (StockMovement::where('company_id', $foreignCompany->id)->count() !== 0
         || InventoryBalance::where('company_id', $foreignCompany->id)->count() !== 0
