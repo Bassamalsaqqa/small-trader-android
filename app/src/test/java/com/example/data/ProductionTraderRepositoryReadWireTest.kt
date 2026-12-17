@@ -20,6 +20,18 @@ import com.example.model.ProductCategory
 import com.example.model.CatalogDraft
 import com.example.data.mobile.contract.StrictJsonParser
 import com.example.data.mobile.contract.StrictJsonNull
+import androidx.lifecycle.viewModelScope
+import com.example.model.TraderScreen
+import com.example.viewmodel.MissingProductEditStatus
+import com.example.viewmodel.ReadStatus
+import com.example.viewmodel.TraderViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -69,7 +81,8 @@ class ProductionTraderRepositoryReadWireTest {
     private fun createRepository(
         transport: ReadClientTransport,
         generation: Long = 1L,
-        editPermissions: Set<String>? = null
+        editPermissions: Set<String>? = null,
+        dispatcher: kotlinx.coroutines.CoroutineDispatcher = Dispatchers.IO
     ): Pair<ProductionTraderRepository, MerchantReadClient> {
         val tokenProvider = MerchantReadTokenProvider { reqComp, reqGen ->
             if (reqComp == companyId && (reqGen == null || reqGen == generation)) validToken else null
@@ -101,6 +114,7 @@ class ProductionTraderRepositoryReadWireTest {
                     generation = generation
                 )
             },
+            ioDispatcher = dispatcher,
             permissions = editPermissions ?: setOf("pos.sale", "purchases.manage", "purchasing.purchase.create",
                 "purchasing.purchase.post", "purchasing.purchase.view", "purchasing.cost.view", "money.expense.view", "money.expense.manage", "reports.financial.view"),
             merchantReadClient = readClient
@@ -201,6 +215,91 @@ class ProductionTraderRepositoryReadWireTest {
         {"id":"${productId.value}","base_unit":{"id":"${actorId.value}"},"barcode":null,
          "name_ar":null,"name_en":"Old","can_edit_names":true,"cost_ils":"3.00","can_edit_cost":$cost}
     """.trimIndent())
+
+    @Test
+    fun acknowledgedEditWithFailedLookupReloadsWithoutReplay() = verifyFailedLookup(true)
+
+    @Test
+    fun ambiguousEditWithFailedLookupRecoversOriginalAfterReload() = verifyFailedLookup(false)
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private fun verifyFailedLookup(confirmed: Boolean) = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val wire = QueueMockTransport()
+        val (repo, _) = createRepository(wire, editPermissions = setOf("inventory.product.manage", "pos.sale"),
+            dispatcher = dispatcher)
+        fun page(name: String) = TransportResponse(200, body = """
+            {"company_id":"${companyId.value}","catalog_snapshot_version":"1","generated_at":"2026-11-25T08:00:00Z",
+             "has_more":false,"next_cursor":null,"products":[{
+               "id":"${productId.value}","sku":"A","barcode":null,"name":"$name","unit_price":"1.00",
+               "tax_rate_id":null,"tax_rate":null,"is_tracked":true,"available_quantity":"100.000000",
+               "base_unit":{"id":"${actorId.value}","code":"kg","name":"kg"},
+               "default_unit":{"product_unit_id":"${customerId.value}","unit_id":"${actorId.value}",
+                               "conversion_to_base":"1.000000","sale_price":"1.00"},"units":[]}]}
+        """.trimIndent())
+        val ack = TransportResponse(200, body = """{"id":"${productId.value}","catalog_saved":true}""")
+        Dispatchers.setMain(dispatcher)
+        try {
+            val vm = TraderViewModel(repo)
+            try {
+                val catalog = TraderScreen.PRODUCTS_CATALOG
+                wire.defaultResponse = page("Old")
+                vm.navigateTo(catalog)
+                vm.loadScreen(catalog)
+                advanceUntilIdle()
+                assertEquals(ReadStatus.READY, vm.uiState.value.readStatus[catalog])
+                vm.selectProductForDetail(vm.uiState.value.products.single())
+                advanceUntilIdle()
+                wire.defaultResponse = editable()
+                val original = vm.loadProductEdit(productId.value)
+                wire.dropNextWrite = !confirmed
+                if (confirmed) wire.responseQueue += ack
+                wire.defaultResponse = TransportResponse(503, body = "{}")
+                val result = runCatching { vm.saveProductEdit(original, CatalogDraft("", "First", "", null)) }
+                advanceUntilIdle()
+                assertEquals(confirmed, result.isSuccess)
+                val first = wire.requests.single { it.method == HttpMethod.PUT }
+                assertEquals(HttpMethod.GET, wire.requests.last().method)
+                assertEquals(productId.value, wire.requests.last().queryParams["ids"])
+                val state = vm.uiState.value
+                assertEquals(TraderScreen.PRODUCT_DETAIL, state.currentScreen)
+                assertNull(state.selectedProductForDetail)
+                assertTrue(state.products.isEmpty())
+                assertNull(state.readStatus[catalog])
+                assertEquals(if (confirmed) MissingProductEditStatus.CONFIRMED else MissingProductEditStatus.UNCONFIRMED,
+                    state.missingProductEditStatus)
+                assertTrue(vm.navigateBack())
+                assertEquals(catalog, vm.uiState.value.currentScreen)
+                wire.defaultResponse = page("Reloaded")
+                vm.loadScreen(catalog)
+                advanceUntilIdle()
+                vm.selectProductForDetail(vm.uiState.value.products.single())
+                advanceUntilIdle()
+                assertNull(vm.uiState.value.missingProductEditStatus)
+                wire.defaultResponse = editable()
+                val review = vm.reviewProductEdit(productId.value)
+                assertEquals(1, wire.requests.count { it.method == HttpMethod.PUT })
+                if (confirmed) {
+                    assertNull(review)
+                } else {
+                    requireNotNull(review)
+                    assertEquals("First", review.changes["name_en"]?.second)
+                    wire.responseQueue += editable()
+                    wire.responseQueue += ack
+                    vm.retryProductEdit(review)
+                    val writes = wire.requests.filter { it.method == HttpMethod.PUT }
+                    assertEquals(2, writes.size)
+                    assertEquals(first.body, writes.last().body)
+                    assertEquals(first.headers.getValue("Idempotency-Key"), writes.last().headers.getValue("Idempotency-Key"))
+                }
+            } finally {
+                vm.viewModelScope.cancel()
+                repo.close()
+            }
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
 
     @Test
     fun droppedBeforeDeliveryRequiresExplicitReviewAndFreshCostPermission() = runBlocking {

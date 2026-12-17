@@ -982,6 +982,7 @@ class TraderViewModel(
         _uiState.update { state ->
             state.copy(
                 selectedProductForDetail = freshProduct,
+                missingProductEditStatus = null,
                 selectedProductHistory = null,
                 isLoadingProductHistory = isLive,
                 productHistoryError = null,
@@ -1406,7 +1407,7 @@ class TraderViewModel(
                 val result = kotlinx.coroutines.withContext(Dispatchers.IO) {
                     repository.updateProductPrice(expected, newPriceIls, session)
                 }
-                syncEditedProduct(expected.id)
+                syncEditedProduct(expected.id, result.isSuccess)
                 val success = if (result.isSuccess) {
                     _uiState.update {
                         it.copy(
@@ -4609,13 +4610,24 @@ class TraderViewModel(
     // Interactive Demo Extensions: Product CRUD, Drafts, Quotations, GRN & Shift
     // =========================================================================
 
-    private fun syncEditedProduct(id: String) {
+    private fun syncEditedProduct(id: String, confirmed: Boolean) {
         if (!ensureActiveScope()) return
         productSearchJob?.cancel()
         productSearchGeneration++
         _uiState.update { state ->
             val current = repository.findProductById(id)
+            val lostSelection = current == null && state.selectedProductForDetail?.id == id
             state.copy(
+                // A READY catalog would otherwise skip the read on return from detail.
+                readStatus = if (current == null) state.readStatus - TraderScreen.PRODUCTS_CATALOG else state.readStatus,
+                missingProductEditStatus = when {
+                    !lostSelection -> state.missingProductEditStatus
+                    confirmed -> MissingProductEditStatus.CONFIRMED
+                    else -> MissingProductEditStatus.UNCONFIRMED
+                },
+                selectedProductHistory = if (lostSelection) null else state.selectedProductHistory,
+                isLoadingProductHistory = !lostSelection && state.isLoadingProductHistory,
+                productHistoryError = if (lostSelection) null else state.productHistoryError,
                 products = repository.getProducts(),
                 productSearchResults = state.productSearchResults?.mapNotNull { if (it.id == id) current else it },
                 isSearchingProducts = false,
@@ -4633,13 +4645,15 @@ class TraderViewModel(
     suspend fun retryProductEdit(review: ProductionTraderRepository.EditReview) {
         val live = repository as ProductionTraderRepository
         check(acquireActionLock())
+        var confirmed = false
         try {
             live.retryProductEdit(review)
+            confirmed = true
             check(live.isScopeActive())
             showBanner("تم تأكيد التعديل السابق فقط", "Only the previous edit was confirmed", isError = false)
         } finally {
             releaseActionLock()
-            syncEditedProduct(review.id)
+            syncEditedProduct(review.id, confirmed)
         }
     }
 
@@ -4647,10 +4661,12 @@ class TraderViewModel(
         val live = repository as ProductionTraderRepository
         check(acquireActionLock())
         try {
+            var confirmed = false
             try {
                 live.saveProductEdit(original, draft)
+                confirmed = true
             } finally {
-                syncEditedProduct(original.productId)
+                syncEditedProduct(original.productId, confirmed)
             }
             check(live.isScopeActive())
             _uiState.update { state ->

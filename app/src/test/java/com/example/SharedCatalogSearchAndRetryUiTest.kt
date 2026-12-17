@@ -20,6 +20,7 @@ import com.example.model.TraderScreen
 import com.example.ui.screens.NewSaleScreen
 import com.example.ui.screens.ProductsCatalogScreen
 import com.example.ui.theme.SmallTraderTheme
+import com.example.viewmodel.MissingProductEditStatus
 import com.example.viewmodel.ReadStatus
 import com.example.viewmodel.TraderUiState
 import com.example.viewmodel.TraderViewModel
@@ -49,6 +50,38 @@ class SharedCatalogSearchAndRetryUiTest {
 
     @get:Rule
     val composeTestRule = createComposeRule()
+
+    @Test
+    fun evictedProductShowsWriteOutcomeAndBackInBothLanguages() {
+        val state = androidx.compose.runtime.mutableStateOf(TraderUiState())
+        var backs = 0
+        composeTestRule.setContent {
+            SmallTraderTheme(darkTheme = false, isRtl = state.value.language.isRtl) {
+                com.example.ui.screens.ProductDetailScreen(
+                    state = state.value, onBack = { backs++ },
+                    onUpdatePrice = { _, _, _ -> error("Unexpected write") },
+                    onAdjustStock = { _, _, _ -> error("Unexpected write") },
+                    retryEdit = { error("Unexpected replay") }
+                )
+            }
+        }
+        for (lang in listOf(AppLanguage.EN, AppLanguage.AR)) {
+            for (status in MissingProductEditStatus.values()) {
+                composeTestRule.runOnIdle {
+                    state.value = state.value.copy(language = lang, missingProductEditStatus = status)
+                }
+                val ar = lang == AppLanguage.AR
+                val text = when (status) {
+                    MissingProductEditStatus.CONFIRMED -> if (ar) "تم تأكيد التعديل" else "Change confirmed"
+                    MissingProductEditStatus.UNCONFIRMED -> if (ar) "لم يتأكد حفظ التعديل" else "Change unconfirmed"
+                }
+                composeTestRule.onNodeWithText(text, substring = true).assertIsDisplayed()
+                composeTestRule.onNodeWithTag("edit_product_button").assertDoesNotExist()
+                composeTestRule.onNodeWithText(if (ar) "رجوع" else "Back").performScrollTo().performClick()
+            }
+        }
+        composeTestRule.runOnIdle { assertEquals(4, backs) }
+    }
 
     @Test
     @Config(qualifiers = "w480dp-h1600dp-xxhdpi")

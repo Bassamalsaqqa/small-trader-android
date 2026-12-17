@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import java.math.BigDecimal
+import com.example.viewmodel.MissingProductEditStatus
 import com.example.viewmodel.ReadStatus
 import com.example.model.TraderScreen
 import androidx.compose.material3.CircularProgressIndicator
@@ -829,7 +830,31 @@ fun ProductDetailScreen(
     retryEdit: (suspend (EditReview) -> Unit)? = null
 ) {
     val lang = state.language
-    val product = state.selectedProductForDetail ?: return
+    val product = state.selectedProductForDetail
+    if (product == null) {
+        Column(
+            modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            Text(
+                when (state.missingProductEditStatus) {
+                    MissingProductEditStatus.CONFIRMED -> lang.tr(
+                        "تم تأكيد التعديل، لكن تعذّر تحديث بيانات الصنف.",
+                        "Change confirmed, but the product could not be refreshed."
+                    )
+                    MissingProductEditStatus.UNCONFIRMED -> lang.tr(
+                        "لم يتأكد حفظ التعديل وتعذّر تحديث بيانات الصنف. افتح الصنف مجددًا وراجع الطلب السابق قبل إعادة الإرسال.",
+                        "Change unconfirmed. The product could not be refreshed. Reopen the product and review the previous request before resending."
+                    )
+                    null -> lang.tr("بيانات الصنف غير متاحة.", "Product details unavailable.")
+                }
+            )
+            Button(onClick = onBack, modifier = Modifier.heightIn(min = 48.dp)) {
+                Text(lang.tr("رجوع", "Back"))
+            }
+        }
+        return
+    }
     val canEditProducts = state.currentSession.canEditProducts()
     val canViewCost = state.currentSession.canViewCost()
     val canAdjustStock = state.currentSession.canAdjustStock()

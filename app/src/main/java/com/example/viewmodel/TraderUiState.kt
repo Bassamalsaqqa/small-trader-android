@@ -48,6 +48,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
+enum class MissingProductEditStatus { CONFIRMED, UNCONFIRMED }
+
 enum class ReadStatus { LOADING, FAILED, READY }
 
 data class TraderUiState(
@@ -97,6 +99,7 @@ data class TraderUiState(
     val isSearchingProducts: Boolean = false,
     val productSearchError: String? = null,
     val stockMovements: List<StockMovement> = emptyList(),
+    val missingProductEditStatus: MissingProductEditStatus? = null,
     val selectedProductForDetail: Product? = null,
     val searchQuery: String = "",
     val selectedCategory: ProductCategory = ProductCategory.ALL,
