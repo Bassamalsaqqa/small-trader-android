@@ -3786,29 +3786,35 @@ class ProductionTraderRepository(
                 )
             )
         }
-        val linesJson = CanonicalJsonSerializer.serialize(StrictJsonArray(linesArray))
-        val payloadBytes = linesJson.toByteArray(StandardCharsets.UTF_8)
+        // Bind the durable digest and the POST to exactly the same purchase.
+        // Legacy line-only records cannot prove the original supplier or payment.
+        val payload = apiClient.purchasePayload(
+            supplierId = ServerUlid.parse(supplierId),
+            lines = StrictJsonArray(linesArray),
+            paidNow = paidExact,
+            accountId = if (paidExact > BigDecimal.ZERO) approvedCashAccount.id else null
+        )
+        val payloadBytes = payload.toByteArray(StandardCharsets.UTF_8)
 
         val postCall: suspend (String) -> Result<StrictJsonObject> = { key ->
-            apiClient.createPurchase(
-                companyId = companyId,
-                supplierId = ServerUlid.parse(supplierId),
-                linesJson = linesJson,
-                paidNow = paidExact,
-                billNumber = null,
-                accountId = if (paidExact > BigDecimal.ZERO) approvedCashAccount.id else null,
-                idempotencyKey = key
-            )
+            apiClient.postPurchasePayload(companyId, payload, key)
         }
 
-        val durableRes = executeDurableCommand(
-            commandType = "purchase.bill",
-            commandId = commandId,
-            idempotencyKey = idempotencyKey,
-            canonicalPayloadBytes = payloadBytes,
-            isReceiptStatusChecked = false,
-            postAction = postCall
-        )
+        val durableRes = try {
+            executeDurableCommand(
+                commandType = "purchase.bill",
+                commandId = commandId,
+                idempotencyKey = idempotencyKey,
+                canonicalPayloadBytes = payloadBytes,
+                isReceiptStatusChecked = false,
+                postAction = postCall
+            )
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (conflict: IllegalStateException) {
+            // A conflicting retry must leave the original command intact.
+            return@withContext Result.failure(conflict)
+        }
 
         if (durableRes.isFailure) {
             return@withContext Result.failure(durableRes.exceptionOrNull() ?: RuntimeException("Purchase bill creation failed"))

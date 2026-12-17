@@ -75,7 +75,7 @@ import java.util.UUID
  * 4. Official server IDs and bill numbers preserved
  * 5. Stock never locally derived (refreshed strictly from server)
  * 6. Ambiguous same-SKU lines rejected when lineId missing
- * 7. Durable command replay uses same key bytes and single POST when status is posted
+ * 7. Purchase retries preserve the original request after a lost response
  * 8. Auth scope change (wrong actor/device/generation) produces zero POST
  * 9. Real category ULID required for expenses, unknown balances remain null
  * 10. Production factory requires real durable store; no InMemory default
@@ -201,6 +201,9 @@ class NativeMerchantWritesQualificationTest {
         assertTrue(postReq!!.path.contains("/api/mobile/v1/companies/${companyId.value}/purchases"))
 
         val postJson = StrictJsonParser.parseObject(postReq.body ?: "")
+        assertEquals("01JCV8X9M2NQW3TYZ4R5S00015", postJson.require("supplier_id").asString())
+        assertEquals("20.000000", postJson.require("paid_now").asString())
+        assertEquals(repo.approvedCashAccount.id.value, postJson.require("account_id").asString())
         val linesArray = postJson.require("lines").asArray()
         assertEquals(1, linesArray.elements.size)
         val lineJson = linesArray.elements[0].asObject()
@@ -684,13 +687,12 @@ class NativeMerchantWritesQualificationTest {
     }
 
     // -------------------------------------------------------------------------
-    // 7. Durable command replay uses same key bytes and single POST when status is posted
+    // 7. Purchase retries preserve the original request after a lost response
     // -------------------------------------------------------------------------
     @Test
-    fun test7_durableCommandReplayUsesSameKeyBytesAndSinglePostWhenStatusIsPosted(): Unit = runBlocking {
+    fun test7_purchaseRetryBindsSupplierAndPaymentBeforeAndAfterCompletion(): Unit = runBlocking {
         val testOperationId = UUID.randomUUID().toString()
-        val testIdempotencyKey = "bill-$testOperationId"
-        var postCount = 0
+        val posts = mutableListOf<TransportRequest>()
         val durableBillId = "01JCV8X9M2NQW3TYZ4R5S00071"
         val durableSupplierId = "01JCV8X9M2NQW3TYZ4R5S00015"
 
@@ -698,34 +700,11 @@ class NativeMerchantWritesQualificationTest {
             override fun execute(request: TransportRequest): TransportResponse {
                 return when {
                     request.method == HttpMethod.POST -> {
-                        postCount++
+                        posts.add(request)
+                        if (posts.size == 1) throw java.io.IOException("Response lost")
                         TransportResponse(
                             201,
                             body = """{"id":"$durableBillId","bill_number":"BILL-DURABLE-01"}"""
-                        )
-                    }
-                    request.method == HttpMethod.GET && request.path.contains("/receipts/$testIdempotencyKey/status") -> {
-                        // Returns 200 with previous snapshot on replay
-                        TransportResponse(
-                            200,
-                            body = """{
-                                "idempotency_key": "$testIdempotencyKey",
-                                "status": "posted",
-                                "response_snapshot": {
-                                    "id": "$durableBillId",
-                                    "bill_number": "BILL-DURABLE-01",
-                                    "supplier_id": "$durableSupplierId",
-                                    "supplier_name": "Durable Supplier",
-                                    "date": "2026-11-19T02:00:00Z",
-                                    "created_at": "2026-11-19T02:00:00Z",
-                                    "total_amount": "50.00",
-                                    "paid_amount": "0.00",
-                                    "remaining_payable": "50.00",
-                                    "is_received": false,
-                                    "received_quantity": "0.000000",
-                                    "lines": []
-                                }
-                            }"""
                         )
                     }
                     request.method == HttpMethod.GET && request.path.contains("/purchases/$durableBillId") -> {
@@ -763,42 +742,37 @@ class NativeMerchantWritesQualificationTest {
             commandStore = sharedStore
         )
 
-        // First attempt (normal execution)
-        val result1 = repo.recordStructuredPurchaseBill(
-            supplierId = "01JCV8X9M2NQW3TYZ4R5S00015",
-            lines = listOf(
-                PurchaseLineItem(
+        suspend fun submit(supplier: String = durableSupplierId, paid: Double = 0.0) =
+            repo.recordStructuredPurchaseBill(
+                supplierId = supplier,
+                lines = listOf(PurchaseLineItem(
                     productId = "01JCV8X9M2NQW3TYZ4R5S00014",
                     quantity = 1,
                     unitCostIls = 50.0
-                )
-            ),
-            paidNowIls = 0.0,
-            operator = testSession,
-            note = "Initial Order",
-            operationId = testOperationId
-        )
-        assertTrue("First purchase attempt must succeed: ${result1.exceptionOrNull()?.message}", result1.isSuccess)
-        assertEquals("Post count must be 1 on first attempt", 1, postCount)
+                )),
+                paidNowIls = paid,
+                operator = testSession,
+                note = "Initial Order",
+                operationId = testOperationId
+            )
 
-        // Second attempt with exact same operationId / idempotency key (replay)
-        val result2 = repo.recordStructuredPurchaseBill(
-            supplierId = "01JCV8X9M2NQW3TYZ4R5S00015",
-            lines = listOf(
-                PurchaseLineItem(
-                    productId = "01JCV8X9M2NQW3TYZ4R5S00014",
-                    quantity = 1,
-                    unitCostIls = 50.0
-                )
-            ),
-            paidNowIls = 0.0,
-            operator = testSession,
-            note = "Initial Order",
-            operationId = testOperationId
-        )
-        assertTrue("Replay attempt must succeed: ${result2.exceptionOrNull()?.message}", result2.isSuccess)
-        // Post count MUST NOT increment because GET /receipts/{key}/status confirmed it was posted
-        assertEquals("Post count must remain 1 on durable replay", 1, postCount)
+        assertTrue(submit().isFailure)
+        val key = "purch-$testOperationId"
+        val pending = sharedStore.findCommand(companyId.value, actorId.value, deviceId.value, key)!!
+        assertEquals(posts.single().body, pending.payloadBytes.decodeToString())
+        assertTrue(submit(supplier = "01JCV8X9M2NQW3TYZ4R5S00016").isFailure)
+        assertTrue(submit(paid = 10.0).isFailure)
+        assertEquals(1, posts.size)
+
+        assertTrue(submit().isSuccess)
+        assertEquals(listOf(key, key), posts.map { it.headers["Idempotency-Key"] })
+        assertEquals(posts.first().body, posts.last().body)
+
+        // Completed commands also require an exact match before returning a cached result.
+        assertTrue(submit().isSuccess)
+        assertTrue(submit(supplier = "01JCV8X9M2NQW3TYZ4R5S00016").isFailure)
+        assertTrue(submit(paid = 10.0).isFailure)
+        assertEquals(2, posts.size)
     }
 
     // -------------------------------------------------------------------------

@@ -764,22 +764,31 @@ class MobileMerchantApiClient(
         accountId: ServerUlid? = null,
         idempotencyKey: String? = null
     ): Result<StrictJsonObject> {
+        val payload = purchasePayload(supplierId, StrictJsonParser.parse(linesJson).asArray(), paidNow, accountId, billNumber)
+        return postPurchasePayload(companyId, payload, idempotencyKey ?: UUID.randomUUID().toString())
+    }
+
+    internal fun purchasePayload(
+        supplierId: ServerUlid,
+        lines: StrictJsonArray,
+        paidNow: BigDecimal,
+        accountId: ServerUlid?,
+        billNumber: String? = null
+    ): String = CanonicalJsonSerializer.serialize(StrictJsonObject(buildMap {
+        put("supplier_id", StrictJsonString(supplierId.value))
+        put("paid_now", StrictJsonString(paidNow.setScale(6, RoundingMode.HALF_UP).toPlainString()))
+        if (!billNumber.isNullOrBlank()) put("bill_number", StrictJsonString(billNumber))
+        if (accountId != null) put("account_id", StrictJsonString(accountId.value))
+        put("lines", lines)
+    }))
+
+    internal fun postPurchasePayload(
+        companyId: ServerUlid,
+        payload: String,
+        idempotencyKey: String
+    ): Result<StrictJsonObject> {
         val path = "/api/mobile/v1/companies/${companyId.value}/purchases"
-        val payload = buildString {
-            append("{")
-            append("\"supplier_id\":\"").append(supplierId.value).append("\",")
-            append("\"paid_now\":\"").append(paidNow.setScale(6, RoundingMode.HALF_UP).toPlainString()).append("\"")
-            if (!billNumber.isNullOrBlank()) {
-                append(",\"bill_number\":\"").append(escapeJson(billNumber)).append("\"")
-            }
-            if (accountId != null) {
-                append(",\"account_id\":\"").append(accountId.value).append("\"")
-            }
-            append(",\"lines\":").append(linesJson)
-            append("}")
-        }
-        val key = idempotencyKey ?: UUID.randomUUID().toString()
-        return execute(HttpMethod.POST, path, body = payload, idempotencyKey = key)
+        return execute(HttpMethod.POST, path, body = payload, idempotencyKey = idempotencyKey)
     }
 
     fun receiveGoods(
