@@ -1,7 +1,6 @@
 package com.example
 
-import androidx.compose.ui.test.hasTestTag
-import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performScrollTo
 
 import androidx.compose.ui.test.assertIsDisplayed
 
@@ -596,7 +595,8 @@ class NativeVisualEvidenceTest {
 
         // Explicit text bounds & overflow assertions for adaptive 2.0x Home KPI header & full date:
         composeTestRule.onNodeWithTag("home_reports_button").assertExists()
-        composeTestRule.onNodeWithTag("home_screen_list").performScrollToNode(hasTestTag("home_reports_button"))
+        // The Reports card can exceed the viewport at 2x. Scroll directly to its header action.
+        composeTestRule.onNodeWithTag("home_kpi_reports_action", useUnmergedTree = true).performScrollTo()
         composeTestRule.onNodeWithTag("home_reports_button").assertIsDisplayed()
 
         composeTestRule.onNodeWithTag("home_date_text", useUnmergedTree = true).assertExists()
