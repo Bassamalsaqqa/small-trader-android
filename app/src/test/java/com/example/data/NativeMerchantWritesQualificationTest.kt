@@ -493,7 +493,6 @@ class NativeMerchantWritesQualificationTest {
         val centralProductId = "01JCV8X9M2NQW3TYZ4R5S00053"
         val centralLineId = "01JCV8X9M2NQW3TYZ4R5S00052"
         val centralGrnId = "01JCV8X9M2NQW3TYZ4R5S00055"
-        val grnLineId = "01JCV8X9M2NQW3TYZ4R5S00054"
         val supplierId = "01JCV8X9M2NQW3TYZ4R5S00015"
 
         val transport = object : ReadClientTransport {
@@ -506,7 +505,7 @@ class NativeMerchantWritesQualificationTest {
                                 "id": "$centralGrnId",
                                 "grn_number": "GRN-2026-0002",
                                 "destination_warehouse_id": "${warehouseId.value}",
-                                "lines": [{"id":"$grnLineId","purchase_line_id":"$centralLineId","received_now":"5.000000"}]
+                                "lines": [{"line_id":"$centralLineId","product_id":"$centralProductId","received_now":"60.000000"}]
                             }"""
                         )
                     }
@@ -583,26 +582,23 @@ class NativeMerchantWritesQualificationTest {
                 isStockTracked = true
             )
         )
-        repo.seedPurchaseBill(
-            PurchaseBill(
-                id = centralBillId,
-                billNumber = "BILL-CEN",
-                supplierId = supplierId,
-                totalExact = BigDecimal("50.00"),
-                paidExact = BigDecimal("50.00"),
-                lines = listOf(
-                    PurchaseLineItem(
-                        id = centralLineId,
-                        productId = centralProductId,
-                        productNameAr = "صنف مركزي",
-                        productNameEn = "Central Stocked Item",
-                        quantityExact = BigDecimal("5.000000"),
-                        receivedQuantityExact = BigDecimal.ZERO,
-                        unitCostExact = BigDecimal("10.00")
-                    )
-                )
-            )
+        val bill = repo.parseAuthoritativePurchaseBill(StrictJsonParser.parseObject("""{
+            "id":"$centralBillId","bill_number":"BILL-CEN","supplier_id":"$supplierId",
+            "date":"2026-11-19","total":"50.00","receiving_status":"partial",
+            "lines":[{"id":"$centralLineId","product_id":"$centralProductId","unit_name":"Carton",
+                "ordered_quantity":"10.000000","previously_received_quantity":"2.000000",
+                "remaining_quantity":"5.000000","is_received":false}]
+        }"""))
+        repo.seedPurchaseBill(bill)
+        assertEquals("Carton", bill.lines.single().documentUnitName)
+        assertEquals(BigDecimal("2.000000"), bill.lines.single().receivedQuantityExact)
+        assertEquals(BigDecimal("5.000000"), bill.pendingQuantityExact)
+        assertEquals(5, bill.pendingQuantity)
+        assertTrue(bill.isPartiallyReceived)
+        val excess = repo.confirmPhysicalGoodsReceipt(
+            centralBillId, centralProductId, BigDecimal("5.000001"), "", testSession, lineId = centralLineId
         )
+        assertTrue(excess.exceptionOrNull() is IllegalArgumentException)
 
         val result = repo.confirmPhysicalGoodsReceipt(
             billId = centralBillId,
@@ -619,6 +615,9 @@ class NativeMerchantWritesQualificationTest {
         // Resulting stock must be the server's authoritative 99.000000, NOT locally computed 15
         assertEquals(BigDecimal("99.000000"), movement!!.resultingStockExact)
 
+        // Five historical cartons produced sixty base units, irrespective of current catalog units.
+        assertEquals(BigDecimal("60.000000"), movement.deltaExact)
+        assertEquals(BigDecimal("60.000000"), repo.getStockMovements().first { it.id == centralGrnId }.deltaExact)
         val updatedProd = repo.getProducts().first { it.id == centralProductId }
         assertEquals(BigDecimal("99.000000"), updatedProd.stockCountExact)
     }
@@ -2300,6 +2299,36 @@ class NativeMerchantWritesQualificationTest {
     // -------------------------------------------------------------------------
     // 24. Nullable cost remains null when redacted
     // -------------------------------------------------------------------------
+    @Test
+    fun grnDetailHonoursCompletionAndLegacyQuantities() {
+        val repo = ProductionTraderRepository.forTesting(
+            apiClient = MobileMerchantApiClient(object : ReadClientTransport {
+                override fun execute(request: TransportRequest) = TransportResponse(200, body = "{}")
+            }, "https://api.test.example") { "tok" },
+            companyId = companyId,
+            actorId = actorId,
+            deviceId = deviceId,
+            warehouseId = warehouseId
+        )
+
+        fun detail(extra: String, status: String = "partial") = repo.parseAuthoritativePurchaseBill(
+            StrictJsonParser.parseObject("""{
+                "id":"01JCV8X9M2NQW3TYZ4R5S00004","bill_number":"BILL","date":"2026-11-19",
+                "supplier_id":"01JCV8X9M2NQW3TYZ4R5S00015","total":"50","receiving_status":"$status",
+                "lines":[{"id":"01JCV8X9M2NQW3TYZ4R5S00012","product_id":"01JCV8X9M2NQW3TYZ4R5S00014",
+                    "quantity":"10","received_quantity":"2.25"$extra}]
+            }""")
+        )
+        assertEquals(BigDecimal("7.75"), detail("").pendingQuantityExact)
+        assertEquals(BigDecimal("0.125"), detail(""","remaining_quantity":"0.125" """).pendingQuantityExact)
+        for (closed in listOf(detail(""","remaining_quantity":"0" """), detail(""","is_received":true"""), detail("", "received"))) {
+            assertTrue(closed.isReceived)
+            assertTrue(closed.lines.single().isReceived)
+            assertEquals(0, closed.pendingQuantityExact.signum())
+            assertEquals(BigDecimal("2.25"), closed.lines.single().receivedQuantityExact)
+        }
+    }
+
     @Test
     fun test24_nullableCostRemainsNullWhenRedacted() {
         val repo = ProductionTraderRepository.forTesting(

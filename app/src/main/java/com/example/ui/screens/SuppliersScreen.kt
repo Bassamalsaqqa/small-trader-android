@@ -926,7 +926,7 @@ fun SupplierDetailScreen(
     onPaySupplierResult: ((supplier: Supplier, amount: Double, paymentId: String) -> Result<SupplierPayment>)? = null,
     onPaySupplierWithResult: ((supplier: Supplier, amount: Double, paymentId: String, onComplete: (Result<SupplierPayment>) -> Unit) -> Unit)? = null,
     onConfirmGoodsReceiptResult: ((billId: String, productId: String, receivedQty: Int, batchNote: String, operationId: String, lineId: String?) -> Result<StockMovement>)? = null,
-    onConfirmGoodsReceiptWithResult: ((billId: String, productId: String, receivedQty: Int, batchNote: String, operationId: String, lineId: String?, onComplete: (Result<StockMovement>) -> Unit) -> Unit)? = null,
+    onConfirmGoodsReceiptWithResult: ((billId: String, productId: String, receivedQty: BigDecimal, batchNote: String, operationId: String, lineId: String?, onComplete: (Result<StockMovement>) -> Unit) -> Unit)? = null,
     onPaySupplierExactWithResult: ((supplier: Supplier, amount: BigDecimal, note: String, paymentId: String, allocations: List<PaymentAllocationInput>, onComplete: (Result<SupplierPayment>) -> Unit) -> Unit)? = null,
     onLoadSupplierTargets: ((supplierId: String, resetPagination: Boolean) -> Unit)? = null,
     onLoadMoreSupplierTargets: ((supplierId: String) -> Unit)? = null,
@@ -1432,7 +1432,7 @@ fun SupplierDetailScreen(
                     }
                 }
             },
-            onConfirmGrnWithResult = if (onConfirmGoodsReceiptWithResult != null) {
+            onConfirmGrnExactWithResult = if (onConfirmGoodsReceiptWithResult != null) {
                 { operationId, productId, receivedQty, batchNote, lineId, onComplete ->
                     onConfirmGoodsReceiptWithResult(currentGrnBill.id, productId, receivedQty, batchNote, operationId, lineId) { res ->
                         if (res.isSuccess) {

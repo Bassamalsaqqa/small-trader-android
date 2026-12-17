@@ -716,7 +716,10 @@ data class PurchaseLineItem(
     val receivedQuantity: Int = 0,
     val id: String = UUID.randomUUID().toString(),
     val quantityExact: BigDecimal = BigDecimal.valueOf(quantity.toLong()),
-    val receivedQuantityExact: BigDecimal = BigDecimal.valueOf(receivedQuantity.toLong())
+    val receivedQuantityExact: BigDecimal = BigDecimal.valueOf(receivedQuantity.toLong()),
+    val remainingQuantityExact: BigDecimal? = null,
+    val documentUnitName: String? = null,
+    val receiptComplete: Boolean = false
 ) {
     constructor(
         productId: String,
@@ -770,9 +773,12 @@ data class PurchaseLineItem(
 
     val totalCostExact: BigDecimal? get() = totalAt(2)
     val totalCostIls: Double? get() = totalCostExact?.toDouble()
-    val pendingQuantity: Int get() = (quantity - receivedQuantity).coerceAtLeast(0)
-    val pendingQuantityExact: BigDecimal get() = (quantityExact - receivedQuantityExact).coerceAtLeast(BigDecimal.ZERO)
-    val isReceived: Boolean get() = quantityExact > BigDecimal.ZERO && receivedQuantityExact >= quantityExact
+    // Transit returns reduce entitlement without increasing physical receipts.
+    val pendingQuantityExact: BigDecimal
+        get() = if (receiptComplete) BigDecimal.ZERO
+        else (remainingQuantityExact ?: (quantityExact - receivedQuantityExact)).coerceAtLeast(BigDecimal.ZERO)
+    val pendingQuantity: Int get() = pendingQuantityExact.toInt()
+    val isReceived: Boolean get() = receiptComplete || (quantityExact.signum() > 0 && pendingQuantityExact.signum() == 0)
     val isPartiallyReceived: Boolean get() = !isReceived && receivedQuantityExact > BigDecimal.ZERO
 }
 
@@ -905,15 +911,10 @@ data class PurchaseBill(
             emptyList()
         }
 
-    val pendingQuantity: Int
-        get() = if (lines.isNotEmpty()) {
-            lines.sumOf { it.pendingQuantity }
-        } else {
-            (expectedQuantity - receivedQuantity).coerceAtLeast(0)
-        }
+    val pendingQuantity: Int get() = pendingQuantityExact.toInt()
 
     val pendingQuantityExact: BigDecimal
-        get() = if (lines.isNotEmpty()) {
+        get() = if (isReceived) BigDecimal.ZERO else if (lines.isNotEmpty()) {
             lines.fold(BigDecimal.ZERO) { acc, it -> acc.add(it.pendingQuantityExact) }
         } else {
             (expectedQuantityExact - receivedQuantityExact).coerceAtLeast(BigDecimal.ZERO)
@@ -921,7 +922,7 @@ data class PurchaseBill(
 
     val isPartiallyReceived: Boolean
         get() = !isReceived && (
-            if (lines.isNotEmpty()) lines.any { it.isPartiallyReceived || it.isReceived } && lines.any { !it.isReceived }
+            if (lines.isNotEmpty()) lines.any { it.receivedQuantityExact.signum() > 0 } && lines.any { !it.isReceived }
             else receivedQuantityExact > BigDecimal.ZERO && receivedQuantityExact < expectedQuantityExact
         )
 }

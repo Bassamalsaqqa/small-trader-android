@@ -114,7 +114,7 @@ fun PurchasesScreen(
     onSupplier: (Supplier) -> Unit,
     onConfirmPhysicalGoodsReceipt: ((String, String, Int, String) -> Boolean)? = null,
     onConfirmPhysicalGoodsReceiptResult: ((billId: String, productId: String, receivedQty: Int, batchNote: String, operationId: String, lineId: String?) -> Result<StockMovement>)? = null,
-    onConfirmPhysicalGoodsReceiptWithResult: ((billId: String, productId: String, receivedQty: Int, batchNote: String, operationId: String, lineId: String?, onComplete: (Result<StockMovement>) -> Unit) -> Unit)? = null
+    onConfirmPhysicalGoodsReceiptWithResult: ((billId: String, productId: String, receivedQty: BigDecimal, batchNote: String, operationId: String, lineId: String?, onComplete: (Result<StockMovement>) -> Unit) -> Unit)? = null
 ) {
     if (!state.currentSession.canManageSuppliers()) return
     val lang = state.language
@@ -201,12 +201,12 @@ private fun PurchasesListView(
         state.purchaseBills.filter { bill ->
             val matchesFilter = when (selectedFilter) {
                 PurchasesFilter.ALL -> true
-                PurchasesFilter.AWAITING_RECEIPT -> !bill.isReceived && bill.expectedProductId != null && bill.expectedQuantity > 0
+                PurchasesFilter.AWAITING_RECEIPT -> !bill.isReceived && bill.effectiveLines.isNotEmpty() && bill.pendingQuantityExact.signum() > 0
                 PurchasesFilter.OPEN_PAYABLES -> bill.remainingPayableExact > BigDecimal.ZERO
                 PurchasesFilter.UNPAID -> bill.paidExact <= BigDecimal.ZERO
                 PurchasesFilter.PARTIALLY_PAID -> bill.paidExact > BigDecimal.ZERO && bill.remainingPayableExact > BigDecimal.ZERO
                 PurchasesFilter.RECEIVED -> bill.isReceived
-                PurchasesFilter.TEXT_ONLY -> bill.expectedProductId == null || bill.expectedQuantity <= 0
+                PurchasesFilter.TEXT_ONLY -> bill.effectiveLines.isEmpty()
             }
             if (!matchesFilter) return@filter false
             if (query.isEmpty()) return@filter true
@@ -643,12 +643,10 @@ private fun PurchaseBillLedgerCard(
                 ) {
                     val (physicalText, physicalTone) = when {
                         bill.isReceived -> lang.tr(
-                            "تم استلام البضاعة بالكامل${if (bill.expectedQuantity > 0) " (${WesternFormatters.formatInt(bill.expectedQuantity)})" else ""}",
-                            "Goods fully received${if (bill.expectedQuantity > 0) " (${WesternFormatters.formatInt(bill.expectedQuantity)})" else ""}"
+                            "اكتمل الاستلام", "Receiving complete"
                         ) to StitchBadgeTone.SUCCESS
-                        bill.expectedProductId != null && bill.expectedQuantity > 0 -> lang.tr(
-                            "بانتظار استلام البضاعة (${WesternFormatters.formatInt(bill.expectedQuantity)})",
-                            "Awaiting stock receipt (${WesternFormatters.formatInt(bill.expectedQuantity)})"
+                        bill.effectiveLines.isNotEmpty() && bill.pendingQuantityExact.signum() > 0 -> lang.tr(
+                            "بانتظار استلام البضاعة", "Awaiting stock receipt"
                         ) to StitchBadgeTone.WARNING
                         else -> lang.tr(
                             "فاتورة نصية • استلام المخزون غير متاح",
@@ -730,7 +728,7 @@ private fun PurchaseBillDetailView(
     onSupplier: (Supplier) -> Unit,
     onConfirmPhysicalGoodsReceipt: ((String, String, Int, String) -> Boolean)?,
     onConfirmPhysicalGoodsReceiptResult: ((billId: String, productId: String, receivedQty: Int, batchNote: String, operationId: String, lineId: String?) -> Result<StockMovement>)? = null,
-    onConfirmPhysicalGoodsReceiptWithResult: ((String, String, Int, String, String, String?, (Result<StockMovement>) -> Unit) -> Unit)? = null
+    onConfirmPhysicalGoodsReceiptWithResult: ((String, String, BigDecimal, String, String, String?, (Result<StockMovement>) -> Unit) -> Unit)? = null
 ) {
     var isGrnDialogOpen by rememberSaveable { mutableStateOf(false) }
 
@@ -738,9 +736,13 @@ private fun PurchaseBillDetailView(
     val linkedProduct = remember(state.products, bill.expectedProductId) {
         state.products.firstOrNull { it.id == bill.expectedProductId }
     }
-    val hasLinkedSku = bill.effectiveLines.isNotEmpty() || (bill.expectedProductId != null && bill.expectedQuantity > 0)
-    val canReceiveGoods = !bill.isReceived && hasLinkedSku && state.currentSession.canManageInventory() &&
-        (onConfirmPhysicalGoodsReceiptResult != null || onConfirmPhysicalGoodsReceipt != null)
+    val hasLinkedSku = bill.effectiveLines.isNotEmpty()
+    val pendingDisplay = bill.effectiveLines.joinToString(" • ") { line ->
+        val unit = line.documentUnitName ?: state.products.firstOrNull { it.id == line.productId }?.unit(lang).orEmpty()
+        "${line.pendingQuantityExact.stripTrailingZeros().toPlainString()} $unit".trim()
+    }
+    val canReceiveGoods = !bill.isReceived && bill.pendingQuantityExact.signum() > 0 && hasLinkedSku && state.currentSession.canManageInventory() &&
+        (onConfirmPhysicalGoodsReceiptWithResult != null || onConfirmPhysicalGoodsReceiptResult != null || onConfirmPhysicalGoodsReceipt != null)
 
     Column(
         modifier = Modifier
@@ -1076,7 +1078,6 @@ private fun PurchaseBillDetailView(
                     if (hasLinkedSku) {
                         // Linked Product Identity
                         val productName = linkedProduct?.name(lang) ?: bill.itemsSummary
-                        val productUnit = linkedProduct?.unit(lang) ?: ""
                         val productBarcode = linkedProduct?.barcode ?: ""
 
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -1117,12 +1118,12 @@ private fun PurchaseBillDetailView(
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
                                     Text(
-                                        text = lang.tr("الكمية المتوقعة للإدخال:", "Expected Receiving Qty:"),
+                                        text = lang.tr("المتبقي للاستلام:", "Pending receipt:"),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                     Text(
-                                        text = "${WesternFormatters.formatInt(bill.expectedQuantity)} $productUnit",
+                                        text = "$pendingDisplay",
                                         style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
                                         color = MaterialTheme.colorScheme.onSurface
                                     )
@@ -1166,7 +1167,7 @@ private fun PurchaseBillDetailView(
                                 Column {
                                     Text(
                                         text = if (bill.isReceived) {
-                                            lang.tr("تم الاستلام المخزني الفعلي وتحديث الرصيد", "Physically received into inventory")
+                                            lang.tr("لا توجد كمية متبقية للاستلام", "No quantity left to receive")
                                         } else {
                                             lang.tr("بانتظار الاستلام المخزني الفعلي", "Awaiting physical warehouse receipt")
                                         },
@@ -1213,7 +1214,6 @@ private fun PurchaseBillDetailView(
             ) {
                 // Primary Action: Receive Goods (Only if eligible, linked, unreceived, and user authorized)
                 if (canReceiveGoods) {
-                    val unitLabel = linkedProduct?.unit(lang) ?: ""
                     Button(
                         onClick = { isGrnDialogOpen = true },
                         shape = RoundedCornerShape(10.dp),
@@ -1230,8 +1230,8 @@ private fun PurchaseBillDetailView(
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
                             text = lang.tr(
-                                "استلام البضاعة في المخزون (${WesternFormatters.formatInt(bill.expectedQuantity)} $unitLabel)",
-                                "Receive Stock in Warehouse (${WesternFormatters.formatInt(bill.expectedQuantity)} $unitLabel)"
+                                "استلام البضاعة في المخزون${if (bill.effectiveLines.size == 1) " ($pendingDisplay)" else ""}",
+                                "Receive Stock in Warehouse${if (bill.effectiveLines.size == 1) " ($pendingDisplay)" else ""}"
                             ),
                             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
                         )
@@ -1280,7 +1280,7 @@ private fun PurchaseBillDetailView(
                         Result.failure(Exception("Handler not provided"))
                     }
                 },
-                onConfirmGrnWithResult = if (onConfirmPhysicalGoodsReceiptWithResult != null) {
+                onConfirmGrnExactWithResult = if (onConfirmPhysicalGoodsReceiptWithResult != null) {
                     { operationId, productId, receivedQty, batchNote, lineId, onComplete ->
                         onConfirmPhysicalGoodsReceiptWithResult(bill.id, productId, receivedQty, batchNote, operationId, lineId) { res ->
                             if (res.isSuccess) {

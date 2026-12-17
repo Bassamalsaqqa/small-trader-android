@@ -6186,12 +6186,9 @@ class TraderViewModel(
                     repository.confirmPhysicalGoodsReceipt(billId, productId, receivedQty, batchNote, session, opId, lineId)
                 }
                 if (result.isSuccess) {
-                    val movement = result.getOrNull()
                     val updatedProducts = repository.getProducts()
                     val updatedSuppliers = repository.getSuppliers()
                     val updatedBills = repository.getPurchaseBills()
-                    val prod = updatedProducts.firstOrNull { it.id == productId }
-                    val resultingStock = movement?.resultingStockExact ?: BigDecimal.ZERO
                     _uiState.update { state ->
                         state.copy(
                             draftGrnOperationId = repository.rotateDraftOperationId("goods_receipt_note"),
@@ -6200,8 +6197,8 @@ class TraderViewModel(
                             suppliers = updatedSuppliers,
                             purchaseBills = updatedBills,
                             supplierPayments = repository.getSupplierPayments(),
-                            lastSupplierActionMessageAr = "تم اعتماد سند الاستلام المخزني (+${WesternFormatters.formatQuantity(receivedQty)} من «${prod?.nameAr ?: ""}») — المخزون الحالي: ${WesternFormatters.formatQuantity(resultingStock)}",
-                            lastSupplierActionMessageEn = "Physical Goods Receipt confirmed (+${WesternFormatters.formatQuantity(receivedQty)} of \"${prod?.nameEn ?: ""}\") — Stock: ${WesternFormatters.formatQuantity(resultingStock)}",
+                            lastSupplierActionMessageAr = "تم اعتماد سند الاستلام المخزني",
+                            lastSupplierActionMessageEn = "Physical Goods Receipt confirmed",
                             isSupplierActionError = false
                         )
                     }
@@ -6232,12 +6229,9 @@ class TraderViewModel(
                     repository.confirmPhysicalGoodsReceipt(billId, productId, receivedQty, batchNote, session, opId, lineId)
                 }
                 if (result.isSuccess) {
-                    val movement = result.getOrNull()
                     val updatedProducts = repository.getProducts()
                     val updatedSuppliers = repository.getSuppliers()
                     val updatedBills = repository.getPurchaseBills()
-                    val prod = updatedProducts.firstOrNull { it.id == productId }
-                    val resultingStock = movement?.resultingStockExact ?: BigDecimal.ZERO
                     _uiState.update { state ->
                         state.copy(
                             draftGrnOperationId = repository.rotateDraftOperationId("goods_receipt_note"),
@@ -6246,8 +6240,8 @@ class TraderViewModel(
                             suppliers = updatedSuppliers,
                             purchaseBills = updatedBills,
                             supplierPayments = repository.getSupplierPayments(),
-                            lastSupplierActionMessageAr = "تم اعتماد سند الاستلام المخزني (+${WesternFormatters.formatQuantity(receivedQty)} من «${prod?.nameAr ?: ""}») — المخزون الحالي: ${WesternFormatters.formatQuantity(resultingStock)}",
-                            lastSupplierActionMessageEn = "Physical Goods Receipt confirmed (+${WesternFormatters.formatQuantity(receivedQty)} of \"${prod?.nameEn ?: ""}\") — Stock: ${WesternFormatters.formatQuantity(resultingStock)}",
+                            lastSupplierActionMessageAr = "تم اعتماد سند الاستلام المخزني",
+                            lastSupplierActionMessageEn = "Physical Goods Receipt confirmed",
                             isSupplierActionError = false
                         )
                     }

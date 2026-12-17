@@ -1008,7 +1008,7 @@ fun PhysicalGoodsReceiptDialog(
     // Multi-line support: select active line
     val lines = bill.effectiveLines
     var selectedLineId by rememberSaveable(bill.id) {
-        mutableStateOf(lines.firstOrNull { (it.quantityExact - it.receivedQuantityExact) > BigDecimal.ZERO }?.id ?: lines.firstOrNull()?.id ?: "")
+        mutableStateOf(lines.firstOrNull { it.pendingQuantityExact > BigDecimal.ZERO }?.id ?: lines.firstOrNull()?.id ?: "")
     }
 
     val selectedLine = remember(lines, selectedLineId) {
@@ -1020,7 +1020,7 @@ fun PhysicalGoodsReceiptDialog(
     }
 
     val maxReceivableQtyExact = if (selectedLine != null) {
-        (selectedLine.quantityExact - selectedLine.receivedQuantityExact).coerceAtLeast(BigDecimal.ZERO)
+        selectedLine.pendingQuantityExact
     } else {
         bill.pendingQuantityExact.coerceAtLeast(BigDecimal.ZERO)
     }
@@ -1029,7 +1029,10 @@ fun PhysicalGoodsReceiptDialog(
         mutableStateOf(maxReceivableQtyExact.stripTrailingZeros().toPlainString())
     }
     val receivingQtyExact = receivingQtyText.toBigDecimalOrNull()
-    val isQtyValid = receivingQtyExact != null && receivingQtyExact > BigDecimal.ZERO && receivingQtyExact <= maxReceivableQtyExact
+    val isQtyValid = receivingQtyExact != null && receivingQtyExact > BigDecimal.ZERO && receivingQtyExact <= maxReceivableQtyExact &&
+        receivingQtyExact.stripTrailingZeros().scale() <= 6 &&
+        (onConfirmGrnExactWithResult != null || onConfirmGrnExactResult != null ||
+            runCatching { receivingQtyExact.intValueExact() }.isSuccess)
     val receivingQty = receivingQtyExact?.toInt() ?: 0
 
     var batchNote by rememberSaveable(bill.id) {
@@ -1098,7 +1101,7 @@ fun PhysicalGoodsReceiptDialog(
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         items(lines, key = { it.id }) { line ->
-                            val linePendingExact = (line.quantityExact - line.receivedQuantityExact).coerceAtLeast(BigDecimal.ZERO)
+                            val linePendingExact = line.pendingQuantityExact
                             FilterChip(
                                 selected = line.id == selectedLineId,
                                 onClick = {
@@ -1116,7 +1119,7 @@ fun PhysicalGoodsReceiptDialog(
                 }
 
                 if (expectedProduct != null) {
-                    val unitStr = expectedProduct.unit(lang)
+                    val unitStr = selectedLine?.documentUnitName ?: expectedProduct.unit(lang)
                     Surface(
                         shape = RoundedCornerShape(10.dp),
                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
@@ -1228,8 +1231,8 @@ fun PhysicalGoodsReceiptDialog(
                             val orderedDisplay = (selectedLine?.quantityExact ?: bill.expectedQuantityExact).stripTrailingZeros().toPlainString()
                             Text(
                                 text = lang.tr(
-                                    "تم استلام هذا البند بالكامل مخزنياً ($prevDisplay من $orderedDisplay).",
-                                    "This line has been fully received ($prevDisplay of $orderedDisplay)."
+                                    "لا توجد كمية متبقية للاستلام (المستلم $prevDisplay من $orderedDisplay).",
+                                    "Nothing left to receive ($prevDisplay of $orderedDisplay received)."
                                 ),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -2577,21 +2580,21 @@ fun PurchaseBillRow(
                         ),
                         color = MaterialTheme.colorScheme.primary
                     )
-                    val hasExpectedSku = (!bill.expectedProductId.isNullOrBlank() && bill.expectedQuantity > 0) ||
-                        bill.lines.any { it.quantity > 0 }
-                    val totalExpected = if (bill.lines.isNotEmpty()) bill.lines.sumOf { l -> l.quantity } else bill.expectedQuantity
-                    val totalReceived = if (bill.lines.isNotEmpty()) bill.lines.sumOf { l -> l.receivedQuantity } else bill.receivedQuantity
+                    val hasExpectedSku = bill.effectiveLines.isNotEmpty()
+                    val pending = bill.effectiveLines.joinToString(" • ") {
+                        "${it.pendingQuantityExact.stripTrailingZeros().toPlainString()} ${it.documentUnitName.orEmpty()}".trim()
+                    }
 
                     StitchBadge(
                         text = when {
                             bill.isReceived -> lang.tr("تم استلام البضاعة (GRN)", "Goods Received (GRN)")
                             bill.isPartiallyReceived -> lang.tr(
-                                "استلام جزئي (${WesternFormatters.formatInt(totalReceived)}/${WesternFormatters.formatInt(totalExpected)})",
-                                "Partial GRN (${WesternFormatters.formatInt(totalReceived)}/${WesternFormatters.formatInt(totalExpected)})"
+                                "استلام جزئي (المتبقي $pending)",
+                                "Partial GRN ($pending pending)"
                             )
                             hasExpectedSku -> lang.tr(
-                                "بانتظار استلام (${WesternFormatters.formatInt(totalExpected - totalReceived)} وحدة)",
-                                "Pending GRN (${WesternFormatters.formatInt(totalExpected - totalReceived)} units)"
+                                "بانتظار استلام ($pending)",
+                                "Pending GRN ($pending)"
                             )
                             else -> lang.tr("قيد مالي فقط", "Financial only")
                         },
@@ -2631,12 +2634,12 @@ fun PurchaseBillRow(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text(
-                                text = "• ${line.name(lang)} (×${line.quantity})",
+                                text = "• ${line.name(lang)} (×${line.quantityExact.stripTrailingZeros().toPlainString()})",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Text(
-                                text = "${(line.unitCostExact?.toPlainString() ?: "—")}/${lang.tr("وحدة", "unit")}",
+                                text = "${(line.unitCostExact?.toPlainString() ?: "—")}/${line.documentUnitName ?: lang.tr("وحدة", "unit")}",
                                 style = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoFontFamily),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -2672,7 +2675,7 @@ fun PurchaseBillRow(
             }
 
             val canConfirmExpectedSku = !bill.isReceived &&
-                ((!bill.expectedProductId.isNullOrBlank() && bill.expectedQuantity > 0) || bill.lines.any { it.quantity > it.receivedQuantity }) &&
+                bill.effectiveLines.any { it.pendingQuantityExact.signum() > 0 } &&
                 canReceiveStock &&
                 onOpenReceiveGoodsDialog != null
 

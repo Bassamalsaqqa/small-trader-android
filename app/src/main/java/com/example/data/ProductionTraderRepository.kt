@@ -529,6 +529,9 @@ class ProductionTraderRepository(
                     val prevRecQty = elem.properties["previously_received_quantity"]?.asString()?.let { BigDecimal(it) }
                         ?: elem.properties["received_quantity"]?.asString()?.let { BigDecimal(it) }
                         ?: BigDecimal.ZERO
+                    val remaining = elem.properties["remaining_quantity"]?.takeUnless { it is StrictJsonNull }
+                        ?.asString()?.toBigDecimal()
+                    val complete = (elem.properties["is_received"] as? StrictJsonBoolean)?.value == true
                     val unitCostExact = (elem.properties["unit_cost_exact"] ?: elem.properties["unit_cost_ils"]
                         ?: elem.properties["unit_cost"])?.asString()?.toBigDecimal()
 
@@ -541,6 +544,10 @@ class ProductionTraderRepository(
                             quantityExact = orderedQty,
                             receivedQuantityExact = prevRecQty,
                             unitCostExact = unitCostExact
+                        ).copy(
+                            remainingQuantityExact = remaining,
+                            documentUnitName = elem.properties["unit_name"]?.asStringOrNull()?.takeIf { it.isNotBlank() },
+                            receiptComplete = isReceived || complete
                         )
                     )
                 }
@@ -554,8 +561,8 @@ class ProductionTraderRepository(
             date = date,
             totalExact = totalExact,
             paidExact = paidExact,
-            itemsSummary = itemsSummary.ifBlank { linesList.joinToString(" • ") { "${it.quantity}x ${it.productNameAr}" } },
-            isReceived = isReceived,
+            itemsSummary = itemsSummary.ifBlank { linesList.joinToString(" • ") { "${it.quantityExact.stripTrailingZeros().toPlainString()}x ${it.productNameAr}" } },
+            isReceived = isReceived || (linesList.isNotEmpty() && linesList.all { it.isReceived }),
             lines = linesList,
             currency = currency,
             currencyMinorUnits = currencyMinorUnits
@@ -4126,6 +4133,9 @@ class ProductionTraderRepository(
             }
             ?: return@withContext Result.failure(IllegalArgumentException("Purchase bill not found: $billId"))
 
+        if (receivedQty.stripTrailingZeros().scale() > 6) {
+            return@withContext Result.failure(IllegalArgumentException("Receipt quantity exceeds six decimal places"))
+        }
         val candidateLines = existingBill.effectiveLines.filter { it.productId == productId }
         if (candidateLines.isEmpty()) {
             return@withContext Result.failure(IllegalArgumentException("Product [$productId] is not part of purchase bill [$billId]"))
@@ -4142,7 +4152,7 @@ class ProductionTraderRepository(
             candidateLines.first()
         }
 
-        if (targetLine.pendingQuantityExact <= BigDecimal.ZERO) {
+        if (existingBill.isReceived || targetLine.pendingQuantityExact <= BigDecimal.ZERO) {
             return@withContext Result.failure(IllegalStateException("Line [${targetLine.id}] has already been fully received."))
         }
 
@@ -4220,16 +4230,29 @@ class ProductionTraderRepository(
             }
         }
 
+        // Detail and request quantities are document units. Only the posted GRN supplies base units.
+        val receiptLine = (snapshot.properties["lines"] as? StrictJsonArray)?.elements
+            ?.filterIsInstance<StrictJsonObject>()?.singleOrNull { line ->
+                val fields = line.properties
+                val id = fields["line_id"] ?: fields["purchase_line_id"]
+                (id as? StrictJsonString)?.value == targetLine.id &&
+                    (fields["product_id"] == null || fields["product_id"] == StrictJsonString(productId))
+            }
+        val baseDelta = (receiptLine?.properties?.get("received_now") as? StrictJsonString)
+            ?.value?.toBigDecimalOrNull()?.takeIf { it.signum() > 0 }
         val movement = StockMovement(
             id = grnPublicId,
             productId = productId,
             date = snapshot.properties["posted_at"]?.asString() ?: WesternFormatters.currentDate(),
-            deltaExact = receivedQty,
+            deltaExact = baseDelta ?: BigDecimal.ZERO,
             reasonAr = "سند استلام بضاعة: $batchNote",
             reasonEn = "Goods Receipt: $batchNote",
             resultingStockExact = authoritativeStockExact
         )
-        _stockMovementsFlow.update { listOf(movement) + it }
+        // A legacy acknowledgement without a delta still confirms posting, but adds no local history.
+        if (baseDelta != null) {
+            _stockMovementsFlow.update { rows -> listOf(movement) + rows.filterNot { it.id == grnPublicId } }
+        }
 
         Result.success(movement)
     }
