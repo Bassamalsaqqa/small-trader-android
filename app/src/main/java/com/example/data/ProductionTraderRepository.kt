@@ -260,6 +260,10 @@ class ProductionTraderRepository(
                 canonicalPayloadBytes = canonicalPayloadBytes
             )
 
+            // A retired purchase must never be claimed by a stale submitter.
+            if (singleGroup == "purchase" && record.status == CommandStatus.FAILED) {
+                return Result.failure(IllegalStateException("Purchase operation is closed"))
+            }
             if (record.status == CommandStatus.COMPLETED) {
                 val activeScope = requireActiveScope()
                 if (record.companyId != activeScope.companyId.value ||
@@ -3982,7 +3986,7 @@ class ProductionTraderRepository(
         val effectiveOpId = if (operationId.isNotBlank()) operationId else UUID.randomUUID().toString()
         val commandId = effectiveOpId
         if (!canSubmitPurchase()) return@withContext Result.failure(SecurityException("Purchase permission required"))
-        if (getActiveDraftRecord("purchase")?.status in setOf(CommandStatus.SUBMITTED, CommandStatus.UNKNOWN_ACK) ||
+        if (getActiveDraftRecord("purchase") != null ||
             completedPurchase()?.commandId?.let { it != commandId } == true) {
             return@withContext Result.failure(IllegalStateException("Review the previous purchase first"))
         }
@@ -4747,9 +4751,17 @@ class ProductionTraderRepository(
         )
     }
 
-    override fun needsPurchaseRecovery(): Boolean {
-        val record = getActiveDraftRecord("purchase") ?: return completedPurchase() != null
-        return record.status in setOf(CommandStatus.SUBMITTED, CommandStatus.UNKNOWN_ACK)
+    override fun needsPurchaseRecovery(): Boolean =
+        getActiveDraftRecord("purchase") != null || completedPurchase() != null
+
+    override fun setAsideUnsentPurchase(review: PurchaseReview): Boolean {
+        val scope = requireActiveScope()
+        if (!review.requiresReentry || review != purchaseReview(review.operationId) ||
+            scope != requireActiveScope()) return false
+        // Both clients claim SUBMITTED before dispatch. Only PENDING can be retired
+        // locally. A concurrent dispatch wins or loses this same status comparison.
+        return commandStore.transitionStatus(scope.companyId.value, review.operationId,
+            CommandStatus.PENDING, CommandStatus.FAILED, "Unsent legacy purchase set aside by user")
     }
 
     private fun canReadPurchaseTerms() =
@@ -4763,17 +4775,22 @@ class ProductionTraderRepository(
         if (!canReadPurchaseTerms() || !canSubmitPurchase()) return null
         val record = getActiveDraftRecord("purchase") ?: return null
         if (record.commandId != operationId || record.commandType !in setOf("purchase", "purchase.bill")) return null
-        val body = StrictJsonParser.parse(commandStore.decryptPayload(record).decodeToString()) as? StrictJsonObject
-            ?: return null
-        val fields = body.properties
-        val lines = fields.getValue("lines").asArray().elements.map {
+        val body = StrictJsonParser.parse(commandStore.decryptPayload(record).decodeToString(throwOnInvalidSequence = true))
+        val fields = (body as? StrictJsonObject)?.properties
+        val rawLines = when {
+            fields != null -> fields.getValue("lines").asArray()
+            body is StrictJsonArray && record.status == CommandStatus.PENDING -> body
+            else -> return null
+        }
+        require(rawLines.elements.isNotEmpty())
+        val lines = rawLines.elements.map {
             val line = (it as StrictJsonObject).properties
             PurchaseReviewLine(line.getValue("product_id").asString(), line.getValue("quantity").asString(),
                 line.getValue("unit_cost_ils").asString())
         }
         return PurchaseReview(operationId, record.payloadDigest, scope.companyId.value, scope.actorId.value,
-            scope.deviceId.value, scope.generation, fields.getValue("supplier_id").asString(),
-            fields["account_id"]?.asString(), fields.getValue("paid_now").asString(), lines)
+            scope.deviceId.value, scope.generation, fields?.getValue("supplier_id")?.asString(),
+            fields?.get("account_id")?.asString(), fields?.getValue("paid_now")?.asString(), lines)
     }
 
     override suspend fun recoverPurchase(operationId: String, confirmed: PurchaseReview?): Result<PurchaseBill> = withContext(ioDispatcher) {
@@ -4793,13 +4810,15 @@ class ProductionTraderRepository(
                         throw error
                     }
             } else {
-                check(record.status == CommandStatus.SUBMITTED || record.status == CommandStatus.UNKNOWN_ACK)
                 val bytes = commandStore.decryptPayload(record)
                 val payload = bytes.decodeToString(throwOnInvalidSequence = true)
                 val original = StrictJsonParser.parse(payload)
                 if (original is StrictJsonObject) {
                     check(confirmed != null && confirmed == purchaseReview(operationId))
-                } else require(original is StrictJsonArray && original.elements.isNotEmpty())
+                } else {
+                    check(record.status == CommandStatus.SUBMITTED || record.status == CommandStatus.UNKNOWN_ACK)
+                    require(original is StrictJsonArray && original.elements.isNotEmpty())
+                }
                 executeDurableCommand(record.commandType, operationId, record.idempotencyKey, bytes,
                     validateResponse = ::validatePurchaseReceipt) { key ->
                     check(scope == requireActiveScope())

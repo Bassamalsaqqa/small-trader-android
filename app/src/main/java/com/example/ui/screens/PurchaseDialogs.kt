@@ -2776,17 +2776,24 @@ internal fun PurchaseRecoveryDialog(
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 if (review != null) {
-                    Text(lang.tr("أعد إرسال نفس الطلب فقط إذا كانت التفاصيل صحيحة.", "Retry this same purchase only if these terms are correct."))
+                    if (review.requiresReentry) {
+                        Text(lang.tr("لم يُرسل هذا الشراء. لم تُحفظ بيانات المورد والدفع. سنحتفظ بالبنود مشفّرة عند بدء إدخال جديد.",
+                            "This purchase was never sent. Supplier and payment details weren’t saved. Starting over keeps the saved lines encrypted."))
+                    } else {
+                        Text(lang.tr("أعد إرسال نفس الطلب فقط إذا كانت التفاصيل صحيحة.", "Retry this same purchase only if these terms are correct."))
+                    }
                     Text(lang.tr("الشركة", "Company") + " · " + review.company)
-                    Text(lang.tr("المورد", "Supplier") + " · " + review.supplier)
-                    state.suppliers.find { it.id == review.supplier }?.let { Text(lang.tr(it.nameAr, it.nameEn)) }
+                    review.supplier?.let { supplier ->
+                        Text(lang.tr("المورد", "Supplier") + " · " + supplier)
+                        state.suppliers.find { it.id == supplier }?.let { Text(lang.tr(it.nameAr, it.nameEn)) }
+                    }
                     Text(lang.tr("الصنف · الكمية × تكلفة الوحدة", "Product · quantity × unit cost"))
                     val products = state.products.associateBy { it.id }
                     review.lines.forEach { line ->
                         products[line.product]?.let { Text(lang.tr(it.nameAr, it.nameEn)) }
                         Text("\u2066${line.product} · ${line.quantity} × ${line.unitCost}\u2069")
                     }
-                    Text(lang.tr("المدفوع", "Paid now") + " · " + review.paid)
+                    review.paid?.let { Text(lang.tr("المدفوع", "Paid now") + " · " + it) }
                     review.account?.let { Text(lang.tr("الحساب", "Account") + " · " + it) }
                 }
                 Text(when {
@@ -2800,7 +2807,12 @@ internal fun PurchaseRecoveryDialog(
         },
         confirmButton = {
             TextButton(onClick = if (bill == null) check else acknowledge, enabled = !state.checkingPurchase) {
-                Text(if (review != null) lang.tr("تأكيد وإعادة المحاولة", "Confirm and retry") else if (bill == null) lang.tr("تحقق", "Check") else lang.tr("فهمت", "Understood"))
+                Text(when {
+                    review?.requiresReentry == true -> lang.tr("بدء إدخال جديد", "Start over")
+                    review != null -> lang.tr("تأكيد وإعادة المحاولة", "Confirm and retry")
+                    bill == null -> lang.tr("تحقق", "Check")
+                    else -> lang.tr("فهمت", "Understood")
+                })
             }
         },
         dismissButton = { TextButton(enabled = !state.checkingPurchase, onClick = dismiss) { Text(lang.tr("لاحقًا", "Later")) } }

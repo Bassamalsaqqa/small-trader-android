@@ -714,6 +714,138 @@ class NativeMerchantWritesQualificationTest {
     }
 
     @Test
+    fun legacyPendingPurchaseAfterRestart() = pendingPurchaseAfterRestart(true)
+
+    @Test
+    fun currentPendingPurchaseAfterRestart() = pendingPurchaseAfterRestart(false)
+
+    @Test
+    fun rejectedPendingPurchaseAfterRestart() = pendingPurchaseAfterRestart(false, reject = true)
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private fun pendingPurchaseAfterRestart(legacy: Boolean, reject: Boolean = false): Unit = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val file = File(context.filesDir, "pending_purchase_${UUID.randomUUID()}.db")
+        val crypto = JvmAesGcmCryptoEngine()
+        fun openDb() = OutboxDatabase.buildDatabase(context, file.absolutePath, allowMainThreadQueries = true)
+        var db = openDb()
+        var store = RoomMerchantCommandStore(db, crypto)
+        val posts = mutableListOf<TransportRequest>()
+        val supplier = "01JCV8X9M2NQW3TYZ4R5S00015"
+        val product = "01JCV8X9M2NQW3TYZ4R5S00014"
+        val lines = """[{"product_id":"$product","quantity":"1.000000","unit_cost_ils":"10.000000"}]"""
+        val body = """{"lines":$lines,"paid_now":"0.000000","supplier_id":"$supplier"}"""
+        val bytes = (if (legacy) lines else body).toByteArray()
+        val transport = object : ReadClientTransport {
+            override fun execute(request: TransportRequest): TransportResponse {
+                if (request.method == HttpMethod.POST) {
+                    val active = checkNotNull(store.getActiveDraftRecord(companyId.value, actorId.value, deviceId.value, "purchase"))
+                    assertEquals(CommandStatus.SUBMITTED, active.status)
+                    posts.add(request)
+                    if (reject) return TransportResponse(422, headers = mapOf("Content-Type" to "application/json"),
+                        body = """{"error":{"code":"VALIDATION_FAILED","message":"Invalid cost"}}""")
+                }
+                if (request.path.contains("/suppliers/")) return TransportResponse(404, body = "{}")
+                val detail = if (request.method == HttpMethod.GET) ""","supplier_id":"$supplier","paid_ils":"0.00","lines":[{"id":"01JCV8X9M2NQW3TYZ4R5S00012","product_id":"$product","quantity":"1","unit_cost_ils":"10.00"}]""" else ""
+                return TransportResponse(200, body = """{"id":"01JCV8X9M2NQW3TYZ4R5S00071","bill_number":"B1","status":"posted","total_ils":"10.00","posted_at":"2026-01-01T00:00:00Z"$detail}""")
+            }
+        }
+        fun restart(): ProductionTraderRepository {
+            db.close()
+            db = openDb()
+            store = RoomMerchantCommandStore(db, crypto)
+            return ProductionTraderRepository.forTesting(
+                apiClient = MobileMerchantApiClient(transport, "https://api.test.example") { "test-token" },
+                companyId = companyId, actorId = actorId, deviceId = deviceId,
+                warehouseId = warehouseId, commandStore = store,
+                permissions = setOf("vendors.view", "purchasing.purchase.view", "purchasing.cost.view",
+                    "purchasing.purchase.create", "purchasing.purchase.post"))
+        }
+        Dispatchers.setMain(kotlinx.coroutines.test.UnconfinedTestDispatcher())
+        try {
+            val op = restart().getDraftOperationId("purchase")
+            val key = "purch-$op"
+            val saved = store.recordPendingCommand(companyId.value, op, actorId.value, deviceId.value,
+                "purchase.bill", key, digestBytes(bytes).value, bytes)
+            val repo = restart()
+            assertEquals(op, repo.getDraftOperationId("purchase"))
+            assertEquals(saved, repo.getActiveDraftRecord("purchase"))
+            assertFalse(saved.payloadBytes.contentEquals(bytes))
+            assertEquals(op, repo.rotateDraftOperationId("purchase"))
+            assertTrue(repo.recordStructuredPurchaseBill(supplier,
+                listOf(PurchaseLineItem(productId = product, quantity = 1, unitCostExact = BigDecimal.ONE)),
+                BigDecimal.ZERO, testSession, "", op).isFailure)
+            assertTrue(posts.isEmpty())
+            assertEquals(saved, repo.getActiveDraftRecord("purchase"))
+            assertTrue("PENDING must open recovery after restart", repo.needsPurchaseRecovery())
+            assertTrue(repo.recoverPurchase(op).isFailure)
+            assertTrue(posts.isEmpty())
+            val review = checkNotNull(repo.purchaseReview(op))
+            assertEquals(legacy, review.requiresReentry)
+            assertEquals(listOf(PurchaseReviewLine(product, "1.000000", "10.000000")), review.lines)
+            val restricted = ProductionTraderRepository.forTesting(
+                apiClient = MobileMerchantApiClient(transport, "https://api.test.example") { "test-token" },
+                companyId = companyId, actorId = actorId, deviceId = deviceId,
+                warehouseId = warehouseId, commandStore = store, permissions = emptySet())
+            assertNull(restricted.purchaseReview(op))
+            assertFalse(restricted.setAsideUnsentPurchase(review))
+            assertTrue(restricted.recoverPurchase(op, review).isFailure)
+            assertFalse(repo.setAsideUnsentPurchase(review.copy(actor = "other")))
+            assertFalse(repo.setAsideUnsentPurchase(review.copy(device = "other")))
+            assertFalse(repo.setAsideUnsentPurchase(review.copy(company = "other")))
+            assertFalse(repo.setAsideUnsentPurchase(review.copy(generation = review.generation + 1)))
+            assertTrue(repo.recoverPurchase(op, review.copy(actor = "other")).isFailure)
+            assertEquals(saved, repo.getActiveDraftRecord("purchase"))
+            val vm = TraderViewModel(repo)
+            vm.openReceivePurchaseDialog(true)
+            assertEquals(review, vm.uiState.value.purchaseReview)
+            vm.openReceivePurchaseDialog(false)
+            assertEquals(saved, repo.getActiveDraftRecord("purchase"))
+            vm.openReceivePurchaseDialog(true)
+            assertTrue(posts.isEmpty())
+            vm.checkPreviousPurchase()
+            kotlinx.coroutines.withTimeout(5000) {
+                while (vm.uiState.value.checkingPurchase) kotlinx.coroutines.delay(1)
+            }
+            if (legacy) {
+                assertNull(review.supplier)
+                assertNull(review.paid)
+                assertFalse(vm.uiState.value.purchaseRecoveryRequired)
+                assertTrue(vm.uiState.value.isReceivePurchaseDialogOpen)
+                val next = vm.uiState.value.draftPurchaseOperationId
+                assertNotEquals(op, next)
+                assertTrue(posts.isEmpty())
+                val restored = restart()
+                assertEquals(next, restored.getDraftOperationId("purchase"))
+                val archived = checkNotNull(store.findCommand(companyId.value, actorId.value, deviceId.value, key))
+                assertEquals(CommandStatus.FAILED, archived.status)
+                assertArrayEquals(saved.payloadBytes, archived.payloadBytes)
+                assertArrayEquals(bytes, store.decryptPayload(archived))
+                assertFalse(restored.setAsideUnsentPurchase(review))
+                restored.recordStructuredPurchaseBill(supplier,
+                    listOf(PurchaseLineItem(productId = product, quantity = 1, unitCostExact = BigDecimal.TEN)),
+                    BigDecimal.ZERO, testSession, "", next).getOrThrow()
+                assertEquals("purch-$next", posts.single().headers["Idempotency-Key"])
+            } else if (reject) {
+                assertFalse(vm.uiState.value.purchaseRecoveryRequired)
+                assertNotEquals(op, vm.uiState.value.draftPurchaseOperationId)
+                assertEquals(CommandStatus.FAILED, store.findCommand(companyId.value, actorId.value, deviceId.value, key)?.status)
+                assertFalse(restart().needsPurchaseRecovery())
+            } else {
+                assertEquals("B1", vm.uiState.value.recoveredPurchase?.billNumber)
+                assertEquals(key, posts.single().headers["Idempotency-Key"])
+                vm.acknowledgePurchase()
+                assertFalse(restart().needsPurchaseRecovery())
+            }
+            assertEquals(body, posts.single().body)
+        } finally {
+            Dispatchers.resetMain()
+            db.close()
+            android.database.sqlite.SQLiteDatabase.deleteDatabase(file)
+        }
+    }
+
+    @Test
     fun legacyPurchaseLookupRetainsKeyUntilConfirmedAndAcknowledged(): Unit = runBlocking {
         for (paid in listOf("0.00", "10.00")) {
             val context = ApplicationProvider.getApplicationContext<Context>()
@@ -766,9 +898,13 @@ class NativeMerchantWritesQualificationTest {
             val bytes = lines.toByteArray()
             store.recordPendingCommand(companyId.value, op, actorId.value, deviceId.value, "purchase.bill",
                 key, digestBytes(bytes).value, bytes)
+            val stale = checkNotNull(repository().purchaseReview(op))
             assertTrue(store.markSubmitted(companyId.value, op))
             if (paid == "0.00") assertTrue(store.markUnknownAck(companyId.value, op, "lost"))
             val repo = restart()
+            assertFalse(repo.setAsideUnsentPurchase(stale))
+            assertNull(repo.purchaseReview(op))
+            assertEquals(op, repo.rotateDraftOperationId("purchase"))
             val expected = if (paid == "0.00") CommandStatus.UNKNOWN_ACK else CommandStatus.SUBMITTED
             assertEquals(expected, store.findCommand(companyId.value, actorId.value, deviceId.value, key)?.status)
             assertEquals(op, repo.getDraftOperationId("purchase"))

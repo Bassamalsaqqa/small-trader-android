@@ -294,6 +294,7 @@ interface TraderRepository {
     fun getActiveDraftPayload(formType: String): com.example.data.mobile.contract.StrictJsonObject? = null
     fun getActiveDraftRecord(formType: String): com.example.data.mobile.outbox.MerchantCommandRecord? = null
     fun getLatestCompletedShiftClose(): com.example.data.mobile.merchantread.ShiftCloseResponse? = null
+    fun setAsideUnsentPurchase(review: PurchaseReview): Boolean = false
     fun needsPurchaseRecovery(): Boolean = false
     fun purchaseReview(operationId: String): PurchaseReview? = null
     suspend fun recoverPurchase(operationId: String, confirmed: PurchaseReview? = null): Result<PurchaseBill> =
@@ -1734,9 +1735,12 @@ class OfflineDemoTraderRepository(
 
 data class PurchaseReview(
     val operationId: String, val digest: String, val company: String, val actor: String,
-    val device: String, val generation: Long, val supplier: String, val account: String?,
-    val paid: String, val lines: List<PurchaseReviewLine>
-)
+    val device: String, val generation: Long, val supplier: String?, val account: String?,
+    val paid: String?, val lines: List<PurchaseReviewLine>
+) {
+    // Only pre-dispatch legacy arrays lack supplier and payment terms.
+    val requiresReentry: Boolean get() = supplier == null
+}
 
 data class PurchaseReviewLine(val product: String, val quantity: String, val unitCost: String)
 

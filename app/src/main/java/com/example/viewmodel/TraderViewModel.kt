@@ -3435,7 +3435,30 @@ class TraderViewModel(
         _uiState.update { it.copy(checkingPurchase = true, purchaseCheckFailed = false) }
         viewModelScope.launch {
             try {
+                val pending = state.purchaseReview
+                if (pending != null && pending.requiresReentry) {
+                    val next = runCatching {
+                        check(repository.setAsideUnsentPurchase(pending))
+                        repository.getDraftOperationId("purchase")
+                    }.getOrNull()
+                    _uiState.update {
+                        if (next == null) it.copy(purchaseCheckFailed = true)
+                        else it.copy(purchaseFormId = UUID.randomUUID().toString(), draftPurchaseOperationId = next,
+                            purchaseRecoveryRequired = false, purchaseReview = null, purchaseFormSupplierId = null)
+                    }
+                    return@launch
+                }
                 val result = repository.recoverPurchase(state.draftPurchaseOperationId, state.purchaseReview)
+                // The first dispatch of a saved object can receive a definitive rejection.
+                val rejected = result.exceptionOrNull() as? ProductionTraderRepository.PurchaseRejected
+                if (rejected?.operationId == state.draftPurchaseOperationId) {
+                    val next = repository.getDraftOperationId("purchase")
+                    _uiState.update { it.copy(purchaseFormId = UUID.randomUUID().toString(),
+                        draftPurchaseOperationId = next, purchaseRecoveryRequired = false, purchaseReview = null) }
+                    showBanner("رُفض الشراء. راجع البيانات وأعد إدخالها.",
+                        "Purchase rejected. Review and re-enter the details.", isError = true)
+                    return@launch
+                }
                 val review = runCatching { repository.purchaseReview(state.draftPurchaseOperationId) }.getOrNull()
                 _uiState.update {
                     it.copy(purchaseReview = review, recoveredPurchase = result.getOrNull(), purchaseCheckFailed = result.isFailure,
