@@ -4529,7 +4529,7 @@ class ProductionTraderRepository(
         ServerUlid.parse(field("id"))
         require(field("bill_number").isNotBlank() && field("status") == "posted")
         require(field("total_ils").matches(Regex("[0-9]+[.][0-9]{2}")))
-        java.time.Instant.parse(field("posted_at"))
+        com.example.data.mobile.contract.Rfc3339Validator.requireValid(field("posted_at"), "posted_at")
         receipt
     }
 
