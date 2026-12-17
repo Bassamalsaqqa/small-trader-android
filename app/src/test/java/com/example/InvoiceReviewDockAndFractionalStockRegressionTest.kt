@@ -9,14 +9,13 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.getBoundsInRoot
-import androidx.compose.ui.test.hasScrollToNodeAction
-import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasScrollToKeyAction
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.text.TextLayoutResult
@@ -277,7 +276,7 @@ class InvoiceReviewDockAndFractionalStockRegressionTest {
 
         setupScreen(vm)
 
-        composeTestRule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("inc_line_${line.lineId}"))
+        composeTestRule.onNode(hasScrollToKeyAction()).performScrollToKey(line.lineId)
         composeTestRule.onNodeWithTag("inc_line_${line.lineId}").assertIsNotEnabled()
         assertEquals(0, composeTestRule.onAllNodesWithText("الحد الأقصى بالمخزون", substring = true).fetchSemanticsNodes().size)
         composeTestRule.onNodeWithText("يتبقى بالمخزون بعد البيع: 0.5 كغم").assertIsDisplayed()
@@ -303,7 +302,7 @@ class InvoiceReviewDockAndFractionalStockRegressionTest {
 
         setupScreen(vm)
 
-        composeTestRule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("inc_line_${line.lineId}"))
+        composeTestRule.onNode(hasScrollToKeyAction()).performScrollToKey(line.lineId)
         composeTestRule.onNodeWithTag("inc_line_${line.lineId}").assertIsNotEnabled()
         assertEquals(0, composeTestRule.onAllNodesWithText("الحد الأقصى بالمخزون", substring = true).fetchSemanticsNodes().size)
         composeTestRule.onNodeWithText("يتبقى بالمخزون بعد البيع: 0.5 كغم").assertIsDisplayed()
@@ -330,7 +329,7 @@ class InvoiceReviewDockAndFractionalStockRegressionTest {
         setupScreen(vm)
 
         // AR at 0.75 of 1.25 KG: does NOT claim max stock; shows remaining 0.5 KG; +1 stepper disabled because +1 > 1.25
-        composeTestRule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("inc_line_${line.lineId}"))
+        composeTestRule.onNode(hasScrollToKeyAction()).performScrollToKey(line.lineId)
         composeTestRule.onNodeWithTag("inc_line_${line.lineId}").assertIsNotEnabled()
         assertEquals(0, composeTestRule.onAllNodesWithText("الحد الأقصى بالمخزون", substring = true).fetchSemanticsNodes().size)
         composeTestRule.onNodeWithText("يتبقى بالمخزون بعد البيع: 0.5 كغم").assertIsDisplayed()
@@ -386,7 +385,7 @@ class InvoiceReviewDockAndFractionalStockRegressionTest {
         setupScreen(vm)
 
         // Packaged unit (conv = 6, stock = 10 -> 4 base units left < 6): fractional entry is disallowed, so 1 Box IS truly maxed
-        composeTestRule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("inc_line_${boxLine.lineId}"))
+        composeTestRule.onNode(hasScrollToKeyAction()).performScrollToKey(boxLine.lineId)
         composeTestRule.onNodeWithTag("inc_line_${boxLine.lineId}").assertIsNotEnabled()
         composeTestRule.onNodeWithText("Max available stock (1 Box)").assertIsDisplayed()
 
