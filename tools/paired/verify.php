@@ -934,12 +934,13 @@ $assertFixtureExactStockAndSnapshots = static function (Company $company, array 
     $assertExactDecimal((string) $sumPayments->toScale(6, RoundingMode::UNNECESSARY), (string) $actualPaymentSum->toScale(6, RoundingMode::UNNECESSARY), "{$key}.aggregate.payment");
 };
 
-CompanyScope::executeWithoutScope(function () use ($handoff, $fixtureSpecs, $assertCompanyCountsAndRecon, $assertFixtureExactStockAndSnapshots): void {
+CompanyScope::executeWithoutScope(function () use ($handoff, $fixtureSpecs, $assertCompanyCountsAndRecon, $assertFixtureExactStockAndSnapshots, $assertExactDecimal): void {
     $proof = file_get_contents(getenv('PAIRED_PRIVATE_DIR').'/purchase-proof');
     $db = Illuminate\Support\Facades\DB::class;
-    if (! preg_match('/\A([a-f0-9]{64}) \1\n\z/', (string) $proof)
-        || $db::table('purchases')->count() !== 1 || $db::table('purchase_lines')->count() !== 1
-        || $db::table('vendor_payments')->exists() || $db::table('vendor_payment_allocations')->exists()) {
+    if (! preg_match('/\A([a-f0-9]{64}) \1\n([a-f0-9]{64}) \2\n\z/', (string) $proof)
+        || $db::table('purchases')->count() !== 2 || $db::table('purchase_lines')->count() !== 2
+        || $db::table('vendor_payments')->count() !== 1 || $db::table('vendor_payment_allocations')->count() !== 1
+        || $db::table('stock_movements')->where('movement_type', StockMovement::TYPE_PURCHASE)->count() !== 2) {
         throw new RuntimeException('Missing or non-unique read-only purchase recovery proof.');
     }
     $seenKeys = [];
@@ -966,26 +967,46 @@ CompanyScope::executeWithoutScope(function () use ($handoff, $fixtureSpecs, $ass
         $company = $assertCompanyCountsAndRecon((string) $fixture['company'], $spec['expected_sales'], $spec['expected_rejected_online_receipts']);
         $assertFixtureExactStockAndSnapshots($company, $fixture, $spec);
         if (isset($fixture['purchase_product'])) {
-            $bill = $db::table('purchases')->where('company_id', $company->id)->where('is_staged', true)
-                ->whereNotNull('posted_at')->whereNotNull('posting_batch_id')->sole();
-            $product = Product::where('company_id', $company->id)->where('public_id', $fixture['purchase_product'])->firstOrFail();
-            $movement = StockMovement::where('company_id', $company->id)->where('product_id', $product->id)
-                ->where('movement_type', StockMovement::TYPE_PURCHASE)->sole();
-            $transit = $db::table('warehouses')->where('company_id', $company->id)
-                ->where('id', $bill->warehouse_id)->where('is_transit', true)->sole();
-            $line = $db::table('purchase_lines')->where('purchase_id', $bill->id)
-                ->where('product_id', $product->id)->sole();
-            $balances = InventoryBalance::where('company_id', $company->id)->where('product_id', $product->id)->get();
-            $inTransit = $balances->where('warehouse_id', $transit->id)->sole();
-            $available = $balances->where('warehouse_id', '!=', $transit->id)->sole();
-            if ((int) $movement->warehouse_id !== (int) $transit->id
-                || (int) $line->stock_movement_id !== (int) $movement->id
-                || ! BigDecimal::of($inTransit->quantity_base)->isEqualTo('1')
-                || ! BigDecimal::of($available->quantity_base)->isEqualTo('1')
-                || ! BigDecimal::of($movement->quantity_delta_base)->isEqualTo('1.000000')
-                || ! BigDecimal::of($bill->grand_total_currency)->isEqualTo('100.000000')) {
-                throw new RuntimeException('Unexpected staged purchase movement, transit balance, available stock or total.');
+            $vendor = $db::table('vendors')->where('company_id', $company->id)->where('public_id', $fixture['purchase_vendor'])->sole();
+            $cash = CompanyMobileSetting::where('company_id', $company->id)->sole()->approved_cash_account_id;
+            foreach (['purchase_product', 'paid_purchase_product'] as $field) {
+                $product = Product::where('company_id', $company->id)->where('public_id', $fixture[$field])->sole();
+                $line = $db::table('purchase_lines')->where('product_id', $product->id)->sole();
+                $bill = $db::table('purchases')->where('company_id', $company->id)->where('is_staged', true)
+                    ->where('id', $line->purchase_id)->where('vendor_id', $vendor->id)->where('currency_code', $fixture['currency'])
+                    ->whereNotNull('posted_at')->whereNotNull('posting_batch_id')->sole();
+                $movement = StockMovement::where('company_id', $company->id)->where('product_id', $product->id)
+                    ->where('movement_type', StockMovement::TYPE_PURCHASE)->sole();
+                $transit = $db::table('warehouses')->where('company_id', $company->id)
+                    ->where('id', $bill->warehouse_id)->where('is_transit', true)->sole();
+                $balances = InventoryBalance::where('company_id', $company->id)->where('product_id', $product->id)->get();
+                $inTransit = $balances->where('warehouse_id', $transit->id)->sole();
+                $available = $balances->where('warehouse_id', '!=', $transit->id)->sole();
+                if ((int) $movement->warehouse_id !== (int) $transit->id
+                    || (int) $line->stock_movement_id !== (int) $movement->id
+                    || ! BigDecimal::of($inTransit->quantity_base)->isEqualTo('1')
+                    || ! BigDecimal::of($available->quantity_base)->isEqualTo('1')
+                    || ! BigDecimal::of($movement->quantity_delta_base)->isEqualTo('1.000000')
+                    || ! BigDecimal::of($bill->grand_total_currency)->isEqualTo('100.000000')) {
+                    throw new RuntimeException('Unexpected staged purchase movement, transit balance, available stock or total.');
+                }
+                if ($field === 'paid_purchase_product') {
+                    $payment = $db::table('vendor_payments')->where('company_id', $company->id)->where('vendor_id', $vendor->id)
+                        ->where('idempotency_key', $bill->idempotency_key.'-pay')->where('money_account_id', $cash)
+                        ->where('payment_method', 'cash')->where('currency_code', $bill->currency_code)
+                        ->whereNotNull('posted_at')->whereNotNull('posting_batch_id')->sole();
+                    $allocation = $db::table('vendor_payment_allocations')->where('company_id', $company->id)
+                        ->where('vendor_payment_id', $payment->id)->where('purchase_id', $bill->id)->whereNull('application_event_id')->sole();
+                    $assertExactDecimal('25.000000', $payment->amount, 'payment');
+                    $assertExactDecimal('25.000000', $allocation->allocated_amount, 'allocated');
+                    $assertExactDecimal('25.000000', $allocation->payment_currency_amount, 'payment currency');
+                }
             }
+            $totals = app(App\Domain\Purchasing\Queries\VendorBalanceQuery::class)->execute([$vendor->id])[$vendor->id][$fixture['currency']];
+            $assertExactDecimal('200.000000', $totals['purchased'], 'supplier purchases');
+            $assertExactDecimal('25.000000', $totals['paid'], 'supplier paid');
+            $assertExactDecimal('175.000000', $totals['balance'], 'supplier outstanding');
+            $summary['legacy_paid_recovered'] = true;
             $summary['legacy_credit_recovered'] = true;
         }
         $summary['fixtures'][$key] = [

@@ -82,7 +82,7 @@ $assignManagerMember = static function (Company $company, User $member): void {
         'inventory.stock.view',
         'inventory.stock.adjust',
         'purchasing.purchase.view', 'purchasing.cost.view',
-        'purchasing.purchase.create', 'purchasing.purchase.post',
+        'purchasing.purchase.create', 'purchasing.purchase.post', 'money.vendor_payment.create',
         'money.expense.view',
         'money.expense.manage',
     ]);
@@ -261,6 +261,7 @@ foreach ($specs as $spec) {
         ]);
         $purchase = [
             'purchase_vendor' => (string) $vendor->public_id,
+            'paid_purchase_product' => (string) $createStockProduct('PAIR-PAID', 'Paid purchase only', '1.000000')->public_id,
             'purchase_product' => (string) $createStockProduct('PAIR-PURCH', 'Purchase only', '1.000000')->public_id,
         ];
     }

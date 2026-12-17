@@ -130,12 +130,14 @@ class PairedProductionSaleTest {
     private suspend fun qualifyLegacyPurchase(
         transport: ReadClientTransport, origin: String, company: ServerUlid,
         fixture: StrictJsonObject, repo: ProductionTraderRepository,
-        exchanges: List<RecordedHttpExchange>, token: () -> String
+        exchanges: List<RecordedHttpExchange>, cashAccount: ServerUlid?, token: () -> String
     ) {
         val store = repo.commandStore
         val start = exchanges.size
         val key = "purch-${java.util.UUID.randomUUID()}"
-        val product = fixture.require("purchase_product").asString()
+        val paid = cashAccount != null
+        val product = fixture.require(if (paid) "paid_purchase_product" else "purchase_product").asString()
+        val amount = BigDecimal(if (paid) "25.000000" else "0.000000")
         // ec26974f persisted only these UTF-8 bytes and the original key.
         val retained = """[{"product_id":"$product","quantity":"1.000000","unit_cost_ils":"100.000000"}]""".toByteArray()
         val op = repo.getDraftOperationId("purchase")
@@ -148,6 +150,10 @@ class PairedProductionSaleTest {
         val losingTransport = object : ReadClientTransport {
             override fun execute(request: TransportRequest): TransportResponse {
                 check(request.method == HttpMethod.POST && request.path.endsWith("/purchases"))
+                val sent = StrictJsonParser.parseObject(checkNotNull(request.body))
+                assertEquals(key, request.headers["Idempotency-Key"])
+                assertEquals(amount.toPlainString(), sent.require("paid_now").asString())
+                assertEquals(cashAccount?.value, sent.optionalString("account_id"))
                 val response = transport.execute(request)
                 assertEquals(201, response.statusCode)
                 committed = StrictJsonParser.parseObject(response.body)
@@ -156,7 +162,7 @@ class PairedProductionSaleTest {
         }
         val lost = MobileMerchantApiClient(losingTransport, origin, token).createPurchase(
             company, ServerUlid.parse(fixture.require("purchase_vendor").asString()),
-            retained.decodeToString(), paidNow = BigDecimal("0.000000"), idempotencyKey = key
+            retained.decodeToString(), paidNow = amount, accountId = cashAccount, idempotencyKey = key
         )
         assertTrue(lost.isFailure)
         assertTrue(store.markUnknownAck(company.value, op, "Dropped purchase ACK"))
@@ -164,7 +170,10 @@ class PairedProductionSaleTest {
         val receipt = checkNotNull(committed)
         assertEquals("100.00", receipt.require("total_ils").asString())
 
-        // The paired verifier expects one read-only proof. Check the repository's own lookup below.
+        val pending = checkNotNull(store.findCommand(company.value, repo.actorId.value, repo.deviceId.value, key))
+        assertEquals(op, pending.commandId)
+        assertEquals(key, pending.idempotencyKey)
+        assertArrayEquals(retained, store.decryptPayload(pending))
         val bill = repo.recoverPurchase(op).getOrThrow()
         assertEquals(receipt.require("id").asString(), bill.id)
         assertEquals(receipt.require("bill_number").asString(), bill.billNumber)
@@ -172,7 +181,7 @@ class PairedProductionSaleTest {
         assertEquals(fixture.require("currency").asString(), bill.currency)
         assertEquals(2, bill.currencyMinorUnits)
         assertEquals(0, BigDecimal("100.00").compareTo(bill.totalExact))
-        assertEquals(0, bill.paidExact.signum())
+        assertEquals(0, amount.compareTo(bill.paidExact))
         val line = bill.lines.single()
         assertEquals(product, line.productId)
         assertEquals(0, BigDecimal.ONE.compareTo(line.quantityExact))
@@ -189,7 +198,10 @@ class PairedProductionSaleTest {
         assertEquals(1, calls.count { it.method == HttpMethod.POST && it.path == path })
         val lookup = calls.single { it.method == HttpMethod.POST && it.path == "$path/recovery" }
         assertEquals(receipt, StrictJsonParser.parseObject(lookup.body))
-        assertEquals(200, calls.single { it.method == HttpMethod.GET && it.path == "$path/${bill.id}" }.statusCode)
+        val detail = calls.single { it.method == HttpMethod.GET && it.path == "$path/${bill.id}" }
+        assertEquals(200, detail.statusCode)
+        val remaining = StrictJsonParser.parseObject(detail.body).require("remaining_exact").asString()
+        assertEquals(0, BigDecimal(if (paid) "75" else "100").compareTo(BigDecimal(remaining)))
     }
 
     private fun privateJson(path: String): StrictJsonObject {
@@ -1011,7 +1023,9 @@ class PairedProductionSaleTest {
                                     val (_, mgrRepo) = mgrPair
                                     try {
                                         qualifyCatalogReplay(transport, origin, company, onlineRejectId, managerLogin.token)
-                                        qualifyLegacyPurchase(transport, origin, company, fixture, mgrRepo, allExchanges) { managerLogin.token }
+                                        for (account in listOf(null, bootstrap.approvedCashAccount.id)) {
+                                            qualifyLegacyPurchase(transport, origin, company, fixture, mgrRepo, allExchanges, account) { managerLogin.token }
+                                        }
                                         // Exercise the same on-demand reads as the live expense screen.
                                         val utilities = mgrRepo.loadExpenseCategories().getOrThrow().single { it.code == "PAIR-UTIL" }
                                         mgrRepo.refreshExpenses().getOrThrow()
