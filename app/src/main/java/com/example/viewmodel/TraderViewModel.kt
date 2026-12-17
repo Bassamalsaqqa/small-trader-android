@@ -4627,6 +4627,22 @@ class TraderViewModel(
     suspend fun loadProductEdit(id: String): ProductEditSnapshot =
         (repository as ProductionTraderRepository).loadProductEdit(id)
 
+    suspend fun reviewProductEdit(id: String) =
+        (repository as ProductionTraderRepository).reviewProductEdit(id)
+
+    suspend fun retryProductEdit(review: ProductionTraderRepository.EditReview) {
+        val live = repository as ProductionTraderRepository
+        check(acquireActionLock())
+        try {
+            live.retryProductEdit(review)
+            check(live.isScopeActive())
+            showBanner("تم تأكيد التعديل السابق فقط", "Only the previous edit was confirmed", isError = false)
+        } finally {
+            releaseActionLock()
+            syncEditedProduct(review.id)
+        }
+    }
+
     suspend fun saveProductEdit(original: ProductEditSnapshot, draft: CatalogDraft) {
         val live = repository as ProductionTraderRepository
         check(acquireActionLock())

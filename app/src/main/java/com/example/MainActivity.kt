@@ -404,6 +404,8 @@ fun SmallTraderApp(
                             ProductDetailScreen(
                                 loadEdit = traderViewModel::loadProductEdit,
                                 saveEdit = traderViewModel::saveProductEdit,
+                                reviewEdit = traderViewModel::reviewProductEdit,
+                                retryEdit = traderViewModel::retryProductEdit,
                                 state = state,
                                 onBack = { traderViewModel.navigateBack() },
                                 onUpdatePrice = traderViewModel::updateProductPrice,

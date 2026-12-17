@@ -341,7 +341,8 @@ class ProductionTraderRepository(
             val isDefinitiveFailure = !previouslySubmitted && isValidatedAuthoritativeRejection(
                 err = httpErr,
                 expectedCompanyId = scopeAfter.companyId.value,
-                expectedIdempotencyKey = idempotencyKey
+                expectedIdempotencyKey = idempotencyKey,
+                commandType = commandType
             )
 
             if (!isDefinitiveFailure && isReceiptStatusChecked) {
@@ -376,7 +377,8 @@ class ProductionTraderRepository(
     private fun isValidatedAuthoritativeRejection(
         err: com.example.data.mobile.readclient.http.HttpTransportException?,
         expectedCompanyId: String,
-        expectedIdempotencyKey: String
+        expectedIdempotencyKey: String,
+        commandType: String
     ): Boolean {
         if (err == null) return false
         if (err.category != com.example.data.mobile.readclient.http.HttpTransportException.CATEGORY_SERVER_ERROR) {
@@ -391,6 +393,7 @@ class ProductionTraderRepository(
             400 -> setOf("BAD_REQUEST", "INVALID_JSON", "MISSING_IDEMPOTENCY_KEY")
             403 -> setOf("FORBIDDEN", "FORBIDDEN_TENANT_MISMATCH", "MOBILE_MERCHANT_DISABLED")
             404 -> setOf("NOT_FOUND")
+            409 -> if (commandType.startsWith("product.edit.")) setOf("CATALOG_CHANGED") else emptySet()
             422 -> setOf("VALIDATION_FAILED", "INVALID_JSON", "MISSING_IDEMPOTENCY_KEY")
             else -> emptySet()
         }
@@ -1316,16 +1319,75 @@ class ProductionTraderRepository(
     // Snapshots belong to one authenticated generation. Pending writes survive it.
     private val editScope = Any()
 
-    internal class PreviousEditConfirmed : IllegalStateException(
-        "تم تأكيد التعديل السابق. راجع الصنف مجدداً | Previous edit confirmed. Review the product again."
+    class EditReview internal constructor(
+        internal val id: String, internal val scope: Any, internal val key: String,
+        internal val digest: String, internal val changes: Map<String, Pair<String?, String>>
     )
 
-    private suspend fun submitProductEdit(id: String, payload: String, beforeNew: suspend () -> Unit = {}) {
+    private fun pendingEdit(id: String) =
+        commandStore.getActiveDraftRecord(companyId.value, actorId.value, deviceId.value, "product.edit.$id")
+
+    private suspend fun checkedChanges(id: String, bytes: ByteArray): Map<String, Pair<String?, String>> {
+        val detail = loadProductEdit(id)
+        val root = StrictJsonParser.parseObject(bytes.decodeToString()).properties
+        val price = root["sale_price_change"]?.asObject()?.properties
+        val edit = price ?: root.getValue("catalog_edit").asObject().properties
+        val unit = edit.getValue("unit_id").asString()
+        check(unit == detail.baseUnitId)
+        fun change(fields: Map<String, StrictJsonElement>, field: String) =
+            fields.getValue("previous").toNullableString() to fields.getValue(field).asString()
+        if (price != null) {
+            check(detail.supportsPrice(unit))
+            return mapOf("price" to change(price, "price"))
+        }
+        return edit.filterKeys { it != "unit_id" }.mapValues { (field, value) ->
+            check(when (field) {
+                "cost" -> detail.canEditCost
+                "barcode" -> detail.canEditBarcode
+                "name_ar", "name_en" -> detail.canEditNames
+                else -> false
+            })
+            change(value.asObject().properties, "value")
+        }
+    }
+
+    suspend fun reviewProductEdit(id: String): EditReview? = withContext(ioDispatcher) {
+        val scope = requireActiveScope()
+        check(currentSession.canEditProducts())
+        val record = pendingEdit(id) ?: return@withContext null
+        val changes = checkedChanges(id, commandStore.decryptPayload(record))
+        check(requireActiveScope() == scope)
+        EditReview(id, editScope, record.idempotencyKey, record.payloadDigest, changes)
+    }
+
+    suspend fun retryProductEdit(review: EditReview) = withContext(ioDispatcher) {
+        check(review.scope === editScope && currentSession.canEditProducts())
+        submitProductEdit(review.id, null, review)
+    }
+
+    private suspend fun submitProductEdit(
+        id: String, payload: String?, review: EditReview? = null, beforeNew: suspend () -> Unit = {}
+    ) {
         val scope = requireActiveScope()
         val type = "product.edit.$id"
-        val pending = commandStore.getActiveDraftRecord(companyId.value, actorId.value, deviceId.value, type)
-        val requested = CanonicalJsonSerializer.serializeToUtf8Bytes(StrictJsonParser.parseObject(payload))
-        val bytes = pending?.let(commandStore::decryptPayload) ?: requested
+        val pending = pendingEdit(id)
+        val requested = payload?.let { CanonicalJsonSerializer.serializeToUtf8Bytes(StrictJsonParser.parseObject(it)) }
+        val bytes = if (pending == null) {
+            check(review == null)
+            requireNotNull(requested)
+        } else {
+            val stored = commandStore.decryptPayload(pending)
+            if (review == null) {
+                check(stored.contentEquals(requested)) {
+                    "أعد فتح التعديل لمراجعة الطلب السابق | Reopen the editor to review the previous change"
+                }
+            } else {
+                check(review.key == pending.idempotencyKey && review.digest == pending.payloadDigest)
+            }
+            val changes = checkedChanges(id, stored)
+            check(review == null || changes == review.changes)
+            stored
+        }
         val key = pending?.idempotencyKey ?: UUID.randomUUID().toString()
         val body = bytes.decodeToString()
         val fields = StrictJsonParser.parseObject(body).properties
@@ -1351,7 +1413,6 @@ class ProductionTraderRepository(
         }) { originalKey -> apiClient.putProduct(companyId, ServerUlid.parse(id), body, originalKey) }
         refreshEditedProduct(id, scope)
         result.getOrThrow()
-        if (!bytes.contentEquals(requested)) throw PreviousEditConfirmed()
     }
 
     private suspend fun refreshEditedProduct(id: String, scope: CurrentAuthScope) {

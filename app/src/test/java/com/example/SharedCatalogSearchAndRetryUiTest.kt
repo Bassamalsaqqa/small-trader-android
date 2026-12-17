@@ -50,6 +50,43 @@ class SharedCatalogSearchAndRetryUiTest {
     @get:Rule
     val composeTestRule = createComposeRule()
 
+    @Test
+    @Config(qualifiers = "w480dp-h1600dp-xxhdpi")
+    fun unresolvedProductEditRequiresExplicitRetryInBothLanguages() {
+        val product = SampleCatalog.initialProducts.first()
+        val session = SampleCatalog.demoStaff.first().copy(
+            isDemoSession = false, permissions = setOf("inventory.product.manage")
+        )
+        val review = com.example.data.ProductionTraderRepository.EditReview(
+            product.id, Any(), "key", "digest", mapOf("name_en" to ("Old" to "Pending name"))
+        )
+        val language = androidx.compose.runtime.mutableStateOf(AppLanguage.EN)
+        var retries = 0
+        composeTestRule.setContent {
+            val lang = language.value
+            SmallTraderTheme(darkTheme = false, isRtl = lang.isRtl) {
+                com.example.ui.screens.ProductDetailScreen(
+                    state = TraderUiState(currentSession = session, language = lang, selectedProductForDetail = product),
+                    onBack = {}, onUpdatePrice = { _, _, _ -> error("Unexpected price change") },
+                    onAdjustStock = { _, _, _ -> }, loadEdit = { error("Unavailable") },
+                    saveEdit = { _, _ -> error("Unexpected save") }, reviewEdit = { review },
+                    retryEdit = { assertTrue(it === review); retries++ }
+                )
+            }
+        }
+        composeTestRule.onNodeWithTag("edit_product_button").performScrollTo().performClick()
+        composeTestRule.onNodeWithText("Pending name", substring = true).assertIsDisplayed()
+        composeTestRule.onNodeWithText("Leave unresolved").performClick()
+        composeTestRule.runOnIdle {
+            assertEquals(0, retries)
+            language.value = AppLanguage.AR
+        }
+        composeTestRule.onNodeWithTag("edit_product_button").performScrollTo().performClick()
+        composeTestRule.onNodeWithText("مراجعة التعديل السابق").assertIsDisplayed()
+        composeTestRule.onNodeWithText("إعادة إرسال التعديل السابق").performClick()
+        composeTestRule.runOnIdle { assertEquals(1, retries) }
+    }
+
     private fun catalogOf35PantryItems(): List<Product> {
         val base = SampleCatalog.initialProducts.first { it.category == ProductCategory.PANTRY }
         return (1..35).map { idx ->

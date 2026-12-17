@@ -106,6 +106,12 @@ class DurableCommandConcurrencyAndAdmissionTest {
         withDatabase { db ->
             val reopened = repo(db)
             reopened.seedProduct(product.copy(priceExact = BigDecimal("15")))
+            assertTrue(reopened.updateProductPrice(product, BigDecimal("13"), reopened.getCurrentSession()).isFailure)
+            assertEquals(1, transport.requests.count { it.method == HttpMethod.PUT })
+            transport.responseQueue += TransportResponse(200, body = """
+                {"id":"$id","base_unit":{"id":"${actorId.value}"},"barcode":null,
+                "sale_unit_id":"${actorId.value}","can_edit_sale_price":true}
+            """.trimIndent())
             transport.responseQueue += TransportResponse(200, body = """{"id":"$id","sale_price":"12.00"}""")
             reopened.updateProductPrice(product, BigDecimal("12"), reopened.getCurrentSession()).getOrThrow()
             val writes = transport.requests.filter { it.method == HttpMethod.PUT }
@@ -161,9 +167,14 @@ class DurableCommandConcurrencyAndAdmissionTest {
             transport.responseQueue += detail("Later", "piece-new")
             val original = reopened.loadProductEdit(id)
             val ack = TransportResponse(200, body = """{"id":"$id","catalog_saved":true,"barcode":"piece-first"}""")
-            transport.responseQueue.addAll(listOf(ack, lookup, detail("Later", "piece-new")))
             val outcome = runCatching { reopened.saveProductEdit(original, draft.copy(nameEn = "Replacement")) }
-            assertTrue(outcome.exceptionOrNull()?.message.orEmpty().contains("Previous edit confirmed"))
+            assertTrue(outcome.isFailure)
+            transport.responseQueue += detail("Later", "piece-new")
+            val review = requireNotNull(reopened.reviewProductEdit(id))
+            assertEquals("Old" to "First", review.changes["name_en"])
+            assertEquals(1, transport.requests.count { it.method == HttpMethod.PUT })
+            transport.responseQueue.addAll(listOf(detail("Later", "piece-new"), ack, lookup, detail("Later", "piece-new")))
+            reopened.retryProductEdit(review)
             val writes = transport.requests.filter { it.method == HttpMethod.PUT }
             assertEquals(2, writes.size)
             assertEquals(writes.first().body, writes.last().body)

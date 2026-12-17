@@ -79,6 +79,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.example.model.AppLanguage
+import com.example.data.ProductionTraderRepository.EditReview
 import com.example.model.ProductEditSnapshot
 import com.example.model.CatalogDraft
 import com.example.model.Product
@@ -823,7 +824,9 @@ fun ProductDetailScreen(
     onAdjustStockWithResult: ((productId: String, delta: Int, reason: String, onComplete: (Boolean) -> Unit) -> Unit)? = null,
     onRetryHistory: ((String) -> Unit)? = null,
     loadEdit: (suspend (String) -> ProductEditSnapshot)? = null,
-    saveEdit: (suspend (ProductEditSnapshot, CatalogDraft) -> Unit)? = null
+    saveEdit: (suspend (ProductEditSnapshot, CatalogDraft) -> Unit)? = null,
+    reviewEdit: (suspend (String) -> EditReview?)? = null,
+    retryEdit: (suspend (EditReview) -> Unit)? = null
 ) {
     val lang = state.language
     val product = state.selectedProductForDetail ?: return
@@ -1697,7 +1700,16 @@ fun ProductDetailScreen(
     }
 
     // Authorized Price Edit Dialog
-    if (isEditPriceOpen && canEditProducts && priceSupported) {
+    val reviewing = if (!isDemo && canEditProducts && (isEditPriceOpen || isEditProductOpen) &&
+        reviewEdit != null && retryEdit != null) {
+        androidx.compose.runtime.key(product.id, state.currentSession, canViewCost) {
+            PendingEditDialog(product.id, lang, canViewCost, reviewEdit, retryEdit) {
+                isEditProductOpen = false
+                isEditPriceOpen = false
+            }
+        }
+    } else false
+    if (!reviewing && isEditPriceOpen && canEditProducts && priceSupported) {
         var failed by remember(product.id, state.currentSession) { mutableStateOf(false) }
         var newPriceText by remember(product.id, state.currentSession, product.productUnitId, product.priceExact) {
             mutableStateOf(product.priceExact?.let { it.setScale(maxOf(2, it.stripTrailingZeros().scale())).toPlainString() }.orEmpty())
@@ -1748,7 +1760,7 @@ fun ProductDetailScreen(
                             .fillMaxWidth()
                             .testTag("price_input_field")
                     )
-                    if (failed) Text(lang.tr("لم يتم تأكيد السعر. أعد المحاولة أو حدّث الصنف.", "Price unconfirmed. Retry or refresh the product."), color = MaterialTheme.colorScheme.error)
+                    if (failed) Text(lang.tr("لم يتم تأكيد السعر. أعد فتح التعديل لمراجعة الطلب.", "Price unconfirmed. Reopen the editor to review the request."), color = MaterialTheme.colorScheme.error)
                     if (isBelowCost) {
                         Surface(
                             shape = RoundedCornerShape(8.dp),
@@ -1979,11 +1991,11 @@ fun ProductDetailScreen(
         )
     }
 
-    if (canEditProducts && isEditProductOpen && !isDemo) {
+    if (!reviewing && canEditProducts && isEditProductOpen && !isDemo) {
         androidx.compose.runtime.key(product.id, state.currentSession) {
             LiveProductEditor(product.id, lang, loadEdit, saveEdit) { isEditProductOpen = false }
         }
-    } else if (canEditProducts && isEditProductOpen && onSaveProduct != null) {
+    } else if (isDemo && canEditProducts && isEditProductOpen && onSaveProduct != null) {
         ProductEditorDialog(
             initialProduct = product,
             allowPriceAndUnitEdit = isDemo,
@@ -1998,6 +2010,81 @@ fun ProductDetailScreen(
 }
 
 @Composable
+private fun PendingEditDialog(
+    id: String, lang: AppLanguage, canViewCost: Boolean,
+    load: suspend (String) -> EditReview?, retry: suspend (EditReview) -> Unit, close: () -> Unit
+): Boolean {
+    var review by remember { mutableStateOf<EditReview?>(null) }
+    var clear by remember { mutableStateOf(false) }
+    var sending by remember { mutableStateOf(false) }
+    var failed by remember { mutableStateOf(false) }
+    LaunchedEffect(id) {
+        try {
+            val pending = load(id)
+            check(canViewCost || pending?.changes?.containsKey("cost") != true)
+            review = pending
+            clear = pending == null
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            failed = true
+        }
+    }
+    if (clear) return false
+    val original = review
+    if (sending && original != null) LaunchedEffect(original) {
+        try {
+            retry(original)
+            close()
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            review = null
+            sending = false
+            failed = true
+        }
+    }
+    AlertDialog(
+        onDismissRequest = { if (!sending) close() },
+        title = { Text(lang.tr("مراجعة التعديل السابق", "Review previous edit")) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                when {
+                    failed -> Text(lang.tr("تعذر تأكيد الطلب. تحقق من الاتصال والصلاحيات ثم أعد فتح التعديل.",
+                        "Could not confirm the request. Check your connection and permissions, then reopen the editor."))
+                    original == null -> Text(lang.tr("جارٍ التحقق…", "Checking…"))
+                    else -> {
+                        Text(lang.tr("قد يكون التعديل السابق قد حُفظ. إعادة المحاولة ترسل التعديل التالي فقط.",
+                            "The previous edit may already be saved. Retry sends only the changes below."))
+                        original.changes.forEach { (field, values) ->
+                            val label = when (field) {
+                                "name_ar" -> lang.tr("الاسم بالعربية", "Arabic name")
+                                "name_en" -> lang.tr("الاسم بالإنجليزية", "English name")
+                                "barcode" -> lang.tr("الباركود", "Barcode")
+                                "cost" -> lang.tr("تكلفة الوحدة الأساسية (₪)", "Base unit cost (₪)")
+                                else -> lang.tr("سعر البيع", "Selling price")
+                            }
+                            Text(label, style = MaterialTheme.typography.titleSmall)
+                            Text(lang.tr("سابقًا", "Before") + " · \u2068" + (values.first ?: "—") + "\u2069")
+                            Text(lang.tr("المطلوب", "Requested") + " · \u2068" + values.second + "\u2069")
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            if (original != null) Button(enabled = !sending, onClick = { sending = true }) {
+                Text(if (sending) lang.tr("جارٍ الإرسال…", "Sending…") else lang.tr("إعادة إرسال التعديل السابق", "Retry previous edit"))
+            }
+        },
+        dismissButton = {
+            TextButton(enabled = !sending, onClick = close) { Text(lang.tr("ترك الطلب معلّقًا", "Leave unresolved")) }
+        }
+    )
+    return true
+}
+
+@Composable
 private fun LiveProductEditor(
     id: String,
     lang: AppLanguage,
@@ -2006,7 +2093,6 @@ private fun LiveProductEditor(
     close: () -> Unit
 ) {
     var snapshot by remember { mutableStateOf<ProductEditSnapshot?>(null) }
-    var reconciled by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf(false) }
     LaunchedEffect(id) {
         try {
@@ -2053,9 +2139,6 @@ private fun LiveProductEditor(
         try {
             save(original, request)
             close()
-        } catch (_: com.example.data.ProductionTraderRepository.PreviousEditConfirmed) {
-            reconciled = true
-            pending = null
         } catch (e: kotlinx.coroutines.CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -2084,15 +2167,11 @@ private fun LiveProductEditor(
                 )
                 if (clearingCost) Text(lang.tr("لا يمكن مسح التكلفة. أعد القيمة أو أدخل تكلفة جديدة.", "Cost cannot be cleared. Restore it or enter a new cost."), color = MaterialTheme.colorScheme.error)
                 else if (badInput) Text(lang.tr("راجع الحقول المعدّلة.", "Check the edited fields."), color = MaterialTheme.colorScheme.error)
-                if (reconciled) Text(lang.tr(
-                    "تم تأكيد التعديل السابق فقط. أغلق النافذة وراجع الصنف قبل التعديل.",
-                    "Only the previous edit was confirmed. Close and review the product before editing again."
-                ))
-                else if (failed) Text(lang.tr("لم يتم تأكيد الحفظ. أعد المحاولة أو حدّث الصنف.", "Save unconfirmed. Retry or refresh the product."), color = MaterialTheme.colorScheme.error)
+                if (failed) Text(lang.tr("لم يتم تأكيد الحفظ. أعد فتح التعديل لمراجعة الطلب.", "Save unconfirmed. Reopen the editor to review the request."), color = MaterialTheme.colorScheme.error)
             }
         },
         confirmButton = {
-            Button(enabled = changed && !busy && !badInput && !reconciled, onClick = {
+            Button(enabled = changed && !busy && !badInput, onClick = {
                 failed = false
                 pending = CatalogDraft(ar, en, code, amount.takeIf { costChanged })
             }) { Text(if (busy) lang.tr("جارٍ الحفظ…", "Saving…") else lang.tr("حفظ", "Save")) }

@@ -51,12 +51,17 @@ class ProductionTraderRepositoryReadWireTest {
     private val validToken = "bearer_sample_token_length_min_20_chars_xyz"
 
     class QueueMockTransport : ReadClientTransport {
+        var dropNextWrite = false
         val requests = mutableListOf<TransportRequest>()
         val responseQueue = mutableListOf<TransportResponse>()
         var defaultResponse = TransportResponse(200, emptyMap(), "{}")
 
         override fun execute(request: TransportRequest): TransportResponse {
             requests.add(request)
+            if (dropNextWrite && request.method == HttpMethod.PUT) {
+                dropNextWrite = false
+                throw java.io.IOException("Dropped before delivery")
+            }
             return if (responseQueue.isNotEmpty()) responseQueue.removeAt(0) else defaultResponse
         }
     }
@@ -137,6 +142,7 @@ class ProductionTraderRepositoryReadWireTest {
         assertTrue(submit().isFailure)
         val firstKey = transport.requests.single { it.method == HttpMethod.PUT }.headers.getValue("Idempotency-Key")
         cache.value = emptyList()
+        transport.responseQueue += TransportResponse(200, body = detail)
         transport.defaultResponse = TransportResponse(200, body = """{"id":"${productId.value}","sale_price":"12.00"}""")
         submit().getOrThrow()
         val request = transport.requests.last { it.method == HttpMethod.PUT }
@@ -154,6 +160,7 @@ class ProductionTraderRepositoryReadWireTest {
              "barcode":"00123","cost_ils":"30.123456","can_edit_names":true,"can_edit_cost":true,"can_edit_barcode":true}
         """.trimIndent())
         val original = repo.loadProductEdit(productId.value)
+        val detail = transport.defaultResponse
         assertNull(original.nameAr)
         assertEquals("Sugar", original.nameEn)
         assertEquals(HttpMethod.GET, transport.requests.single().method)
@@ -178,14 +185,83 @@ class ProductionTraderRepositoryReadWireTest {
         assertEquals("00123", change("barcode").getValue("previous").asString())
         assertEquals("00.4,56", change("barcode").getValue("value").asString())
         transport.defaultResponse = TransportResponse(200, body = """{"id":"${productId.value}","catalog_saved":true}""")
+        transport.responseQueue += detail
         assertTrue(runCatching { repo.saveProductEdit(original, draft) }.isFailure)
         assertTrue(runCatching { repo.saveProductEdit(original, draft.copy(barcode = "00123")) }.isFailure)
         transport.defaultResponse = TransportResponse(200, body = """{"id":"${productId.value}","catalog_saved":true,"barcode":"00.4,56"}""")
+        transport.responseQueue += detail
         repo.saveProductEdit(original, draft)
         val writes = transport.requests.filter { it.method == HttpMethod.PUT }
-        assertEquals(4, writes.size)
+        assertEquals(3, writes.size)
         assertTrue(writes.all { it.headers["Idempotency-Key"] == key && it.body == first.body })
         assertNull(repo.findProductById(productId.value))
+    }
+
+    private fun editable(cost: Boolean = true) = TransportResponse(200, body = """
+        {"id":"${productId.value}","base_unit":{"id":"${actorId.value}"},"barcode":null,
+         "name_ar":null,"name_en":"Old","can_edit_names":true,"cost_ils":"3.00","can_edit_cost":$cost}
+    """.trimIndent())
+
+    @Test
+    fun droppedBeforeDeliveryRequiresExplicitReviewAndFreshCostPermission() = runBlocking {
+        val wire = QueueMockTransport()
+        val (repo, _) = createRepository(wire, editPermissions = setOf("inventory.product.manage", "inventory.cost.view"))
+        wire.defaultResponse = editable()
+        val original = repo.loadProductEdit(productId.value)
+        val draft = CatalogDraft("", "First", "", BigDecimal.ONE)
+        wire.dropNextWrite = true
+        assertTrue(runCatching { repo.saveProductEdit(original, draft) }.isFailure)
+        val first = wire.requests.single { it.method == HttpMethod.PUT }
+        assertTrue(runCatching { repo.saveProductEdit(original, draft.copy(nameEn = "Other", cost = null)) }.isFailure)
+        val review = requireNotNull(repo.reviewProductEdit(productId.value))
+        assertEquals("First", review.changes["name_en"]?.second)
+        assertEquals("1.00", review.changes["cost"]?.second)
+        wire.defaultResponse = editable(false)
+        assertTrue(runCatching { repo.reviewProductEdit(productId.value) }.isFailure)
+        assertTrue(runCatching { repo.retryProductEdit(review) }.isFailure)
+        assertTrue(runCatching { repo.saveProductEdit(original, draft) }.isFailure)
+        assertEquals(1, wire.requests.count { it.method == HttpMethod.PUT })
+        wire.responseQueue += editable()
+        wire.defaultResponse = TransportResponse(200, body = """{"id":"${productId.value}","catalog_saved":true}""")
+        repo.retryProductEdit(review)
+        assertTrue(runCatching { repo.retryProductEdit(review) }.isFailure)
+        val writes = wire.requests.filter { it.method == HttpMethod.PUT }
+        assertEquals(2, writes.size)
+        assertEquals(first.body, writes.last().body)
+        assertEquals(first.headers["Idempotency-Key"], writes.last().headers["Idempotency-Key"])
+    }
+
+    @Test
+    fun onlyVerifiedFirstCatalogChangedReleasesTheDraft() = runBlocking {
+        val json = mapOf("Content-Type" to "application/json")
+        fun conflict(code: String = "CATALOG_CHANGED", headers: Map<String, String> = json) =
+            TransportResponse(409, headers, """{"error":{"code":"$code","message":"Refresh the product or edit it on the web."}}""")
+        val verified = conflict()
+        for (response in listOf(verified, conflict(headers = mapOf("Content-Type" to "text/html")), conflict("CONFLICT"),
+            conflict(headers = json + ("X-Company-Id" to actorId.value)),
+            conflict(headers = json + ("Idempotency-Key" to "wrong")))) {
+            val wire = QueueMockTransport()
+            val (repo, _) = createRepository(wire, editPermissions = setOf("inventory.product.manage"))
+            wire.defaultResponse = editable()
+            val original = repo.loadProductEdit(productId.value)
+            val draft = CatalogDraft("", "First", "", null)
+            wire.responseQueue += response
+            assertTrue(runCatching { repo.saveProductEdit(original, draft) }.isFailure)
+            val key = wire.requests.single { it.method == HttpMethod.PUT }.headers.getValue("Idempotency-Key")
+            fun status() = repo.commandStore.findCommand(companyId.value, actorId.value, deviceId.value, key)?.status?.name
+            if (response === verified) {
+                assertEquals("FAILED", status())
+                wire.responseQueue += TransportResponse(200, body = """{"id":"${productId.value}","catalog_saved":true}""")
+                repo.saveProductEdit(original, draft.copy(nameEn = "Corrected"))
+                assertFalse(key == wire.requests.last { it.method == HttpMethod.PUT }.headers["Idempotency-Key"])
+            } else {
+                assertEquals("UNKNOWN_ACK", status())
+                wire.responseQueue.addAll(listOf(editable(), verified))
+                assertTrue(runCatching { repo.saveProductEdit(original, draft) }.isFailure)
+                assertEquals("UNKNOWN_ACK", status())
+                assertEquals(key, wire.requests.last { it.method == HttpMethod.PUT }.headers["Idempotency-Key"])
+            }
+        }
     }
 
     @Test
