@@ -6,6 +6,10 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /**
  * Room database for persistent, bounded offline sales outbox.
@@ -30,6 +34,17 @@ abstract class OutboxDatabase : RoomDatabase() {
     abstract fun outboxDao(): OutboxDao
 
     companion object {
+        // The workspace and inspector open separate Room instances for the same file.
+        // Both onOpen and the health snapshot need the SQLite writer. Keep network I/O
+        // outside this cancellable process-local gate.
+        private val workspaceWriter = Mutex()
+
+        internal suspend fun <T> withWorkspaceWriter(block: () -> T): T =
+            workspaceWriter.withLock {
+                currentCoroutineContext().ensureActive()
+                block()
+            }
+
         const val DATABASE_NAME = "small_trader_outbox.db"
 
         const val CREATE_MERCHANT_COMMANDS_SQL = """

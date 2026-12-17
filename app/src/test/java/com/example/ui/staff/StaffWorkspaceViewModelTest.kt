@@ -1662,7 +1662,7 @@ class FakeStaffSessionCoordinator(
         return CoordinatorResult.Success(response, generation = currentGeneration, companyId = companyId, actorId = initialActorId)
     }
 
-    fun createReadReadyState(companyId: ServerUlid, companyName: String): StaffAuthState.ReadReady {
+    fun createReadReadyState(companyId: ServerUlid, companyName: String, currencyMinorUnits: Int? = null): StaffAuthState.ReadReady {
         val record = StaffSessionRecord(
             token = "valid_test_token_string_over_20_chars",
             actorUlid = initialActorId,
@@ -1687,7 +1687,8 @@ class FakeStaffSessionCoordinator(
             units = emptyList(),
             taxes = emptyList(),
             offlinePolicy = OfflinePolicyDisabled(),
-            catalogSnapshotVersion = "snap_1"
+            catalogSnapshotVersion = "snap_1",
+            currencyMinorUnits = currencyMinorUnits
         )
         return StaffAuthState.ReadReady(record, bootstrap)
     }

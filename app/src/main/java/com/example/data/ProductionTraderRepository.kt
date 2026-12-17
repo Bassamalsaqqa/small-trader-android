@@ -101,6 +101,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -173,7 +174,8 @@ class ProductionTraderRepository(
     private val offlineScopeValidator: (() -> Unit)? = null
 ) : TraderRepository {
 
-    private val scope = CoroutineScope(SupervisorJob() + ioDispatcher)
+    private val repositoryJob = SupervisorJob()
+    private val scope = CoroutineScope(repositoryJob + ioDispatcher)
     private val retainedGeneration = authScopeProvider?.invoke()?.generation
 
     @Volatile var isOfflineSalesCapabilityEnabled: Boolean = false
@@ -186,6 +188,8 @@ class ProductionTraderRepository(
     init {
         require(currencyMinorUnits in 0..6) { "Missing or invalid business currency precision" }
         require(ContractConstants.CURRENCY_CODE_REGEX.matches(baseCurrency)) { "Missing or invalid business currency" }
+        // Cancellation cannot interrupt a synchronous Room read. Close only after children exit.
+        repositoryJob.invokeOnCompletion { onClose?.invoke() }
         scope.launch { _activeOfflineLeaseFlow.value = offlineLeaseStore.getLease(companyId, actorId, deviceId) }
     }
 
@@ -585,7 +589,6 @@ class ProductionTraderRepository(
 
     override fun close() {
         scope.cancel()
-        onClose?.invoke()
     }
 
     // Reactive StateFlows for all domain entities
@@ -5395,7 +5398,9 @@ class ProductionTraderRepository(
             )
 
             // Obtain authoritative business settings from server
+            currentCoroutineContext().ensureActive()
             val settingsRes = apiClient.getBusinessSettings(bootstrap.companyId)
+            currentCoroutineContext().ensureActive()
             val settingsObj = settingsRes.getOrNull()
 
             val cityAr = settingsObj?.properties?.get("city_ar")?.asString() ?: ""
