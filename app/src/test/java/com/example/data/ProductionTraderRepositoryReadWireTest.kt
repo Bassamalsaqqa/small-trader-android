@@ -1368,4 +1368,44 @@ class ProductionTraderRepositoryReadWireTest {
         assertNull(intermediate.serverReturnedExact)
         assertEquals(com.example.model.InvoicePaymentStatus.PARTIAL, intermediate.paymentStatus)
     }
+
+    @Test
+    fun expenseHistoryPreservesServerVoucherAndExactReversalAmount() = runBlocking {
+        val transport = QueueMockTransport()
+        val (repo, _) = createRepository(transport)
+        transport.defaultResponse = TransportResponse(200, body = """
+            {"company_id":"${companyId.value}","expenses":[{
+                "id":"${actorId.value}","currency":"ILS","title":"Delivery","date":"2026-12-01",
+                "amount":"90071992547409.010000","paid_from":"cash","category_name":"Transport",
+                "expense_number":"EXP-000017","status":"reversed"
+            }]}
+        """.trimIndent())
+        repo.refreshExpenses().getOrThrow()
+        val entry = repo.getExpenses().single()
+        assertEquals("EXP-000017", entry.voucherNumber)
+        assertEquals(BigDecimal("90071992547409.010000"), entry.amountExact)
+        assertTrue(entry.reversed)
+    }
+
+    @Test
+    fun legacyMetadataCannotAcknowledgeChangedBarcode() = runBlocking {
+        val transport = QueueMockTransport()
+        val (repo, _) = createRepository(transport)
+        val product = Product(
+            id = productId.value, nameAr = "سكر", nameEn = "Sugar", category = ProductCategory.PANTRY,
+            barcode = "123", priceExact = BigDecimal.TEN, unitAr = "كغم", unitEn = "kg",
+            stockCount = 1, accentHex = 0xFF2E7D32
+        )
+        @Suppress("UNCHECKED_CAST")
+        val cache = ProductionTraderRepository::class.java.getDeclaredField("_productsFlow")
+            .apply { isAccessible = true }.get(repo) as kotlinx.coroutines.flow.MutableStateFlow<List<Product>>
+        cache.value = listOf(product)
+        val result = repo.saveProduct(
+            product.id, product.nameAr, product.nameEn, product.category, product.unitAr, product.unitEn,
+            "456", BigDecimal.TEN, null, 0, 0, "", "", null, false, repo.getCurrentSession()
+        )
+        assertTrue(result.isFailure)
+        assertTrue(transport.requests.isEmpty())
+        assertEquals(product, repo.findProductById(product.id))
+    }
 }

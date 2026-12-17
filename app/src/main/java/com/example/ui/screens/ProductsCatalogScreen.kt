@@ -2159,6 +2159,7 @@ internal fun ProductEditorDialog(
                 ) {
                     OutlinedTextField(
                         value = barcodeText,
+                        readOnly = !allowPriceAndUnitEdit,
                         onValueChange = { barcodeText = WesternFormatters.sanitizeWesternDigits(it) },
                         label = { Text(lang.tr("الباركود / SKU", "Barcode / SKU")) },
                         singleLine = true,

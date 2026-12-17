@@ -1465,6 +1465,10 @@ class ProductionTraderRepository(
         isWeightedDisplayOnly: Boolean,
         operator: UserSession
     ): Result<Product> = withContext(ioDispatcher) {
+        // Until guarded catalog metadata is available, never acknowledge a barcode edit.
+        if (productId != null && findProductById(productId)?.barcode != barcode) {
+            return@withContext Result.failure(IllegalArgumentException("Barcode changes are unavailable / تعديل الباركود غير متاح"))
+        }
         val currentScope = authScopeProvider?.invoke()
         if (authScopeProvider != null && (currentScope == null || currentScope.companyId != companyId || currentScope.actorId != actorId || currentScope.deviceId != deviceId)) {
             return@withContext Result.failure(SecurityException("Scope validation failed: current session is superseded or revoked."))
