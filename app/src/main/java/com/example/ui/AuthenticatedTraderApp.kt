@@ -1,10 +1,12 @@
 package com.example.ui
 
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
@@ -12,12 +14,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.SmallTraderApp
 import com.example.data.mobile.offline.authorizesCapture
 import com.example.data.CurrentAuthScope
 import com.example.data.ProductionTraderRepository
+import com.example.data.mobile.contract.ClientUuid
+import com.example.data.mobile.contract.ServerUlid
 import com.example.data.mobile.integration.OutboxAuthDenialBridge
 import com.example.data.mobile.session.AndroidKeyStoreCryptoEngine
 import com.example.data.mobile.outbox.OutboxDatabase
@@ -75,6 +82,24 @@ fun AuthenticatedTraderApp(
     )
 
     val uiState by staffViewModel.uiState.collectAsStateWithLifecycle()
+    val workspace: TraderWorkspace = viewModel()
+    val activity = LocalActivity.current
+    val coord = staffViewModel.getCoordinator()?.takeIf { uiState.phase == StaffWorkspacePhase.READ_READY }
+    val readyState = coord?.authState as? StaffAuthState.ReadReady
+    val transport = coord?.transport
+    val identity = if (coord != null && readyState != null && transport != null) {
+        TraderIdentity(
+            coord, coord.currentGeneration, readyState.bootstrap.companyId,
+            readyState.session.actorUlid, readyState.session.deviceUuid
+        )
+    } else null
+    DisposableEffect(workspace, identity, activity) {
+        // A scope can change while there is no composition between activities.
+        workspace.retainOnly(identity)
+        onDispose {
+            if (activity?.isChangingConfigurations != true) workspace.clearTrader()
+        }
+    }
     var enterRestrictedOffline by remember(uiState.phase) { androidx.compose.runtime.mutableStateOf(false) }
 
     SmallTraderTheme(
@@ -145,31 +170,29 @@ fun AuthenticatedTraderApp(
                     )
                 }
                 StaffWorkspacePhase.READ_READY -> {
-                    val coord = staffViewModel.getCoordinator()
-                    val generation = coord?.currentGeneration
-                    val readyState = coord?.authState as? StaffAuthState.ReadReady
-                    val transport = coord?.transport
-                    if (readyState != null && transport != null && generation != null) {
-                        val companyId = readyState.bootstrap.companyId.value
-                        val actorId = readyState.session.actorUlid.value
-                        val deviceId = readyState.session.deviceUuid.value
-
-                        var loadAttempt by remember(coord, companyId, actorId, deviceId, generation) { androidx.compose.runtime.mutableIntStateOf(0) }
-                        val repositoryLoad by androidx.compose.runtime.key(coord, companyId, actorId, deviceId, generation, loadAttempt) {
-                            androidx.compose.runtime.produceState<Result<ProductionTraderRepository>?>(
+                    if (readyState != null && transport != null && identity != null) {
+                        var loadAttempt by remember(identity) { androidx.compose.runtime.mutableIntStateOf(0) }
+                        val repositoryLoad by androidx.compose.runtime.key(identity, loadAttempt) {
+                            androidx.compose.runtime.produceState<Result<TraderWorkspace.Entry>?>(
                                 initialValue = null
                             ) {
-                                openWorkspaceRepository(
-                                    context.applicationContext, coord, staffViewModel::getCoordinator,
-                                    readyState, generation, transport, configuredOrigin, allowHttpLoopback
-                                ) { value = it }
-                                // Own the repository even if disposed before the next composition.
-                                val opened = value?.getOrNull()
-                                awaitDispose { opened?.close() }
+                                val retained = workspace.entry
+                                if (retained != null) {
+                                    value = Result.success(retained)
+                                } else {
+                                    openWorkspaceRepository(
+                                        context.applicationContext, identity.coordinator, staffViewModel::getCoordinator,
+                                        readyState, identity.generation, transport, configuredOrigin, allowHttpLoopback
+                                    ) { result ->
+                                        value = result.map { repository ->
+                                            workspace.install(identity, repository, staffViewModel)
+                                        }
+                                    }
+                                }
                             }
                         }
-                        val repository = repositoryLoad?.getOrNull()
-                        if (repository == null) {
+                        val trader = repositoryLoad?.getOrNull()
+                        if (trader == null) {
                             if (repositoryLoad == null) {
                                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                                     CircularProgressIndicator()
@@ -185,15 +208,11 @@ fun AuthenticatedTraderApp(
                             return@Box
                         }
 
-                        val traderViewModel: TraderViewModel = viewModel(
-                            key = "trader_${companyId}_${actorId}_${deviceId}_gen_${generation}",
-                            factory = TraderViewModelFactory(repository, uiState.language, staffViewModel::setLanguage)
-                        )
                         androidx.compose.foundation.layout.Column {
                             if (com.example.BuildConfig.OFFLINE_OWNER_PILOT) {
-                                OfflinePilotControls(repository, traderViewModel)
+                                OfflinePilotControls(trader.repository, trader.model)
                             }
-                            SmallTraderApp(traderViewModel = traderViewModel)
+                            SmallTraderApp(traderViewModel = trader.model)
                         }
                     } else {
                         Box(
@@ -232,6 +251,47 @@ fun AuthenticatedTraderApp(
             }
         }
     }
+}
+
+internal data class TraderIdentity(
+    val coordinator: StaffSessionCoordinator,
+    val generation: Long,
+    val company: ServerUlid,
+    val actor: ServerUlid,
+    val device: ClientUuid
+)
+
+/** Retain the pair across recreation. Clearing the child store lets TraderViewModel close its repository. */
+internal class TraderWorkspace : ViewModel() {
+    private val store = ViewModelStore()
+    data class Entry(val repository: ProductionTraderRepository, val model: TraderViewModel)
+    var entry: Entry? = null
+        private set
+    private var identity: TraderIdentity? = null
+
+    fun retainOnly(current: TraderIdentity?) {
+        if (identity != current || entry?.repository?.isScopeActive() == false) clearTrader()
+    }
+
+    fun install(
+        current: TraderIdentity,
+        repository: ProductionTraderRepository,
+        staff: StaffWorkspaceViewModel
+    ): Entry {
+        check(entry == null)
+        val factory = TraderViewModelFactory(repository, staff.uiState.value.language, staff::setLanguage)
+        val model = ViewModelProvider.create(store, factory)[TraderViewModel::class]
+        identity = current
+        return Entry(repository, model).also { entry = it }
+    }
+
+    fun clearTrader() {
+        entry = null
+        identity = null
+        store.clear()
+    }
+
+    override fun onCleared() = clearTrader()
 }
 
 /** Bind identity before suspension. Credentials may rotate inside this generation. */
