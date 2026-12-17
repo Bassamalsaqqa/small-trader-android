@@ -359,6 +359,7 @@ internal class MerchantCommandCipher internal constructor(private val engine: Se
 
 internal fun singleDraftFormGroup(commandType: String): String? {
     return when (commandType) {
+        "purchase", "purchase.bill" -> "purchase"
         "customer_payment", "customer.payment" -> "customer_payment"
         "supplier_payment", "supplier.payment" -> "supplier_payment"
         "shift_close", "shift.close" -> "shift_close"
@@ -1031,6 +1032,8 @@ class RoomMerchantCommandStore internal constructor(
             }
         }
 
+        // A fresh purchase intent means the prior receipt was acknowledged.
+        if (formType == "purchase" && savedOpId != null) return null
         val latestRecord = db.query(
             "SELECT company_id, command_id, actor_id, device_id, command_type, idempotency_key, " +
                 "payload_digest, payload_bytes, status, response_snapshot, error_message, created_at, updated_at " +
@@ -1469,6 +1472,8 @@ class InMemoryMerchantCommandStore : MerchantCommandStore {
             }
         }
 
+        // A fresh purchase intent means the prior receipt was acknowledged.
+        if (formType == "purchase" && savedOpId != null) return null
         val latestRecord = distinctRecords
             .filter {
                 it.companyId == companyId && it.actorId == actorId && it.deviceId == deviceId &&

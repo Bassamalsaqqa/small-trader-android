@@ -295,6 +295,10 @@ interface TraderRepository {
     fun getActiveDraftPayload(formType: String): com.example.data.mobile.contract.StrictJsonObject? = null
     fun getActiveDraftRecord(formType: String): com.example.data.mobile.outbox.MerchantCommandRecord? = null
     fun getLatestCompletedShiftClose(): com.example.data.mobile.merchantread.ShiftCloseResponse? = null
+    fun needsPurchaseRecovery(): Boolean = false
+    suspend fun recoverPurchase(operationId: String): Result<PurchaseBill> =
+        Result.failure(IllegalStateException("Purchase recovery unavailable"))
+
     fun isDraftRecovering(formType: String): Boolean = false
     suspend fun loadCustomerDetail(customerId: String): Result<Customer> = getCustomerDetail(customerId)
 

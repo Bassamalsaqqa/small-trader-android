@@ -2737,3 +2737,32 @@ fun SupplierPaymentRow(
         }
     }
 }
+
+@Composable
+internal fun PurchaseRecoveryDialog(
+    state: TraderUiState,
+    check: () -> Unit,
+    acknowledge: () -> Unit,
+    dismiss: () -> Unit
+) {
+    val lang = state.language
+    val bill = state.recoveredPurchase
+    AlertDialog(
+        onDismissRequest = dismiss,
+        title = { Text(lang.tr("الشراء السابق", "Previous purchase")) },
+        text = {
+            Text(when {
+                bill != null -> lang.tr("تم تسجيل الفاتورة رقم ${bill.billNumber}", "Bill ${bill.billNumber} was recorded.")
+                state.checkingPurchase -> lang.tr("جارٍ التحقق…", "Checking…")
+                state.purchaseCheckFailed -> lang.tr("تعذّر التأكد. حاول لاحقًا. لم نُعد الإرسال.", "Couldn’t confirm. Try later. Nothing was resubmitted.")
+                else -> lang.tr("تحقق من الفاتورة السابقة قبل بدء شراء جديد.", "Check the previous bill before starting another purchase.")
+            })
+        },
+        confirmButton = {
+            TextButton(onClick = if (bill == null) check else acknowledge, enabled = !state.checkingPurchase) {
+                Text(if (bill == null) lang.tr("تحقق", "Check") else lang.tr("فهمت", "Understood"))
+            }
+        },
+        dismissButton = { TextButton(onClick = dismiss) { Text(lang.tr("لاحقًا", "Later")) } }
+    )
+}

@@ -755,7 +755,11 @@ fun SmallTraderApp(
 
                 // Receive Purchase Bill Dialog
                 if (state.isReceivePurchaseDialogOpen) {
-                    screenStates.SaveableStateProvider("form_purchase_${state.purchaseBills.size}") {
+                    if (state.purchaseRecoveryRequired) {
+                        com.example.ui.screens.PurchaseRecoveryDialog(
+                            state, traderViewModel::checkPreviousPurchase, traderViewModel::acknowledgePurchase
+                        ) { traderViewModel.openReceivePurchaseDialog(false) }
+                    } else screenStates.SaveableStateProvider("form_purchase_${state.draftPurchaseOperationId}") {
                     ReceivePurchaseBillDialog(
                         state = state,
                         onDismiss = { traderViewModel.openReceivePurchaseDialog(false) },

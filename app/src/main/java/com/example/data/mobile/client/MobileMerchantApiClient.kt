@@ -782,6 +782,9 @@ class MobileMerchantApiClient(
         put("lines", lines)
     }))
 
+    internal fun recoverPurchase(companyId: ServerUlid, body: String) =
+        execute(HttpMethod.POST, "/api/mobile/v1/companies/${companyId.value}/purchases/recovery", body = body)
+
     internal fun postPurchasePayload(
         companyId: ServerUlid,
         payload: String,

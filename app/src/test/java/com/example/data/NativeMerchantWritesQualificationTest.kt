@@ -132,7 +132,7 @@ class NativeMerchantWritesQualificationTest {
                     request.method == HttpMethod.POST && request.path.contains("/purchases") -> {
                         TransportResponse(
                             statusCode = 201,
-                            body = """{"id":"01JCV8X9M2NQW3TYZ4R5S00004","bill_number":"BILL-2026-001"}"""
+                            body = """{"id":"01JCV8X9M2NQW3TYZ4R5S00004","bill_number":"BILL-2026-001","status":"posted","total_ils":"100.00","posted_at":"2026-01-01T00:00:00Z"}"""
                         )
                     }
                     request.method == HttpMethod.GET && request.path.contains("/purchases/01JCV8X9M2NQW3TYZ4R5S00004") -> {
@@ -410,7 +410,7 @@ class NativeMerchantWritesQualificationTest {
                 return when {
                     request.method == HttpMethod.POST -> TransportResponse(
                         201,
-                        body = """{"id":"$officialBillId","bill_number":"$officialBillNumber"}"""
+                        body = """{"id":"$officialBillId","bill_number":"$officialBillNumber","status":"posted","total_ils":"100.00","posted_at":"2026-01-01T00:00:00Z"}"""
                     )
                     request.method == HttpMethod.GET && request.path.contains("/purchases/$officialBillId") -> {
                         TransportResponse(
@@ -703,6 +703,84 @@ class NativeMerchantWritesQualificationTest {
     }
 
     @Test
+    fun legacyPurchaseLookupRetainsKeyUntilConfirmedAndAcknowledged(): Unit = runBlocking {
+        for (paid in listOf("0.00", "10.00")) {
+            val store = InMemoryMerchantCommandStore()
+            val key = "purch-${UUID.randomUUID()}"
+            val product = "01JCV8X9M2NQW3TYZ4R5S00014"
+            val supplier = "01JCV8X9M2NQW3TYZ4R5S00015"
+            val lines = """[{"product_id":"$product","quantity":"1.000000","unit_cost_ils":"10.000000"}]"""
+            var response = "timeout"
+            var lookups = 0
+            var denyDetail = true
+            var creates = 0
+            val transport = object : ReadClientTransport {
+                override fun execute(request: TransportRequest): TransportResponse {
+                    if (request.path.endsWith("/recovery")) {
+                        lookups++
+                        assertEquals(HttpMethod.POST, request.method)
+                        assertEquals("""{"idempotency_key":"$key","lines":$lines}""", request.body)
+                        if (response == "timeout") throw java.net.SocketTimeoutException()
+                        if (response == "404") return TransportResponse(404, body = "{}")
+                        if (response != "ok") return TransportResponse(200, body = response)
+                    } else if (request.method == HttpMethod.POST) {
+                        assertTrue(request.path.endsWith("/purchases"))
+                        creates++
+                    }
+                    val id = if (creates == 0) "01JCV8X9M2NQW3TYZ4R5S00071" else "01JCV8X9M2NQW3TYZ4R5S00072"
+                    if (request.path.endsWith("/suppliers/$supplier")) return TransportResponse(404, body = "{}")
+                    if (denyDetail && request.method == HttpMethod.GET) return TransportResponse(403, body = "{}")
+                    val detail = if (request.method == HttpMethod.GET) ""","supplier_id":"$supplier","paid_ils":"$paid" """ else ""
+                    return TransportResponse(200, body = """{"id":"$id","bill_number":"B-$creates","status":"posted","total_ils":"10.00","posted_at":"2026-01-01T00:00:00Z"$detail}""")
+                }
+            }
+            fun restart() = ProductionTraderRepository.forTesting(
+                apiClient = MobileMerchantApiClient(transport, "https://api.test.example") { "test-token" },
+                companyId = companyId, actorId = actorId, deviceId = deviceId,
+                warehouseId = warehouseId, commandStore = store
+            )
+            val repo = restart()
+            val op = repo.getDraftOperationId("purchase")
+            val bytes = lines.toByteArray()
+            store.recordPendingCommand(companyId.value, op, actorId.value, deviceId.value, "purchase.bill",
+                key, digestBytes(bytes).value, bytes)
+            assertTrue(store.markSubmitted(companyId.value, op))
+            if (paid == "0.00") assertTrue(store.markUnknownAck(companyId.value, op, "lost"))
+            for (failure in listOf("timeout", "404", """{"status":"inconclusive"}""",
+                """{"id":"01JCV8X9M2NQW3TYZ4R5S00071","bill_number":"B-0"}""")) {
+                response = failure
+                assertTrue(repo.recoverPurchase(op).isFailure)
+                assertEquals(op, repo.getDraftOperationId("purchase"))
+                assertTrue(repo.needsPurchaseRecovery())
+                assertEquals(CommandStatus.UNKNOWN_ACK, store.findCommand(companyId.value, actorId.value, deviceId.value, key)?.status)
+            }
+            response = "ok"
+            assertTrue(repo.recoverPurchase(op).isFailure)
+            assertEquals(CommandStatus.COMPLETED, store.findCommand(companyId.value, actorId.value, deviceId.value, key)?.status)
+            denyDetail = false
+            assertEquals(BigDecimal(paid), repo.recoverPurchase(op).getOrThrow().paidExact)
+            val restored = restart()
+            assertEquals(op, restored.getDraftOperationId("purchase"))
+            assertTrue(restored.needsPurchaseRecovery())
+            assertEquals("B-0", restored.recoverPurchase(op).getOrThrow().billNumber)
+            assertEquals(5, lookups)
+            assertEquals(0, creates)
+            assertTrue(restored.recordStructuredPurchaseBill(supplier,
+                listOf(PurchaseLineItem(productId = product, quantity = 1, unitCostExact = BigDecimal.TEN)),
+                BigDecimal(paid), testSession, "", UUID.randomUUID().toString()).isFailure)
+            assertEquals(0, creates)
+            val next = restored.rotateDraftOperationId("purchase")
+            assertNotEquals(op, next)
+            assertFalse(restart().needsPurchaseRecovery())
+            val newBill = restored.recordStructuredPurchaseBill(supplier,
+                listOf(PurchaseLineItem(productId = product, quantity = 1, unitCostExact = BigDecimal.TEN)),
+                BigDecimal(paid), testSession, "", next).getOrThrow()
+            assertEquals("B-1", newBill.billNumber)
+            assertEquals(1, creates)
+        }
+    }
+
+    @Test
     fun test7_purchaseRetryBindsSupplierAndPaymentBeforeAndAfterCompletion(): Unit = runBlocking {
         val testOperationId = UUID.randomUUID().toString()
         val posts = mutableListOf<TransportRequest>()
@@ -717,7 +795,7 @@ class NativeMerchantWritesQualificationTest {
                         if (posts.size == 1) throw java.io.IOException("Response lost")
                         TransportResponse(
                             201,
-                            body = """{"id":"$durableBillId","bill_number":"BILL-DURABLE-01"}"""
+                            body = """{"id":"$durableBillId","bill_number":"BILL-DURABLE-01","status":"posted","total_ils":"100.00","posted_at":"2026-01-01T00:00:00Z"}"""
                         )
                     }
                     request.method == HttpMethod.GET && request.path.contains("/purchases/$durableBillId") -> {
