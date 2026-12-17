@@ -1431,6 +1431,7 @@ private val purchaseNumber = Regex(
 internal fun purchaseDecimal(input: String, scale: Int): BigDecimal? {
     val text = input.trim()
     if (!purchaseNumber.matches(text)) return null
+    if (text.count { it == ',' } == 1 && '.' !in text && text.substringAfter(',').length == 3) return null
     return WesternFormatters.sanitizeWesternDigits(text).toBigDecimalOrNull()?.takeIf {
         it <= purchaseMoneyMax && it.stripTrailingZeros().scale() <= scale
     }
@@ -1504,7 +1505,7 @@ fun ReceivePurchaseBillDialog(
     var linkedProductId by rememberSaveable { mutableStateOf<String?>(null) }
     var linkedQuantityText by rememberSaveable { mutableStateOf("") }
     var unitCostText by rememberSaveable { mutableStateOf("") }
-    var isSubmitting by rememberSaveable { mutableStateOf(false) }
+    var isSubmitting by remember { mutableStateOf(false) }
     var inlineError by rememberSaveable { mutableStateOf<String?>(null) }
 
     val isServerSearchEnabled = onSearchProducts != null && !state.currentSession.isDemoSession
@@ -1535,6 +1536,7 @@ fun ReceivePurchaseBillDialog(
     val derivedTotal = structuredLines.structuredTotal(minorUnits)
     val totalVal = if (billMode == PurchaseBillMode.STRUCTURED) derivedTotal ?: BigDecimal.ZERO
         else purchaseDecimal(freeformTotal, minOf(2, minorUnits)) ?: BigDecimal.ZERO
+    val numberHint = lang.tr("اكتب 1000 للألف أو 1.25 للكسر", "Use 1000 for one thousand or 1.25 for a decimal")
     val payment = purchasePayment(purchasePaid, minorUnits)
     val paidVal = payment ?: BigDecimal.ZERO
     val isPaidValid = payment != null && paidVal <= totalVal
@@ -2000,6 +2002,10 @@ fun ReceivePurchaseBillDialog(
                             )
                             SelectAllNumericOutlinedTextField(
                                 value = unitCostText,
+                                isError = unitCostText.isNotBlank() && purchaseDecimal(unitCostText, 6) == null,
+                                supportingText = if (unitCostText.isNotBlank() && purchaseDecimal(unitCostText, 6) == null) {
+                                    { Text(numberHint) }
+                                } else null,
                                 onValueChange = {
                                     unitCostText = it
                                     inlineError = null
@@ -2148,6 +2154,8 @@ fun ReceivePurchaseBillDialog(
                                 style = MaterialTheme.typography.labelSmall
                             )
                         }
+                    } else if (freeformTotal.isNotBlank() && purchaseDecimal(freeformTotal, minOf(2, minorUnits)) == null) {
+                        { Text(numberHint) }
                     } else null,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
@@ -2165,7 +2173,7 @@ fun ReceivePurchaseBillDialog(
                     value = purchasePaid,
                     isError = !isPaidValid,
                     supportingText = if (isPaidValid) null else ({
-                        Text(if (payment == null) lang.tr(
+                        Text(if (payment == null && ',' in purchasePaid) numberHint else if (payment == null) lang.tr(
                             "أدخل مبلغاً غير سالب بدقة العملة المسموحة",
                             "Enter a non-negative amount with up to ${minOf(2, minorUnits)} decimal places"
                         ) else lang.tr("المدفوع يتجاوز إجمالي الفاتورة", "Payment exceeds bill total"))
@@ -2761,22 +2769,40 @@ internal fun PurchaseRecoveryDialog(
 ) {
     val lang = state.language
     val bill = state.recoveredPurchase
+    val review = state.purchaseReview
     AlertDialog(
-        onDismissRequest = dismiss,
+        onDismissRequest = { if (!state.checkingPurchase) dismiss() },
         title = { Text(lang.tr("الشراء السابق", "Previous purchase")) },
         text = {
-            Text(when {
-                bill != null -> lang.tr("تم تسجيل الفاتورة رقم ${bill.billNumber}", "Bill ${bill.billNumber} was recorded.")
-                state.checkingPurchase -> lang.tr("جارٍ التحقق…", "Checking…")
-                state.purchaseCheckFailed -> lang.tr("تعذّر التأكد. حاول لاحقًا. لم نُعد الإرسال.", "Couldn’t confirm. Try later. Nothing was resubmitted.")
-                else -> lang.tr("تحقق من الفاتورة السابقة قبل بدء شراء جديد.", "Check the previous bill before starting another purchase.")
-            })
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                if (review != null) {
+                    Text(lang.tr("أعد إرسال نفس الطلب فقط إذا كانت التفاصيل صحيحة.", "Retry this same purchase only if these terms are correct."))
+                    Text(lang.tr("الشركة", "Company") + " · " + review.company)
+                    Text(lang.tr("المورد", "Supplier") + " · " + review.supplier)
+                    state.suppliers.find { it.id == review.supplier }?.let { Text(lang.tr(it.nameAr, it.nameEn)) }
+                    Text(lang.tr("الصنف · الكمية × تكلفة الوحدة", "Product · quantity × unit cost"))
+                    val products = state.products.associateBy { it.id }
+                    review.lines.forEach { line ->
+                        products[line.product]?.let { Text(lang.tr(it.nameAr, it.nameEn)) }
+                        Text("\u2066${line.product} · ${line.quantity} × ${line.unitCost}\u2069")
+                    }
+                    Text(lang.tr("المدفوع", "Paid now") + " · " + review.paid)
+                    review.account?.let { Text(lang.tr("الحساب", "Account") + " · " + it) }
+                }
+                Text(when {
+                    bill != null -> lang.tr("تم تسجيل الفاتورة رقم ${bill.billNumber}", "Bill ${bill.billNumber} was recorded.")
+                    state.checkingPurchase -> lang.tr("جارٍ التحقق…", "Checking…")
+                    state.purchaseCheckFailed -> lang.tr("تعذّر تأكيد التفاصيل. حاول لاحقًا.", "Couldn’t confirm details. Try later.")
+                    review != null -> ""
+                    else -> lang.tr("تحقق من الفاتورة السابقة قبل بدء شراء جديد.", "Check the previous bill before starting another purchase.")
+                })
+            }
         },
         confirmButton = {
             TextButton(onClick = if (bill == null) check else acknowledge, enabled = !state.checkingPurchase) {
-                Text(if (bill == null) lang.tr("تحقق", "Check") else lang.tr("فهمت", "Understood"))
+                Text(if (review != null) lang.tr("تأكيد وإعادة المحاولة", "Confirm and retry") else if (bill == null) lang.tr("تحقق", "Check") else lang.tr("فهمت", "Understood"))
             }
         },
-        dismissButton = { TextButton(onClick = dismiss) { Text(lang.tr("لاحقًا", "Later")) } }
+        dismissButton = { TextButton(enabled = !state.checkingPurchase, onClick = dismiss) { Text(lang.tr("لاحقًا", "Later")) } }
     )
 }

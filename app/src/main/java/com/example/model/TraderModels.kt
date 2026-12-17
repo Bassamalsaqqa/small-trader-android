@@ -1232,7 +1232,8 @@ internal fun List<PurchaseLineItem>.structuredTotal(minorUnits: Int): BigDecimal
     for (line in this) {
         val cost = line.unitCostExact ?: return null
         val qty = line.quantityExact
-        if (qty.signum() <= 0 || qty.stripTrailingZeros().scale() > 6 ||
+        if (qty.signum() <= 0 || qty > com.example.data.mobile.contract.PositiveDecimalQuantity.MAX_MAGNITUDE ||
+            qty.stripTrailingZeros().scale() > 6 ||
             cost.signum() < 0 || cost > purchaseMoneyMax || cost.stripTrailingZeros().scale() > 6
         ) return null
         total = total.add(line.totalAt(minorUnits) ?: return null)

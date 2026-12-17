@@ -125,6 +125,7 @@ data class TraderUiState(
     val currentSaleClientEventId: String = java.util.UUID.randomUUID().toString(),
     val draftExpenseOperationId: String = java.util.UUID.randomUUID().toString(),
     val draftStockAdjustOperationId: String = java.util.UUID.randomUUID().toString(),
+    val purchaseReview: com.example.data.PurchaseReview? = null,
     val purchaseRecoveryRequired: Boolean = false,
     val recoveredPurchase: PurchaseBill? = null,
     val checkingPurchase: Boolean = false,

@@ -297,7 +297,8 @@ interface TraderRepository {
     fun getActiveDraftRecord(formType: String): com.example.data.mobile.outbox.MerchantCommandRecord? = null
     fun getLatestCompletedShiftClose(): com.example.data.mobile.merchantread.ShiftCloseResponse? = null
     fun needsPurchaseRecovery(): Boolean = false
-    suspend fun recoverPurchase(operationId: String): Result<PurchaseBill> =
+    fun purchaseReview(operationId: String): PurchaseReview? = null
+    suspend fun recoverPurchase(operationId: String, confirmed: PurchaseReview? = null): Result<PurchaseBill> =
         Result.failure(IllegalStateException("Purchase recovery unavailable"))
 
     fun isDraftRecovering(formType: String): Boolean = false
@@ -1733,3 +1734,11 @@ class OfflineDemoTraderRepository(
         return Result.success(res)
     }
 }
+
+data class PurchaseReview(
+    val operationId: String, val digest: String, val company: String, val actor: String,
+    val device: String, val generation: Long, val supplier: String, val account: String?,
+    val paid: String, val lines: List<PurchaseReviewLine>
+)
+
+data class PurchaseReviewLine(val product: String, val quantity: String, val unitCost: String)

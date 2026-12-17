@@ -510,9 +510,8 @@ class ProductionTraderRepository(
                     val prevRecQty = elem.properties["previously_received_quantity"]?.asString()?.let { BigDecimal(it) }
                         ?: elem.properties["received_quantity"]?.asString()?.let { BigDecimal(it) }
                         ?: BigDecimal.ZERO
-                    val unitCostExact = elem.properties["unit_cost_exact"]?.asString()?.let { BigDecimal(it) }
-                        ?: elem.properties["unit_cost"]?.asString()?.let { BigDecimal(it) }
-                        ?: elem.properties["unit_cost_ils"]?.asString()?.let { BigDecimal(it) }
+                    val unitCostExact = (elem.properties["unit_cost_exact"] ?: elem.properties["unit_cost_ils"]
+                        ?: elem.properties["unit_cost"])?.asString()?.toBigDecimal()
 
                     linesList.add(
                         PurchaseLineItem(
@@ -3784,7 +3783,9 @@ class ProductionTraderRepository(
         val paidExact = paidNowIls.setScale(6, RoundingMode.UNNECESSARY)
         val effectiveOpId = if (operationId.isNotBlank()) operationId else UUID.randomUUID().toString()
         val commandId = effectiveOpId
-        if (completedPurchase()?.commandId?.let { it != commandId } == true) {
+        if (!canSubmitPurchase()) return@withContext Result.failure(SecurityException("Purchase permission required"))
+        if (getActiveDraftRecord("purchase")?.status in setOf(CommandStatus.SUBMITTED, CommandStatus.UNKNOWN_ACK) ||
+            completedPurchase()?.commandId?.let { it != commandId } == true) {
             return@withContext Result.failure(IllegalStateException("Review the previous purchase first"))
         }
         val idempotencyKey = if (effectiveOpId.startsWith("purch-")) effectiveOpId else "purch-$effectiveOpId"
@@ -3833,29 +3834,34 @@ class ProductionTraderRepository(
             return@withContext Result.failure(durableRes.exceptionOrNull() ?: RuntimeException("Purchase bill creation failed"))
         }
 
-        val snapshot = durableRes.getOrThrow()
-        val purchasePublicId = snapshot.properties["id"]?.asString()
-            ?: return@withContext Result.failure(IllegalStateException("Server did not return purchase public ID"))
+        loadPurchaseDetail(durableRes.getOrThrow(), supplierId)
+    }
 
-        // Authoritative follow-up GET to obtain immutable line IDs, frozen numbers, totals
-        val getRes = apiClient.getPurchase(companyId, ServerUlid.parse(purchasePublicId))
-        val purchaseObj = if (getRes.isSuccess) {
-            getRes.getOrThrow()
-        } else {
-            val map = snapshot.properties.toMutableMap()
-            if (!map.containsKey("supplier_id")) map["supplier_id"] = StrictJsonString(supplierId)
-            StrictJsonObject(map)
+    private fun loadPurchaseDetail(receipt: StrictJsonObject, supplier: String?): Result<PurchaseBill> = try {
+        val scope = requireActiveScope()
+        val id = ServerUlid.parse(receipt.properties.getValue("id").asString())
+        val detail = apiClient.getPurchase(companyId, id).getOrThrow()
+        detail.properties["status"]?.let { require(it.asString() == "posted") }
+        require(listOf("paid_exact", "paid", "paid_amount", "paid_ils").any { it in detail.properties })
+        val lines = detail.properties.getValue("lines") as StrictJsonArray
+        val bill = parseAuthoritativePurchaseBill(detail)
+        require(bill.id == id.value && bill.billNumber == receipt.properties.getValue("bill_number").asString())
+        require(supplier == null || bill.supplierId == supplier)
+        require(bill.totalExact.setScale(2, RoundingMode.HALF_UP).compareTo(receipt.properties.getValue("total_ils").asString().toBigDecimal()) == 0)
+        require(bill.paidExact.signum() >= 0 && bill.paidExact <= bill.totalExact)
+        require(bill.lines.isNotEmpty() && bill.lines.size == lines.elements.size)
+        require(bill.lines.all { it.quantityExact.signum() > 0 && it.unitCostExact?.signum() in 0..1 })
+        check(scope == requireActiveScope())
+        _purchasesFlow.update { listOf(bill) + it.filterNot { row -> row.id == bill.id } }
+        apiClient.getSupplier(companyId, ServerUlid.parse(bill.supplierId)).getOrNull()?.let {
+            check(scope == requireActiveScope())
+            updateSupplierFromServer(it)
         }
-
-        val bill = parseAuthoritativePurchaseBill(purchaseObj)
-        _purchasesFlow.update { listOf(bill) + it.filter { existing -> existing.id != bill.id } }
-
-        // Refresh supplier balance from server
-        apiClient.getSupplier(companyId, ServerUlid.parse(supplierId)).getOrNull()?.let { supObj ->
-            updateSupplierFromServer(supObj)
-        }
-
         Result.success(bill)
+    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+        throw cancelled
+    } catch (error: Exception) {
+        Result.failure(error)
     }
 
     override suspend fun confirmPhysicalGoodsReceipt(
@@ -4536,14 +4542,37 @@ class ProductionTraderRepository(
 
     override fun needsPurchaseRecovery(): Boolean {
         val record = getActiveDraftRecord("purchase") ?: return completedPurchase() != null
-        return record.status in setOf(CommandStatus.SUBMITTED, CommandStatus.UNKNOWN_ACK) &&
-            runCatching { String(commandStore.decryptPayload(record), Charsets.UTF_8).trimStart().startsWith("[") }
-                .getOrDefault(true)
+        return record.status in setOf(CommandStatus.SUBMITTED, CommandStatus.UNKNOWN_ACK)
     }
 
-    override suspend fun recoverPurchase(operationId: String): Result<PurchaseBill> = withContext(ioDispatcher) {
+    private fun canReadPurchaseTerms() =
+        "purchasing.purchase.view" in permissions && "purchasing.cost.view" in permissions
+
+    private fun canSubmitPurchase() =
+        "purchasing.purchase.create" in permissions && "purchasing.purchase.post" in permissions
+
+    override fun purchaseReview(operationId: String): PurchaseReview? {
+        val scope = requireActiveScope()
+        if (!canReadPurchaseTerms() || !canSubmitPurchase()) return null
+        val record = getActiveDraftRecord("purchase") ?: return null
+        if (record.commandId != operationId || record.commandType !in setOf("purchase", "purchase.bill")) return null
+        val body = StrictJsonParser.parse(commandStore.decryptPayload(record).decodeToString()) as? StrictJsonObject
+            ?: return null
+        val fields = body.properties
+        val lines = fields.getValue("lines").asArray().elements.map {
+            val line = (it as StrictJsonObject).properties
+            PurchaseReviewLine(line.getValue("product_id").asString(), line.getValue("quantity").asString(),
+                line.getValue("unit_cost_ils").asString())
+        }
+        return PurchaseReview(operationId, record.payloadDigest, scope.companyId.value, scope.actorId.value,
+            scope.deviceId.value, scope.generation, fields.getValue("supplier_id").asString(),
+            fields["account_id"]?.asString(), fields.getValue("paid_now").asString(), lines)
+    }
+
+    override suspend fun recoverPurchase(operationId: String, confirmed: PurchaseReview?): Result<PurchaseBill> = withContext(ioDispatcher) {
         try {
             val scope = requireActiveScope()
+            check(canReadPurchaseTerms())
             val record = checkNotNull(getActiveDraftRecord("purchase") ?: completedPurchase())
             check(record.commandId == operationId && record.companyId == scope.companyId.value &&
                 record.actorId == scope.actorId.value && record.deviceId == scope.deviceId.value)
@@ -4559,21 +4588,25 @@ class ProductionTraderRepository(
             } else {
                 check(record.status == CommandStatus.SUBMITTED || record.status == CommandStatus.UNKNOWN_ACK)
                 val bytes = commandStore.decryptPayload(record)
-                val lines = StrictJsonParser.parse(String(bytes, Charsets.UTF_8)) as StrictJsonArray
-                require(lines.elements.isNotEmpty())
+                val payload = bytes.decodeToString(throwOnInvalidSequence = true)
+                val original = StrictJsonParser.parse(payload)
+                if (original is StrictJsonObject) {
+                    check(confirmed != null && confirmed == purchaseReview(operationId))
+                } else require(original is StrictJsonArray && original.elements.isNotEmpty())
                 executeDurableCommand(record.commandType, operationId, record.idempotencyKey, bytes,
                     validateResponse = ::validatePurchaseReceipt) { key ->
-                    val body = StrictJsonObject(mapOf("idempotency_key" to StrictJsonString(key), "lines" to lines))
-                    apiClient.recoverPurchase(companyId, CanonicalJsonSerializer.serialize(body))
+                    check(scope == requireActiveScope())
+                    if (original is StrictJsonObject) {
+                        apiClient.postPurchasePayload(companyId, payload, key)
+                    } else {
+                        val body = StrictJsonObject(mapOf("idempotency_key" to StrictJsonString(key), "lines" to original))
+                        apiClient.recoverPurchase(companyId, CanonicalJsonSerializer.serialize(body))
+                    }
                 }.getOrThrow()
             }
             check(scope == requireActiveScope() && completedPurchase()?.commandId == operationId)
-            val id = ServerUlid.parse(receipt.properties.getValue("id").asString())
-            val bill = parseAuthoritativePurchaseBill(apiClient.getPurchase(companyId, id).getOrThrow())
-            check(scope == requireActiveScope() && bill.id == id.value &&
-                bill.billNumber == receipt.properties.getValue("bill_number").asString())
-            _purchasesFlow.update { listOf(bill) + it.filterNot { row -> row.id == bill.id } }
-            Result.success(bill)
+            val original = StrictJsonParser.parse(commandStore.decryptPayload(record).decodeToString())
+            loadPurchaseDetail(receipt, (original as? StrictJsonObject)?.properties?.getValue("supplier_id")?.asString())
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
         } catch (error: Exception) {
@@ -5192,7 +5225,8 @@ class ProductionTraderRepository(
             merchantReadClient: MerchantReadClient? = null,
             baseCurrency: String = "ILS",
             currencyMinorUnits: Int = 2,
-            permissions: Set<String> = setOf("pos.sale", "purchases.manage", "money.expense.view", "money.expense.manage", "reports.financial.view"),
+            permissions: Set<String> = setOf("pos.sale", "purchases.manage", "purchasing.purchase.create",
+                "purchasing.purchase.post", "purchasing.purchase.view", "purchasing.cost.view", "money.expense.view", "money.expense.manage", "reports.financial.view"),
             ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
             outboxRepository: OutboxRepository? = null,
             saleSyncGateway: SaleSyncGateway? = null,
