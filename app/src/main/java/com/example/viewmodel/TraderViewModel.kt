@@ -105,6 +105,8 @@ class TraderViewModel(
             draftExpenseOperationId = repository.getDraftOperationId("expense"),
             draftStockAdjustOperationId = repository.getDraftOperationId("inventory.adjustment"),
             draftPurchaseOperationId = repository.getDraftOperationId("purchase"),
+            restrictedPurchasePending = initialSession.canManageSuppliers() &&
+                !initialSession.canRecordPurchase() && repository.needsPurchaseRecovery(),
             draftSupplierPaymentOperationId = repository.getDraftOperationId("supplier_payment"),
             draftCustomerPaymentOperationId = repository.getDraftOperationId("customer_payment"),
             activeCustomerPaymentDraft = repository.getActiveDraftPayload("customer_payment"),
@@ -361,6 +363,11 @@ class TraderViewModel(
                 isAddExpenseDialogOpen = false,
                 purchaseFormId = UUID.randomUUID().toString(),
                 purchaseFormSupplierId = null,
+                submittingPurchaseFormId = null,
+                restrictedPurchasePending = false,
+                purchaseRecoveryRequired = false,
+                recoveredPurchase = null,
+                purchaseReview = null,
                 isReceivePurchaseDialogOpen = false,
                 productSearchQuery = "",
                 productSearchResults = null,
@@ -554,6 +561,7 @@ class TraderViewModel(
             }
             baseState.copy(
                 currentSession = user,
+                isActionBusy = state.isActionBusy && state.submittingPurchaseFormId == null,
                 activeWarehouseScope = nextScope,
                 warehouseAvailabilityScope = if (preserveAvailability) baseState.warehouseAvailabilityScope else null,
                 warehouseAvailabilityByProduct = if (preserveAvailability) baseState.warehouseAvailabilityByProduct else emptyMap(),
@@ -581,6 +589,11 @@ class TraderViewModel(
                 isPaymentCollectionDialogOpen = false,
                 purchaseFormId = UUID.randomUUID().toString(),
                 purchaseFormSupplierId = null,
+                submittingPurchaseFormId = null,
+                restrictedPurchasePending = false,
+                purchaseRecoveryRequired = false,
+                recoveredPurchase = null,
+                purchaseReview = null,
                 isReceivePurchaseDialogOpen = false,
                 isAddExpenseDialogOpen = false,
                 selectedSupplierForDetail = null,
@@ -823,6 +836,7 @@ class TraderViewModel(
             return true
         }
         if (current.isReceivePurchaseDialogOpen) {
+            if (current.submittingPurchaseFormId != null) return true
             _uiState.update { it.copy(isReceivePurchaseDialogOpen = false) }
             return true
         }
@@ -1339,15 +1353,16 @@ class TraderViewModel(
         }
     }
 
-    private fun acquireActionLock(): Boolean {
+    private fun acquireActionLock(purchaseFormId: String? = null): Boolean {
         var acquired = false
         _uiState.update { current ->
-            if (current.isActionBusy) {
+            if (current.isActionBusy || current.submittingPurchaseFormId != null ||
+                (purchaseFormId != null && current.purchaseFormId != purchaseFormId)) {
                 acquired = false
                 current
             } else {
                 acquired = true
-                current.copy(isActionBusy = true)
+                current.copy(isActionBusy = true, submittingPurchaseFormId = purchaseFormId)
             }
         }
         return acquired
@@ -3431,7 +3446,7 @@ class TraderViewModel(
 
     fun checkPreviousPurchase() {
         val state = _uiState.value
-        if (!state.currentSession.canManageSuppliers() || !state.purchaseRecoveryRequired || state.checkingPurchase || !acquireActionLock()) return
+        if (!state.currentSession.canRecordPurchase() || !state.purchaseRecoveryRequired || state.checkingPurchase || !acquireActionLock()) return
         _uiState.update { it.copy(checkingPurchase = true, purchaseCheckFailed = false) }
         viewModelScope.launch {
             try {
@@ -3473,7 +3488,7 @@ class TraderViewModel(
 
     fun acknowledgePurchase() {
         val state = _uiState.value
-        if (!state.currentSession.canManageSuppliers() || state.recoveredPurchase == null || state.checkingPurchase ||
+        if (!state.currentSession.canRecordPurchase() || state.recoveredPurchase == null || state.checkingPurchase ||
             repository.getDraftOperationId("purchase") != state.draftPurchaseOperationId) return
         val next = repository.rotateDraftOperationId("purchase")
         _uiState.update { it.copy(purchaseFormId = UUID.randomUUID().toString(),
@@ -3482,10 +3497,17 @@ class TraderViewModel(
     }
 
     fun openReceivePurchaseDialog(open: Boolean) {
-        if (open && !_uiState.value.currentSession.canManageSuppliers()) return
+        if (_uiState.value.submittingPurchaseFormId != null) return
+        showPurchaseDialog(open)
+    }
+
+    private fun showPurchaseDialog(open: Boolean) {
+        val session = _uiState.value.currentSession
+        if (open && (!session.canManageSuppliers() || !ensureActiveScope())) return
         val recovery = open && repository.needsPurchaseRecovery()
+        if (open && !recovery && !session.canRecordPurchase()) return
         val op = if (recovery) repository.getDraftOperationId("purchase") else _uiState.value.draftPurchaseOperationId
-        val review = if (recovery) runCatching { repository.purchaseReview(op) }.getOrNull() else null
+        val review = if (recovery && session.canRecordPurchase()) runCatching { repository.purchaseReview(op) }.getOrNull() else null
         _uiState.update { state ->
             val supplierId = if (open && !recovery) {
                 state.selectedSupplierForDetail?.id.takeIf { state.currentScreen == TraderScreen.SUPPLIER_DETAIL }
@@ -3665,14 +3687,27 @@ class TraderViewModel(
         operationId: String = "",
         onComplete: (Result<PurchaseBill>) -> Unit = {}
     ): Result<PurchaseBill> {
-        if (!acquireActionLock()) {
+        val snapshot = _uiState.value
+        if (!snapshot.currentSession.canRecordPurchase() || !ensureActiveScope()) {
+            val denied = Result.failure<PurchaseBill>(SecurityException("Purchase permission required"))
+            onComplete(denied)
+            return denied
+        }
+        val formId = snapshot.purchaseFormId
+        if (!acquireActionLock(formId)) {
             val err = Result.failure<PurchaseBill>(IllegalStateException("Action in progress"))
             onComplete(err)
             return err
         }
 
-        val opId = if (operationId.isNotBlank()) operationId else _uiState.value.draftPurchaseOperationId
-        val session = _uiState.value.currentSession
+        val opId = if (operationId.isNotBlank()) operationId else snapshot.draftPurchaseOperationId
+        val session = snapshot.currentSession
+        fun finishSubmission() {
+            _uiState.update {
+                if (it.submittingPurchaseFormId != formId) it
+                else it.copy(isActionBusy = false, submittingPurchaseFormId = null)
+            }
+        }
 
         if (repository is OfflineDemoTraderRepository) {
             try {
@@ -3698,7 +3733,7 @@ class TraderViewModel(
                         )
                     }
                 } else if (repository.needsPurchaseRecovery()) {
-                    openReceivePurchaseDialog(true)
+                    showPurchaseDialog(true)
                 } else {
                     val rawErr = result.exceptionOrNull()?.message ?: "Purchase bill rejected"
                     val parts = rawErr.split(" | ", limit = 2)
@@ -3716,7 +3751,7 @@ class TraderViewModel(
                 onComplete(result)
                 return result
             } finally {
-                releaseActionLock()
+                finishSubmission()
             }
         }
 
@@ -3725,6 +3760,7 @@ class TraderViewModel(
                 val result = kotlinx.coroutines.withContext(Dispatchers.IO) {
                     repository.recordStructuredPurchaseBill(supplierId, lines, paidNowIls, session, note, opId)
                 }
+                if (_uiState.value.submittingPurchaseFormId != formId || !ensureActiveScope()) return@launch
                 if (result.isSuccess) {
                     val created = result.getOrNull()
                     val updatedSuppliers = repository.getSuppliers()
@@ -3744,7 +3780,7 @@ class TraderViewModel(
                         )
                     }
                 } else if (repository.needsPurchaseRecovery()) {
-                    openReceivePurchaseDialog(true)
+                    showPurchaseDialog(true)
                 } else {
                     val rejection = result.exceptionOrNull() as? ProductionTraderRepository.PurchaseRejected
                     val next = if (rejection?.operationId == opId && _uiState.value.draftPurchaseOperationId == opId) {
@@ -3766,15 +3802,16 @@ class TraderViewModel(
                     showBanner(errAr, errEn, isError = true)
                 }
                 onComplete(result)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
+                if (_uiState.value.submittingPurchaseFormId != formId || !ensureActiveScope()) return@launch
                 val err = Result.failure<PurchaseBill>(e)
                 val msg = e.message ?: "Purchase bill rejected"
                 showBanner(msg, msg, isError = true)
                 onComplete(err)
-            } finally {
-                releaseActionLock()
             }
-        }
+        }.invokeOnCompletion { finishSubmission() }
         return Result.failure(IllegalStateException("Action in progress"))
     }
 

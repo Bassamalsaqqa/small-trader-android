@@ -290,6 +290,7 @@ fun SuppliersScreen(
                             }
                             Button(
                                 onClick = onOpenReceivePurchaseDialog,
+                                enabled = state.currentSession.canRecordPurchase() || state.restrictedPurchasePending,
                                 shape = RoundedCornerShape(10.dp),
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = MaterialTheme.colorScheme.primary,
@@ -303,7 +304,8 @@ fun SuppliersScreen(
                                 Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
                                 Text(
-                                    text = lang.tr("فاتورة شراء", "New Bill"),
+                                    text = if (state.restrictedPurchasePending) lang.tr("الشراء السابق", "Previous purchase")
+                                        else lang.tr("فاتورة شراء", "New Bill"),
                                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
                                 )
                             }
@@ -1208,6 +1210,7 @@ fun SupplierDetailScreen(
 
                     OutlinedButton(
                         onClick = onOpenReceivePurchaseDialog,
+                        enabled = state.currentSession.canRecordPurchase() || state.restrictedPurchasePending,
                         shape = RoundedCornerShape(10.dp),
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                         modifier = Modifier
@@ -1218,7 +1221,8 @@ fun SupplierDetailScreen(
                         Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = lang.tr("فاتورة شراء جديدة", "New Bill"),
+                            text = if (state.restrictedPurchasePending) lang.tr("الشراء السابق", "Previous purchase")
+                                else lang.tr("فاتورة شراء جديدة", "New Bill"),
                             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
                         )
                     }

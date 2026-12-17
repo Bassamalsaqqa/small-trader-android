@@ -1492,6 +1492,7 @@ fun ReceivePurchaseBillDialog(
     onSearchSuppliers: ((String) -> Unit)? = null,
     onSearchProducts: ((String) -> Unit)? = null
 ) {
+    if (!state.currentSession.canRecordPurchase()) return
     val lang = state.language
     val suppliers = state.suppliers
 
@@ -1505,7 +1506,8 @@ fun ReceivePurchaseBillDialog(
     var linkedProductId by rememberSaveable { mutableStateOf<String?>(null) }
     var linkedQuantityText by rememberSaveable { mutableStateOf("") }
     var unitCostText by rememberSaveable { mutableStateOf("") }
-    var isSubmitting by remember { mutableStateOf(false) }
+    var localSubmitting by remember { mutableStateOf(false) }
+    val isSubmitting = localSubmitting || state.submittingPurchaseFormId != null
     var inlineError by rememberSaveable { mutableStateOf<String?>(null) }
 
     val isServerSearchEnabled = onSearchProducts != null && !state.currentSession.isDemoSession
@@ -1661,6 +1663,7 @@ fun ReceivePurchaseBillDialog(
                         )
                         OutlinedTextField(
                             value = supplierPickerSearch,
+                            enabled = !isSubmitting,
                             onValueChange = {
                                 supplierPickerSearch = it
                                 onSearchSuppliers.invoke(it)
@@ -1703,6 +1706,7 @@ fun ReceivePurchaseBillDialog(
                                 )
                                 TextButton(
                                     onClick = { onSearchSuppliers.invoke(supplierPickerSearch) },
+                                    enabled = !isSubmitting,
                                     modifier = Modifier.heightIn(min = 28.dp)
                                 ) {
                                     Text(lang.tr("إعادة المحاولة", "Retry"), style = MaterialTheme.typography.labelSmall)
@@ -1916,6 +1920,7 @@ fun ReceivePurchaseBillDialog(
                             )
                             TextButton(
                                 onClick = { onSearchProducts?.invoke(productSearchQuery) },
+                                enabled = !isSubmitting,
                                 modifier = Modifier.testTag("purchase_product_search_retry_button")
                             ) {
                                 Text(lang.tr("إعادة المحاولة", "Retry"), style = MaterialTheme.typography.labelSmall)
@@ -2243,18 +2248,18 @@ fun ReceivePurchaseBillDialog(
             Button(
                 onClick = {
                     if (!isSubmitting && isFormValid && selectedSupplier != null) {
-                        isSubmitting = true
+                        // The structured callback acquires its ViewModel lock synchronously.
+                        localSubmitting = billMode != PurchaseBillMode.STRUCTURED || onConfirmStructuredBillWithResult == null
                         inlineError = null
 
                         if (billMode == PurchaseBillMode.STRUCTURED) {
                             if (structuredLines.isEmpty()) {
-                                isSubmitting = false
+                                localSubmitting = false
                                 inlineError = lang.tr("يُرجى إضافة صنف واحد على الأقل", "Please add at least one line item")
                                 return@Button
                             }
                             if (onConfirmStructuredBillWithResult != null) {
                                 onConfirmStructuredBillWithResult(selectedSupplier.id, structuredLines.toList(), paidVal, effectiveDesc) { res ->
-                                    isSubmitting = false
                                     if (res.isSuccess) {
                                         onDismiss()
                                     } else {
@@ -2263,14 +2268,14 @@ fun ReceivePurchaseBillDialog(
                                 }
                             } else if (onConfirmStructuredBill != null) {
                                 val res = onConfirmStructuredBill(selectedSupplier.id, structuredLines.toList(), paidVal.toDouble(), effectiveDesc)
-                                isSubmitting = false
+                                localSubmitting = false
                                 if (res.isSuccess) {
                                     onDismiss()
                                 } else {
                                     inlineError = res.exceptionOrNull()?.message ?: lang.tr("فشل قيد الفاتورة", "Failed to record bill")
                                 }
                             } else {
-                                isSubmitting = false
+                                localSubmitting = false
                                 inlineError = "Structured bill handler not provided"
                             }
                         } else {
@@ -2283,7 +2288,7 @@ fun ReceivePurchaseBillDialog(
                                     null,
                                     0
                                 ) { success ->
-                                    isSubmitting = false
+                                    localSubmitting = false
                                     if (success) {
                                         onDismiss()
                                     } else {
@@ -2301,7 +2306,7 @@ fun ReceivePurchaseBillDialog(
                                     null,
                                     0
                                 )
-                                isSubmitting = false
+                                localSubmitting = false
                                 if (success) {
                                     onDismiss()
                                 } else {
@@ -2310,7 +2315,7 @@ fun ReceivePurchaseBillDialog(
                                     }
                                 }
                             } else {
-                                isSubmitting = false
+                                localSubmitting = false
                                 inlineError = "Financial bill handler not provided"
                             }
                         }
@@ -2768,6 +2773,20 @@ internal fun PurchaseRecoveryDialog(
     dismiss: () -> Unit
 ) {
     val lang = state.language
+    if (!state.currentSession.canRecordPurchase()) {
+        AlertDialog(
+            onDismissRequest = dismiss,
+            title = { Text(lang.tr("الشراء السابق", "Previous purchase")) },
+            text = {
+                Text(lang.tr(
+                    "حُفظ طلب الشراء على هذا الجهاز. اطلب من المسؤول استعادة صلاحيات الشراء وعرض التكلفة قبل المتابعة. لا تُدخل الشراء مرة أخرى.",
+                    "The purchase request is saved on this device. Ask an administrator to restore purchase and cost access before continuing. Do not enter it again."
+                ))
+            },
+            confirmButton = { TextButton(onClick = dismiss) { Text(lang.tr("إغلاق", "Close")) } }
+        )
+        return
+    }
     val bill = state.recoveredPurchase
     val review = state.purchaseReview
     AlertDialog(

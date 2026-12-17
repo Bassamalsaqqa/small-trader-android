@@ -1100,6 +1100,21 @@ class NativeMerchantWritesQualificationTest {
                     warehouseId = warehouseId, commandStore = store, baseCurrency = "JOD", currencyMinorUnits = 3
                 )
             }
+            val access = setOf("purchasing.cost.view", "purchasing.purchase.view", "vendors.view",
+                "purchasing.purchase.create", "purchasing.purchase.post")
+            for (missing in access) {
+                val restricted = ProductionTraderRepository.forTesting(
+                    apiClient = MobileMerchantApiClient(transport, "https://api.test.example") { "test-token" },
+                    companyId = companyId, actorId = actorId, deviceId = deviceId,
+                    warehouseId = warehouseId, commandStore = store, permissions = access - missing
+                )
+                val denied = restricted.recordStructuredPurchaseBill(supplier,
+                    listOf(PurchaseLineItem(productId = product, quantity = 1, unitCostExact = BigDecimal("1.00"))),
+                    BigDecimal.ZERO, testSession, "", restricted.getDraftOperationId("purchase"))
+                assertTrue(denied.exceptionOrNull() is SecurityException)
+                assertFalse(restricted.needsPurchaseRecovery())
+                assertTrue(posts.isEmpty())
+            }
             val repo = restart()
             val op = repo.getDraftOperationId("purchase")
             assertTrue(repo.recordStructuredPurchaseBill(supplier,
@@ -1115,13 +1130,11 @@ class NativeMerchantWritesQualificationTest {
                 val review = checkNotNull(restored.purchaseReview(op))
                 assertEquals("0.510000", review.paid)
                 assertEquals(listOf(PurchaseReviewLine(product, "1.000000", "1.005000")), review.lines)
-                val required = setOf("purchasing.purchase.view", "purchasing.cost.view",
-                    "purchasing.purchase.create", "purchasing.purchase.post")
-                for (missing in required) {
+                for (missing in access) {
                     val restricted = ProductionTraderRepository.forTesting(
                         apiClient = MobileMerchantApiClient(transport, "https://api.test.example") { "test-token" },
                         companyId = companyId, actorId = actorId, deviceId = deviceId,
-                        warehouseId = warehouseId, commandStore = store, permissions = required - missing
+                        warehouseId = warehouseId, commandStore = store, permissions = access - missing
                     )
                     assertNull(restricted.purchaseReview(op))
                     assertTrue(restricted.recoverPurchase(op, review).isFailure)

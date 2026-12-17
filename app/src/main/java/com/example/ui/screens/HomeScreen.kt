@@ -121,7 +121,7 @@ fun HomeScreen(
     val readStatus = state.readStatusFor(TraderScreen.HOME)
     val lang = state.language
     val canViewReports = state.currentSession.canViewReports()
-    val canManageSuppliers = state.currentSession.canManageSuppliers()
+    val canRecordPurchase = state.currentSession.canRecordPurchase()
     val hasActiveBasket = state.basketItemCountExact > BigDecimal.ZERO
     val isDark = state.isDarkTheme
     var isSummaryExpanded by rememberSaveable { mutableStateOf(false) }
@@ -773,7 +773,7 @@ fun HomeScreen(
         }
 
         // 5. AUTHORIZED PURCHASE AFFORDANCE (OWNER / MANAGER ONLY)
-        if (canManageSuppliers) {
+        if (canRecordPurchase) {
             item {
                 Surface(
                     onClick = onOpenPurchase,

@@ -3985,7 +3985,7 @@ class ProductionTraderRepository(
         val paidExact = paidNowIls.setScale(6, RoundingMode.UNNECESSARY)
         val effectiveOpId = if (operationId.isNotBlank()) operationId else UUID.randomUUID().toString()
         val commandId = effectiveOpId
-        if (!canSubmitPurchase()) return@withContext Result.failure(SecurityException("Purchase permission required"))
+        if (!currentSession.canRecordPurchase()) return@withContext Result.failure(SecurityException("Purchase permission required"))
         if (getActiveDraftRecord("purchase") != null ||
             completedPurchase()?.commandId?.let { it != commandId } == true) {
             return@withContext Result.failure(IllegalStateException("Review the previous purchase first"))
@@ -4767,12 +4767,9 @@ class ProductionTraderRepository(
     private fun canReadPurchaseTerms() =
         "purchasing.purchase.view" in permissions && "purchasing.cost.view" in permissions
 
-    private fun canSubmitPurchase() =
-        "purchasing.purchase.create" in permissions && "purchasing.purchase.post" in permissions
-
     override fun purchaseReview(operationId: String): PurchaseReview? {
         val scope = requireActiveScope()
-        if (!canReadPurchaseTerms() || !canSubmitPurchase()) return null
+        if (!currentSession.canRecordPurchase()) return null
         val record = getActiveDraftRecord("purchase") ?: return null
         if (record.commandId != operationId || record.commandType !in setOf("purchase", "purchase.bill")) return null
         val body = StrictJsonParser.parse(commandStore.decryptPayload(record).decodeToString(throwOnInvalidSequence = true))
@@ -5494,7 +5491,7 @@ class ProductionTraderRepository(
             merchantReadClient: MerchantReadClient? = null,
             baseCurrency: String = "ILS",
             currencyMinorUnits: Int = 2,
-            permissions: Set<String> = setOf("pos.sale", "purchases.manage", "purchasing.purchase.create",
+            permissions: Set<String> = setOf("pos.sale", "purchases.manage", "vendors.view", "purchasing.purchase.create",
                 "purchasing.purchase.post", "purchasing.purchase.view", "purchasing.cost.view", "money.expense.view", "money.expense.manage", "reports.financial.view"),
             ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
             outboxRepository: OutboxRepository? = null,

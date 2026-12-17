@@ -129,6 +129,9 @@ data class TraderUiState(
     val draftExpenseOperationId: String = java.util.UUID.randomUUID().toString(),
     val draftStockAdjustOperationId: String = java.util.UUID.randomUUID().toString(),
     val purchaseReview: com.example.data.PurchaseReview? = null,
+    // Only the retained ViewModel owns a running submission. Never persist this in saved state.
+    val submittingPurchaseFormId: String? = null,
+    val restrictedPurchasePending: Boolean = false,
     val purchaseRecoveryRequired: Boolean = false,
     val recoveredPurchase: PurchaseBill? = null,
     val checkingPurchase: Boolean = false,

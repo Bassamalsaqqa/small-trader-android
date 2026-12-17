@@ -72,6 +72,10 @@ data class UserSession(
     fun canManageInventory(): Boolean = permissions?.any { it in setOf("inventory.product.manage", "inventory.stock.view", "inventory.stock.adjust") } ?: (role == UserRole.OWNER || role == UserRole.MANAGER)
     fun canViewReports(): Boolean = permissions?.contains("reports.financial.view") ?: (role == UserRole.OWNER || role == UserRole.MANAGER)
     fun canManageSuppliers(): Boolean = permissions?.contains("vendors.view") ?: (role == UserRole.OWNER || role == UserRole.MANAGER)
+    fun canRecordPurchase(): Boolean = canManageSuppliers() && (permissions?.let {
+        "purchasing.purchase.create" in it && "purchasing.purchase.post" in it &&
+            "purchasing.purchase.view" in it && "purchasing.cost.view" in it
+    } ?: isDemoSession)
     fun canRecordExpense(): Boolean = canManageExpenses() && (permissions == null || "money.expense.manage" in permissions)
     fun canManageExpenses(): Boolean = permissions?.contains("money.expense.view") ?: (role == UserRole.OWNER || role == UserRole.MANAGER)
     fun canApplyDiscounts(): Boolean = true

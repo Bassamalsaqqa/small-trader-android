@@ -18,7 +18,7 @@ fun MerchantAction.allowed(user: UserSession): Boolean {
     user.permissions?.let { permissions ->
         val permission = when (this) {
             MerchantAction.SALE -> "sales.invoice.create"
-            MerchantAction.PURCHASE -> "purchasing.purchase.create"
+            MerchantAction.PURCHASE -> return user.canRecordPurchase()
             MerchantAction.COLLECT -> "money.receipt.create"
             MerchantAction.PAY -> "money.vendor_payment.create"
             MerchantAction.PRODUCT -> "inventory.product.manage"
@@ -29,7 +29,8 @@ fun MerchantAction.allowed(user: UserSession): Boolean {
         return permission in permissions
     }
     return when (this) {
-    MerchantAction.PURCHASE, MerchantAction.PAY, MerchantAction.SUPPLIER -> user.canManageSuppliers()
+    MerchantAction.PURCHASE -> user.canRecordPurchase()
+    MerchantAction.PAY, MerchantAction.SUPPLIER -> user.canManageSuppliers()
     MerchantAction.PRODUCT -> user.canManageInventory()
     MerchantAction.EXPENSE -> user.canRecordExpense()
     else -> true

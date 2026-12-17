@@ -10,6 +10,7 @@ import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -27,6 +28,8 @@ import com.example.model.PurchaseBill
 import com.example.model.PurchaseLineItem
 import com.example.model.Supplier
 import com.example.model.UserSession
+import com.example.ui.navigation.MerchantAction
+import com.example.ui.navigation.allowed
 import com.example.ui.screens.PurchaseBillMode
 import com.example.ui.screens.PurchasesScreen
 import com.example.ui.screens.ReceivePurchaseBillDialog
@@ -112,6 +115,8 @@ class MerchantPurchaseAccountingRegressionTest {
     @Test
     fun rejectedPurchaseKeepsEditorAcrossRestoreAndSubmitsCorrectionUnderNewKey() {
         val demo = OfflineDemoTraderRepository()
+        val pending = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val correction = kotlinx.coroutines.CompletableDeferred<Unit>()
         val keys = mutableListOf<String>()
         val payments = mutableListOf<BigDecimal>()
         val submissions = mutableListOf<List<PurchaseLineItem>>()
@@ -124,11 +129,13 @@ class MerchantPurchaseAccountingRegressionTest {
                 payments.add(paidNowIls)
                 submissions.add(lines)
                 if (keys.size == 1) {
+                    pending.await()
                     demo.rotateDraftOperationId("purchase")
                     return Result.failure(ProductionTraderRepository.PurchaseRejected(
                         operationId, IllegalArgumentException("Correct payment")
                     ))
                 }
+                correction.await()
                 return demo.recordStructuredPurchaseBill(supplierId, lines, paidNowIls, operator, note)
             }
         }
@@ -152,6 +159,15 @@ class MerchantPurchaseAccountingRegressionTest {
         node("add_purchase_bill_line_button").assertIsEnabled().performSemanticsAction(SemanticsActions.OnClick)
         enter("purchase_bill_paid_input", "10.00")
         node("confirm_purchase_bill_button").assertIsEnabled().performSemanticsAction(SemanticsActions.OnClick)
+        try {
+            restoration.emulateSavedInstanceStateRestore()
+            listOf("purchase_bill_paid_input", "purchase_bill_summary_input", "purchase_supplier_search_input",
+                "purchase_product_search_input", "purchase_supplier_chip_${supplier.id}", "confirm_purchase_bill_button"
+            ).forEach { node(it).assertIsNotEnabled() }
+            assertTrue(vm.uiState.value.isActionBusy)
+        } finally {
+            pending.complete(Unit)
+        }
         composeTestRule.waitUntil(5000) {
             org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
             !vm.uiState.value.isActionBusy && vm.uiState.value.draftPurchaseOperationId != initial.draftPurchaseOperationId
@@ -173,6 +189,18 @@ class MerchantPurchaseAccountingRegressionTest {
         assertEditor()
         enter("purchase_bill_paid_input", "5.00")
         node("confirm_purchase_bill_button").assertIsEnabled().performSemanticsAction(SemanticsActions.OnClick)
+        try {
+            restoration.emulateSavedInstanceStateRestore()
+            node("confirm_purchase_bill_button").assertIsNotEnabled()
+            node("purchase_bill_paid_input").assertIsNotEnabled().assertTextContains("5.00")
+            composeTestRule.runOnIdle {
+                vm.navigateBack()
+                assertTrue(vm.uiState.value.isReceivePurchaseDialogOpen)
+                assertTrue(vm.recordStructuredPurchaseBill(supplier.id, submissions.first(), BigDecimal.ONE).isFailure)
+            }
+        } finally {
+            correction.complete(Unit)
+        }
         composeTestRule.waitUntil(5000) {
             org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
             !vm.uiState.value.isReceivePurchaseDialogOpen
@@ -186,6 +214,79 @@ class MerchantPurchaseAccountingRegressionTest {
         node("purchase_bill_summary_input").assertTextContains("")
         node("purchase_bill_paid_input").assertTextContains("0")
         node("confirm_purchase_bill_button").assertIsNotEnabled()
+    }
+
+    @Test
+    fun purchaseSubmissionEndsOnCancellationAndCannotReopenAfterSessionExit() {
+        val demo = OfflineDemoTraderRepository()
+        var pending = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val repository = object : TraderRepository by demo {
+            override suspend fun recordStructuredPurchaseBill(
+                supplierId: String, lines: List<PurchaseLineItem>, paidNowIls: BigDecimal,
+                operator: UserSession, note: String, operationId: String
+            ): Result<PurchaseBill> {
+                pending.await()
+                return Result.failure(IllegalStateException("Old session"))
+            }
+        }
+        val vm = TraderViewModel(repository)
+        vm.openReceivePurchaseDialog(true)
+        composeTestRule.setContent { SmallTraderApp(vm) }
+        fun submit() = composeTestRule.runOnIdle {
+            vm.recordStructuredPurchaseBill(demo.getSuppliers().first().id,
+                listOf(PurchaseLineItem(productId = "p_olive_oil", quantity = 1, unitCostExact = BigDecimal.ONE)),
+                BigDecimal.ZERO)
+            assertTrue(vm.uiState.value.isActionBusy)
+        }
+        submit()
+        assertFalse(TraderViewModel(repository).uiState.value.isActionBusy)
+        pending.cancel()
+        composeTestRule.waitUntil(5000) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            !vm.uiState.value.isActionBusy
+        }
+        composeTestRule.onNodeWithTag("purchase_bill_summary_input").assertIsEnabled()
+        pending = kotlinx.coroutines.CompletableDeferred()
+        submit()
+        try {
+            composeTestRule.runOnIdle {
+                vm.switchUserSession(vm.uiState.value.availableUsers.last())
+                assertFalse(vm.uiState.value.isActionBusy)
+                assertFalse(vm.uiState.value.isReceivePurchaseDialogOpen)
+            }
+        } finally {
+            pending.complete(Unit)
+        }
+    }
+
+    @Test
+    fun restrictedPurchaseCannotOpenEditorOrRetryAfterRestart() {
+        val demo = OfflineDemoTraderRepository()
+        val permissions = setOf("vendors.view", "purchasing.purchase.create", "purchasing.purchase.post",
+            "purchasing.purchase.view", "money.vendor_payment.create")
+        val session = demo.getCurrentSession().copy(permissions = permissions, isDemoSession = false)
+        var outstanding = false
+        val repo = object : TraderRepository by demo {
+            override fun getCurrentSession() = session
+            override fun needsPurchaseRecovery() = outstanding
+        }
+        assertTrue(session.canManageSuppliers())
+        assertTrue(MerchantAction.PAY.allowed(session))
+        assertFalse(MerchantAction.PURCHASE.allowed(session))
+        val fresh = TraderViewModel(repo)
+        fresh.openReceivePurchaseDialog(true)
+        assertFalse(fresh.uiState.value.isReceivePurchaseDialogOpen)
+        outstanding = true
+        val vm = TraderViewModel(repo, AppLanguage.EN)
+        vm.openReceivePurchaseDialog(true)
+        composeTestRule.setContent { SmallTraderApp(vm) }
+        composeTestRule.onNodeWithTag("purchase_bill_paid_input").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Check").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Ask an administrator", substring = true).assertExists()
+        composeTestRule.runOnIdle { vm.setLanguage(AppLanguage.AR) }
+        composeTestRule.onNodeWithText("اطلب من المسؤول", substring = true).assertExists()
+        assertTrue(vm.uiState.value.purchaseRecoveryRequired)
+        assertEquals(fresh.uiState.value.draftPurchaseOperationId, vm.uiState.value.draftPurchaseOperationId)
     }
 
     @Test

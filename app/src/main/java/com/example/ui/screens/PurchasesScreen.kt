@@ -261,6 +261,7 @@ private fun PurchasesListView(
 
                     Button(
                         onClick = onNewPurchase,
+                        enabled = state.currentSession.canRecordPurchase() || state.restrictedPurchasePending,
                         shape = RoundedCornerShape(10.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = MaterialTheme.colorScheme.primary,
@@ -273,7 +274,8 @@ private fun PurchasesListView(
                         Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = lang.tr("فاتورة جديدة", "New Bill"),
+                            text = if (state.restrictedPurchasePending) lang.tr("الشراء السابق", "Previous purchase")
+                                else lang.tr("فاتورة جديدة", "New Bill"),
                             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
                         )
                     }
