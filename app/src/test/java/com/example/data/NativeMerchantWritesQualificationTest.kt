@@ -224,6 +224,65 @@ class NativeMerchantWritesQualificationTest {
     // 2. GRN payload uses 'lines' (NOT 'received_lines'), explicit destination warehouse ULID, and exact fractional qty
     // -------------------------------------------------------------------------
     @Test
+    fun grnRetriesBindOriginalTermsAndRejectLegacyArrays(): Unit = runBlocking {
+        val posts = mutableListOf<TransportRequest>()
+        val transport = object : ReadClientTransport {
+            override fun execute(request: TransportRequest): TransportResponse {
+                if (request.method == HttpMethod.POST) posts.add(request)
+                return TransportResponse(503, body = "{}")
+            }
+        }
+        val store = InMemoryMerchantCommandStore()
+        val bill = PurchaseBill(
+            id = "01JCV8X9M2NQW3TYZ4R5S00004", billNumber = "B-1", totalExact = BigDecimal.ONE,
+            supplierId = "01JCV8X9M2NQW3TYZ4R5S00015",
+            lines = listOf(PurchaseLineItem(
+                id = "01JCV8X9M2NQW3TYZ4R5S00012",
+                productId = "01JCV8X9M2NQW3TYZ4R5S00014",
+                quantityExact = BigDecimal.ONE, unitCostExact = BigDecimal.ONE
+            ))
+        )
+        suspend fun submit(op: String, qty: String = "0.1", note: String = "lot", warehouse: ServerUlid = warehouseId) {
+            val repo = ProductionTraderRepository.forTesting(
+                apiClient = MobileMerchantApiClient(transport, "https://api.test.example") { "test-token" },
+                companyId = companyId, actorId = actorId, deviceId = deviceId,
+                warehouseId = warehouse, commandStore = store
+            )
+            repo.seedPurchaseBill(bill)
+            val line = bill.lines.single()
+            assertTrue(repo.confirmPhysicalGoodsReceipt(
+                bill.id, line.productId, BigDecimal(qty), note, testSession, op, line.id
+            ).isFailure)
+        }
+        fun seed(op: String, bytes: ByteArray) {
+            store.recordPendingCommand(companyId.value, op, actorId.value, deviceId.value, "purchase.grn",
+                "grn-$op", digestBytes(bytes).value, bytes)
+            assertTrue(store.markSubmitted(companyId.value, op))
+            assertTrue(store.markUnknownAck(companyId.value, op, "Lost response"))
+        }
+        submit("precision", qty = "0.1000001")
+        assertNull(store.findCommand(companyId.value, actorId.value, deviceId.value, "grn-precision"))
+        submit("first")
+        val first = checkNotNull(store.findCommand(companyId.value, actorId.value, deviceId.value, "grn-first"))
+        val saved = StrictJsonParser.parseObject(store.decryptPayload(first).decodeToString())
+        val wire = StrictJsonParser.parseObject(checkNotNull(posts.single().body))
+        assertEquals(wire.properties + ("purchase_id" to StrictJsonString(bill.id)), saved.properties)
+
+        val prior = saved.properties + ("receipt_date" to StrictJsonString("2020-01-02"))
+        seed("retry", CanonicalJsonSerializer.serializeToUtf8Bytes(StrictJsonObject(prior)))
+        seed("legacy", CanonicalJsonSerializer.serializeToUtf8Bytes(saved.require("lines")))
+        submit("legacy")
+        submit("retry", qty = "0.2")
+        submit("retry", note = "other")
+        submit("retry", warehouse = ServerUlid.parse("01JMB000000000000000000004"))
+        assertEquals(1, posts.size)
+        submit("retry", qty = "0.1000000")
+        assertEquals(2, posts.size)
+        assertEquals("grn-retry", posts.last().headers["Idempotency-Key"])
+        assertEquals(prior - "purchase_id", StrictJsonParser.parseObject(checkNotNull(posts.last().body)).properties)
+    }
+
+    @Test
     fun test2_grnPayloadUsesLinesAndExplicitWarehouseAndFractionalQty(): Unit = runBlocking {
         val recordedRequests = mutableListOf<TransportRequest>()
         val transport = object : ReadClientTransport {

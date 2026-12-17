@@ -4163,26 +4163,53 @@ class ProductionTraderRepository(
         val commandId = if (operationId.isNotBlank()) operationId else UUID.randomUUID().toString()
         val idempotencyKey = "grn-$commandId"
 
-        // Canonical GRN payload: key is 'lines' (NOT 'received_lines'), explicit destination warehouse public ID
-        val grnLines = listOf(
-            StrictJsonObject(
-                mapOf(
-                    "purchase_line_id" to StrictJsonString(targetLine.id),
-                    "quantity" to StrictJsonString(receivedQty.setScale(6, RoundingMode.HALF_UP).toPlainString())
-                )
-            )
-        )
-        val grnLinesJson = CanonicalJsonSerializer.serialize(StrictJsonArray(grnLines))
-        val payloadBytes = grnLinesJson.toByteArray(StandardCharsets.UTF_8)
+        val quantity = try {
+            receivedQty.setScale(6, RoundingMode.UNNECESSARY).toPlainString()
+        } catch (e: ArithmeticException) {
+            return@withContext Result.failure(IllegalArgumentException("GRN quantity exceeds six decimal places", e))
+        }
+        val lines = StrictJsonArray(listOf(StrictJsonObject(mapOf(
+            "purchase_line_id" to StrictJsonString(targetLine.id),
+            "quantity" to StrictJsonString(quantity)
+        ))))
+        val warehouse = defaultWarehouse.id
+        val notes = batchNote.ifBlank { null }
+        val existing = commandStore.findCommand(companyId.value, actorId.value, deviceId.value, idempotencyKey)
+        val original = existing?.let { commandStore.decryptPayload(it) }
+        // Legacy line arrays cannot establish the original date, warehouse or notes.
+        val receiptDate = if (original == null) WesternFormatters.currentDate() else {
+            val date = runCatching {
+                val saved = StrictJsonParser.parseObject(String(original, StandardCharsets.UTF_8))
+                val value = saved.require("receipt_date").asString()
+                val format = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { isLenient = false }
+                require(format.format(checkNotNull(format.parse(value))) == value)
+                value
+            }.getOrNull()
+            if (date == null || existing?.commandType != "purchase.grn" || existing.commandId != commandId) {
+                return@withContext Result.failure(IllegalStateException("Original GRN terms unavailable. Reconcile before retrying."))
+            }
+            date
+        }
+        val payload = StrictJsonObject(buildMap {
+            put("purchase_id", StrictJsonString(billId))
+            put("lines", lines)
+            put("destination_warehouse_id", StrictJsonString(warehouse.value))
+            put("receipt_date", StrictJsonString(receiptDate))
+            if (notes != null) put("notes", StrictJsonString(notes))
+        })
+        val payloadBytes = CanonicalJsonSerializer.serializeToUtf8Bytes(payload)
+        if (original != null && !original.contentEquals(payloadBytes)) {
+            return@withContext Result.failure(IllegalStateException("GRN terms differ from the original operation"))
+        }
 
         val postCall: suspend (String) -> Result<StrictJsonObject> = { key ->
             apiClient.receiveGoods(
                 companyId = companyId,
                 purchaseId = ServerUlid.parse(billId),
-                linesJson = grnLinesJson,
-                destinationWarehouseId = defaultWarehouse.id,
-                receiptDate = WesternFormatters.currentDate(),
-                notes = batchNote.ifBlank { null },
+                linesJson = CanonicalJsonSerializer.serialize(lines),
+                destinationWarehouseId = warehouse,
+                receiptDate = receiptDate,
+                notes = notes,
                 idempotencyKey = key
             )
         }
