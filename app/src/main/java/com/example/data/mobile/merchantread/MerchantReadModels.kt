@@ -151,28 +151,18 @@ internal object MerchantReadValidationUtils {
         val element = obj.require(key)
         val num = (element as? StrictJsonNumber)
             ?: throw CanonicalSerializationException("Property '$key' must be a number, got ${element::class.simpleName}")
-        if (!num.isInt) {
-            throw CanonicalSerializationException("Property '$key' must be an integer, got float '${num.rawString}'")
-        }
-        val intVal = num.rawString.toIntOrNull()
-            ?: throw CanonicalSerializationException("Property '$key' integer value '${num.rawString}' is out of 32-bit range")
-        if (min != null && intVal < min) {
-            throw CanonicalSerializationException("Property '$key' must be >= $min, got $intVal")
-        }
-        if (max != null && intVal > max) {
-            throw CanonicalSerializationException("Property '$key' must be <= $max, got $intVal")
-        }
-        return intVal
+        return parseInt(num, key, min, max)
     }
 
     fun requireNullableInt(obj: StrictJsonObject, key: String, min: Int? = null, max: Int? = null): Int? {
-        if (!obj.properties.containsKey(key)) {
-            throw CanonicalSerializationException("Missing required property '$key'")
-        }
-        val element = obj.properties[key]!!
+        val element = obj.require(key)
         if (element is StrictJsonNull) return null
         val num = (element as? StrictJsonNumber)
             ?: throw CanonicalSerializationException("Property '$key' must be a number or null, got ${element::class.simpleName}")
+        return parseInt(num, key, min, max)
+    }
+
+    private fun parseInt(num: StrictJsonNumber, key: String, min: Int?, max: Int?): Int {
         if (!num.isInt) {
             throw CanonicalSerializationException("Property '$key' must be an integer, got float '${num.rawString}'")
         }
@@ -243,39 +233,23 @@ internal object MerchantReadValidationUtils {
         val element = obj.require(key)
         val s = (element as? StrictJsonString)?.value
             ?: throw CanonicalSerializationException("Property '$key' must be a string decimal, got ${element::class.simpleName}")
-        if (!SIGNED_DECIMAL_REGEX.matches(s)) {
-            throw CanonicalSerializationException("Decimal property '$key' has invalid format: '$s'")
-        }
-        return try {
-            BigDecimal(s)
-        } catch (_: Exception) {
-            throw CanonicalSerializationException("Decimal property '$key' cannot be parsed: '$s'")
-        }
+        return parseDecimal(s, key)
     }
 
-    fun optionalBigDecimal(obj: StrictJsonObject, key: String): BigDecimal? {
-        val element = obj.properties[key] ?: return null
+    fun optionalBigDecimal(obj: StrictJsonObject, key: String): BigDecimal? =
+        obj.properties[key]?.let { parseNullableDecimal(it, key) }
+
+    fun requireNullableBigDecimal(obj: StrictJsonObject, key: String): BigDecimal? =
+        parseNullableDecimal(obj.require(key), key)
+
+    private fun parseNullableDecimal(element: StrictJsonElement, key: String): BigDecimal? {
         if (element is StrictJsonNull) return null
         val s = (element as? StrictJsonString)?.value
             ?: throw CanonicalSerializationException("Property '$key' must be a string decimal or null, got ${element::class.simpleName}")
-        if (!SIGNED_DECIMAL_REGEX.matches(s)) {
-            throw CanonicalSerializationException("Decimal property '$key' has invalid format: '$s'")
-        }
-        return try {
-            BigDecimal(s)
-        } catch (_: Exception) {
-            throw CanonicalSerializationException("Decimal property '$key' cannot be parsed: '$s'")
-        }
+        return parseDecimal(s, key)
     }
 
-    fun requireNullableBigDecimal(obj: StrictJsonObject, key: String): BigDecimal? {
-        if (!obj.properties.containsKey(key)) {
-            throw CanonicalSerializationException("Missing required property '$key'")
-        }
-        val element = obj.properties[key]!!
-        if (element is StrictJsonNull) return null
-        val s = (element as? StrictJsonString)?.value
-            ?: throw CanonicalSerializationException("Property '$key' must be a string decimal or null, got ${element::class.simpleName}")
+    private fun parseDecimal(s: String, key: String): BigDecimal {
         if (!SIGNED_DECIMAL_REGEX.matches(s)) {
             throw CanonicalSerializationException("Decimal property '$key' has invalid format: '$s'")
         }
