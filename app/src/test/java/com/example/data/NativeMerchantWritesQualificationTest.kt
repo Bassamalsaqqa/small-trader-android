@@ -242,11 +242,11 @@ class NativeMerchantWritesQualificationTest {
                 quantityExact = BigDecimal.ONE, unitCostExact = BigDecimal.ONE
             ))
         )
-        suspend fun submit(op: String, qty: String = "0.1", note: String = "lot", warehouse: ServerUlid = warehouseId) {
+        suspend fun submit(op: String, qty: String = "0.1", note: String = "lot", warehouse: ServerUlid = warehouseId, commands: MerchantCommandStore = store) {
             val repo = ProductionTraderRepository.forTesting(
                 apiClient = MobileMerchantApiClient(transport, "https://api.test.example") { "test-token" },
                 companyId = companyId, actorId = actorId, deviceId = deviceId,
-                warehouseId = warehouse, commandStore = store
+                warehouseId = warehouse, commandStore = commands
             )
             repo.seedPurchaseBill(bill)
             val line = bill.lines.single()
@@ -272,6 +272,21 @@ class NativeMerchantWritesQualificationTest {
         seed("retry", CanonicalJsonSerializer.serializeToUtf8Bytes(StrictJsonObject(prior)))
         seed("legacy", CanonicalJsonSerializer.serializeToUtf8Bytes(saved.require("lines")))
         submit("legacy")
+        assertTrue(store.markCompleted(companyId.value, "legacy", """{"id":"old"}""".toByteArray()))
+        submit("legacy")
+        assertEquals(CommandStatus.COMPLETED, store.findCommand(companyId.value, actorId.value, deviceId.value, "grn-legacy")?.status)
+
+        fun unreadable(error: Exception) = object : MerchantCommandStore by store {
+            override fun decryptPayload(record: MerchantCommandRecord): ByteArray = throw error
+        }
+        submit("retry", commands = unreadable(javax.crypto.AEADBadTagException()))
+        val cancellation = kotlinx.coroutines.CancellationException("cancelled")
+        try {
+            submit("retry", commands = unreadable(cancellation))
+            fail("Storage cancellation must propagate")
+        } catch (caught: kotlinx.coroutines.CancellationException) {
+            assertEquals(cancellation.message, caught.message)
+        }
         submit("retry", qty = "0.2")
         submit("retry", note = "other")
         submit("retry", warehouse = ServerUlid.parse("01JMB000000000000000000004"))

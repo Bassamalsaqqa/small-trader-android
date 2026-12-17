@@ -4133,9 +4133,6 @@ class ProductionTraderRepository(
             }
             ?: return@withContext Result.failure(IllegalArgumentException("Purchase bill not found: $billId"))
 
-        if (receivedQty.stripTrailingZeros().scale() > 6) {
-            return@withContext Result.failure(IllegalArgumentException("Receipt quantity exceeds six decimal places"))
-        }
         val candidateLines = existingBill.effectiveLines.filter { it.productId == productId }
         if (candidateLines.isEmpty()) {
             return@withContext Result.failure(IllegalArgumentException("Product [$productId] is not part of purchase bill [$billId]"))
@@ -4174,57 +4171,65 @@ class ProductionTraderRepository(
         ))))
         val warehouse = defaultWarehouse.id
         val notes = batchNote.ifBlank { null }
-        val existing = commandStore.findCommand(companyId.value, actorId.value, deviceId.value, idempotencyKey)
-        val original = existing?.let { commandStore.decryptPayload(it) }
-        // Legacy line arrays cannot establish the original date, warehouse or notes.
-        val receiptDate = if (original == null) WesternFormatters.currentDate() else {
-            val date = runCatching {
-                val saved = StrictJsonParser.parseObject(String(original, StandardCharsets.UTF_8))
-                val value = saved.require("receipt_date").asString()
-                val format = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { isLenient = false }
-                require(format.format(checkNotNull(format.parse(value))) == value)
-                value
-            }.getOrNull()
-            if (date == null || existing?.commandType != "purchase.grn" || existing.commandId != commandId) {
-                return@withContext Result.failure(IllegalStateException("Original GRN terms unavailable. Reconcile before retrying."))
+        val durableRes = try {
+            val existing = commandStore.findCommand(companyId.value, actorId.value, deviceId.value, idempotencyKey)
+            val original = existing?.let { commandStore.decryptPayload(it) }
+            // Legacy line arrays cannot establish the original date, warehouse or notes.
+            val receiptDate = if (original == null) WesternFormatters.currentDate() else {
+                val date = runCatching {
+                    val saved = StrictJsonParser.parseObject(String(original, StandardCharsets.UTF_8))
+                    val value = saved.require("receipt_date").asString()
+                    val format = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { isLenient = false }
+                    require(format.format(checkNotNull(format.parse(value))) == value)
+                    value
+                }.getOrNull()
+                if (date == null || existing?.commandType != "purchase.grn" || existing.commandId != commandId) {
+                    return@withContext Result.failure(IllegalStateException("Original GRN terms unavailable. Reconcile before retrying."))
+                }
+                date
             }
-            date
-        }
-        val payload = StrictJsonObject(buildMap {
-            put("purchase_id", StrictJsonString(billId))
-            put("lines", lines)
-            put("destination_warehouse_id", StrictJsonString(warehouse.value))
-            put("receipt_date", StrictJsonString(receiptDate))
-            if (notes != null) put("notes", StrictJsonString(notes))
-        })
-        val payloadBytes = CanonicalJsonSerializer.serializeToUtf8Bytes(payload)
-        if (original != null && !original.contentEquals(payloadBytes)) {
-            return@withContext Result.failure(IllegalStateException("GRN terms differ from the original operation"))
-        }
+            val payload = StrictJsonObject(buildMap {
+                put("purchase_id", StrictJsonString(billId))
+                put("lines", lines)
+                put("destination_warehouse_id", StrictJsonString(warehouse.value))
+                put("receipt_date", StrictJsonString(receiptDate))
+                if (notes != null) put("notes", StrictJsonString(notes))
+            })
+            val payloadBytes = CanonicalJsonSerializer.serializeToUtf8Bytes(payload)
+            if (original != null && !original.contentEquals(payloadBytes)) {
+                return@withContext Result.failure(IllegalStateException("GRN terms differ from the original operation"))
+            }
 
-        val postCall: suspend (String) -> Result<StrictJsonObject> = { key ->
-            apiClient.receiveGoods(
-                companyId = companyId,
-                purchaseId = ServerUlid.parse(billId),
-                linesJson = CanonicalJsonSerializer.serialize(lines),
-                destinationWarehouseId = warehouse,
-                receiptDate = receiptDate,
-                notes = notes,
-                idempotencyKey = key
+            val postCall: suspend (String) -> Result<StrictJsonObject> = { key ->
+                apiClient.receiveGoods(
+                    companyId = companyId,
+                    purchaseId = ServerUlid.parse(billId),
+                    linesJson = CanonicalJsonSerializer.serialize(lines),
+                    destinationWarehouseId = warehouse,
+                    receiptDate = receiptDate,
+                    notes = notes,
+                    idempotencyKey = key
+                )
+            }
+
+            executeDurableCommand(
+                commandType = "purchase.grn",
+                commandId = commandId,
+                idempotencyKey = idempotencyKey,
+                canonicalPayloadBytes = payloadBytes,
+                isReceiptStatusChecked = false,
+                postAction = postCall
             )
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            return@withContext Result.failure(IllegalStateException("Unable to access the original GRN. Reconcile before retrying.", error))
         }
-
-        val durableRes = executeDurableCommand(
-            commandType = "purchase.grn",
-            commandId = commandId,
-            idempotencyKey = idempotencyKey,
-            canonicalPayloadBytes = payloadBytes,
-            isReceiptStatusChecked = false,
-            postAction = postCall
-        )
 
         if (durableRes.isFailure) {
-            return@withContext Result.failure(durableRes.exceptionOrNull() ?: RuntimeException("GRN stock receipt failed"))
+            val error = durableRes.exceptionOrNull()
+            if (error is kotlinx.coroutines.CancellationException) throw error
+            return@withContext Result.failure(error ?: RuntimeException("GRN stock receipt failed"))
         }
 
         val snapshot = durableRes.getOrThrow()

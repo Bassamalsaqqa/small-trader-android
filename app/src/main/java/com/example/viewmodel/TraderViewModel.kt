@@ -6260,6 +6260,8 @@ class TraderViewModel(
                     showBanner(errAr, errEn, isError = true)
                 }
                 onComplete(result)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
             } catch (e: Exception) {
                 val err = Result.failure<StockMovement>(e)
                 val msg = e.message ?: "Goods receipt rejected"
