@@ -167,6 +167,7 @@ object EndpointSecurity {
         Regex("""^/api/mobile/v1/companies/[0-7][0-9A-HJKMNP-TV-Z]{25}/sales/returns/preview$"""),
         Regex("""^/api/mobile/v1/companies/[0-7][0-9A-HJKMNP-TV-Z]{25}/sales/returns$"""),
         Regex("""^/api/mobile/v1/companies/[0-7][0-9A-HJKMNP-TV-Z]{25}/purchases$"""),
+        Regex("""^/api/mobile/v1/companies/[0-7][0-9A-HJKMNP-TV-Z]{25}/purchases/recovery$"""),
         Regex("""^/api/mobile/v1/companies/[0-7][0-9A-HJKMNP-TV-Z]{25}/purchases/[0-7][0-9A-HJKMNP-TV-Z]{25}$"""),
         Regex("""^/api/mobile/v1/companies/[0-7][0-9A-HJKMNP-TV-Z]{25}/purchases/[0-7][0-9A-HJKMNP-TV-Z]{25}/grn$"""),
         Regex("""^/api/mobile/v1/companies/[0-7][0-9A-HJKMNP-TV-Z]{25}/purchases/returns/preview$"""),
@@ -473,6 +474,9 @@ object EndpointSecurity {
     fun validateMethodAndPath(method: HttpMethod, path: String) {
         validatePath(path)
         val basePath = if (path.contains('?')) path.substringBefore('?') else path
+        if (basePath.endsWith("/purchases/recovery")) {
+            require(method == HttpMethod.POST && path == basePath) { "Purchase recovery requires POST without a query." }
+        }
         when (method) {
             HttpMethod.POST -> {
                 val isChallenge = basePath == "/api/mobile/v1/auth/challenge"
@@ -492,6 +496,7 @@ object EndpointSecurity {
                     Regex("""^/api/mobile/v1/companies/[0-7][0-9A-HJKMNP-TV-Z]{25}/sales/returns/preview$""").matches(basePath) ||
                     Regex("""^/api/mobile/v1/companies/[0-7][0-9A-HJKMNP-TV-Z]{25}/sales/returns$""").matches(basePath) ||
                     Regex("""^/api/mobile/v1/companies/[0-7][0-9A-HJKMNP-TV-Z]{25}/purchases$""").matches(basePath) ||
+                    Regex("""^/api/mobile/v1/companies/[0-7][0-9A-HJKMNP-TV-Z]{25}/purchases/recovery$""").matches(basePath) ||
                     Regex("""^/api/mobile/v1/companies/[0-7][0-9A-HJKMNP-TV-Z]{25}/purchases/[0-7][0-9A-HJKMNP-TV-Z]{25}/grn$""").matches(basePath) ||
                     Regex("""^/api/mobile/v1/companies/[0-7][0-9A-HJKMNP-TV-Z]{25}/purchases/returns/preview$""").matches(basePath) ||
                     Regex("""^/api/mobile/v1/companies/[0-7][0-9A-HJKMNP-TV-Z]{25}/purchases/returns$""").matches(basePath) ||
