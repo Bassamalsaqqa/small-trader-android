@@ -339,7 +339,7 @@ fun HomeScreen(
                         }
 
                         Text(
-                            text = WesternFormatters.formatIls(state.basketNetTotalIls),
+                            text = StitchBidiUtils.formatHumanMoney2dp(state.basketNetTotalExact, state.businessInfo.defaultCurrency, lang),
                             style = MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp),
                             fontWeight = FontWeight.Bold
                         )

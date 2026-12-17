@@ -218,7 +218,7 @@ class NewSaleScreenDesignTest {
             .assertTextContains("0.75")
         composeTestRule.onNodeWithTag("basket_subtotal_text", useUnmergedTree = true)
             .assertIsDisplayed()
-            .assertTextContains("15.00 ₪")
+            .assertTextContains("\u206615.00 ₪\u2069")
         composeTestRule.onNodeWithText("0.75 قطع في السلة").assertIsDisplayed()
         composeTestRule.onNodeWithText("0").assertDoesNotExist()
         composeTestRule.onNodeWithText("0 قطع في السلة").assertDoesNotExist()
@@ -230,7 +230,7 @@ class NewSaleScreenDesignTest {
             .assertTextContains("0.75")
         composeTestRule.onNodeWithTag("basket_subtotal_text", useUnmergedTree = true)
             .assertIsDisplayed()
-            .assertTextContains("15.00 ₪")
+            .assertTextContains("\u206615.00 ₪\u2069")
         composeTestRule.onNodeWithText("0.75 units in basket").assertIsDisplayed()
         composeTestRule.onNodeWithText("0").assertDoesNotExist()
         composeTestRule.onNodeWithText("0 units in basket").assertDoesNotExist()
@@ -275,7 +275,7 @@ class NewSaleScreenDesignTest {
         composeTestRule.onNodeWithText("Active Cart (1 items • 0 units)").assertDoesNotExist()
         composeTestRule.onNodeWithTag("basket_subtotal_text", useUnmergedTree = true)
             .assertIsDisplayed()
-            .assertTextContains("15.00 ₪")
+            .assertTextContains("\u206615.00 ₪\u2069")
 
         stateHolder.value = stateHolder.value.copy(language = AppLanguage.AR)
         composeTestRule.waitForIdle()
@@ -283,6 +283,6 @@ class NewSaleScreenDesignTest {
         composeTestRule.onNodeWithText("سلة البيع (1 أصناف • 0 وحدات)").assertDoesNotExist()
         composeTestRule.onNodeWithTag("basket_subtotal_text", useUnmergedTree = true)
             .assertIsDisplayed()
-            .assertTextContains("15.00 ₪")
+            .assertTextContains("\u206615.00 ₪\u2069")
     }
 }

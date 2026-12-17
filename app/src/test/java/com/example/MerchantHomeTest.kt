@@ -391,13 +391,13 @@ class MerchantHomeTest {
 
         composeTestRule.onNodeWithTag("home_resume_review_button").assertIsDisplayed().assertIsEnabled()
         composeTestRule.onNodeWithText("متابعة البيع (0.75)").assertIsDisplayed()
-        composeTestRule.onNodeWithText("15.00 ₪").assertIsDisplayed()
+        composeTestRule.onNodeWithText("\u206615.00 ₪\u2069").assertIsDisplayed()
         composeTestRule.onNodeWithText("متابعة البيع (0)").assertDoesNotExist()
 
         stateFlow.value = stateFlow.value.copy(language = AppLanguage.EN)
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithText("Resume Sale (0.75)").assertIsDisplayed()
-        composeTestRule.onNodeWithText("15.00 ₪").assertIsDisplayed()
+        composeTestRule.onNodeWithText("\u206615.00 ₪\u2069").assertIsDisplayed()
         composeTestRule.onNodeWithText("Resume Sale (0)").assertDoesNotExist()
     }
 }

@@ -1178,6 +1178,9 @@ private fun ProductSaleCatalogRow(
     }
 }
 
+private fun TraderUiState.saleMoney(amount: BigDecimal?): String =
+    StitchBidiUtils.formatHumanMoney2dp(amount, businessInfo.defaultCurrency, language)
+
 /**
  * Sticky Bottom Basket Dock & Bounded Expandable Drawer (ST-07):
  * - Quiet 48dp bar when empty with draft access.
@@ -1244,7 +1247,7 @@ private fun BasketStickyBottomSheet(
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Text(
-                            text = WesternFormatters.formatIls(0.0),
+                            text = state.saleMoney(BigDecimal.ZERO),
                             style = MaterialTheme.typography.labelLarge.copy(
                                 textDirection = TextDirection.Ltr
                             ),
@@ -1415,7 +1418,7 @@ private fun BasketStickyBottomSheet(
                                         color = MaterialTheme.colorScheme.onSurface
                                     )
                                     Text(
-                                        text = "${WesternFormatters.formatIls(item.unitPriceExact.toDouble())} × ${WesternFormatters.formatQuantity(item.quantity)}$unitSuffix = ${WesternFormatters.formatIls(item.lineTotal)}",
+                                        text = "${state.saleMoney(item.unitPriceExact)} × ${WesternFormatters.formatQuantity(item.quantity)}$unitSuffix = ${state.saleMoney(item.lineTotalExact)}",
                                         style = MaterialTheme.typography.bodySmall.copy(
                                             textDirection = TextDirection.Ltr
                                         ),
@@ -1507,8 +1510,8 @@ private fun BasketStickyBottomSheet(
                         )
                         Text(
                             text = lang.tr(
-                                "المجموع الفرعي ${WesternFormatters.formatIls(state.basketSubtotalIls)} • خصم -${WesternFormatters.formatIls(state.calculatedDiscountIls)}",
-                                "Subtotal ${WesternFormatters.formatIls(state.basketSubtotalIls)} • Discount -${WesternFormatters.formatIls(state.calculatedDiscountIls)}"
+                                "المجموع الفرعي ${state.saleMoney(state.basketSubtotalExact)} • خصم -${state.saleMoney(state.calculatedDiscountExact)}",
+                                "Subtotal ${state.saleMoney(state.basketSubtotalExact)} • Discount -${state.saleMoney(state.calculatedDiscountExact)}"
                             ),
                             style = MaterialTheme.typography.bodySmall.copy(
                                 textDirection = TextDirection.Ltr
@@ -1610,7 +1613,7 @@ private fun BasketStickyBottomSheet(
                                     }
 
                                     Text(
-                                        text = WesternFormatters.formatIls(state.basketNetTotalIls),
+                                        text = state.saleMoney(state.basketNetTotalExact),
                                         style = MaterialTheme.typography.titleMedium.copy(
                                             fontWeight = FontWeight.Bold,
                                             textDirection = TextDirection.Ltr
@@ -1752,7 +1755,7 @@ private fun BasketStickyBottomSheet(
                                     )
                                 }
                                 Text(
-                                    text = WesternFormatters.formatIls(state.basketNetTotalIls),
+                                    text = state.saleMoney(state.basketNetTotalExact),
                                     style = MaterialTheme.typography.titleLarge.copy(
                                         fontWeight = FontWeight.Bold,
                                         textDirection = TextDirection.Ltr
@@ -1973,7 +1976,7 @@ private fun WidePersistentCartPane(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = "${WesternFormatters.formatIls(item.unitPriceExact.toDouble())} × ${WesternFormatters.formatQuantity(item.quantity)}$unitSuffix = ${WesternFormatters.formatIls(item.lineTotal)}",
+                                    text = "${state.saleMoney(item.unitPriceExact)} × ${WesternFormatters.formatQuantity(item.quantity)}$unitSuffix = ${state.saleMoney(item.lineTotalExact)}",
                                     style = MaterialTheme.typography.labelSmall.copy(
                                         textDirection = TextDirection.Ltr
                                     ),
@@ -2063,7 +2066,7 @@ private fun WidePersistentCartPane(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Text(
-                        text = WesternFormatters.formatIls(state.basketSubtotalIls),
+                        text = state.saleMoney(state.basketSubtotalExact),
                         style = MaterialTheme.typography.bodySmall
                     )
                 }
@@ -2077,7 +2080,7 @@ private fun WidePersistentCartPane(
                         color = financial.income
                     )
                     Text(
-                        text = "-${WesternFormatters.formatIls(state.calculatedDiscountIls)}",
+                        text = "-${state.saleMoney(state.calculatedDiscountExact)}",
                         style = MaterialTheme.typography.bodySmall,
                         color = financial.income,
                         fontWeight = FontWeight.Bold
@@ -2095,7 +2098,7 @@ private fun WidePersistentCartPane(
                     fontWeight = FontWeight.Bold
                 )
                 Text(
-                    text = WesternFormatters.formatIls(state.basketNetTotalIls),
+                    text = state.saleMoney(state.basketNetTotalExact),
                     style = MaterialTheme.typography.titleLarge.copy(
                         textDirection = TextDirection.Ltr
                     ),

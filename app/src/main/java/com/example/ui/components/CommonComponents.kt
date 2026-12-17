@@ -937,6 +937,9 @@ fun SimulatedBarcodeScannerSheet(
     val lang = state.language
     val financial = TraderTheme.financial
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val basketSubtotal = StitchBidiUtils.formatHumanMoney2dp(
+        state.basketSubtotalExact, state.businessInfo.defaultCurrency, lang
+    )
     val bannerText = if (lang == AppLanguage.AR) state.lastScannedBannerAr else state.lastScannedBannerEn
 
     ModalBottomSheet(
@@ -1092,8 +1095,8 @@ fun SimulatedBarcodeScannerSheet(
                     ) {
                         Text(
                             text = bannerText ?: lang.tr(
-                                "السلة الحالية: ${WesternFormatters.formatQuantity(state.basketItemCountExact)} أصناف (${WesternFormatters.formatIls(state.basketSubtotalIls)})",
-                                "Current basket: ${WesternFormatters.formatQuantity(state.basketItemCountExact)} items (${WesternFormatters.formatIls(state.basketSubtotalIls)})"
+                                "السلة الحالية: ${WesternFormatters.formatQuantity(state.basketItemCountExact)} أصناف ($basketSubtotal)",
+                                "Current basket: ${WesternFormatters.formatQuantity(state.basketItemCountExact)} items ($basketSubtotal)"
                             ),
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Bold,
@@ -1108,8 +1111,8 @@ fun SimulatedBarcodeScannerSheet(
                         if (bannerText != null) {
                             Text(
                                 text = lang.tr(
-                                    "إجمالي السلة: ${WesternFormatters.formatQuantity(state.basketItemCountExact)} أصناف • ${WesternFormatters.formatIls(state.basketSubtotalIls)}",
-                                    "Basket total: ${WesternFormatters.formatQuantity(state.basketItemCountExact)} items • ${WesternFormatters.formatIls(state.basketSubtotalIls)}"
+                                    "إجمالي السلة: ${WesternFormatters.formatQuantity(state.basketItemCountExact)} أصناف • $basketSubtotal",
+                                    "Basket total: ${WesternFormatters.formatQuantity(state.basketItemCountExact)} items • $basketSubtotal"
                                 ),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1284,7 +1287,7 @@ fun SimulatedBarcodeScannerSheet(
                                     }
 
                                     Text(
-                                        text = WesternFormatters.formatIls(product.priceIls),
+                                        text = StitchBidiUtils.formatHumanMoney2dp(product.priceExact, state.businessInfo.defaultCurrency, lang),
                                         style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.Bold,
                                         color = if (isOutOfStock) {
