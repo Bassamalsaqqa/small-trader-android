@@ -5341,7 +5341,8 @@ class ProductionTraderRepository(
             onClose: (() -> Unit)? = null,
             authoritativeMinorUnits: Int? = null,
             merchantReadClient: MerchantReadClient? = null,
-            offlineLeaseStore: OfflineLeaseStore
+            offlineLeaseStore: OfflineLeaseStore,
+            allowHttpLoopback: Boolean = false
         ): ProductionTraderRepository {
             val bootstrap = readReady.bootstrap
             val session = readReady.session
@@ -5389,7 +5390,7 @@ class ProductionTraderRepository(
             val effectiveReadClient = merchantReadClient ?: MerchantReadClient(
                 transport = transport,
                 baseOrigin = baseOrigin,
-                allowHttpLoopback = false,
+                allowHttpLoopback = com.example.BuildConfig.DEBUG && allowHttpLoopback,
                 tokenProvider = readTokenProvider
             )
 

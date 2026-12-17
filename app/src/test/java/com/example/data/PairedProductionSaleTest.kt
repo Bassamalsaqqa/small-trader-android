@@ -486,20 +486,15 @@ class PairedProductionSaleTest {
                         ),
                         bootstrap = bootstrap
                     )
-                    val readClient = MerchantReadClient(
-                        transport = transport,
-                        baseOrigin = origin,
-                        allowHttpLoopback = true,
-                        tokenProvider = MerchantReadTokenProvider { reqCompany, _ ->
-                            if (reqCompany == company) primaryToken else null
-                        }
-                    )
-
                     val file = File(context.filesDir, "paired-$key-${ClientUuid.random().value}.db")
                     fun open() = OutboxDatabase.buildDatabase(context, file.absolutePath, allowMainThreadQueries = true)
                     var db = open()
 
-                    suspend fun buildRepository(requireLeaseAuth: Boolean = true): ProductionTraderRepository {
+                    suspend fun buildRepository(
+                        requireLeaseAuth: Boolean = true,
+                        baseOrigin: String = origin,
+                        allowHttpLoopback: Boolean = true
+                    ): ProductionTraderRepository {
                         val lease = SqliteOfflineLeaseStore(crypto, bootIdentity = { "paired-jvm-boot" }) {
                             db.openHelper.writableDatabase
                         }
@@ -513,14 +508,21 @@ class PairedProductionSaleTest {
                             readReady = readyState,
                             outboxRepository = outbox,
                             transport = transport,
-                            baseOrigin = origin,
+                            baseOrigin = baseOrigin,
                             commandStore = InMemoryMerchantCommandStore(),
                             authScopeProvider = { auth },
-                            merchantReadClient = readClient,
+                            allowHttpLoopback = allowHttpLoopback,
                             offlineLeaseStore = lease
                         ).also { it.isOfflineSalesCapabilityEnabled = true }
                     }
 
+                    // Exercise the same merchant client construction as the authenticated app.
+                    if (index == 0) {
+                        assertTrue(runCatching { buildRepository(allowHttpLoopback = false) }
+                            .exceptionOrNull() is IllegalArgumentException)
+                        assertTrue(runCatching { buildRepository(baseOrigin = "http://example.invalid") }
+                            .exceptionOrNull() is IllegalArgumentException)
+                    }
                     var repo = buildRepository()
                     try {
                         val cmu = repo.currencyMinorUnits

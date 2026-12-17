@@ -190,6 +190,7 @@ fun AuthenticatedTraderApp(
                                             outboxRepository = outboxRepo,
                                             transport = transport,
                                             baseOrigin = configuredOrigin,
+                                            allowHttpLoopback = allowHttpLoopback,
                                             commandStore = commandStore,
                                             offlineLeaseStore = leaseStore,
                                             authScopeProvider = authScopeProvider,
