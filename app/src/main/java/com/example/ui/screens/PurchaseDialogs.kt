@@ -1418,20 +1418,16 @@ fun PhysicalGoodsReceiptDialog(
     )
 }
 
-/**
- * Data class representing a temporary line entered in the purchase dialog.
- */
-data class EnteredPurchaseLine(
-    val product: Product,
-    var quantityText: String = "1",
-    var unitCostText: String = ""
-) {
-    val quantity: Int get() = quantityText.toIntOrNull() ?: 0
-    val unitCost: Double get() = unitCostText.toDoubleOrNull() ?: 0.0
-    val lineTotal: BigDecimal get() = if (quantity > 0 && unitCost >= 0.0) {
-        BigDecimal(unitCost.toString()).multiply(BigDecimal(quantity)).setScale(2, RoundingMode.HALF_UP)
-    } else BigDecimal.ZERO
+internal fun purchaseDecimal(input: String, scale: Int): BigDecimal? {
+    val text = input.trim().replace('٫', '.').replace(',', '.')
+    if (!text.matches(Regex("""\p{Nd}+([.]\p{Nd}*)?|[.]\p{Nd}+"""))) return null
+    return WesternFormatters.sanitizeWesternDigits(text).toBigDecimalOrNull()?.takeIf { it.stripTrailingZeros().scale() <= scale }
 }
+
+internal fun purchasePayment(input: String, minorUnits: Int): BigDecimal? =
+    purchaseDecimal(input.ifBlank { "0" }, 2)?.takeIf {
+        PaymentDecimalConsistency.fitsCashEntry(it, minorUnits)
+    }
 
 enum class PurchaseBillMode {
     STRUCTURED,
@@ -1446,7 +1442,7 @@ val PurchaseLineListSaver: Saver<SnapshotStateList<PurchaseLineItem>, Any> = lis
                 line.productNameAr,
                 line.productNameEn,
                 line.quantity,
-                line.unitCostIls,
+                requireNotNull(line.unitCostExact).toPlainString(),
                 line.receivedQuantity,
                 line.id
             )
@@ -1462,7 +1458,7 @@ val PurchaseLineListSaver: Saver<SnapshotStateList<PurchaseLineItem>, Any> = lis
                     productNameAr = items[1] as String,
                     productNameEn = items[2] as String,
                     quantity = (items[3] as Number).toInt(),
-                    unitCostIls = (items[4] as Number).toDouble(),
+                    unitCostExact = items[4].toString().toBigDecimal(),
                     receivedQuantity = (items[5] as Number).toInt(),
                     id = items[6] as String
                 )
@@ -1479,7 +1475,7 @@ fun ReceivePurchaseBillDialog(
     onConfirmBill: ((supplierId: String, itemsSummary: String, totalIls: Double, paidNowIls: Double, expectedProductId: String?, expectedQuantity: Int) -> Boolean)? = null,
     onConfirmStructuredBill: ((supplierId: String, lines: List<PurchaseLineItem>, paidNowIls: Double, note: String) -> Result<PurchaseBill>)? = null,
     onConfirmBillWithResult: ((supplierId: String, itemsSummary: String, totalIls: Double, paidNowIls: Double, expectedProductId: String?, expectedQuantity: Int, onComplete: (Boolean) -> Unit) -> Unit)? = null,
-    onConfirmStructuredBillWithResult: ((supplierId: String, lines: List<PurchaseLineItem>, paidNowIls: Double, note: String, onComplete: (Result<PurchaseBill>) -> Unit) -> Unit)? = null,
+    onConfirmStructuredBillWithResult: ((supplierId: String, lines: List<PurchaseLineItem>, paidNowIls: BigDecimal, note: String, onComplete: (Result<PurchaseBill>) -> Unit) -> Unit)? = null,
     onSearchSuppliers: ((String) -> Unit)? = null,
     onSearchProducts: ((String) -> Unit)? = null
 ) {
@@ -1487,7 +1483,6 @@ fun ReceivePurchaseBillDialog(
     val suppliers = state.suppliers
 
     var billMode by rememberSaveable { mutableStateOf(PurchaseBillMode.STRUCTURED) }
-    var submissionId by rememberSaveable { mutableStateOf(UUID.randomUUID().toString()) }
     var selectedSupplierId by rememberSaveable(state.selectedSupplierForDetail?.id) {
         mutableStateOf(state.selectedSupplierForDetail?.id ?: suppliers.firstOrNull()?.id ?: state.supplierSearchResults?.firstOrNull()?.id ?: "")
     }
@@ -1523,18 +1518,15 @@ fun ReceivePurchaseBillDialog(
 
     val structuredLines = rememberSaveable(saver = PurchaseLineListSaver) { mutableStateListOf<PurchaseLineItem>() }
 
-    val derivedTotal: BigDecimal = structuredLines.fold(BigDecimal.ZERO) { acc, l ->
-        acc.add(BigDecimal(l.unitCostIls.toString()).multiply(BigDecimal(l.quantity.toString())))
-    }.setScale(2, RoundingMode.HALF_UP)
-
-    val totalVal: Double = if (billMode == PurchaseBillMode.STRUCTURED) {
-        derivedTotal.toDouble()
-    } else {
-        freeformTotal.toDoubleOrNull() ?: 0.0
+    val derivedTotal = structuredLines.fold(BigDecimal.ZERO) { acc, line ->
+        acc.add(requireNotNull(line.totalCostExact))
     }
-
-    val paidVal = if (purchasePaid.isBlank()) 0.0 else (purchasePaid.toDoubleOrNull() ?: -1.0)
-    val isPaidValid = paidVal >= 0.0 && (totalVal == 0.0 || paidVal <= totalVal + 0.001)
+    val totalVal = if (billMode == PurchaseBillMode.STRUCTURED) derivedTotal
+        else purchaseDecimal(freeformTotal, 2) ?: BigDecimal.ZERO
+    val minorUnits = state.businessInfo.defaultCurrencyMinorUnits
+    val payment = purchasePayment(purchasePaid, minorUnits)
+    val paidVal = payment ?: BigDecimal.ZERO
+    val isPaidValid = payment != null && paidVal <= totalVal
 
     val effectiveDesc = if (billMode == PurchaseBillMode.STRUCTURED) {
         purchaseDesc.ifBlank {
@@ -1545,18 +1537,12 @@ fun ReceivePurchaseBillDialog(
     }
 
     val isFormValid = selectedSupplierId.isNotBlank() && (if (billMode == PurchaseBillMode.STRUCTURED) {
-        structuredLines.isNotEmpty() && totalVal > 0.0 && isPaidValid && effectiveDesc.isNotBlank()
+        structuredLines.isNotEmpty() && totalVal > BigDecimal.ZERO && isPaidValid && effectiveDesc.isNotBlank()
     } else {
-        effectiveDesc.isNotBlank() && totalVal > 0.0 && isPaidValid
+        effectiveDesc.isNotBlank() && totalVal > BigDecimal.ZERO && isPaidValid
     })
 
-    val payableAdded = if (totalVal > 0.0 && isPaidValid) {
-        BigDecimal(totalVal.toString())
-            .subtract(BigDecimal(paidVal.toString()))
-            .setScale(2, RoundingMode.HALF_UP)
-            .toDouble()
-            .coerceAtLeast(0.0)
-    } else 0.0
+    val payableAdded = totalVal.subtract(paidVal)
 
     AlertDialog(
         onDismissRequest = {
@@ -1965,7 +1951,7 @@ fun ReceivePurchaseBillDialog(
                                             purchaseDesc = "توريد ${p.name(lang)}"
                                         }
                                         if (unitCostText.isBlank()) {
-                                            unitCostText = WesternFormatters.formatNumber(p.costIls).removeSuffix(".00")
+                                            unitCostText = p.costExact?.stripTrailingZeros()?.toPlainString().orEmpty()
                                         }
                                         if (linkedQuantityText.isBlank()) {
                                             linkedQuantityText = "1"
@@ -2002,7 +1988,7 @@ fun ReceivePurchaseBillDialog(
                             SelectAllNumericOutlinedTextField(
                                 value = unitCostText,
                                 onValueChange = {
-                                    unitCostText = WesternFormatters.sanitizeWesternDigits(it)
+                                    unitCostText = it
                                     inlineError = null
                                 },
                                 enabled = !isSubmitting,
@@ -2018,16 +2004,16 @@ fun ReceivePurchaseBillDialog(
 
                         val candidateProd = trackedProducts.firstOrNull { it.id == linkedProductId }
                         val candidateQty = linkedQuantityText.toIntOrNull() ?: 0
-                        val candidateCostDouble = unitCostText.toDoubleOrNull()
-                        val isCostEntered = unitCostText.isNotBlank() && candidateCostDouble != null && candidateCostDouble >= 0.0 && !candidateCostDouble.isNaN() && !candidateCostDouble.isInfinite()
+                        val candidateCost = purchaseDecimal(unitCostText, 6)
+                        val isCostEntered = candidateCost != null
                         val canAddCandidate = candidateProd != null && candidateQty > 0 && isCostEntered
 
                         OutlinedButton(
                             onClick = {
                                 val p = candidateProd ?: return@OutlinedButton
                                 val q = candidateQty
-                                val c = candidateCostDouble ?: return@OutlinedButton
-                                if (q > 0 && c >= 0.0) {
+                                val c = candidateCost ?: return@OutlinedButton
+                                if (q > 0) {
                                     // Preserve exact priced lines with unique line identity
                                     structuredLines.add(
                                         PurchaseLineItem(
@@ -2035,7 +2021,7 @@ fun ReceivePurchaseBillDialog(
                                             productNameAr = p.nameAr,
                                             productNameEn = p.nameEn,
                                             quantity = q,
-                                            unitCostIls = c,
+                                            unitCostExact = c,
                                             receivedQuantity = 0,
                                             id = UUID.randomUUID().toString()
                                         )
@@ -2163,8 +2149,15 @@ fun ReceivePurchaseBillDialog(
 
                 SelectAllNumericOutlinedTextField(
                     value = purchasePaid,
+                    isError = !isPaidValid,
+                    supportingText = if (isPaidValid) null else ({
+                        Text(if (payment == null) lang.tr(
+                            "أدخل مبلغاً غير سالب بدقة العملة المسموحة",
+                            "Enter a non-negative amount with up to ${minOf(2, minorUnits)} decimal places"
+                        ) else lang.tr("المدفوع يتجاوز إجمالي الفاتورة", "Payment exceeds bill total"))
+                    }),
                     onValueChange = {
-                        purchasePaid = WesternFormatters.sanitizeWesternDigits(it)
+                        purchasePaid = it
                         inlineError = null
                     },
                     enabled = !isSubmitting,
@@ -2181,7 +2174,7 @@ fun ReceivePurchaseBillDialog(
                         .testTag("purchase_bill_paid_input")
                 )
 
-                if (totalVal > 0.0 && isPaidValid) {
+                if (totalVal > BigDecimal.ZERO && isPaidValid) {
                     Surface(
                         shape = RoundedCornerShape(8.dp),
                         color = MaterialTheme.colorScheme.surfaceVariant,
@@ -2193,7 +2186,7 @@ fun ReceivePurchaseBillDialog(
                                 "Payable: ${StitchBidiUtils.formatIls(payableAdded)} • Paid: ${StitchBidiUtils.formatIls(paidVal)}"
                             ),
                             style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = if (payableAdded > 0.005) TraderTheme.financial.debit else TraderTheme.financial.income,
+                            color = if (payableAdded > BigDecimal.ZERO) TraderTheme.financial.debit else TraderTheme.financial.income,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
                         )
                     }
@@ -2247,7 +2240,7 @@ fun ReceivePurchaseBillDialog(
                                     }
                                 }
                             } else if (onConfirmStructuredBill != null) {
-                                val res = onConfirmStructuredBill(selectedSupplierId, structuredLines.toList(), paidVal, effectiveDesc)
+                                val res = onConfirmStructuredBill(selectedSupplierId, structuredLines.toList(), paidVal.toDouble(), effectiveDesc)
                                 isSubmitting = false
                                 if (res.isSuccess) {
                                     onDismiss()
@@ -2263,8 +2256,8 @@ fun ReceivePurchaseBillDialog(
                                 onConfirmBillWithResult(
                                     selectedSupplierId,
                                     effectiveDesc,
-                                    totalVal,
-                                    paidVal,
+                                    totalVal.toDouble(),
+                                    paidVal.toDouble(),
                                     null,
                                     0
                                 ) { success ->
@@ -2281,8 +2274,8 @@ fun ReceivePurchaseBillDialog(
                                 val success = onConfirmBill(
                                     selectedSupplierId,
                                     effectiveDesc,
-                                    totalVal,
-                                    paidVal,
+                                    totalVal.toDouble(),
+                                    paidVal.toDouble(),
                                     null,
                                     0
                                 )

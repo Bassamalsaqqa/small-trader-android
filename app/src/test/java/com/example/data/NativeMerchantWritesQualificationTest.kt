@@ -33,6 +33,7 @@ import com.example.model.TraderScreen
 import com.example.model.ExpenseCategory
 import com.example.model.Product
 import com.example.model.ProductCategory
+import com.example.ui.screens.purchasePayment
 import com.example.model.PurchaseBill
 import com.example.model.PurchaseLineItem
 import com.example.model.ServerExpenseCategory
@@ -690,6 +691,18 @@ class NativeMerchantWritesQualificationTest {
     // 7. Purchase retries preserve the original request after a lost response
     // -------------------------------------------------------------------------
     @Test
+    fun purchaseEntryRejectsInvalidOrUnrepresentableCash() {
+        assertEquals(BigDecimal.ZERO, purchasePayment("", 2))
+        assertEquals(BigDecimal("1.20"), purchasePayment("1,20", 2))
+        assertEquals(BigDecimal("1.00"), purchasePayment("1.00", 0))
+        assertNull(purchasePayment("1.01", 0))
+        assertNull(purchasePayment("1.01", 1))
+        for (invalid in listOf("1e2", "-1", "NaN", "1..2", "1.001", "1,001")) {
+            assertNull(purchasePayment(invalid, 3))
+        }
+    }
+
+    @Test
     fun test7_purchaseRetryBindsSupplierAndPaymentBeforeAndAfterCompletion(): Unit = runBlocking {
         val testOperationId = UUID.randomUUID().toString()
         val posts = mutableListOf<TransportRequest>()
@@ -742,13 +755,13 @@ class NativeMerchantWritesQualificationTest {
             commandStore = sharedStore
         )
 
-        suspend fun submit(supplier: String = durableSupplierId, paid: Double = 0.0) =
+        suspend fun submit(supplier: String = durableSupplierId, paid: BigDecimal = checkNotNull(purchasePayment("٩٠٠٧١٩٩٢٥٤٧٤٠٩٩٫٠١", 2))) =
             repo.recordStructuredPurchaseBill(
                 supplierId = supplier,
                 lines = listOf(PurchaseLineItem(
                     productId = "01JCV8X9M2NQW3TYZ4R5S00014",
                     quantity = 1,
-                    unitCostIls = 50.0
+                    unitCostExact = BigDecimal("900719925474099.02")
                 )),
                 paidNowIls = paid,
                 operator = testSession,
@@ -756,12 +769,17 @@ class NativeMerchantWritesQualificationTest {
                 operationId = testOperationId
             )
 
+        for (invalid in listOf("-1", "1.001", "900719925474099.03")) {
+            assertTrue(submit(paid = BigDecimal(invalid)).exceptionOrNull() is IllegalArgumentException)
+        }
+        assertTrue(posts.isEmpty())
         assertTrue(submit().isFailure)
+        assertTrue(posts.single().body!!.contains(""""paid_now":"900719925474099.010000""""))
         val key = "purch-$testOperationId"
         val pending = sharedStore.findCommand(companyId.value, actorId.value, deviceId.value, key)!!
         assertEquals(posts.single().body, pending.payloadBytes.decodeToString())
         assertTrue(submit(supplier = "01JCV8X9M2NQW3TYZ4R5S00016").isFailure)
-        assertTrue(submit(paid = 10.0).isFailure)
+        assertTrue(submit(paid = BigDecimal("900719925474099.02")).isFailure)
         assertEquals(1, posts.size)
 
         assertTrue(submit().isSuccess)
@@ -771,7 +789,7 @@ class NativeMerchantWritesQualificationTest {
         // Completed commands also require an exact match before returning a cached result.
         assertTrue(submit().isSuccess)
         assertTrue(submit(supplier = "01JCV8X9M2NQW3TYZ4R5S00016").isFailure)
-        assertTrue(submit(paid = 10.0).isFailure)
+        assertTrue(submit(paid = BigDecimal("900719925474099.02")).isFailure)
         assertEquals(2, posts.size)
     }
 

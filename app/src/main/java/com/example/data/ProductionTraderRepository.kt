@@ -3735,7 +3735,7 @@ class ProductionTraderRepository(
     override suspend fun recordStructuredPurchaseBill(
         supplierId: String,
         lines: List<PurchaseLineItem>,
-        paidNowIls: Double,
+        paidNowIls: BigDecimal,
         operator: UserSession,
         note: String
     ): Result<PurchaseBill> = recordStructuredPurchaseBill(
@@ -3750,7 +3750,7 @@ class ProductionTraderRepository(
     override suspend fun recordStructuredPurchaseBill(
         supplierId: String,
         lines: List<PurchaseLineItem>,
-        paidNowIls: Double,
+        paidNowIls: BigDecimal,
         operator: UserSession,
         note: String,
         operationId: String
@@ -3772,7 +3772,13 @@ class ProductionTraderRepository(
         }
 
         val totalExact = lines.fold(BigDecimal.ZERO) { acc, line -> acc.add(line.totalCostExact) }
-        val paidExact = BigDecimal(paidNowIls.toString()).setScale(6, RoundingMode.HALF_UP)
+        if (paidNowIls.signum() < 0 || !PaymentDecimalConsistency.fitsCashEntry(paidNowIls, currencyMinorUnits)) {
+            return@withContext Result.failure(IllegalArgumentException("مبلغ غير صالح | Invalid payment amount or currency precision"))
+        }
+        if (paidNowIls > totalExact) {
+            return@withContext Result.failure(IllegalArgumentException("المدفوع يتجاوز الإجمالي | Payment exceeds bill total"))
+        }
+        val paidExact = paidNowIls.setScale(6, RoundingMode.UNNECESSARY)
         val effectiveOpId = if (operationId.isNotBlank()) operationId else UUID.randomUUID().toString()
         val commandId = effectiveOpId
         val idempotencyKey = if (effectiveOpId.startsWith("purch-")) effectiveOpId else "purch-$effectiveOpId"

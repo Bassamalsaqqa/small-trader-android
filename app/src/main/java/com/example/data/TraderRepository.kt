@@ -185,8 +185,13 @@ interface TraderRepository {
     suspend fun saveSupplier(supplierId: String?, name: String, company: String, phone: String, operator: UserSession, operationId: String): Result<Supplier> =
         saveSupplier(supplierId, name, company, phone, operator)
     suspend fun recordPurchaseBill(supplierId: String, itemsSummary: String, totalIls: Double, paidNowIls: Double, operator: UserSession, expectedProductId: String? = null, expectedQuantity: Int = 0): Result<PurchaseBill>
-    suspend fun recordStructuredPurchaseBill(supplierId: String, lines: List<PurchaseLineItem>, paidNowIls: Double, operator: UserSession, note: String = ""): Result<PurchaseBill>
+    suspend fun recordStructuredPurchaseBill(supplierId: String, lines: List<PurchaseLineItem>, paidNowIls: Double, operator: UserSession, note: String = ""): Result<PurchaseBill> =
+        recordStructuredPurchaseBill(supplierId, lines, paidNowIls, operator, note, "")
     suspend fun recordStructuredPurchaseBill(supplierId: String, lines: List<PurchaseLineItem>, paidNowIls: Double, operator: UserSession, note: String, operationId: String): Result<PurchaseBill> =
+        if (paidNowIls.isFinite()) recordStructuredPurchaseBill(supplierId, lines, paidNowIls.toBigDecimal(), operator, note, operationId)
+        else Result.failure(IllegalArgumentException("Invalid payment"))
+    suspend fun recordStructuredPurchaseBill(supplierId: String, lines: List<PurchaseLineItem>, paidNowIls: BigDecimal, operator: UserSession, note: String = ""): Result<PurchaseBill>
+    suspend fun recordStructuredPurchaseBill(supplierId: String, lines: List<PurchaseLineItem>, paidNowIls: BigDecimal, operator: UserSession, note: String, operationId: String): Result<PurchaseBill> =
         recordStructuredPurchaseBill(supplierId, lines, paidNowIls, operator, note)
     suspend fun confirmPhysicalGoodsReceipt(
         billId: String,
@@ -1230,7 +1235,7 @@ class OfflineDemoTraderRepository(
     override suspend fun recordStructuredPurchaseBill(
         supplierId: String,
         lines: List<PurchaseLineItem>,
-        paidNowIls: Double,
+        paidNowIls: BigDecimal,
         operator: UserSession,
         note: String
     ): Result<PurchaseBill> {
@@ -1283,10 +1288,10 @@ class OfflineDemoTraderRepository(
             return Result.failure(IllegalArgumentException("Authoritative purchase total must be greater than zero."))
         }
 
-        if (paidNowIls < 0.0 || paidNowIls.isNaN() || paidNowIls.isInfinite()) {
-            return Result.failure(IllegalArgumentException("المبلغ المدفوع فوراً لا يمكن أن يكون سالباً | Paid-now amount cannot be negative."))
+        if (paidNowIls.signum() < 0 || paidNowIls.stripTrailingZeros().scale() > 2) {
+            return Result.failure(IllegalArgumentException("المبلغ المدفوع فوراً لا يمكن أن يكون سالباً | Invalid paid-now amount."))
         }
-        val paidExact = BigDecimal(paidNowIls.toString()).setScale(2, RoundingMode.HALF_UP)
+        val paidExact = paidNowIls.setScale(2, RoundingMode.UNNECESSARY)
         if (paidExact > totalExact) {
             return Result.failure(IllegalArgumentException("المبلغ المدفوع فوراً لا يمكن أن يتجاوز إجمالي الفاتورة | Paid-now amount cannot exceed bill total."))
         }

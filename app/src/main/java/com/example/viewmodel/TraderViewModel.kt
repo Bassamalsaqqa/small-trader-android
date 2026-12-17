@@ -3528,6 +3528,20 @@ class TraderViewModel(
         operationId: String = "",
         onComplete: (Result<PurchaseBill>) -> Unit = {}
     ): Result<PurchaseBill> {
+        if (!paidNowIls.isFinite()) {
+            return Result.failure<PurchaseBill>(IllegalArgumentException("Invalid payment")).also(onComplete)
+        }
+        return recordStructuredPurchaseBill(supplierId, lines, paidNowIls.toBigDecimal(), note, operationId, onComplete)
+    }
+
+    fun recordStructuredPurchaseBill(
+        supplierId: String,
+        lines: List<PurchaseLineItem>,
+        paidNowIls: BigDecimal,
+        note: String = "",
+        operationId: String = "",
+        onComplete: (Result<PurchaseBill>) -> Unit = {}
+    ): Result<PurchaseBill> {
         if (!acquireActionLock()) {
             val err = Result.failure<PurchaseBill>(IllegalStateException("Action in progress"))
             onComplete(err)

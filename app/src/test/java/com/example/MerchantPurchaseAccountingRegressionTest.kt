@@ -69,12 +69,12 @@ class MerchantPurchaseAccountingRegressionTest {
                 ReceivePurchaseBillDialog(
                     state = state,
                     onDismiss = { isDismissed = true },
-                    onConfirmStructuredBill = { supId, lines, paidNow, note ->
+                    onConfirmStructuredBillWithResult = { supId, lines, paidNow, note, complete ->
                         val res = kotlinx.coroutines.runBlocking { repo.recordStructuredPurchaseBill(supId, lines, paidNow, repo.getCurrentSession(), note) }
                         if (res.isSuccess) {
                             submittedBill = res.getOrNull()
                         }
-                        res
+                        complete(res)
                     }
                 )
             }
@@ -111,9 +111,15 @@ class MerchantPurchaseAccountingRegressionTest {
         // 4. Verify Total field is READ-ONLY and derives strictly to 40.00 (2*10 + 1*20 = 40.00, NOT 60!)
         composeTestRule.onNodeWithTag("purchase_bill_total_input").assertTextContains("40.00", substring = true)
 
+        for (invalid in listOf("40.01", "1.001", "-1")) {
+            composeTestRule.onNodeWithTag("purchase_bill_paid_input").performTextClearance()
+            composeTestRule.onNodeWithTag("purchase_bill_paid_input").performTextInput(invalid)
+            composeTestRule.onNodeWithTag("confirm_purchase_bill_button").assertIsNotEnabled()
+        }
+
         // 5. Enter Paid Now = 15.00
         composeTestRule.onNodeWithTag("purchase_bill_paid_input").performTextClearance()
-        composeTestRule.onNodeWithTag("purchase_bill_paid_input").performTextInput("15.0")
+        composeTestRule.onNodeWithTag("purchase_bill_paid_input").performTextInput("١٥٫٠٠")
         composeTestRule.waitForIdle()
 
         // 6. Submit the bill to actual repository
@@ -125,7 +131,7 @@ class MerchantPurchaseAccountingRegressionTest {
 
         val bill = submittedBill!!
         assertEquals("Authoritative total must be exactly 40.00 ILS (not 60)", 40.00, bill.totalIls, 0.001)
-        assertEquals("Paid amount must be 15.00 ILS", 15.00, bill.paidIls, 0.001)
+        assertEquals("15.00", bill.paidExact.toPlainString())
         assertEquals("Remaining payable must be 25.00 ILS (40 - 15)", 25.00, bill.remainingPayableIls, 0.001)
 
         // 7. Verify exact lines in domain repository: 2 distinct lines with distinct costs

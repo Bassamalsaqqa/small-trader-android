@@ -782,14 +782,6 @@ fun SmallTraderApp(
                                 onComplete = onComplete
                             )
                         },
-                        onConfirmStructuredBill = { supplierId, lines, paidNowIls, note ->
-                            traderViewModel.recordStructuredPurchaseBill(
-                                supplierId = supplierId,
-                                lines = lines,
-                                paidNowIls = paidNowIls,
-                                note = note
-                            )
-                        },
                         onConfirmStructuredBillWithResult = { supplierId, lines, paidNowIls, note, onComplete ->
                             traderViewModel.recordStructuredPurchaseBill(
                                 supplierId = supplierId,
