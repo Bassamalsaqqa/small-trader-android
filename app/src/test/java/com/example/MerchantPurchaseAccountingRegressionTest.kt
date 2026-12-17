@@ -260,6 +260,43 @@ class MerchantPurchaseAccountingRegressionTest {
     }
 
     @Test
+    fun restoredFinancialBillStaysUnsubmittedWhenOnlyItemizedPurchasesAreSupported() {
+        val demo = OfflineDemoTraderRepository()
+        val product = demo.getProducts().first { it.isStockTracked }
+        val restoration = StateRestorationTester(composeTestRule)
+        var demoSession = true
+        var submissions = 0
+        restoration.setContent {
+            val session = demo.getCurrentSession().copy(isDemoSession = demoSession, permissions = setOf(
+                "vendors.view", "purchasing.purchase.create", "purchasing.purchase.post",
+                "purchasing.purchase.view", "purchasing.cost.view"
+            ))
+            SmallTraderTheme(darkTheme = false, isRtl = false) {
+                ReceivePurchaseBillDialog(
+                    state = TraderUiState(currentSession = session, language = AppLanguage.EN,
+                        products = listOf(product), suppliers = demo.getSuppliers()),
+                    onDismiss = {},
+                    onConfirmBill = { _, _, _, _, _, _ -> submissions++; true },
+                    onConfirmStructuredBillWithResult = { _, _, _, _, _ -> submissions++ }
+                )
+            }
+        }
+        fun node(tag: String) = composeTestRule.onNodeWithTag(tag)
+        node("purchase_bill_mode_financial").assertIsEnabled().performClick()
+        node("purchase_bill_summary_input").performTextInput(product.nameEn)
+        node("purchase_bill_total_input").performTextInput("20")
+        node("confirm_purchase_bill_button").assertIsEnabled()
+        composeTestRule.runOnIdle { demoSession = false }
+        restoration.emulateSavedInstanceStateRestore()
+        node("purchase_bill_mode_financial").assertIsSelected().assertIsNotEnabled()
+        node("purchase_bill_summary_input").assertTextContains(product.nameEn)
+        node("confirm_purchase_bill_button").assertIsNotEnabled().performSemanticsAction(SemanticsActions.OnClick)
+        assertEquals(0, submissions)
+        node("purchase_bill_mode_structured").assertIsEnabled().performClick().assertIsSelected()
+        node("confirm_purchase_bill_button").assertIsNotEnabled()
+    }
+
+    @Test
     fun restrictedPurchaseCannotOpenEditorOrRetryAfterRestart() {
         val demo = OfflineDemoTraderRepository()
         val permissions = setOf("vendors.view", "purchasing.purchase.create", "purchasing.purchase.post",

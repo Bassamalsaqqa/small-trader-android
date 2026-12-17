@@ -1036,6 +1036,43 @@ class NativeMerchantWritesQualificationTest {
     }
 
     @Test
+    fun exactNameFinancialBillNeverPersistsOrDispatchesAcrossRecreation(): Unit = runBlocking {
+        var writes = 0
+        var requests = 0
+        val store = object : MerchantCommandStore by InMemoryMerchantCommandStore() {
+            override fun recordPendingCommand(
+                companyId: String, commandId: String, actorId: String, deviceId: String,
+                commandType: String, idempotencyKey: String, payloadDigest: String, canonicalPayloadBytes: ByteArray
+            ): MerchantCommandRecord {
+                writes++
+                error("Unexpected durable command")
+            }
+        }
+        val client = MobileMerchantApiClient(object : ReadClientTransport {
+            override fun execute(request: TransportRequest): TransportResponse {
+                requests++
+                error("Unexpected request")
+            }
+        }, "https://api.test.example") { "test-token" }
+        val product = OfflineDemoTraderRepository().getProducts().first { it.isStockTracked }
+            .copy(id = "01JCV8X9M2NQW3TYZ4R5S00014")
+        repeat(2) {
+            val repo = ProductionTraderRepository.forTesting(
+                apiClient = client, companyId = companyId, actorId = actorId, deviceId = deviceId,
+                warehouseId = warehouseId, commandStore = store
+            )
+            repo.seedProduct(product)
+            for (name in listOf(product.nameAr, product.nameEn)) {
+                val result = repo.recordPurchaseBill("01JCV8X9M2NQW3TYZ4R5S00015", name, 20.0, 0.0, repo.getCurrentSession())
+                assertTrue(result.exceptionOrNull() is UnsupportedOperationException)
+            }
+            assertFalse(repo.needsPurchaseRecovery())
+            assertEquals(0, writes)
+            assertEquals(0, requests)
+        }
+    }
+
+    @Test
     fun purchaseRejectsInvalidLinesBeforePersistence(): Unit = runBlocking {
         val store = InMemoryMerchantCommandStore()
         val durableSupplierId = "01JCV8X9M2NQW3TYZ4R5S00015"

@@ -3911,29 +3911,9 @@ class ProductionTraderRepository(
         operator: UserSession,
         expectedProductId: String?,
         expectedQuantity: Int
-    ): Result<PurchaseBill> = withContext(ioDispatcher) {
-        val prodId = expectedProductId
-            ?: _productsFlow.value.firstOrNull { it.nameAr == itemsSummary || it.nameEn == itemsSummary }?.id
-            ?: return@withContext Result.failure(IllegalArgumentException("Expected product ID is required to record purchase bill"))
-        val qty = if (expectedQuantity > 0) expectedQuantity else 1
-        val unitCost = (totalIls / qty).coerceAtLeast(0.0)
-        val line = PurchaseLineItem(
-            id = "",
-            productId = prodId,
-            productNameAr = itemsSummary,
-            productNameEn = itemsSummary,
-            quantity = qty,
-            receivedQuantity = 0,
-            unitCostIls = unitCost
-        )
-        recordStructuredPurchaseBill(
-            supplierId = supplierId,
-            lines = listOf(line),
-            paidNowIls = paidNowIls,
-            operator = operator,
-            note = itemsSummary
-        )
-    }
+    ): Result<PurchaseBill> = Result.failure(
+        UnsupportedOperationException("Production purchases require itemized stock lines")
+    )
 
     override suspend fun recordStructuredPurchaseBill(
         supplierId: String,

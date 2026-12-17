@@ -3532,137 +3532,71 @@ class TraderViewModel(
         expectedQuantity: Int = 0,
         onComplete: (Boolean) -> Unit = {}
     ): Boolean {
-        if (!acquireActionLock()) {
+        // Only the demo supports free-form bills. Live purchases require the retained structured form.
+        if (repository !is OfflineDemoTraderRepository || !acquireActionLock()) {
             onComplete(false)
             return false
         }
 
         val session = _uiState.value.currentSession
-        if (repository is OfflineDemoTraderRepository) {
-            try {
-                val result = kotlinx.coroutines.runBlocking {
-                    repository.recordPurchaseBill(
-                        supplierId = supplierId,
-                        itemsSummary = itemsSummary,
-                        totalIls = totalIls,
-                        paidNowIls = paidNowIls,
-                        operator = session,
-                        expectedProductId = expectedProductId,
-                        expectedQuantity = expectedQuantity
+        try {
+            val result = kotlinx.coroutines.runBlocking {
+                repository.recordPurchaseBill(
+                    supplierId = supplierId,
+                    itemsSummary = itemsSummary,
+                    totalIls = totalIls,
+                    paidNowIls = paidNowIls,
+                    operator = session,
+                    expectedProductId = expectedProductId,
+                    expectedQuantity = expectedQuantity
+                )
+            }
+            val success = if (result.isSuccess) {
+                val bill = result.getOrNull()
+                syncSuppliersAndPurchases()
+                _uiState.update { state ->
+                    val billCode = bill?.let { WesternFormatters.formatBillCode(it.billNumber) } ?: ""
+                    val remStr = bill?.let { StitchBidiUtils.formatHumanMoney2dp(it.remainingPayableExact, it.currency, state.language) } ?: ""
+                    val stockNoteAr = if (expectedProductId != null && expectedQuantity > 0) {
+                        " — مسجل بانتظار استلام (${WesternFormatters.formatInt(expectedQuantity)} وحدة) مخزنياً"
+                    } else {
+                        " — قيد مالي فقط دون إضافة مخزون تلقائي"
+                    }
+                    val stockNoteEn = if (expectedProductId != null && expectedQuantity > 0) {
+                        " — pending physical goods receipt (${expectedQuantity} units)"
+                    } else {
+                        " — financial entry only, stock not auto-incremented"
+                    }
+                    state.copy(
+                        purchaseFormId = UUID.randomUUID().toString(),
+                        isReceivePurchaseDialogOpen = false,
+                        selectedSupplierForDetail = state.suppliers.firstOrNull { it.id == supplierId },
+                        lastSupplierActionMessageAr = "تم قيد فاتورة الشراء $billCode (المتبقي للمورد: $remStr)$stockNoteAr",
+                        lastSupplierActionMessageEn = "Purchase bill $billCode recorded (Payable added: $remStr)$stockNoteEn",
+                        isSupplierActionError = false
                     )
                 }
-                val success = if (result.isSuccess) {
-                    val bill = result.getOrNull()
-                    syncSuppliersAndPurchases()
-                    _uiState.update { state ->
-                        val billCode = bill?.let { WesternFormatters.formatBillCode(it.billNumber) } ?: ""
-                        val remStr = bill?.let { StitchBidiUtils.formatHumanMoney2dp(it.remainingPayableExact, it.currency, state.language) } ?: ""
-                        val stockNoteAr = if (expectedProductId != null && expectedQuantity > 0) {
-                            " — مسجل بانتظار استلام (${WesternFormatters.formatInt(expectedQuantity)} وحدة) مخزنياً"
-                        } else {
-                            " — قيد مالي فقط دون إضافة مخزون تلقائي"
-                        }
-                        val stockNoteEn = if (expectedProductId != null && expectedQuantity > 0) {
-                            " — pending physical goods receipt (${expectedQuantity} units)"
-                        } else {
-                            " — financial entry only, stock not auto-incremented"
-                        }
-                        state.copy(
-                            purchaseFormId = UUID.randomUUID().toString(),
-                            isReceivePurchaseDialogOpen = false,
-                            selectedSupplierForDetail = state.suppliers.firstOrNull { it.id == supplierId },
-                            lastSupplierActionMessageAr = "تم قيد فاتورة الشراء $billCode (المتبقي للمورد: $remStr)$stockNoteAr",
-                            lastSupplierActionMessageEn = "Purchase bill $billCode recorded (Payable added: $remStr)$stockNoteEn",
-                            isSupplierActionError = false
-                        )
-                    }
-                    true
-                } else {
-                    val rawErr = result.exceptionOrNull()?.message ?: "Purchase bill rejected"
-                    val parts = rawErr.split(" | ", limit = 2)
-                    val errAr = parts.firstOrNull()?.trim().takeUnless { it.isNullOrEmpty() } ?: rawErr
-                    val errEn = parts.getOrNull(1)?.trim().takeUnless { it.isNullOrEmpty() } ?: rawErr
-                    _uiState.update {
-                        it.copy(
-                            lastSupplierActionMessageAr = errAr,
-                            lastSupplierActionMessageEn = errEn,
-                            isSupplierActionError = true
-                        )
-                    }
-                    showBanner(errAr, errEn, isError = true)
-                    false
-                }
-                onComplete(success)
-                return success
-            } finally {
-                releaseActionLock()
-            }
-        }
-
-        viewModelScope.launch {
-            try {
-                val result = kotlinx.coroutines.withContext(Dispatchers.IO) {
-                    repository.recordPurchaseBill(
-                        supplierId = supplierId,
-                        itemsSummary = itemsSummary,
-                        totalIls = totalIls,
-                        paidNowIls = paidNowIls,
-                        operator = session,
-                        expectedProductId = expectedProductId,
-                        expectedQuantity = expectedQuantity
+                true
+            } else {
+                val rawErr = result.exceptionOrNull()?.message ?: "Purchase bill rejected"
+                val parts = rawErr.split(" | ", limit = 2)
+                val errAr = parts.firstOrNull()?.trim().takeUnless { it.isNullOrEmpty() } ?: rawErr
+                val errEn = parts.getOrNull(1)?.trim().takeUnless { it.isNullOrEmpty() } ?: rawErr
+                _uiState.update {
+                    it.copy(
+                        lastSupplierActionMessageAr = errAr,
+                        lastSupplierActionMessageEn = errEn,
+                        isSupplierActionError = true
                     )
                 }
-                val success = if (result.isSuccess) {
-                    val bill = result.getOrNull()
-                    syncSuppliersAndPurchases()
-                    _uiState.update { state ->
-                        val billCode = bill?.let { WesternFormatters.formatBillCode(it.billNumber) } ?: ""
-                        val remStr = bill?.let { StitchBidiUtils.formatHumanMoney2dp(it.remainingPayableExact, it.currency, state.language) } ?: ""
-                        val stockNoteAr = if (expectedProductId != null && expectedQuantity > 0) {
-                            " — مسجل بانتظار استلام (${WesternFormatters.formatInt(expectedQuantity)} وحدة) مخزنياً"
-                        } else {
-                            " — قيد مالي فقط دون إضافة مخزون تلقائي"
-                        }
-                        val stockNoteEn = if (expectedProductId != null && expectedQuantity > 0) {
-                            " — pending physical goods receipt (${expectedQuantity} units)"
-                        } else {
-                            " — financial entry only, stock not auto-incremented"
-                        }
-                        state.copy(
-                            purchaseFormId = UUID.randomUUID().toString(),
-                            isReceivePurchaseDialogOpen = false,
-                            selectedSupplierForDetail = state.suppliers.firstOrNull { it.id == supplierId },
-                            lastSupplierActionMessageAr = "تم قيد فاتورة الشراء $billCode (المتبقي للمورد: $remStr)$stockNoteAr",
-                            lastSupplierActionMessageEn = "Purchase bill $billCode recorded (Payable added: $remStr)$stockNoteEn",
-                            isSupplierActionError = false
-                        )
-                    }
-                    true
-                } else {
-                    val rawErr = result.exceptionOrNull()?.message ?: "Purchase bill rejected"
-                    val parts = rawErr.split(" | ", limit = 2)
-                    val errAr = parts.firstOrNull()?.trim().takeUnless { it.isNullOrEmpty() } ?: rawErr
-                    val errEn = parts.getOrNull(1)?.trim().takeUnless { it.isNullOrEmpty() } ?: rawErr
-                    _uiState.update {
-                        it.copy(
-                            lastSupplierActionMessageAr = errAr,
-                            lastSupplierActionMessageEn = errEn,
-                            isSupplierActionError = true
-                        )
-                    }
-                    showBanner(errAr, errEn, isError = true)
-                    false
-                }
-                onComplete(success)
-            } catch (e: Exception) {
-                val err = e.message ?: "Purchase bill rejected"
-                showBanner(err, err, isError = true)
-                onComplete(false)
-            } finally {
-                releaseActionLock()
+                showBanner(errAr, errEn, isError = true)
+                false
             }
+            onComplete(success)
+            return success
+        } finally {
+            releaseActionLock()
         }
-        return false
     }
 
     fun recordStructuredPurchaseBill(

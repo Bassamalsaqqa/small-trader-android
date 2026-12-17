@@ -1496,6 +1496,7 @@ fun ReceivePurchaseBillDialog(
     val lang = state.language
     val suppliers = state.suppliers
 
+    val supportsFinancialOnly = state.currentSession.isDemoSession
     var billMode by rememberSaveable { mutableStateOf(PurchaseBillMode.STRUCTURED) }
     var selectedSupplierId by rememberSaveable {
         mutableStateOf(state.purchaseFormSupplierId ?: suppliers.firstOrNull()?.id ?: state.supplierSearchResults?.firstOrNull()?.id ?: "")
@@ -1556,7 +1557,7 @@ fun ReceivePurchaseBillDialog(
     val isFormValid = selectedSupplier != null && selectedSupplier.id.isNotBlank() && (if (billMode == PurchaseBillMode.STRUCTURED) {
         structuredLines.isNotEmpty() && totalVal > BigDecimal.ZERO && isPaidValid && effectiveDesc.isNotBlank()
     } else {
-        effectiveDesc.isNotBlank() && totalVal > BigDecimal.ZERO && isPaidValid
+        supportsFinancialOnly && effectiveDesc.isNotBlank() && totalVal > BigDecimal.ZERO && isPaidValid
     })
 
     val payableAdded = totalVal.subtract(paidVal)
@@ -1614,7 +1615,7 @@ fun ReceivePurchaseBillDialog(
                     )
                     FilterChip(
                         selected = billMode == PurchaseBillMode.FINANCIAL_ONLY,
-                        enabled = !isSubmitting,
+                        enabled = supportsFinancialOnly && !isSubmitting,
                         onClick = {
                             billMode = PurchaseBillMode.FINANCIAL_ONLY
                             inlineError = null
@@ -1622,6 +1623,17 @@ fun ReceivePurchaseBillDialog(
                         label = { Text(lang.tr("قيد مالي فقط", "Financial-Only Bill"), style = MaterialTheme.typography.labelSmall) },
                         shape = RoundedCornerShape(8.dp),
                         modifier = Modifier.testTag("purchase_bill_mode_financial")
+                    )
+                }
+
+                if (!supportsFinancialOnly) {
+                    Text(
+                        lang.tr(
+                            "القيد المالي فقط غير متاح. اختر فاتورة أصناف مخزنية وأضف الأصناف.",
+                            "Financial-only bills are unavailable. Select Itemized Stock Bill and add products."
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
 
