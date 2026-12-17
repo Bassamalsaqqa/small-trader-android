@@ -253,9 +253,14 @@ val requireReleaseSigning = tasks.register<RequireReleaseSigningTask>("requireRe
 }
 
 tasks.matching {
-  it.name.startsWith("packageRelease") ||
+  // AGP uses MergeResources here for compilation, lint and R8. Keep all other packaging guarded.
+  (it.name.startsWith("packageRelease") && it.name != "packageReleaseResources") ||
   it.name.startsWith("assembleRelease") ||
   it.name.startsWith("bundleRelease") ||
+  it.name.startsWith("installRelease") ||
+  it.name == "buildReleasePreBundle" ||
+  it.name == "signingConfigWriterRelease" ||
+  it.name == "writeReleaseSigningConfigVersions" ||
   it.name == "signReleaseBundle"
 }.configureEach {
   dependsOn(requireReleaseSigning)
