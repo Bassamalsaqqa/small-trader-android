@@ -113,6 +113,7 @@ fun SmallTraderApp(
     val state by traderViewModel.uiState.collectAsStateWithLifecycle()
 
     val screenStates = rememberSaveableStateHolder()
+    val purchaseStates = key(state.purchaseFormId) { rememberSaveableStateHolder() }
     val saleScreenStates = key(state.saleSessionId) { rememberSaveableStateHolder() }
     val canNavigateBack = state.isQuickActionOpen || state.pendingAction != null || state.currentScreen != TraderScreen.HOME ||
         state.isScannerSheetOpen ||
@@ -754,7 +755,7 @@ fun SmallTraderApp(
                         com.example.ui.screens.PurchaseRecoveryDialog(
                             state, traderViewModel::checkPreviousPurchase, traderViewModel::acknowledgePurchase
                         ) { traderViewModel.openReceivePurchaseDialog(false) }
-                    } else screenStates.SaveableStateProvider("form_purchase_${state.draftPurchaseOperationId}") {
+                    } else purchaseStates.SaveableStateProvider(state.purchaseFormId) {
                     ReceivePurchaseBillDialog(
                         state = state,
                         onDismiss = { traderViewModel.openReceivePurchaseDialog(false) },

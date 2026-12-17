@@ -130,6 +130,8 @@ data class TraderUiState(
     val recoveredPurchase: PurchaseBill? = null,
     val checkingPurchase: Boolean = false,
     val purchaseCheckFailed: Boolean = false,
+    // A rejected submission gets a new operation ID while the merchant edits the same form.
+    val purchaseFormId: String = java.util.UUID.randomUUID().toString(),
     val draftPurchaseOperationId: String = java.util.UUID.randomUUID().toString(),
     val draftSupplierPaymentOperationId: String = java.util.UUID.randomUUID().toString(),
     val draftCustomerPaymentOperationId: String = java.util.UUID.randomUUID().toString(),

@@ -47,6 +47,7 @@ import com.example.model.WesternFormatters
 import com.example.ui.components.StitchBidiUtils
 import java.math.BigDecimal
 import java.math.RoundingMode
+import java.util.UUID
 import kotlin.math.floor
 import kotlin.math.max
 import kotlinx.coroutines.CancellationException
@@ -351,6 +352,7 @@ class TraderViewModel(
                 supplierPaymentError = null,
                 isAddCustomerDialogOpen = false,
                 isAddExpenseDialogOpen = false,
+                purchaseFormId = UUID.randomUUID().toString(),
                 isReceivePurchaseDialogOpen = false,
                 productSearchQuery = "",
                 productSearchResults = null,
@@ -571,6 +573,7 @@ class TraderViewModel(
                 pendingAction = null,
                 isQuickActionOpen = false,
                 isPaymentCollectionDialogOpen = false,
+                purchaseFormId = UUID.randomUUID().toString(),
                 isReceivePurchaseDialogOpen = false,
                 isAddExpenseDialogOpen = false,
                 selectedSupplierForDetail = null,
@@ -3393,7 +3396,8 @@ class TraderViewModel(
         if (!state.currentSession.canManageSuppliers() || state.recoveredPurchase == null || state.checkingPurchase ||
             repository.getDraftOperationId("purchase") != state.draftPurchaseOperationId) return
         val next = repository.rotateDraftOperationId("purchase")
-        _uiState.update { it.copy(draftPurchaseOperationId = next, purchaseRecoveryRequired = false,
+        _uiState.update { it.copy(purchaseFormId = UUID.randomUUID().toString(),
+            draftPurchaseOperationId = next, purchaseRecoveryRequired = false,
             purchaseReview = null, recoveredPurchase = null, isReceivePurchaseDialogOpen = false) }
     }
 
@@ -3452,6 +3456,7 @@ class TraderViewModel(
                             " — financial entry only, stock not auto-incremented"
                         }
                         state.copy(
+                            purchaseFormId = UUID.randomUUID().toString(),
                             isReceivePurchaseDialogOpen = false,
                             selectedSupplierForDetail = state.suppliers.firstOrNull { it.id == supplierId },
                             lastSupplierActionMessageAr = "تم قيد فاتورة الشراء $billCode (المتبقي للمورد: $remStr)$stockNoteAr",
@@ -3512,6 +3517,7 @@ class TraderViewModel(
                             " — financial entry only, stock not auto-incremented"
                         }
                         state.copy(
+                            purchaseFormId = UUID.randomUUID().toString(),
                             isReceivePurchaseDialogOpen = false,
                             selectedSupplierForDetail = state.suppliers.firstOrNull { it.id == supplierId },
                             lastSupplierActionMessageAr = "تم قيد فاتورة الشراء $billCode (المتبقي للمورد: $remStr)$stockNoteAr",
@@ -3591,6 +3597,7 @@ class TraderViewModel(
                     _uiState.update { state ->
                         state.copy(
                             draftPurchaseOperationId = repository.rotateDraftOperationId("purchase"),
+                            purchaseFormId = UUID.randomUUID().toString(),
                             isReceivePurchaseDialogOpen = false,
                             suppliers = updatedSuppliers,
                             purchaseBills = updatedBills,
@@ -3636,6 +3643,7 @@ class TraderViewModel(
                     _uiState.update { state ->
                         state.copy(
                             draftPurchaseOperationId = repository.rotateDraftOperationId("purchase"),
+                            purchaseFormId = UUID.randomUUID().toString(),
                             isReceivePurchaseDialogOpen = false,
                             suppliers = updatedSuppliers,
                             purchaseBills = updatedBills,

@@ -75,6 +75,7 @@ import androidx.compose.ui.unit.dp
 import com.example.model.AppLanguage
 import com.example.model.Product
 import com.example.model.PurchaseBill
+import com.example.model.TraderScreen
 import com.example.model.PurchaseLineItem
 import com.example.model.structuredTotal
 import com.example.model.purchaseMoneyMax
@@ -1496,8 +1497,9 @@ fun ReceivePurchaseBillDialog(
     val suppliers = state.suppliers
 
     var billMode by rememberSaveable { mutableStateOf(PurchaseBillMode.STRUCTURED) }
-    var selectedSupplierId by rememberSaveable(state.selectedSupplierForDetail?.id) {
-        mutableStateOf(state.selectedSupplierForDetail?.id ?: suppliers.firstOrNull()?.id ?: state.supplierSearchResults?.firstOrNull()?.id ?: "")
+    var selectedSupplierId by rememberSaveable {
+        val detailSupplier = state.selectedSupplierForDetail.takeIf { state.currentScreen == TraderScreen.SUPPLIER_DETAIL }
+        mutableStateOf(detailSupplier?.id ?: suppliers.firstOrNull()?.id ?: state.supplierSearchResults?.firstOrNull()?.id ?: "")
     }
     var purchaseDesc by rememberSaveable { mutableStateOf("") }
     var freeformTotal by rememberSaveable { mutableStateOf("") }

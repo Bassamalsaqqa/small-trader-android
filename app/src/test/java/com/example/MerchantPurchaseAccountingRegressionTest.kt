@@ -5,6 +5,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.junit4.StateRestorationTester
@@ -12,14 +13,20 @@ import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ActivityScenario
 import com.example.data.OfflineDemoTraderRepository
+import com.example.data.ProductionTraderRepository
+import com.example.data.PurchaseReview
+import com.example.data.TraderRepository
 import com.example.model.AppLanguage
 import com.example.model.PurchaseBill
 import com.example.model.PurchaseLineItem
 import com.example.model.Supplier
+import com.example.model.UserSession
 import com.example.ui.screens.PurchaseBillMode
 import com.example.ui.screens.PurchasesScreen
 import com.example.ui.screens.ReceivePurchaseBillDialog
@@ -43,6 +50,119 @@ class MerchantPurchaseAccountingRegressionTest {
 
     @get:Rule
     val composeTestRule = createComposeRule()
+
+    @Test
+    fun rejectedPurchaseKeepsEditorAcrossRestoreAndSubmitsCorrectionUnderNewKey() {
+        val demo = OfflineDemoTraderRepository()
+        val keys = mutableListOf<String>()
+        val payments = mutableListOf<BigDecimal>()
+        val submissions = mutableListOf<List<PurchaseLineItem>>()
+        val repository = object : TraderRepository by demo {
+            override suspend fun recordStructuredPurchaseBill(
+                supplierId: String, lines: List<PurchaseLineItem>, paidNowIls: BigDecimal,
+                operator: UserSession, note: String, operationId: String
+            ): Result<PurchaseBill> {
+                keys.add(operationId)
+                payments.add(paidNowIls)
+                submissions.add(lines)
+                if (keys.size == 1) {
+                    demo.rotateDraftOperationId("purchase")
+                    return Result.failure(ProductionTraderRepository.PurchaseRejected(
+                        operationId, IllegalArgumentException("Correct payment")
+                    ))
+                }
+                return demo.recordStructuredPurchaseBill(supplierId, lines, paidNowIls, operator, note)
+            }
+        }
+        val vm = TraderViewModel(repository)
+        vm.openReceivePurchaseDialog(true)
+        val initial = vm.uiState.value
+        val supplier = initial.suppliers[1]
+        val product = initial.products.first { it.isStockTracked }
+        val restoration = StateRestorationTester(composeTestRule)
+        restoration.setContent { SmallTraderApp(vm) }
+        fun node(tag: String) = composeTestRule.onNodeWithTag(tag)
+        fun enter(tag: String, text: String) {
+            node(tag).performTextClearance()
+            node(tag).performTextInput(text)
+        }
+        node("purchase_supplier_chip_${supplier.id}").performSemanticsAction(SemanticsActions.OnClick)
+        enter("purchase_bill_summary_input", "Order 47")
+        node("chip_product_${product.id}").performSemanticsAction(SemanticsActions.OnClick)
+        enter("purchase_bill_linked_qty_input", "2")
+        enter("purchase_bill_unit_cost_input", "12.50")
+        node("add_purchase_bill_line_button").assertIsEnabled().performSemanticsAction(SemanticsActions.OnClick)
+        enter("purchase_bill_paid_input", "10.00")
+        node("confirm_purchase_bill_button").assertIsEnabled().performSemanticsAction(SemanticsActions.OnClick)
+        composeTestRule.waitUntil(5000) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            !vm.uiState.value.isActionBusy && vm.uiState.value.draftPurchaseOperationId != initial.draftPurchaseOperationId
+        }
+        val correctionKey = vm.uiState.value.draftPurchaseOperationId
+        fun assertEditor() {
+            node("purchase_supplier_chip_${supplier.id}").assertIsSelected()
+            node("purchase_bill_summary_input").assertTextContains("Order 47")
+            node("purchase_bill_paid_input").assertTextContains("10.00")
+            node("purchase_bill_total_input").assertTextContains("25.00", substring = true)
+            node("structured_purchase_line_${submissions.first().single().id}").assertExists()
+        }
+        assertEditor()
+        restoration.emulateSavedInstanceStateRestore()
+        assertEditor()
+        enter("purchase_bill_paid_input", "5.00")
+        node("confirm_purchase_bill_button").assertIsEnabled().performSemanticsAction(SemanticsActions.OnClick)
+        composeTestRule.waitUntil(5000) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            !vm.uiState.value.isReceivePurchaseDialogOpen
+        }
+        assertEquals(listOf(initial.draftPurchaseOperationId, correctionKey), keys)
+        assertEquals(listOf(BigDecimal("10.00"), BigDecimal("5.00")), payments)
+        assertEquals(submissions.first(), submissions.last())
+        composeTestRule.runOnIdle { vm.openReceivePurchaseDialog(true) }
+        node("purchase_supplier_chip_${initial.suppliers.first().id}").assertIsSelected()
+        node("structured_purchase_lines_container").assertDoesNotExist()
+        node("purchase_bill_summary_input").assertTextContains("")
+        node("purchase_bill_paid_input").assertTextContains("0")
+        node("confirm_purchase_bill_button").assertIsNotEnabled()
+    }
+
+    @Test
+    fun purchaseRecoveryBlocksEditingAndAcknowledgementAndSessionSwitchClearSavedInputs() {
+        val demo = OfflineDemoTraderRepository()
+        var uncertain = false
+        val vm = TraderViewModel(object : TraderRepository by demo {
+            override fun needsPurchaseRecovery() = uncertain
+            override suspend fun recoverPurchase(operationId: String, confirmed: PurchaseReview?): Result<PurchaseBill> =
+                Result.success(demo.getPurchaseBills().first())
+        })
+        vm.openReceivePurchaseDialog(true)
+        val key = vm.uiState.value.draftPurchaseOperationId
+        composeTestRule.setContent { SmallTraderApp(vm) }
+        val note = composeTestRule.onNodeWithTag("purchase_bill_summary_input")
+        note.performTextInput("Pending")
+        composeTestRule.runOnIdle {
+            uncertain = true
+            vm.openReceivePurchaseDialog(true)
+        }
+        note.assertDoesNotExist()
+        composeTestRule.runOnIdle {
+            vm.acknowledgePurchase()
+            assertTrue(vm.uiState.value.purchaseRecoveryRequired)
+            assertEquals(key, vm.uiState.value.draftPurchaseOperationId)
+            vm.checkPreviousPurchase()
+        }
+        composeTestRule.waitUntil(5000) { vm.uiState.value.recoveredPurchase != null }
+        composeTestRule.runOnIdle {
+            vm.acknowledgePurchase()
+            assertTrue(key != vm.uiState.value.draftPurchaseOperationId)
+            uncertain = false
+            vm.openReceivePurchaseDialog(true)
+        }
+        note.assertTextContains("").performTextInput("Private")
+        composeTestRule.runOnIdle { vm.switchUserSession(vm.uiState.value.availableUsers[1]) }
+        composeTestRule.runOnIdle { vm.openReceivePurchaseDialog(true) }
+        note.assertTextContains("")
+    }
 
     /**
      * P0 #1: Same SKU added twice at different costs (2x10 + 1x20 = 40, not 60).
