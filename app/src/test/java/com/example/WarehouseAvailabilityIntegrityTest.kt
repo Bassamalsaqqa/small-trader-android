@@ -91,6 +91,7 @@ class WarehouseAvailabilityIntegrityTest {
         val apiClient = MobileMerchantApiClient(transport, origin) { validToken }
         return ProductionTraderRepository.forTesting(
             apiClient = apiClient,
+            permissions = setOf("pos.sale", "sales.invoice.create", "inventory.stock.view"),
             companyId = companyId,
             actorId = actorId,
             deviceId = deviceId,
@@ -252,6 +253,13 @@ class WarehouseAvailabilityIntegrityTest {
         return field.get(vm) as MutableStateFlow<TraderUiState>
     }
 
+    private fun awaitScan(vm: TraderViewModel) {
+        compose.waitUntil(5_000) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            vm.uiState.value.lastScannedBannerEn != null
+        }
+    }
+
     @Test
     fun splitWarehouseRestoredAvailabilityGovernsCatalogAddBarcodeScanRowEnablementAndIncrementAcrossUnits() {
         server.dispatcher = object : Dispatcher() {
@@ -260,6 +268,8 @@ class WarehouseAvailabilityIntegrityTest {
                 return when {
                     path.contains("ids=") || path.contains("ids%5B") ->
                         MockResponse().setHeader("Content-Type", "application/json").setResponseCode(200).setBody(lookupJson("4.000000"))
+                    path.contains("/products/$productId") ->
+                        MockResponse().setBody("""{"id":"$productId","sale_unit_id":"$pieceUnitId","sale_barcode":"6251110001014"}""")
                     path.contains("/products") ->
                         MockResponse().setHeader("Content-Type", "application/json").setResponseCode(200).setBody(catalogJson("50.000000"))
                     else -> MockResponse().setResponseCode(404)
@@ -330,19 +340,28 @@ class WarehouseAvailabilityIntegrityTest {
         assertTrue(vm.uiState.value.lastScannedBannerEn.orEmpty().contains("(4)"))
         assertEquals(0, BigDecimal("4").compareTo(vm.uiState.value.basketBaseDemandExact(productId)))
 
+        stateFlow(vm).update { it.copy(lastScannedBannerEn = null) }
         vm.simulateBarcodeScan(catalogProduct)
+        awaitScan(vm)
+        assertTrue(vm.uiState.value.lastScannedBannerEn.orEmpty().contains("(4)"))
         assertTrue(vm.uiState.value.isBannerError)
         assertEquals(0, BigDecimal("4").compareTo(vm.uiState.value.basketBaseDemandExact(productId)))
 
-        vm.updateManualBarcodeInput("1014")
-        vm.submitManualBarcode()
+        stateFlow(vm).update { it.copy(lastScannedBannerEn = null) }
+        vm.updateManualBarcodeInput("6251110001014")
+        assertTrue(vm.submitManualBarcode())
+        awaitScan(vm)
+        assertTrue(vm.uiState.value.lastScannedBannerEn.orEmpty().contains("(4)"))
         assertTrue(vm.uiState.value.isBannerError)
         assertEquals(0, BigDecimal("4").compareTo(vm.uiState.value.basketBaseDemandExact(productId)))
 
         // Decrement piece by 1 -> base demand becomes 3 -> barcode scan adds back 1 piece up to 4
         vm.decrementBasketLine("line-piece")
         assertEquals(0, BigDecimal("3").compareTo(vm.uiState.value.basketBaseDemandExact(productId)))
+        stateFlow(vm).update { it.copy(lastScannedBannerEn = null) }
         vm.simulateBarcodeScan(catalogProduct)
+        awaitScan(vm)
+        assertEquals(1, vm.uiState.value.scanCountSession)
         assertFalse(vm.uiState.value.isBannerError)
         assertEquals(0, BigDecimal("4").compareTo(vm.uiState.value.basketBaseDemandExact(productId)))
 
@@ -418,6 +437,8 @@ class WarehouseAvailabilityIntegrityTest {
                 return when {
                     path.contains("ids=") || path.contains("ids%5B") ->
                         MockResponse().setHeader("Content-Type", "application/json").setResponseCode(200).setBody(lookupJson("6.000000", defaultBox = true))
+                    path.contains("/products/$productId") ->
+                        MockResponse().setBody("""{"id":"$productId","sale_unit_id":"$boxUnitId","sale_barcode":"6251110001014"}""")
                     path.contains("/products") ->
                         MockResponse().setHeader("Content-Type", "application/json").setResponseCode(200).setBody(catalogJson("1.000000", defaultBox = true))
                     else -> MockResponse().setResponseCode(404)
@@ -450,7 +471,10 @@ class WarehouseAvailabilityIntegrityTest {
 
         // Add 2 more boxes via catalog add & barcode scan -> 3 boxes = 6 base units (succeeds beyond catalog's 1)
         vm.addProductToBasket(catalogBox, 1)
+        stateFlow(vm).update { it.copy(lastScannedBannerEn = null) }
         vm.simulateBarcodeScan(catalogBox)
+        awaitScan(vm)
+        assertEquals(1, vm.uiState.value.scanCountSession)
         assertEquals(0, BigDecimal("6").compareTo(vm.uiState.value.basketBaseDemandExact(productId)))
 
         // 4th box hits warehouse cap 6
