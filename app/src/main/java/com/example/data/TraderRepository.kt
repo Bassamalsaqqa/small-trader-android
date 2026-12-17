@@ -11,6 +11,7 @@ import com.example.model.Product
 import com.example.model.ProductCategory
 import com.example.model.PurchaseBill
 import com.example.model.PurchaseLineItem
+import com.example.model.structuredTotal
 import com.example.model.ServerExpenseCategory
 import com.example.model.StockMovement
 import com.example.model.PaymentAllocationInput
@@ -1284,15 +1285,15 @@ class OfflineDemoTraderRepository(
         }
 
         // Derive authoritative total strictly from exact priced structured lines with entered cost
-        val totalExact = validatedLines.fold(BigDecimal.ZERO) { acc, line ->
-            acc.add(line.totalCostExact)
-        }.setScale(2, RoundingMode.HALF_UP)
+        val minorUnits = businessInfo.defaultCurrencyMinorUnits
+        val totalExact = validatedLines.structuredTotal(minorUnits)
+            ?: return Result.failure(IllegalArgumentException("Invalid purchase quantity, cost or total"))
 
         if (totalExact <= BigDecimal.ZERO) {
             return Result.failure(IllegalArgumentException("Authoritative purchase total must be greater than zero."))
         }
 
-        if (paidNowIls.signum() < 0 || paidNowIls.stripTrailingZeros().scale() > 2) {
+        if (paidNowIls.signum() < 0 || paidNowIls.stripTrailingZeros().scale() > minOf(2, minorUnits)) {
             return Result.failure(IllegalArgumentException("المبلغ المدفوع فوراً لا يمكن أن يكون سالباً | Invalid paid-now amount."))
         }
         val paidExact = paidNowIls.setScale(2, RoundingMode.UNNECESSARY)

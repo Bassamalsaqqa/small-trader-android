@@ -76,6 +76,8 @@ import com.example.model.AppLanguage
 import com.example.model.Product
 import com.example.model.PurchaseBill
 import com.example.model.PurchaseLineItem
+import com.example.model.structuredTotal
+import com.example.model.purchaseMoneyMax
 import com.example.model.StockMovement
 import com.example.model.Supplier
 import com.example.model.SupplierPayment
@@ -1418,10 +1420,20 @@ fun PhysicalGoodsReceiptDialog(
     )
 }
 
+// Validate grouping before the shared formatter removes separators.
+private val purchaseNumber = Regex(
+    """[0-9٠-٩۰-۹]+(?:[.٫][0-9٠-٩۰-۹]+|,[0-9٠-٩۰-۹]{1,2})?|[.٫][0-9٠-٩۰-۹]+""" +
+        """|[0-9٠-٩۰-۹]{1,3}(?:,[0-9٠-٩۰-۹]{3})+(?:[.][0-9٠-٩۰-۹]+)?""" +
+        """|[0-9٠-٩۰-۹]{1,3}(?:٬[0-9٠-٩۰-۹]{3})+(?:٫[0-9٠-٩۰-۹]+)?""" +
+        """|[0-9٠-٩۰-۹]{1,3}(?:[.][0-9٠-٩۰-۹]{3})+,[0-9٠-٩۰-۹]+"""
+)
+
 internal fun purchaseDecimal(input: String, scale: Int): BigDecimal? {
-    val text = input.trim().replace('٫', '.').replace(',', '.')
-    if (!text.matches(Regex("""\p{Nd}+([.]\p{Nd}*)?|[.]\p{Nd}+"""))) return null
-    return WesternFormatters.sanitizeWesternDigits(text).toBigDecimalOrNull()?.takeIf { it.stripTrailingZeros().scale() <= scale }
+    val text = input.trim()
+    if (!purchaseNumber.matches(text)) return null
+    return WesternFormatters.sanitizeWesternDigits(text).toBigDecimalOrNull()?.takeIf {
+        it <= purchaseMoneyMax && it.stripTrailingZeros().scale() <= scale
+    }
 }
 
 internal fun purchasePayment(input: String, minorUnits: Int): BigDecimal? =
@@ -1518,12 +1530,11 @@ fun ReceivePurchaseBillDialog(
 
     val structuredLines = rememberSaveable(saver = PurchaseLineListSaver) { mutableStateListOf<PurchaseLineItem>() }
 
-    val derivedTotal = structuredLines.fold(BigDecimal.ZERO) { acc, line ->
-        acc.add(requireNotNull(line.totalCostExact))
-    }
-    val totalVal = if (billMode == PurchaseBillMode.STRUCTURED) derivedTotal
-        else purchaseDecimal(freeformTotal, 2) ?: BigDecimal.ZERO
     val minorUnits = state.businessInfo.defaultCurrencyMinorUnits
+    val currencyLabel = state.businessInfo.defaultCurrency.let { if (it == "ILS") "₪" else it }
+    val derivedTotal = structuredLines.structuredTotal(minorUnits)
+    val totalVal = if (billMode == PurchaseBillMode.STRUCTURED) derivedTotal ?: BigDecimal.ZERO
+        else purchaseDecimal(freeformTotal, minOf(2, minorUnits)) ?: BigDecimal.ZERO
     val payment = purchasePayment(purchasePaid, minorUnits)
     val paidVal = payment ?: BigDecimal.ZERO
     val isPaidValid = payment != null && paidVal <= totalVal
@@ -1543,6 +1554,8 @@ fun ReceivePurchaseBillDialog(
     })
 
     val payableAdded = totalVal.subtract(paidVal)
+    val payableText = "\u2066${payableAdded.setScale(minorUnits).toPlainString()} $currencyLabel\u2069"
+    val paidText = "\u2066${paidVal.setScale(2).toPlainString()} $currencyLabel\u2069"
 
     AlertDialog(
         onDismissRequest = {
@@ -1992,7 +2005,7 @@ fun ReceivePurchaseBillDialog(
                                     inlineError = null
                                 },
                                 enabled = !isSubmitting,
-                                label = { Text(lang.tr("تكلفة الوحدة (₪)", "Unit Cost (₪)")) },
+                                label = { Text(lang.tr("تكلفة الوحدة ($currencyLabel)", "Unit Cost ($currencyLabel)")) },
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                 singleLine = true,
                                 shape = RoundedCornerShape(10.dp),
@@ -2072,7 +2085,7 @@ fun ReceivePurchaseBillDialog(
                                                 style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold)
                                             )
                                             Text(
-                                                "${line.quantity} × ${(line.unitCostExact?.toPlainString() ?: "—")} = ${(line.totalCostExact?.toPlainString() ?: "—")}",
+                                                "${line.quantity} × ${(line.unitCostExact?.toPlainString() ?: "—")} = ${(line.totalAt(minorUnits)?.toPlainString() ?: "—")}",
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
@@ -2103,13 +2116,13 @@ fun ReceivePurchaseBillDialog(
                 // Authoritative Total Field
                 SelectAllNumericOutlinedTextField(
                     value = if (billMode == PurchaseBillMode.STRUCTURED) {
-                        if (structuredLines.isNotEmpty()) derivedTotal.toPlainString() else ""
+                        if (structuredLines.isNotEmpty()) derivedTotal?.toPlainString() ?: "—" else ""
                     } else {
                         freeformTotal
                     },
                     onValueChange = {
                         if (billMode == PurchaseBillMode.FINANCIAL_ONLY) {
-                            freeformTotal = WesternFormatters.sanitizeWesternDigits(it)
+                            freeformTotal = it
                             inlineError = null
                         }
                     },
@@ -2118,16 +2131,17 @@ fun ReceivePurchaseBillDialog(
                     label = {
                         Text(
                             if (billMode == PurchaseBillMode.STRUCTURED) {
-                                lang.tr("إجمالي الفاتورة (₪) [محسوب تلقائياً من الأصناف]", "Bill Total (₪) [Calculated from Lines]")
+                                lang.tr("إجمالي الفاتورة ($currencyLabel) [محسوب تلقائياً من الأصناف]", "Bill Total ($currencyLabel) [Calculated from Lines]")
                             } else {
-                                lang.tr("إجمالي الفاتورة (₪) *", "Bill Total (₪) *")
+                                lang.tr("إجمالي الفاتورة ($currencyLabel) *", "Bill Total ($currencyLabel) *")
                             }
                         )
                     },
                     supportingText = if (billMode == PurchaseBillMode.STRUCTURED) {
                         {
                             Text(
-                                lang.tr(
+                                if (derivedTotal == null) lang.tr("راجع كميات الأصناف وتكاليفها", "Check line quantities and costs")
+                                else lang.tr(
                                     "القيمة محسوبة ومطابقة لبنود الأصناف لمنع أي تباين مالي",
                                     "Authoritative total derived strictly from line items"
                                 ),
@@ -2161,7 +2175,7 @@ fun ReceivePurchaseBillDialog(
                         inlineError = null
                     },
                     enabled = !isSubmitting,
-                    label = { Text(lang.tr("المدفوع نقداً الآن من الصندوق (₪)", "Paid Cash Now (₪)")) },
+                    label = { Text(lang.tr("المدفوع نقداً الآن من الصندوق ($currencyLabel)", "Paid Cash Now ($currencyLabel)")) },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
                     shape = RoundedCornerShape(10.dp),
@@ -2182,8 +2196,8 @@ fun ReceivePurchaseBillDialog(
                     ) {
                         Text(
                             text = lang.tr(
-                                "ذمة المورد: ${StitchBidiUtils.formatIls(payableAdded)} • مدفوع: ${StitchBidiUtils.formatIls(paidVal)}",
-                                "Payable: ${StitchBidiUtils.formatIls(payableAdded)} • Paid: ${StitchBidiUtils.formatIls(paidVal)}"
+                                "ذمة المورد: $payableText • مدفوع: $paidText",
+                                "Payable: $payableText • Paid: $paidText"
                             ),
                             style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
                             color = if (payableAdded > BigDecimal.ZERO) TraderTheme.financial.debit else TraderTheme.financial.income,

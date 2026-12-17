@@ -70,6 +70,40 @@ class PairedProductionSaleTest {
         val body: String
     )
 
+    private fun qualifyLegacyPurchase(
+        transport: ReadClientTransport, origin: String, company: ServerUlid,
+        fixture: StrictJsonObject, token: () -> String
+    ) {
+        val key = "purch-${java.util.UUID.randomUUID()}"
+        val product = fixture.require("purchase_product").asString()
+        // ec26974f persisted only these UTF-8 bytes and the original key.
+        val retained = """[{"product_id":"$product","quantity":"1.000000","unit_cost_ils":"100.000000"}]""".toByteArray()
+        var committed: StrictJsonObject? = null
+        val losingTransport = object : ReadClientTransport {
+            override fun execute(request: TransportRequest): TransportResponse {
+                check(request.method == HttpMethod.POST && request.path.endsWith("/purchases"))
+                val response = transport.execute(request)
+                assertEquals(201, response.statusCode)
+                committed = StrictJsonParser.parseObject(response.body)
+                throw HttpTransportException(HttpTransportException.CATEGORY_NETWORK_IO, "Dropped purchase ACK")
+            }
+        }
+        val lost = MobileMerchantApiClient(losingTransport, origin, token).createPurchase(
+            company, ServerUlid.parse(fixture.require("purchase_vendor").asString()),
+            retained.decodeToString(), paidNow = BigDecimal("0.000000"), idempotencyKey = key
+        )
+        assertTrue(lost.isFailure)
+        val receipt = checkNotNull(committed)
+        assertEquals("100.00", receipt.require("total_ils").asString())
+        val body = StrictJsonObject(mapOf(
+            "idempotency_key" to StrictJsonString(key),
+            "lines" to StrictJsonParser.parse(retained.decodeToString()).asArray()
+        ))
+        val recovered = MobileMerchantApiClient(transport, origin, token)
+            .recoverPurchase(company, CanonicalJsonSerializer.serialize(body)).getOrThrow()
+        assertEquals(receipt, recovered)
+    }
+
     private fun privateJson(path: String): StrictJsonObject {
         val file = File(path)
         require(!Files.isSymbolicLink(file.toPath()))
@@ -886,6 +920,7 @@ class PairedProductionSaleTest {
                                     )
                                     val (_, mgrRepo) = mgrPair
                                     try {
+                                        qualifyLegacyPurchase(transport, origin, company, fixture) { managerLogin.token }
                                         // Exercise the same on-demand reads as the live expense screen.
                                         val utilities = mgrRepo.loadExpenseCategories().getOrThrow().single { it.code == "PAIR-UTIL" }
                                         mgrRepo.refreshExpenses().getOrThrow()

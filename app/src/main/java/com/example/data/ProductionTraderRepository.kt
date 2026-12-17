@@ -86,6 +86,8 @@ import com.example.model.Product
 import com.example.model.ProductCategory
 import com.example.model.PurchaseBill
 import com.example.model.PurchaseLineItem
+import com.example.model.structuredTotal
+import com.example.model.purchaseMoneyMax
 import com.example.model.ServerExpenseCategory
 import com.example.model.StockMovement
 import com.example.model.Supplier
@@ -3771,8 +3773,9 @@ class ProductionTraderRepository(
             }
         }
 
-        val totalExact = lines.fold(BigDecimal.ZERO) { acc, line -> acc.add(line.totalCostExact) }
-        if (paidNowIls.signum() < 0 || !PaymentDecimalConsistency.fitsCashEntry(paidNowIls, currencyMinorUnits)) {
+        val totalExact = lines.structuredTotal(currencyMinorUnits)
+            ?: return@withContext Result.failure(IllegalArgumentException("Invalid purchase quantity, cost or total"))
+        if (paidNowIls.signum() < 0 || paidNowIls > purchaseMoneyMax || !PaymentDecimalConsistency.fitsCashEntry(paidNowIls, currencyMinorUnits)) {
             return@withContext Result.failure(IllegalArgumentException("مبلغ غير صالح | Invalid payment amount or currency precision"))
         }
         if (paidNowIls > totalExact) {
@@ -3790,7 +3793,7 @@ class ProductionTraderRepository(
             StrictJsonObject(
                 mapOf(
                     "product_id" to StrictJsonString(line.productId),
-                    "quantity" to StrictJsonString(line.quantityExact.setScale(6, RoundingMode.HALF_UP).toPlainString()),
+                    "quantity" to StrictJsonString(line.quantityExact.setScale(6, RoundingMode.UNNECESSARY).toPlainString()),
                     "unit_cost_ils" to StrictJsonString((line.unitCostExact ?: throw IllegalArgumentException("Explicit unit cost required")).setScale(6, RoundingMode.UNNECESSARY).toPlainString())
                 )
             )

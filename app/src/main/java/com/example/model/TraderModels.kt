@@ -735,7 +735,10 @@ data class PurchaseLineItem(
     fun name(lang: AppLanguage): String = lang.tr(productNameAr, productNameEn)
 
     val unitCostIls: Double? get() = unitCostExact?.toDouble()
-    val totalCostExact: BigDecimal? get() = unitCostExact?.let { quantityExact.multiply(it).setScale(2, RoundingMode.HALF_UP) }
+    fun totalAt(minorUnits: Int): BigDecimal? =
+        unitCostExact?.let { quantityExact.multiply(it).setScale(minorUnits, RoundingMode.HALF_UP) }
+
+    val totalCostExact: BigDecimal? get() = totalAt(2)
     val totalCostIls: Double? get() = totalCostExact?.toDouble()
     val pendingQuantity: Int get() = (quantity - receivedQuantity).coerceAtLeast(0)
     val pendingQuantityExact: BigDecimal get() = (quantityExact - receivedQuantityExact).coerceAtLeast(BigDecimal.ZERO)
@@ -1220,6 +1223,22 @@ enum class PrinterStatus {
     PRINTING,
     PRINTED_SUCCESS,
     ERROR
+}
+
+internal val purchaseMoneyMax = BigDecimal("99999999999999.999999")
+
+internal fun List<PurchaseLineItem>.structuredTotal(minorUnits: Int): BigDecimal? {
+    var total = BigDecimal.ZERO
+    for (line in this) {
+        val cost = line.unitCostExact ?: return null
+        val qty = line.quantityExact
+        if (qty.signum() <= 0 || qty.stripTrailingZeros().scale() > 6 ||
+            cost.signum() < 0 || cost > purchaseMoneyMax || cost.stripTrailingZeros().scale() > 6
+        ) return null
+        total = total.add(line.totalAt(minorUnits) ?: return null)
+        if (total > purchaseMoneyMax) return null
+    }
+    return total
 }
 
 /**
