@@ -76,8 +76,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -383,6 +389,13 @@ private fun PosSearchAndCategoryHeader(
     val lang = state.language
     val financial = TraderTheme.financial
     val focusManager = LocalFocusManager.current
+    var pendingEnter by remember { mutableStateOf<Key?>(null) }
+    fun submitSearch() {
+        pendingEnter = null
+        state.filteredProducts.singleOrNull()?.let(onAddSingleFilteredProduct)
+        focusManager.clearFocus()
+    }
+
     val searchInteractionSource = remember { MutableInteractionSource() }
     val isSearchFocused by searchInteractionSource.collectIsFocusedAsState()
     val hasActiveQuery = state.searchQuery.isNotEmpty()
@@ -536,17 +549,33 @@ private fun PosSearchAndCategoryHeader(
                         cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
                         interactionSource = searchInteractionSource,
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                        keyboardActions = KeyboardActions(
-                            onSearch = {
-                                val candidate = state.filteredProducts.firstOrNull()
-                                if (candidate != null && state.filteredProducts.size == 1) {
-                                    onAddSingleFilteredProduct(candidate)
-                                }
-                                focusManager.clearFocus()
-                            }
-                        ),
+                        keyboardActions = KeyboardActions(onSearch = { submitSearch() }),
                         modifier = Modifier
                             .fillMaxWidth()
+                            .onFocusChanged { if (!it.isFocused) pendingEnter = null }
+                            .onPreviewKeyEvent { event ->
+                                if (event.key != Key.Enter && event.key != Key.NumPadEnter) {
+                                    return@onPreviewKeyEvent false
+                                }
+                                if (pendingEnter != event.key && !event.nativeKeyEvent.hasNoModifiers()) {
+                                    return@onPreviewKeyEvent false
+                                }
+                                // Keep focus through key-down and repeats so release cannot
+                                // activate a shell control after Search clears focus.
+                                when (event.type) {
+                                    KeyEventType.KeyDown -> {
+                                        if (event.nativeKeyEvent.repeatCount == 0) pendingEnter = event.key
+                                    }
+                                    KeyEventType.KeyUp -> {
+                                        if (pendingEnter == event.key) {
+                                            pendingEnter = null
+                                            if (!event.nativeKeyEvent.isCanceled) submitSearch()
+                                        }
+                                    }
+                                    else -> return@onPreviewKeyEvent false
+                                }
+                                true
+                            }
                             .semantics {
                                 contentDescription = lang.tr("البحث عن الأصناف بالاسم أو الباركود", "Search products by name or barcode")
                             }

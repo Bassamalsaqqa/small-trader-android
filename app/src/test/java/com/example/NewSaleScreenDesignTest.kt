@@ -1,7 +1,12 @@
 package com.example
 
+import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -10,6 +15,9 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performImeAction
+import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.performTextInput
 import com.example.data.OfflineDemoTraderRepository
 import com.example.data.SampleCatalog
 import com.example.model.AppLanguage
@@ -38,6 +46,58 @@ class NewSaleScreenDesignTest {
 
     @get:Rule
     val composeTestRule = createComposeRule()
+
+    @Test
+    fun exactSkuEnterAndImeSubmitOnceInArabic() = checkSearchDispatch(AppLanguage.AR)
+
+    @Test
+    @Config(sdk = [35], qualifiers = "en-rUS-w393dp-h852dp-xxhdpi")
+    fun exactSkuEnterAndImeSubmitOnceInEnglish() = checkSearchDispatch(AppLanguage.EN)
+
+    @OptIn(ExperimentalTestApi::class)
+    private fun checkSearchDispatch(language: AppLanguage) {
+        val initial = fractionalBasketUiState(language)
+        val sku = "PAIRED-001"
+        val product = initial.products.single().copy(sku = sku)
+        val states = MutableStateFlow(initial.copy(products = listOf(product), basket = emptyList()))
+        val added = mutableListOf<Product>()
+        var escapedKeys = 0
+        composeTestRule.setContent {
+            val state by states.collectAsState()
+            SmallTraderTheme(isRtl = language.isRtl) {
+                Box(Modifier.onKeyEvent {
+                    escapedKeys++
+                    false
+                }) {
+                    NewSaleScreen(
+                        state = state,
+                        onSearchQueryChange = { states.value = state.copy(searchQuery = it) },
+                        onSelectCategory = {},
+                        onAddProduct = { added.add(it) },
+                        onDecrementProduct = {},
+                        onRemoveProduct = {},
+                        onClearBasket = {},
+                        onOpenScanner = {},
+                        onOpenCustomItem = {},
+                        onProceedToInvoiceReview = {}
+                    )
+                }
+            }
+        }
+
+        val search = composeTestRule.onNodeWithTag("product_search_input")
+        search.performClick().performTextInput(sku)
+        for ((index, key) in listOf(Key.Enter, Key.NumPadEnter).withIndex()) {
+            search.performClick().performKeyInput { keyDown(key) }
+            search.performKeyInput { keyUp(key) }
+            composeTestRule.runOnIdle {
+                assertEquals(List(index + 1) { product }, added)
+                assertEquals(0, escapedKeys)
+            }
+        }
+        search.performClick().performImeAction()
+        composeTestRule.runOnIdle { assertEquals(List(3) { product }, added) }
+    }
 
     @Test
     fun newSaleScreen_rendersNormalSearchActiveBasketFilledAndCheckoutReadyStates_inLightAndDarkThemes() {
