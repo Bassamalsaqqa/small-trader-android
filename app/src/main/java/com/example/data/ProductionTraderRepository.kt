@@ -105,6 +105,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.updateAndGet
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.example.data.mobile.outbox.OutboxStatus
@@ -213,6 +214,9 @@ class ProductionTraderRepository(
         }
         return current
     }
+
+    internal class PurchaseRejected(val operationId: String, cause: Throwable) :
+        RuntimeException(cause.message, cause)
 
     private suspend fun executeDurableCommand(
         commandType: String,
@@ -351,7 +355,10 @@ class ProductionTraderRepository(
             }
 
             if (isDefinitiveFailure) {
-                commandStore.markFailed(scopeAfter.companyId.value, commandId, errMsg)
+                val failed = commandStore.markFailed(scopeAfter.companyId.value, commandId, errMsg)
+                if (failed && commandType == "purchase.bill") {
+                    return Result.failure(PurchaseRejected(commandId, checkNotNull(err)))
+                }
             } else {
                 commandStore.markUnknownAck(scopeAfter.companyId.value, commandId, errMsg)
             }
@@ -437,7 +444,7 @@ class ProductionTraderRepository(
         }
     }
 
-    internal fun parseAuthoritativePurchaseBill(obj: StrictJsonObject): PurchaseBill {
+    internal fun parseAuthoritativePurchaseBill(obj: StrictJsonObject, staged: Boolean = false): PurchaseBill {
         val publicId = obj.properties["id"]?.asString()
             ?: throw IllegalArgumentException("Authoritative purchase bill ID is required")
         if (!ServerUlid.isValid(publicId)) {
@@ -461,14 +468,14 @@ class ProductionTraderRepository(
             ?: throw IllegalArgumentException("Authoritative purchase date is required")
         val currency = obj.properties["currency"]?.asString()
             ?: obj.properties["currency_code"]?.asString()
-            ?: "ILS"
+            ?: if (staged) baseCurrency else "ILS"
         val currencyMinorUnits = (obj.properties["currency_minor_units"] as? StrictJsonNumber)?.rawString?.toIntOrNull()
             ?: (obj.properties["currency_minor"] as? StrictJsonNumber)?.rawString?.toIntOrNull()
             ?: (obj.properties["minor_units"] as? StrictJsonNumber)?.rawString?.toIntOrNull()
             ?: (obj.properties["currency_minor_units"]?.asString()?.toIntOrNull())
             ?: (obj.properties["currency_minor"]?.asString()?.toIntOrNull())
             ?: (obj.properties["minor_units"]?.asString()?.toIntOrNull())
-            ?: (if (currency.equals("JOD", ignoreCase = true)) 3 else 2)
+            ?: (if (staged) this.currencyMinorUnits else if (currency.equals("JOD", ignoreCase = true)) 3 else 2)
 
         val totalExact = obj.properties["total_exact"]?.asString()?.let { BigDecimal(it) }
             ?: obj.properties["total"]?.asString()?.let { BigDecimal(it) }
@@ -1222,21 +1229,23 @@ class ProductionTraderRepository(
 
     override fun findProductById(id: String): Product? = _productsFlow.value.firstOrNull { it.id == id }
 
-    override suspend fun updateProductPrice(productId: String, newPriceIls: BigDecimal, operator: UserSession): Result<Unit> = withContext(ioDispatcher) {
+    override suspend fun updateProductPrice(expected: Product, newPriceIls: BigDecimal, operator: UserSession): Result<Unit> = withContext(ioDispatcher) {
         val currentScope = authScopeProvider?.invoke()
         if (authScopeProvider != null && (currentScope == null || currentScope.companyId != companyId || currentScope.actorId != actorId || currentScope.deviceId != deviceId)) {
             return@withContext Result.failure(SecurityException("Scope validation failed: current session is superseded or revoked."))
         }
-        val currentProd = findProductById(productId) ?: return@withContext Result.failure(IllegalArgumentException("Product not found: $productId"))
+        val productId = expected.id
+        val currentProd = findProductById(productId)
+        if (currentProd == null || !expected.matchesSalePrice(currentProd)) return@withContext stalePriceFailure()
         if (!ServerUlid.isValid(productId)) {
             return@withContext Result.failure(IllegalArgumentException("Invalid product ULID: $productId"))
         }
-        val unit = currentProd.productUnitId
+        val unit = expected.productUnitId
         if (unit == null || !ServerUlid.isValid(unit) || newPriceIls.signum() <= 0 || newPriceIls.stripTrailingZeros().scale() > currencyMinorUnits) {
             return@withContext Result.failure(IllegalArgumentException("راجع الوحدة والسعر | Check the unit and price"))
         }
         val newPriceExact = newPriceIls.setScale(currencyMinorUnits, RoundingMode.UNNECESSARY)
-        val res = apiClient.changeSalePrice(companyId, ServerUlid.parse(productId), ServerUlid.parse(unit), currentProd.priceExact, newPriceExact)
+        val res = apiClient.changeSalePrice(companyId, ServerUlid.parse(productId), ServerUlid.parse(unit), expected.priceExact, newPriceExact)
         if (res.isSuccess) {
             requireActiveScope()
             val fields = res.getOrThrow().properties
@@ -1244,7 +1253,7 @@ class ProductionTraderRepository(
                 return@withContext Result.failure(IllegalStateException("لم يتم تأكيد السعر | Price not confirmed"))
             }
             _productsFlow.update { list ->
-                list.map { if (it.id == productId) it.copy(priceExact = newPriceExact) else it }
+                list.map { if (expected.matchesSalePrice(it)) it.copy(priceExact = newPriceExact) else it }
             }
             Result.success(Unit)
         } else {
@@ -1446,8 +1455,8 @@ class ProductionTraderRepository(
         unitAr: String,
         unitEn: String,
         barcode: String,
-        priceIls: Double,
-        costIls: Double,
+        priceIls: BigDecimal,
+        costIls: BigDecimal?,
         minStockThreshold: Int,
         initialStock: Int,
         warehouseAr: String,
@@ -1460,8 +1469,7 @@ class ProductionTraderRepository(
         if (authScopeProvider != null && (currentScope == null || currentScope.companyId != companyId || currentScope.actorId != actorId || currentScope.deviceId != deviceId)) {
             return@withContext Result.failure(SecurityException("Scope validation failed: current session is superseded or revoked."))
         }
-        val priceExact = BigDecimal(priceIls.toString()).setScale(currencyMinorUnits, RoundingMode.HALF_UP)
-        val costExact = if (costIls > 0.0) BigDecimal(costIls.toString()).setScale(currencyMinorUnits, RoundingMode.HALF_UP) else null
+        val costExact = costIls
 
         if (productId != null && ServerUlid.isValid(productId)) {
             val res = apiClient.updateProduct(
@@ -1470,35 +1478,25 @@ class ProductionTraderRepository(
                 nameAr = nameAr,
                 nameEn = nameEn,
                 barcode = barcode,
-                priceIls = priceExact,
                 costIls = costExact
             )
             if (res.isSuccess) {
-                val updated = Product(
-                    id = productId,
-                    nameAr = nameAr,
-                    nameEn = nameEn,
-                    category = category,
-                    barcode = barcode,
-                    priceExact = priceExact,
-                    costExact = costExact,
-                    unitAr = unitAr,
-                    unitEn = unitEn,
-                    stockCount = initialStock,
-                    minStockThreshold = minStockThreshold,
-                    accentHex = 0xFF2E7D32,
-                    isStockTracked = true,
-                    warehouseName = warehouseAr,
-                    lotBatchCode = lotBatchCode,
-                    expiryDate = expiryDate,
-                    isWeightedDisplayOnly = isWeightedDisplayOnly
-                )
-                _productsFlow.update { list -> list.map { if (it.id == productId) updated else it } }
+                // Metadata responses cannot establish a new sale price or unit.
+                val updated = _productsFlow.updateAndGet { list ->
+                    list.map { current ->
+                        if (current.id != productId) current else current.copy(
+                            nameAr = nameAr, nameEn = nameEn.ifBlank { current.nameEn },
+                            costExact = costExact ?: current.costExact
+                        )
+                    }
+                }.firstOrNull { it.id == productId }
+                    ?: return@withContext Result.failure(IllegalStateException("Reload the catalog"))
                 Result.success(updated)
             } else {
                 Result.failure(res.exceptionOrNull() ?: RuntimeException("Product update failed"))
             }
         } else {
+            val priceExact = priceIls
             val baseUnitId = bootstrapUnits.firstOrNull()?.id
             val res = apiClient.createProduct(
                 companyId = companyId,
@@ -2811,34 +2809,8 @@ class ProductionTraderRepository(
         if (!ServerUlid.isValid(customerId)) {
             return@withContext Result.failure(IllegalArgumentException("Invalid customer ULID: $customerId"))
         }
-        val amountExact = try {
-            amount.setScale(currencyMinorUnits, RoundingMode.UNNECESSARY)
-        } catch (e: ArithmeticException) {
-            return@withContext Result.failure(IllegalArgumentException("Payment amount $amount exceeds allowed precision of $currencyMinorUnits minor units for $baseCurrency"))
-        }
-        if (amountExact <= BigDecimal.ZERO) {
-            return@withContext Result.failure(IllegalArgumentException("Payment amount must be strictly positive"))
-        }
-
-        var totalAllocated = BigDecimal.ZERO
-        val targetSet = mutableSetOf<String>()
-        for (alloc in allocations) {
-            if (alloc.amountExact <= BigDecimal.ZERO) {
-                return@withContext Result.failure(IllegalArgumentException("Allocation amount must be strictly positive"))
-            }
-            try {
-                alloc.amountExact.setScale(ContractConstants.DECIMAL_SCALE, RoundingMode.UNNECESSARY)
-            } catch (e: ArithmeticException) {
-                return@withContext Result.failure(IllegalArgumentException("Allocation amount ${alloc.amountExact} exceeds allowed precision of ${ContractConstants.DECIMAL_SCALE} decimal places"))
-            }
-            val key = "${alloc.targetType}:${alloc.targetId}"
-            if (!targetSet.add(key)) {
-                return@withContext Result.failure(IllegalArgumentException("Duplicate allocation target detected: $key"))
-            }
-            totalAllocated = totalAllocated.add(alloc.amountExact)
-        }
-        if (totalAllocated > amountExact) {
-            return@withContext Result.failure(IllegalArgumentException("Allocations ($totalAllocated) exceed total payment amount ($amountExact)"))
+        val (amountExact, totalAllocated) = validatePaymentAmount(amount, allocations).getOrElse {
+            return@withContext Result.failure(it)
         }
 
         val preparedRes = prepareDurablePaymentSubmission(
@@ -3834,23 +3806,58 @@ class ProductionTraderRepository(
             return@withContext Result.failure(durableRes.exceptionOrNull() ?: RuntimeException("Purchase bill creation failed"))
         }
 
-        loadPurchaseDetail(durableRes.getOrThrow(), supplierId)
+        loadPurchaseDetail(durableRes.getOrThrow(), supplierId, StrictJsonArray(linesArray))
     }
 
-    private fun loadPurchaseDetail(receipt: StrictJsonObject, supplier: String?): Result<PurchaseBill> = try {
+    private fun validatePurchaseLines(bill: PurchaseBill, raw: StrictJsonArray, submitted: StrictJsonArray) {
+        val remaining = submitted.elements.map {
+            val fields = (it as StrictJsonObject).properties
+            PurchaseLineItem(
+                productId = fields.getValue("product_id").asString(),
+                quantityExact = fields.getValue("quantity").asString().toBigDecimal(),
+                unitCostExact = fields.getValue("unit_cost_ils").asString().toBigDecimal()
+            )
+        }.toMutableList()
+        require(remaining.isNotEmpty() && remaining.size == bill.lines.size && remaining.size == raw.elements.size)
+        require(bill.lines.distinctBy { it.id }.size == remaining.size)
+        // Staged mobile bills submit base units without tax or discounts. Round per line, in bill currency.
+        val expected = requireNotNull(remaining.structuredTotal(bill.currencyMinorUnits))
+        require(expected.compareTo(bill.totalExact) == 0)
+
+        // Match exact rows first so a legacy display price cannot consume a more specific match.
+        val fields = raw.elements.map { (it as StrictJsonObject).properties }
+        fun displayOnly(i: Int) = "unit_cost_exact" !in fields[i] && "unit_cost_ils" in fields[i]
+        for (index in bill.lines.indices.sortedBy { displayOnly(it) }) {
+            val line = bill.lines[index]
+            val cost = requireNotNull(line.unitCostExact)
+            val match = remaining.indexOfFirst {
+                val submittedCost = requireNotNull(it.unitCostExact)
+                it.productId == line.productId && it.quantityExact.compareTo(line.quantityExact) == 0 &&
+                    cost.compareTo(if (displayOnly(index)) submittedCost.setScale(2, RoundingMode.HALF_UP) else submittedCost) == 0
+            }
+            require(match >= 0)
+            remaining.removeAt(match)
+        }
+    }
+
+    private fun loadPurchaseDetail(
+        receipt: StrictJsonObject,
+        supplier: String?,
+        submitted: StrictJsonArray
+    ): Result<PurchaseBill> = try {
         val scope = requireActiveScope()
         val id = ServerUlid.parse(receipt.properties.getValue("id").asString())
         val detail = apiClient.getPurchase(companyId, id).getOrThrow()
         detail.properties["status"]?.let { require(it.asString() == "posted") }
         require(listOf("paid_exact", "paid", "paid_amount", "paid_ils").any { it in detail.properties })
         val lines = detail.properties.getValue("lines") as StrictJsonArray
-        val bill = parseAuthoritativePurchaseBill(detail)
+        val bill = parseAuthoritativePurchaseBill(detail, staged = true)
         require(bill.id == id.value && bill.billNumber == receipt.properties.getValue("bill_number").asString())
         require(supplier == null || bill.supplierId == supplier)
         require(bill.totalExact.setScale(2, RoundingMode.HALF_UP).compareTo(receipt.properties.getValue("total_ils").asString().toBigDecimal()) == 0)
         require(bill.paidExact.signum() >= 0 && bill.paidExact <= bill.totalExact)
-        require(bill.lines.isNotEmpty() && bill.lines.size == lines.elements.size)
-        require(bill.lines.all { it.quantityExact.signum() > 0 && it.unitCostExact?.signum() in 0..1 })
+        require(bill.currency == baseCurrency && bill.currencyMinorUnits == currencyMinorUnits)
+        validatePurchaseLines(bill, lines, submitted)
         check(scope == requireActiveScope())
         _purchasesFlow.update { listOf(bill) + it.filterNot { row -> row.id == bill.id } }
         apiClient.getSupplier(companyId, ServerUlid.parse(bill.supplierId)).getOrNull()?.let {
@@ -4097,34 +4104,8 @@ class ProductionTraderRepository(
         if (!ServerUlid.isValid(supplierId)) {
             return@withContext Result.failure(IllegalArgumentException("Invalid supplier ULID: $supplierId"))
         }
-        val amountExact = try {
-            amount.setScale(currencyMinorUnits, RoundingMode.UNNECESSARY)
-        } catch (e: ArithmeticException) {
-            return@withContext Result.failure(IllegalArgumentException("Payment amount $amount exceeds allowed precision of $currencyMinorUnits minor units for $baseCurrency"))
-        }
-        if (amountExact <= BigDecimal.ZERO) {
-            return@withContext Result.failure(IllegalArgumentException("Payment amount must be strictly positive"))
-        }
-
-        var totalAllocated = BigDecimal.ZERO
-        val targetSet = mutableSetOf<String>()
-        for (alloc in allocations) {
-            if (alloc.amountExact <= BigDecimal.ZERO) {
-                return@withContext Result.failure(IllegalArgumentException("Allocation amount must be strictly positive"))
-            }
-            try {
-                alloc.amountExact.setScale(ContractConstants.DECIMAL_SCALE, RoundingMode.UNNECESSARY)
-            } catch (e: ArithmeticException) {
-                return@withContext Result.failure(IllegalArgumentException("Allocation amount ${alloc.amountExact} exceeds allowed precision of ${ContractConstants.DECIMAL_SCALE} decimal places"))
-            }
-            val key = "${alloc.targetType}:${alloc.targetId}"
-            if (!targetSet.add(key)) {
-                return@withContext Result.failure(IllegalArgumentException("Duplicate allocation target detected: $key"))
-            }
-            totalAllocated = totalAllocated.add(alloc.amountExact)
-        }
-        if (totalAllocated > amountExact) {
-            return@withContext Result.failure(IllegalArgumentException("Allocations ($totalAllocated) exceed total payment amount ($amountExact)"))
+        val (amountExact, totalAllocated) = validatePaymentAmount(amount, allocations).getOrElse {
+            return@withContext Result.failure(it)
         }
 
         val preparedRes = prepareDurablePaymentSubmission(
@@ -4606,7 +4587,9 @@ class ProductionTraderRepository(
             }
             check(scope == requireActiveScope() && completedPurchase()?.commandId == operationId)
             val original = StrictJsonParser.parse(commandStore.decryptPayload(record).decodeToString())
-            loadPurchaseDetail(receipt, (original as? StrictJsonObject)?.properties?.getValue("supplier_id")?.asString())
+            val fields = (original as? StrictJsonObject)?.properties
+            val submitted = fields?.getValue("lines")?.asArray() ?: (original as StrictJsonArray)
+            loadPurchaseDetail(receipt, fields?.getValue("supplier_id")?.asString(), submitted)
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
         } catch (error: Exception) {
@@ -4973,6 +4956,42 @@ class ProductionTraderRepository(
             val bytes = commandStore.decryptPayload(record)
             StrictJsonParser.parse(String(bytes, StandardCharsets.UTF_8)).asObject()
         }.getOrNull()
+    }
+
+    private fun validatePaymentAmount(
+        amount: BigDecimal,
+        allocations: List<PaymentAllocationInput>
+    ): Result<Pair<BigDecimal, BigDecimal>> {
+        val amountExact = try {
+            amount.setScale(currencyMinorUnits, RoundingMode.UNNECESSARY)
+        } catch (e: ArithmeticException) {
+            return Result.failure(IllegalArgumentException("Payment amount $amount exceeds allowed precision of $currencyMinorUnits minor units for $baseCurrency"))
+        }
+        if (amountExact <= BigDecimal.ZERO) {
+            return Result.failure(IllegalArgumentException("Payment amount must be strictly positive"))
+        }
+
+        var totalAllocated = BigDecimal.ZERO
+        val targetSet = mutableSetOf<String>()
+        for (alloc in allocations) {
+            if (alloc.amountExact <= BigDecimal.ZERO) {
+                return Result.failure(IllegalArgumentException("Allocation amount must be strictly positive"))
+            }
+            try {
+                alloc.amountExact.setScale(ContractConstants.DECIMAL_SCALE, RoundingMode.UNNECESSARY)
+            } catch (e: ArithmeticException) {
+                return Result.failure(IllegalArgumentException("Allocation amount ${alloc.amountExact} exceeds allowed precision of ${ContractConstants.DECIMAL_SCALE} decimal places"))
+            }
+            val key = "${alloc.targetType}:${alloc.targetId}"
+            if (!targetSet.add(key)) {
+                return Result.failure(IllegalArgumentException("Duplicate allocation target detected: $key"))
+            }
+            totalAllocated = totalAllocated.add(alloc.amountExact)
+        }
+        if (totalAllocated > amountExact) {
+            return Result.failure(IllegalArgumentException("Allocations ($totalAllocated) exceed total payment amount ($amountExact)"))
+        }
+        return Result.success(amountExact to totalAllocated)
     }
 
     private fun prepareDurablePaymentSubmission(

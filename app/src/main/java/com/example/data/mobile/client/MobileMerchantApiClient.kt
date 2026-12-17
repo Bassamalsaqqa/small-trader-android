@@ -347,22 +347,20 @@ class MobileMerchantApiClient(
         nameAr: String,
         nameEn: String,
         barcode: String,
-        priceIls: BigDecimal,
         costIls: BigDecimal?
     ): Result<StrictJsonObject> {
         val path = "/api/mobile/v1/companies/${companyId.value}/products/${productId.value}"
         val payload = buildString {
             append("{")
             append("\"name_ar\":\"").append(escapeJson(nameAr)).append("\",")
-            append("\"name_en\":\"").append(escapeJson(nameEn)).append("\",")
-            append("\"barcode\":\"").append(escapeJson(barcode)).append("\",")
-            append("\"price_ils\":\"").append(priceIls.setScale(2, RoundingMode.HALF_UP).toPlainString()).append("\"")
+            if (nameEn.isNotBlank()) append("\"name_en\":\"").append(escapeJson(nameEn)).append("\",")
+            append("\"barcode\":\"").append(escapeJson(barcode)).append("\"")
             if (costIls != null) {
-                append(",\"cost_ils\":\"").append(costIls.setScale(2, RoundingMode.HALF_UP).toPlainString()).append("\"")
+                append(",\"cost_ils\":\"").append(costIls.toPlainString()).append("\"")
             }
             append("}")
         }
-        return execute(HttpMethod.PUT, path, body = payload)
+        return execute(HttpMethod.PUT, path, body = payload, idempotencyKey = UUID.randomUUID().toString())
     }
 
     fun getProduct(companyId: ServerUlid, productId: ServerUlid): Result<StrictJsonObject> {

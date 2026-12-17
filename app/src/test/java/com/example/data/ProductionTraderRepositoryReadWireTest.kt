@@ -99,6 +99,52 @@ class ProductionTraderRepositoryReadWireTest {
     }
 
     // ------------------------------------------------------------------------
+    @Test
+    fun confirmedPriceRejectsCacheDriftAndPreservesExactWireValues() = runBlocking {
+        val transport = QueueMockTransport()
+        val (repo, _) = createRepository(transport)
+        val confirmed = Product(
+            id = productId.value, nameAr = "سكر", nameEn = "Sugar", category = ProductCategory.PANTRY,
+            barcode = "7290001234567", priceExact = BigDecimal("10.123400"), productUnitId = actorId.value,
+            unitAr = "كغم", unitEn = "kg", stockCount = 100, accentHex = 0xFF2E7D32
+        )
+        @Suppress("UNCHECKED_CAST")
+        val cache = ProductionTraderRepository::class.java.getDeclaredField("_productsFlow")
+            .apply { isAccessible = true }.get(repo) as kotlinx.coroutines.flow.MutableStateFlow<List<Product>>
+        suspend fun submit() = repo.updateProductPrice(confirmed, BigDecimal("12.00"), repo.getCurrentSession())
+        for (changed in listOf(
+            confirmed.copy(priceExact = BigDecimal("10.123401")),
+            confirmed.copy(priceExact = null),
+            confirmed.copy(productUnitId = customerId.value)
+        )) {
+            cache.value = listOf(changed)
+            assertTrue(submit().isFailure)
+            assertEquals(changed, repo.findProductById(productId.value))
+        }
+        assertTrue(transport.requests.isEmpty())
+        cache.value = listOf(confirmed.copy(priceExact = BigDecimal("10.1234")))
+        transport.defaultResponse = TransportResponse(200, body = """{"id":"${productId.value}","sale_price":"12.00"}""")
+        submit().getOrThrow()
+        val request = transport.requests.single()
+        assertEquals(HttpMethod.PUT, request.method)
+        assertEquals("""{"sale_price_change":{"unit_id":"${actorId.value}","previous":"10.123400","price":"12.00"}}""", request.body)
+    }
+
+    @Test
+    fun metadataEditCannotSubmitASalePriceOrUnit() {
+        val transport = QueueMockTransport()
+        val api = MobileMerchantApiClient(transport, "https://api.example.com") { validToken }
+        api.updateProduct(companyId, productId, "سكر", "Sugar", "123", null).getOrThrow()
+        val body = requireNotNull(transport.requests.single().body)
+        val fields = com.example.data.mobile.contract.StrictJsonParser.parseObject(body).properties
+        assertEquals(setOf("name_ar", "name_en", "barcode"), fields.keys)
+        java.util.UUID.fromString(transport.requests.single().headers.getValue("Idempotency-Key"))
+        api.updateProduct(companyId, productId, "سكر", "", "123", java.math.BigDecimal("0.00")).getOrThrow()
+        val edited = com.example.data.mobile.contract.StrictJsonParser.parseObject(requireNotNull(transport.requests.last().body))
+        assertEquals(setOf("name_ar", "barcode", "cost_ils"), edited.properties.keys)
+        assertEquals("0.00", (edited.properties.getValue("cost_ils") as com.example.data.mobile.contract.StrictJsonString).value)
+    }
+
     // 1. Invoices Refresh & Outbox Merge Test
     // ------------------------------------------------------------------------
     @Test

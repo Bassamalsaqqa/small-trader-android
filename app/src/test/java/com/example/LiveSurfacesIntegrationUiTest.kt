@@ -890,7 +890,7 @@ class LiveSurfacesIntegrationUiTest {
                 ProductDetailScreen(
                     state = state,
                     onBack = {},
-                    onUpdatePrice = { _, _ -> },
+                    onUpdatePrice = { _, _, _ -> },
                     onAdjustStock = { _, _, _ -> }
                 )
             }
@@ -973,7 +973,7 @@ class LiveSurfacesIntegrationUiTest {
                 ProductDetailScreen(
                     state = state,
                     onBack = {},
-                    onUpdatePrice = { _, _ -> },
+                    onUpdatePrice = { _, _, _ -> },
                     onAdjustStock = { _, _, _ -> }
                 )
             }

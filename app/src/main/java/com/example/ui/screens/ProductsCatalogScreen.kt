@@ -113,7 +113,7 @@ fun ProductsCatalogScreen(
     onOpenPurchases: () -> Unit = {},
     launchLowStock: Boolean = false,
     onLowStockConsumed: () -> Unit = {},
-    onSaveProduct: ((productId: String?, nameAr: String, category: ProductCategory, unitAr: String, barcode: String, priceIls: Double, costIls: Double, minStockThreshold: Int, initialStock: Int, warehouseAr: String, lotBatchCode: String, expiryDate: String?, isWeightedDisplayOnly: Boolean) -> Unit)? = null,
+    onSaveProduct: ((productId: String?, nameAr: String, category: ProductCategory, unitAr: String, barcode: String, priceIls: BigDecimal, costIls: BigDecimal?, minStockThreshold: Int, initialStock: Int, warehouseAr: String, lotBatchCode: String, expiryDate: String?, isWeightedDisplayOnly: Boolean) -> Unit)? = null,
     onRetryRefresh: (() -> Unit)? = null
 ) {
     val createDraft = rememberSaveableStateHolder()
@@ -813,12 +813,11 @@ private fun CatalogDirectoryRow(
 fun ProductDetailScreen(
     state: TraderUiState,
     onBack: () -> Unit,
-    onUpdatePrice: (productId: String, newPrice: BigDecimal) -> Unit,
+    onUpdatePrice: (expected: Product, newPrice: BigDecimal, onComplete: (Boolean) -> Unit) -> Unit,
     onAdjustStock: (productId: String, delta: Int, reason: String) -> Unit,
     onAddToBasket: (Product) -> Unit = {},
     onDismissFeedback: (() -> Unit)? = null,
-    onSaveProduct: ((productId: String?, nameAr: String, category: ProductCategory, unitAr: String, barcode: String, priceIls: Double, costIls: Double, minStockThreshold: Int, initialStock: Int, warehouseAr: String, lotBatchCode: String, expiryDate: String?, isWeightedDisplayOnly: Boolean) -> Unit)? = null,
-    onUpdatePriceWithResult: ((productId: String, newPrice: BigDecimal, onComplete: (Boolean) -> Unit) -> Unit)? = null,
+    onSaveProduct: ((productId: String?, nameAr: String, category: ProductCategory, unitAr: String, barcode: String, priceIls: BigDecimal, costIls: BigDecimal?, minStockThreshold: Int, initialStock: Int, warehouseAr: String, lotBatchCode: String, expiryDate: String?, isWeightedDisplayOnly: Boolean) -> Unit)? = null,
     onAdjustStockWithResult: ((productId: String, delta: Int, reason: String, onComplete: (Boolean) -> Unit) -> Unit)? = null,
     onRetryHistory: ((String) -> Unit)? = null
 ) {
@@ -1683,7 +1682,7 @@ fun ProductDetailScreen(
 
     // Authorized Price Edit Dialog
     if (isEditPriceOpen && canEditProducts) {
-        var newPriceText by remember(product.id, product.priceExact) {
+        var newPriceText by remember(product.id, product.productUnitId, product.priceExact) {
             mutableStateOf(product.priceExact?.let { it.setScale(maxOf(2, it.stripTrailingZeros().scale())).toPlainString() }.orEmpty())
         }
         val parsedPrice = WesternFormatters.parseMoneyInput(newPriceText, state.businessInfo.defaultCurrencyMinorUnits) ?: BigDecimal.ZERO
@@ -1706,6 +1705,11 @@ fun ProductDetailScreen(
                     Text(
                         text = product.name(lang),
                         style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
+                    )
+                    val previous = product.priceExact?.toPlainString() ?: lang.tr("غير محدد", "Unset")
+                    Text(
+                        text = "${lang.tr("السعر الحالي", "Current price")} · $previous ${state.businessInfo.defaultCurrency} / ${product.unit(lang)}",
+                        style = MaterialTheme.typography.bodySmall
                     )
                     if (canViewCost && product.isStockTracked && product.costExact != null) {
                         Text(
@@ -1749,13 +1753,8 @@ fun ProductDetailScreen(
                 Button(
                     onClick = {
                         if (parsedPrice > BigDecimal.ZERO) {
-                            if (onUpdatePriceWithResult != null) {
-                                onUpdatePriceWithResult(product.id, parsedPrice) { success ->
-                                    if (success) isEditPriceOpen = false
-                                }
-                            } else {
-                                onUpdatePrice(product.id, parsedPrice)
-                                isEditPriceOpen = false
+                            onUpdatePrice(product, parsedPrice) { success ->
+                                if (success) isEditPriceOpen = false
                             }
                         }
                     },
@@ -1963,6 +1962,7 @@ fun ProductDetailScreen(
     if (canEditProducts && isEditProductOpen && onSaveProduct != null) {
         ProductEditorDialog(
             initialProduct = product,
+            allowPriceAndUnitEdit = isDemo,
             lang = lang,
             onDismiss = { isEditProductOpen = false },
             onConfirmSave = { pid, nameAr, cat, unitAr, barcode, price, cost, minStock, stock, warehouseAr, lotBatch, expiry, weighted ->
@@ -1977,6 +1977,7 @@ fun ProductDetailScreen(
 internal fun ProductEditorDialog(
     initialProduct: Product?,
     lang: AppLanguage,
+    allowPriceAndUnitEdit: Boolean = true,
     onDismiss: () -> Unit,
     onConfirmSave: (
         productId: String?,
@@ -1984,8 +1985,8 @@ internal fun ProductEditorDialog(
         category: ProductCategory,
         unitAr: String,
         barcode: String,
-        priceIls: Double,
-        costIls: Double,
+        priceIls: BigDecimal,
+        costIls: BigDecimal?,
         minStockThreshold: Int,
         initialStock: Int,
         warehouseAr: String,
@@ -2001,10 +2002,10 @@ internal fun ProductEditorDialog(
     }
     var unitAr by rememberSaveable(initialProduct) { mutableStateOf(initialProduct?.unitAr ?: "حبة") }
     var priceText by rememberSaveable(initialProduct) {
-        mutableStateOf(initialProduct?.priceIls?.let { String.format(java.util.Locale.US, "%.2f", it) } ?: "")
+        mutableStateOf(initialProduct?.priceExact?.toPlainString().orEmpty())
     }
     var costText by rememberSaveable(initialProduct) {
-        mutableStateOf(initialProduct?.costIls?.let { String.format(java.util.Locale.US, "%.2f", it) } ?: "")
+        mutableStateOf(initialProduct?.costExact?.toPlainString().orEmpty())
     }
     var stockText by rememberSaveable(initialProduct) {
         mutableStateOf(initialProduct?.stockCount?.toString() ?: "10")
@@ -2028,11 +2029,14 @@ internal fun ProductEditorDialog(
         mutableStateOf(initialProduct?.isWeightedDisplayOnly ?: false)
     }
 
-    val parsedPrice = priceText.toDoubleOrNull() ?: 0.0
-    val parsedCost = costText.toDoubleOrNull() ?: Double.NaN
+    val parsedPrice = WesternFormatters.parseMoneyInput(priceText, 2) ?: BigDecimal.ZERO
+    val parsedCost = costText.toBigDecimalOrNull()
+    val keepCost = !allowPriceAndUnitEdit && (costText.isBlank() ||
+        (parsedCost != null && initialProduct?.costExact?.compareTo(parsedCost) == 0))
+    val validCost = keepCost || (parsedCost != null && parsedCost.signum() >= 0 && parsedCost.stripTrailingZeros().scale() <= 2)
     val parsedStock = stockText.toIntOrNull() ?: 0
     val parsedMinStock = minStockText.toIntOrNull() ?: 3
-    val canSubmit = nameAr.trim().length >= 2 && parsedPrice.isFinite() && parsedPrice > 0.0 && parsedCost.isFinite() && parsedCost >= 0.0
+    val canSubmit = nameAr.trim().length >= 2 && (!allowPriceAndUnitEdit || parsedPrice.signum() > 0) && validCost
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -2070,11 +2074,15 @@ internal fun ProductEditorDialog(
                 ) {
                     SelectAllNumericOutlinedTextField(
                         value = priceText,
+                        readOnly = !allowPriceAndUnitEdit,
                         onValueChange = {
                             priceText = WesternFormatters.sanitizeWesternDigits(it)
                                 .filter { ch -> ch.isDigit() || ch == '.' }
                         },
-                        label = { Text(lang.tr("سعر البيع (₪) *", "Sale Price (₪) *")) },
+                        label = {
+                            Text(if (allowPriceAndUnitEdit) lang.tr("سعر البيع (₪) *", "Sale Price (₪) *")
+                                else lang.tr("سعر البيع", "Sale price"))
+                        },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
                         shape = RoundedCornerShape(10.dp),
@@ -2088,8 +2096,8 @@ internal fun ProductEditorDialog(
                             costText = WesternFormatters.sanitizeWesternDigits(it)
                                 .filter { ch -> ch.isDigit() || ch == '.' }
                         },
-                        label = { Text(lang.tr("التكلفة (₪) *", "Unit cost (₪) *")) },
-                        isError = costText.isNotBlank() && (!parsedCost.isFinite() || parsedCost < 0.0),
+                        label = { Text(if (allowPriceAndUnitEdit) lang.tr("التكلفة (₪) *", "Unit cost (₪) *") else lang.tr("التكلفة (اختياري)", "Unit cost (optional)")) },
+                        isError = costText.isNotBlank() && !validCost,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
                         shape = RoundedCornerShape(10.dp),
@@ -2105,6 +2113,7 @@ internal fun ProductEditorDialog(
                 ) {
                     OutlinedTextField(
                         value = unitAr,
+                        readOnly = !allowPriceAndUnitEdit,
                         onValueChange = { unitAr = it },
                         label = { Text(lang.tr("الوحدة (كغم / كيس / علبة)", "Unit (Ar)")) },
                         singleLine = true,
@@ -2224,7 +2233,7 @@ internal fun ProductEditorDialog(
                             unitAr.trim().ifBlank { "حبة" },
                             barcodeText.trim(),
                             parsedPrice,
-                            parsedCost,
+                            if (keepCost) null else parsedCost,
                             parsedMinStock,
                             parsedStock,
                             warehouseAr.trim(),

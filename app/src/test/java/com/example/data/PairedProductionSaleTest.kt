@@ -939,7 +939,7 @@ class PairedProductionSaleTest {
                                         val product = requireNotNull(mgrRepo.findProductById(onlineRejectId))
                                         val price = requireNotNull(product.priceExact)
                                         val changed = price + BigDecimal("1.25")
-                                        mgrRepo.updateProductPrice(onlineRejectId, changed, mgrSession).getOrThrow()
+                                        mgrRepo.updateProductPrice(product, changed, mgrSession).getOrThrow()
                                         val stale = MobileMerchantApiClient(transport, origin) { managerLogin.token }
                                             .changeSalePrice(company, ServerUlid.parse(onlineRejectId),
                                                 ServerUlid.parse(requireNotNull(product.productUnitId)), price, (price + BigDecimal.ONE).setScale(2, RoundingMode.UNNECESSARY))
@@ -947,7 +947,7 @@ class PairedProductionSaleTest {
                                         mgrRepo.refreshProducts().getOrThrow()
                                         assertEquals(0, changed.compareTo(requireNotNull(mgrRepo.findProductById(onlineRejectId)?.priceExact)))
                                         // Other sale vectors use the original catalog price.
-                                        mgrRepo.updateProductPrice(onlineRejectId, price, mgrSession).getOrThrow()
+                                        mgrRepo.updateProductPrice(requireNotNull(mgrRepo.findProductById(onlineRejectId)), price, mgrSession).getOrThrow()
 
                                         val expense = mgrRepo.recordExpense("Water bill", ExpenseCategory.OTHER,
                                             BigDecimal("4.25"), mgrSession, utilities.id, ClientUuid.random().value).getOrThrow()

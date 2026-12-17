@@ -99,6 +99,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.model.AppLanguage
 import com.example.model.ExpenseCategory
+import com.example.model.ExpenseEntry
 import com.example.model.Product
 import com.example.model.TraderScreen
 import com.example.viewmodel.ReadStatus
@@ -137,6 +138,11 @@ private fun expenseCategoryIcon(category: ExpenseCategory): ImageVector = when (
 // 1. OPERATING EXPENSES & EXPENSE HISTORY (ST-44 v02 Canonical)
 // ============================================================================
 
+internal fun filteredExpenseTotals(entries: List<ExpenseEntry>): Map<String, BigDecimal> =
+    entries.groupBy { it.currency }.mapValues { (_, rows) ->
+        rows.sumOf { if (it.reversed) BigDecimal.ZERO else it.amountExact }
+    }
+
 @Composable
 fun ExpensesScreen(
     state: TraderUiState,
@@ -168,8 +174,8 @@ fun ExpensesScreen(
     }
 
     val filteredTotals = remember(filteredExpenses) {
-        filteredExpenses.filterNot { it.reversed }.groupBy { it.currency }.map { (currency, rows) ->
-            WesternFormatters.formatCurrency(rows.sumOf { it.amountExact }, currency)
+        filteredExpenseTotals(filteredExpenses).map { (currency, total) ->
+            WesternFormatters.formatCurrency(total, currency)
         }.joinToString("\n")
     }
 

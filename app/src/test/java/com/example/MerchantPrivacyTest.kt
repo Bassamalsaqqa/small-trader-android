@@ -225,7 +225,7 @@ class MerchantPrivacyTest {
                 ProductDetailScreen(
                     state = state.copy(selectedProductForDetail = product),
                     onBack = { viewModel.navigateBack() },
-                    onUpdatePrice = { id, price -> viewModel.updateProductPrice(id, price) },
+                    onUpdatePrice = viewModel::updateProductPrice,
                     onAdjustStock = { id, delta, reason -> viewModel.adjustProductStock(id, delta, reason) },
                     onSaveProduct = { pid, nameAr, cat, unitAr, barcode, price, cost, minThreshold, initialStock, warehouse, lot, expiry, isWeighted ->
                         viewModel.saveProduct(
@@ -336,8 +336,8 @@ class MerchantPrivacyTest {
                         capturedCategory = cat
                         capturedUnitAr = unitAr
                         capturedBarcode = barcode
-                        capturedPriceIls = price
-                        capturedCostIls = cost
+                        capturedPriceIls = price.toDouble()
+                        capturedCostIls = cost?.toDouble()
                         capturedMinStock = minThreshold
                         capturedInitialStock = initialStock
                         capturedWarehouse = warehouse
@@ -424,8 +424,8 @@ class MerchantPrivacyTest {
                     onLaunchConsumed = { launchCreate = false },
                     onSaveProduct = { _, _, _, _, _, price, cost, _, _, _, _, _, _ ->
                         saveCallbackCount++
-                        capturedPriceIls = price
-                        capturedCostIls = cost
+                        capturedPriceIls = price.toDouble()
+                        capturedCostIls = cost?.toDouble()
                     }
                 )
             }

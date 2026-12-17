@@ -1213,7 +1213,7 @@ class EverydayUsabilityFixesRegressionTest {
                 ProductDetailScreen(
                     state = errState,
                     onBack = {},
-                    onUpdatePrice = { _, _ -> },
+                    onUpdatePrice = { _, _, _ -> },
                     onAdjustStock = { _, _, _ -> },
                     onRetryHistory = { retriedProductId = it }
                 )

@@ -355,7 +355,12 @@ class DefaultStaffSessionCoordinator(
                     if (opGen != generation.get()) {
                         return CoordinatorResult.StaleOperation()
                     }
-                    _authState = StaffAuthState.TransientError(cat)
+                    // Keep the validated picker retryable without granting a read scope.
+                    val retrySelection = _authState is StaffAuthState.CompanySelectionRequired &&
+                        pendingLoginSuccess != null &&
+                        (cat == AuthenticationFailure.NETWORK || cat == AuthenticationFailure.SERVER ||
+                            cat == AuthenticationFailure.RATE_LIMIT)
+                    if (!retrySelection) _authState = StaffAuthState.TransientError(cat)
                 }
                 CoordinatorResult.Error("Bootstrap failed", cat)
             }

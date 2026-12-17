@@ -500,6 +500,17 @@ class StaffSessionCoordinatorTest {
         assertTrue(invalidSelect is CoordinatorResult.Error)
         assertTrue(coordinator.authState is StaffAuthState.CompanySelectionRequired)
 
+        // A temporary bootstrap failure must leave the same membership picker retryable.
+        transport.handlers[Pair(HttpMethod.GET, "/api/mobile/v1/companies/$testSecondCompanyUlid/bootstrap")] = {
+            TransportResponse(statusCode = 503, body = """{"error":{"code":"SERVICE_UNAVAILABLE","message":"Backend down"}}""")
+        }
+        val failed = coordinator.selectCompany(testSecondCompanyUlid)
+        assertTrue(failed is CoordinatorResult.Error)
+        assertEquals(AuthenticationFailure.SERVER, (failed as CoordinatorResult.Error).category)
+        assertEquals(selectionState, coordinator.authState)
+        assertFalse(sessionStore.hasSessionFile())
+        assertTrue(coordinator.selectCompany(foreignCompanyId) is CoordinatorResult.Error)
+
         // Select second company
         val secondBootstrapJson = loadBootstrapJson()
             .replace(testCompanyUlid.value, testSecondCompanyUlid.value)

@@ -2,6 +2,7 @@ package com.example
 
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
@@ -88,11 +89,22 @@ class MerchantPurchaseAccountingRegressionTest {
         composeTestRule.onNodeWithTag("chip_product_${trackedProduct.id}").performClick()
         composeTestRule.waitForIdle()
 
-        composeTestRule.onNodeWithTag("purchase_bill_linked_qty_input").performTextClearance()
-        composeTestRule.onNodeWithTag("purchase_bill_linked_qty_input").performTextInput("2")
         composeTestRule.onNodeWithTag("purchase_bill_unit_cost_input").performTextClearance()
         composeTestRule.onNodeWithTag("purchase_bill_unit_cost_input").performTextInput("10.0")
 
+        val quantity = composeTestRule.onNodeWithTag("purchase_bill_linked_qty_input")
+        val addLine = composeTestRule.onNodeWithTag("add_purchase_bill_line_button")
+        for (invalid in listOf("1,005", "1,2,3", "١٬٢", "2147483648")) {
+            quantity.performTextClearance()
+            quantity.performTextInput(invalid)
+            quantity.assertTextContains(invalid)
+            addLine.assertIsNotEnabled()
+        }
+        for (valid in listOf("1,000,000", "١٬٠٠٥", "٢")) {
+            quantity.performTextClearance()
+            quantity.performTextInput(valid)
+            addLine.assertIsEnabled()
+        }
         composeTestRule.onNodeWithTag("add_purchase_bill_line_button").performScrollTo().performClick()
         composeTestRule.waitForIdle()
 

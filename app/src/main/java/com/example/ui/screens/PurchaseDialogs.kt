@@ -1981,14 +1981,21 @@ fun ReceivePurchaseBillDialog(
                     }
 
                     if (linkedProductId != null) {
+                        val candidateQty = purchaseDecimal(linkedQuantityText, 0)?.stripTrailingZeros()
+                            ?.toPlainString()?.toIntOrNull() ?: 0
+                        val invalidQty = linkedQuantityText.isNotBlank() && candidateQty <= 0
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             SelectAllNumericOutlinedTextField(
                                 value = linkedQuantityText,
+                                isError = invalidQty,
+                                supportingText = if (invalidQty) {
+                                    { Text(lang.tr("أدخل عددًا صحيحًا موجبًا مثل 1000", "Enter a positive whole number like 1000")) }
+                                } else null,
                                 onValueChange = {
-                                    linkedQuantityText = WesternFormatters.sanitizeWesternDigits(it)
+                                    linkedQuantityText = it
                                     inlineError = null
                                 },
                                 enabled = !isSubmitting,
@@ -2022,7 +2029,6 @@ fun ReceivePurchaseBillDialog(
                         }
 
                         val candidateProd = trackedProducts.firstOrNull { it.id == linkedProductId }
-                        val candidateQty = linkedQuantityText.toIntOrNull() ?: 0
                         val candidateCost = purchaseDecimal(unitCostText, 6)
                         val isCostEntered = candidateCost != null
                         val canAddCandidate = candidateProd != null && candidateQty > 0 && isCostEntered

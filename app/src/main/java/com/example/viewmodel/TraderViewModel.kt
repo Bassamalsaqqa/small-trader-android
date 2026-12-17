@@ -1347,13 +1347,7 @@ class TraderViewModel(
     }
 
     fun updateProductPrice(
-        productId: String,
-        newPriceIls: Double,
-        onComplete: (Boolean) -> Unit = {}
-    ): Boolean = updateProductPrice(productId, BigDecimal.valueOf(newPriceIls), onComplete)
-
-    fun updateProductPrice(
-        productId: String,
+        expected: Product,
         newPriceIls: BigDecimal,
         onComplete: (Boolean) -> Unit = {}
     ): Boolean {
@@ -1365,7 +1359,7 @@ class TraderViewModel(
         if (repository is OfflineDemoTraderRepository) {
             try {
                 val session = _uiState.value.currentSession
-                val result = kotlinx.coroutines.runBlocking { repository.updateProductPrice(productId, newPriceIls, session) }
+                val result = kotlinx.coroutines.runBlocking { repository.updateProductPrice(expected, newPriceIls, session) }
                 val success = if (result.isSuccess) {
                     syncFromRepository()
                     val formattedPrice = WesternFormatters.formatCurrency(newPriceIls, _uiState.value.businessInfo.defaultCurrency)
@@ -1403,7 +1397,7 @@ class TraderViewModel(
             try {
                 val session = _uiState.value.currentSession
                 val result = kotlinx.coroutines.withContext(Dispatchers.IO) {
-                    repository.updateProductPrice(productId, newPriceIls, session)
+                    repository.updateProductPrice(expected, newPriceIls, session)
                 }
                 val success = if (result.isSuccess) {
                     syncFromRepository()
@@ -3654,12 +3648,18 @@ class TraderViewModel(
                 } else if (repository.needsPurchaseRecovery()) {
                     openReceivePurchaseDialog(true)
                 } else {
+                    val rejection = result.exceptionOrNull() as? ProductionTraderRepository.PurchaseRejected
+                    val next = if (rejection?.operationId == opId && _uiState.value.draftPurchaseOperationId == opId) {
+                        repository.getDraftOperationId("purchase")
+                    } else null
                     val rawErr = result.exceptionOrNull()?.message ?: "Purchase bill rejected"
                     val parts = rawErr.split(" | ", limit = 2)
                     val errAr = parts.firstOrNull()?.trim().takeUnless { it.isNullOrEmpty() } ?: rawErr
                     val errEn = parts.getOrNull(1)?.trim().takeUnless { it.isNullOrEmpty() } ?: rawErr
                     _uiState.update {
                         it.copy(
+                            draftPurchaseOperationId = if (it.draftPurchaseOperationId == opId && next != null) next
+                                else it.draftPurchaseOperationId,
                             lastSupplierActionMessageAr = errAr,
                             lastSupplierActionMessageEn = errEn,
                             isSupplierActionError = true
@@ -4546,8 +4546,8 @@ class TraderViewModel(
         unitAr: String,
         unitEn: String = "",
         barcode: String,
-        priceIls: Double,
-        costIls: Double,
+        priceIls: BigDecimal,
+        costIls: BigDecimal?,
         minStockThreshold: Int,
         initialStock: Int,
         warehouseAr: String = "المستودع الرئيسي - نابلس",

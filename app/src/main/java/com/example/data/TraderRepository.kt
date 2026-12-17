@@ -78,9 +78,7 @@ interface TraderRepository {
     fun searchProducts(query: String, category: ProductCategory = ProductCategory.ALL, limit: Int = 30): List<Product>
     suspend fun searchProductsOnServer(query: String, limit: Int = 30): Result<List<Product>> = Result.success(searchProducts(query, ProductCategory.ALL, limit))
     fun findProductById(id: String): Product?
-    suspend fun updateProductPrice(productId: String, newPriceIls: Double, operator: UserSession): Result<Unit> =
-        updateProductPrice(productId, BigDecimal.valueOf(newPriceIls), operator)
-    suspend fun updateProductPrice(productId: String, newPriceIls: BigDecimal, operator: UserSession): Result<Unit>
+    suspend fun updateProductPrice(expected: Product, newPriceIls: BigDecimal, operator: UserSession): Result<Unit>
     suspend fun adjustProductStock(productId: String, adjustment: Int, reason: String, operator: UserSession): Result<StockMovement>
     suspend fun adjustProductStock(productId: String, adjustment: Int, reason: String, operator: UserSession, operationId: String): Result<StockMovement> =
         adjustProductStock(productId, adjustment, reason, operator)
@@ -94,8 +92,8 @@ interface TraderRepository {
         unitAr: String,
         unitEn: String,
         barcode: String,
-        priceIls: Double,
-        costIls: Double,
+        priceIls: BigDecimal,
+        costIls: BigDecimal?,
         minStockThreshold: Int,
         initialStock: Int,
         warehouseAr: String,
@@ -489,8 +487,8 @@ class OfflineDemoTraderRepository(
         unitAr: String,
         unitEn: String,
         barcode: String,
-        priceIls: Double,
-        costIls: Double,
+        priceIls: BigDecimal,
+        costIls: BigDecimal?,
         minStockThreshold: Int,
         initialStock: Int,
         warehouseAr: String,
@@ -507,18 +505,18 @@ class OfflineDemoTraderRepository(
         if (cleanAr.isEmpty()) {
             return Result.failure(IllegalArgumentException("اسم الصنف مطلوب | Product name cannot be empty."))
         }
-        if (priceIls <= 0.0) {
+        if (priceIls.signum() <= 0) {
             return Result.failure(IllegalArgumentException("سعر البيع يجب أن يكون أكبر من صفر | Selling price must be greater than zero."))
         }
-        if (costIls < 0.0) {
+        if (costIls == null || costIls.signum() < 0) {
             return Result.failure(IllegalArgumentException("سعر التكلفة لا يمكن أن يكون سالباً | Cost price cannot be negative."))
         }
         if (minStockThreshold < 0 || initialStock < 0) {
             return Result.failure(IllegalArgumentException("الكميات لا يمكن أن تكون سالبة | Stock thresholds cannot be negative."))
         }
 
-        val exactPrice = BigDecimal(priceIls.toString()).setScale(2, RoundingMode.HALF_UP).toDouble()
-        val exactCost = BigDecimal(costIls.toString()).setScale(2, RoundingMode.HALF_UP).toDouble()
+        val exactPrice = priceIls.setScale(2, RoundingMode.HALF_UP)
+        val exactCost = costIls.setScale(2, RoundingMode.HALF_UP)
         val cleanUnitAr = unitAr.trim().ifEmpty { "قطعة" }
         val cleanUnitEn = unitEn.trim().ifEmpty { cleanUnitAr }
         val cleanWarehouse = warehouseAr.trim().ifEmpty { "المستودع الرئيسي - نابلس" }
@@ -537,8 +535,8 @@ class OfflineDemoTraderRepository(
                 unitAr = cleanUnitAr,
                 unitEn = cleanUnitEn,
                 barcode = cleanBarcode,
-                priceExact = BigDecimal(exactPrice.toString()).setScale(2, RoundingMode.HALF_UP),
-                costExact = BigDecimal(exactCost.toString()).setScale(2, RoundingMode.HALF_UP),
+                priceExact = exactPrice,
+                costExact = exactCost,
                 minStockThreshold = minStockThreshold,
                 warehouseName = cleanWarehouse.ifBlank { null },
                 lotBatchCode = cleanLot,
@@ -559,16 +557,15 @@ class OfflineDemoTraderRepository(
                 nameEn = cleanEn,
                 category = if (category == ProductCategory.ALL) ProductCategory.PANTRY else category,
                 barcode = generatedBarcode,
-                priceIls = exactPrice,
-                costIls = exactCost,
+                priceExact = exactPrice,
+                costExact = exactCost,
                 unitAr = cleanUnitAr,
                 unitEn = cleanUnitEn,
                 stockCount = initialStock,
                 minStockThreshold = minStockThreshold,
                 accentHex = 0xFF1D4E89,
                 isStockTracked = true,
-                warehouseAr = cleanWarehouse,
-                warehouseEn = cleanWarehouse,
+                warehouseName = cleanWarehouse,
                 lotBatchCode = cleanLot,
                 expiryDate = cleanExpiry,
                 isWeightedDisplayOnly = isWeightedDisplayOnly
@@ -594,15 +591,15 @@ class OfflineDemoTraderRepository(
         }
     }
 
-    override suspend fun updateProductPrice(productId: String, newPriceIls: BigDecimal, operator: UserSession): Result<Unit> {
+    override suspend fun updateProductPrice(expected: Product, newPriceIls: BigDecimal, operator: UserSession): Result<Unit> {
         if (!operator.canManageInventory()) {
             return Result.failure(SecurityException("غير مصرح: تعديل الأسعار متاح للمالك والمدير فقط | Permission denied: Price update requires Owner or Manager"))
         }
         if (newPriceIls <= BigDecimal.ZERO) {
             return Result.failure(IllegalArgumentException("Price must be greater than zero."))
         }
-        val idx = products.indexOfFirst { it.id == productId }
-        if (idx == -1) return Result.failure(NoSuchElementException("Product not found: $productId"))
+        val idx = products.indexOfFirst { it.id == expected.id }
+        if (idx == -1 || !expected.matchesSalePrice(products[idx])) return stalePriceFailure()
         products[idx] = products[idx].copy(priceExact = newPriceIls.setScale(2, RoundingMode.HALF_UP))
         _productsFlow.value = products.toList()
         return Result.success(Unit)
@@ -1742,3 +1739,12 @@ data class PurchaseReview(
 )
 
 data class PurchaseReviewLine(val product: String, val quantity: String, val unitCost: String)
+
+internal fun Product.matchesSalePrice(current: Product): Boolean =
+    id == current.id && productUnitId == current.productUnitId &&
+        (priceExact == current.priceExact || (priceExact != null && current.priceExact != null &&
+            priceExact.compareTo(current.priceExact) == 0))
+
+internal fun stalePriceFailure(): Result<Unit> = Result.failure(
+    IllegalStateException("تغير السعر أو الوحدة. راجع الصنف وأكد من جديد | Price or unit changed. Review the product and confirm again.")
+)

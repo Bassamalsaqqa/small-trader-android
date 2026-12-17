@@ -811,20 +811,7 @@ class RoomMerchantCommandStore internal constructor(
             }
 
             // 3. Generate a fresh UUID and save it durably
-            val newOpId = java.util.UUID.randomUUID().toString()
-            val now = System.currentTimeMillis()
-            val stmt = db.compileStatement(
-                "INSERT OR REPLACE INTO merchant_form_intents " +
-                    "(company_id, actor_id, device_id, form_type, operation_id, created_at) " +
-                    "VALUES (?, ?, ?, ?, ?, ?)"
-            )
-            stmt.bindString(1, companyId)
-            stmt.bindString(2, actorId)
-            stmt.bindString(3, deviceId)
-            stmt.bindString(4, formType)
-            stmt.bindString(5, newOpId)
-            stmt.bindLong(6, now)
-            stmt.executeInsert()
+            val newOpId = insertFreshDraftIntent(db, companyId, actorId, deviceId, formType)
             db.setTransactionSuccessful()
             return newOpId
         } finally {
@@ -865,25 +852,36 @@ class RoomMerchantCommandStore internal constructor(
                 return it
             }
 
-            val newOpId = java.util.UUID.randomUUID().toString()
-            val now = System.currentTimeMillis()
-            val stmt = db.compileStatement(
-                "INSERT OR REPLACE INTO merchant_form_intents " +
-                    "(company_id, actor_id, device_id, form_type, operation_id, created_at) " +
-                    "VALUES (?, ?, ?, ?, ?, ?)"
-            )
-            stmt.bindString(1, companyId)
-            stmt.bindString(2, actorId)
-            stmt.bindString(3, deviceId)
-            stmt.bindString(4, formType)
-            stmt.bindString(5, newOpId)
-            stmt.bindLong(6, now)
-            stmt.executeInsert()
+            val newOpId = insertFreshDraftIntent(db, companyId, actorId, deviceId, formType)
             db.setTransactionSuccessful()
             return newOpId
         } finally {
             db.endTransaction()
         }
+    }
+
+    private fun insertFreshDraftIntent(
+        db: SupportSQLiteDatabase,
+        companyId: String,
+        actorId: String,
+        deviceId: String,
+        formType: String
+    ): String {
+        val newOpId = java.util.UUID.randomUUID().toString()
+        val now = System.currentTimeMillis()
+        val stmt = db.compileStatement(
+            "INSERT OR REPLACE INTO merchant_form_intents " +
+                "(company_id, actor_id, device_id, form_type, operation_id, created_at) " +
+                "VALUES (?, ?, ?, ?, ?, ?)"
+        )
+        stmt.bindString(1, companyId)
+        stmt.bindString(2, actorId)
+        stmt.bindString(3, deviceId)
+        stmt.bindString(4, formType)
+        stmt.bindString(5, newOpId)
+        stmt.bindLong(6, now)
+        stmt.executeInsert()
+        return newOpId
     }
 
     override fun cancelDraftOperation(

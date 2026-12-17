@@ -403,12 +403,7 @@ fun SmallTraderApp(
                             ProductDetailScreen(
                                 state = state,
                                 onBack = { traderViewModel.navigateBack() },
-                                onUpdatePrice = { productId, newPrice ->
-                                    traderViewModel.updateProductPrice(productId, newPrice)
-                                },
-                                onUpdatePriceWithResult = { productId, newPrice, onComplete ->
-                                    traderViewModel.updateProductPrice(productId, newPrice, onComplete)
-                                },
+                                onUpdatePrice = traderViewModel::updateProductPrice,
                                 onAdjustStock = { productId, delta, reason ->
                                     traderViewModel.adjustProductStock(productId, delta, reason)
                                 },

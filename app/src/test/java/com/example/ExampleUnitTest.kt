@@ -465,7 +465,7 @@ class ExampleUnitTest {
 
         // Privileged operations must be rejected
         val oliveOil = viewModel.uiState.value.products.first { it.id == "p_olive_oil" }
-        assertFalse("Cashier cannot update prices", viewModel.updateProductPrice(oliveOil.id, 99.00))
+        assertFalse("Cashier cannot update prices", viewModel.updateProductPrice(oliveOil, java.math.BigDecimal("99.00")))
         assertFalse("Cashier cannot adjust inventory", viewModel.adjustProductStock(oliveOil.id, 10, "تعديل"))
         assertFalse("Cashier cannot record purchase bills", viewModel.recordPurchaseBill("sup_01", "فاتورة", 200.0, 50.0))
         assertFalse("Cashier cannot disburse supplier cash", viewModel.paySupplierAmount("sup_01", 100.0))
@@ -1623,8 +1623,8 @@ class ExampleUnitTest {
             nameEn = "Premium Nabulsi Halva",
             category = ProductCategory.PANTRY,
             barcode = "6251090009911",
-            priceIls = 26.00,
-            costIls = 19.50,
+            priceIls = java.math.BigDecimal("26.00"),
+            costIls = java.math.BigDecimal("19.50"),
             unitAr = "علبة 700 غم",
             unitEn = "700g Tub",
             initialStock = 14,
@@ -1649,8 +1649,8 @@ class ExampleUnitTest {
             nameEn = "Nabulsi Halva with Pistachio",
             category = ProductCategory.PANTRY,
             barcode = halva.barcode,
-            priceIls = 28.50,
-            costIls = 21.00,
+            priceIls = java.math.BigDecimal("28.50"),
+            costIls = java.math.BigDecimal("21.00"),
             unitAr = "كغم موزون",
             unitEn = "Weighted kg",
             initialStock = halva.stockCountInt, // Stock count preserved; adjusted via stock movements
@@ -1677,8 +1677,8 @@ class ExampleUnitTest {
                 nameEn = "Unauthorized Edit",
                 category = ProductCategory.PANTRY,
                 barcode = halva.barcode,
-                priceIls = 5.00,
-                costIls = 1.00,
+                priceIls = java.math.BigDecimal("5.00"),
+                costIls = java.math.BigDecimal("1.00"),
                 unitAr = "قطعة",
                 unitEn = "Item",
                 initialStock = 99,
