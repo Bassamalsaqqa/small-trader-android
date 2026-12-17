@@ -61,7 +61,8 @@ class StaffWorkspaceViewModel(
     initialPhase: StaffWorkspacePhase? = null,
     initialStorageError: String? = null,
     private val coordinatorFactory: (() -> StaffSessionCoordinator)? = null,
-    outboxHealthInspector: OutboxHealthInspector? = null
+    outboxHealthInspector: OutboxHealthInspector? = null,
+    private val languagePreferences: android.content.SharedPreferences? = null
 ) : ViewModel() {
 
     private val outboxHealthInspector: OutboxHealthInspector =
@@ -72,7 +73,11 @@ class StaffWorkspaceViewModel(
             initialPhase != null -> StaffWorkspaceUiState(phase = initialPhase, storageErrorMessage = initialStorageError)
             coordinator == null || configuredOrigin.isBlank() -> StaffWorkspaceUiState(phase = StaffWorkspacePhase.UNCONFIGURED)
             else -> StaffWorkspaceUiState(phase = StaffWorkspacePhase.INITIALIZING)
-        }
+        }.copy(language = try {
+            if (languagePreferences?.getString("language", null) == AppLanguage.EN.code) AppLanguage.EN else AppLanguage.AR
+        } catch (_: RuntimeException) {
+            AppLanguage.AR
+        })
     )
     val uiState: StateFlow<StaffWorkspaceUiState> = _uiState.asStateFlow()
 
@@ -345,8 +350,15 @@ class StaffWorkspaceViewModel(
      * Toggles UI language between Arabic (RTL) and English (LTR).
      */
     fun toggleLanguage() {
-        _uiState.update {
-            it.copy(language = if (it.language == AppLanguage.AR) AppLanguage.EN else AppLanguage.AR)
+        setLanguage(if (_uiState.value.language == AppLanguage.AR) AppLanguage.EN else AppLanguage.AR)
+    }
+
+    fun setLanguage(language: AppLanguage) {
+        _uiState.update { it.copy(language = language) }
+        try {
+            languagePreferences?.edit()?.putString("language", language.code)?.apply()
+        } catch (_: RuntimeException) {
+            // Keep this session usable even if the display preference cannot be saved.
         }
     }
 
@@ -387,6 +399,7 @@ class StaffWorkspaceViewModel(
                     phase = StaffWorkspacePhase.INITIALIZING,
                     isSubmitting = true,
                     errorMessage = null,
+                    signInFailure = null,
                     lockedReason = null,
                     outboxHealthResult = null,
                     isOutboxRetrying = false
@@ -538,7 +551,7 @@ class StaffWorkspaceViewModel(
         val pwd = passwordOverride ?: transientPassword
         if (email.isBlank() || pwd.isBlank()) {
             _uiState.update {
-                it.copy(errorMessage = if (it.language == AppLanguage.AR) "يرجى إدخال البريد الإلكتروني وكلمة المرور" else "Please enter email and password")
+                it.copy(signInFailure = null, errorMessage = if (it.language == AppLanguage.AR) "يرجى إدخال البريد الإلكتروني وكلمة المرور" else "Please enter email and password")
             }
             return
         }
@@ -558,7 +571,7 @@ class StaffWorkspaceViewModel(
         cachedHealthDeviceId = null
 
         authJob = viewModelScope.launch {
-            _uiState.update { it.copy(isSubmitting = true, errorMessage = null, outboxHealthResult = null, isOutboxRetrying = false) }
+            _uiState.update { it.copy(isSubmitting = true, signInFailure = null, errorMessage = null, outboxHealthResult = null, isOutboxRetrying = false) }
             pendingEmail = email.trim()
             pendingPassword = pwd
 
@@ -694,7 +707,8 @@ class StaffWorkspaceViewModel(
                     _uiState.update {
                         it.copy(
                             isSubmitting = false,
-                            errorMessage = if (it.language == AppLanguage.AR) "بيانات الاعتماد غير صحيحة" else "Invalid credentials"
+                            errorMessage = null,
+                            signInFailure = SignInFailure.DENIED
                         )
                     }
                 }
@@ -1239,6 +1253,7 @@ class StaffWorkspaceViewModel(
                     _uiState.update {
                         it.copy(
                             phase = StaffWorkspacePhase.SIGN_IN,
+                            signInFailure = null,
                             isSubmitting = false,
                             errorMessage = messageOnSuccess
                         )
@@ -2122,6 +2137,7 @@ class StaffWorkspaceViewModel(
         _uiState.update {
             it.copy(
                 phase = StaffWorkspacePhase.SIGN_IN,
+                signInFailure = null,
                 isSubmitting = false,
                 errorMessage = null
             )
@@ -2181,6 +2197,11 @@ class StaffWorkspaceViewModel(
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
+            val preferences = try {
+                context.applicationContext.getSharedPreferences("display", Context.MODE_PRIVATE)
+            } catch (_: RuntimeException) {
+                null
+            }
             val effectiveLoopback = BuildConfig.DEBUG && allowHttpLoopback
             val effectiveInspector: OutboxHealthInspector = outboxHealthInspector ?: try {
                 val db = com.example.data.mobile.outbox.OutboxDatabase.buildDatabase(context.applicationContext)
@@ -2198,6 +2219,7 @@ class StaffWorkspaceViewModel(
                     ioDispatcher = ioDispatcher,
                     authDenialListener = authDenialListener,
                     initialPhase = StaffWorkspacePhase.UNCONFIGURED,
+                    languagePreferences = preferences,
                     outboxHealthInspector = effectiveInspector
                 ) as T
             }
@@ -2217,6 +2239,7 @@ class StaffWorkspaceViewModel(
                     ioDispatcher = ioDispatcher,
                     authDenialListener = authDenialListener,
                     initialPhase = StaffWorkspacePhase.UNCONFIGURED,
+                    languagePreferences = preferences,
                     outboxHealthInspector = effectiveInspector
                 ) as T
             }
@@ -2246,6 +2269,7 @@ class StaffWorkspaceViewModel(
                         StaffSessionCoordinator.create(context.applicationContext, configuredOrigin,
                             effectiveLoopback, authDenialListener)
                     },
+                    languagePreferences = preferences,
                     outboxHealthInspector = effectiveInspector
                 ) as T
             }
@@ -2256,6 +2280,7 @@ class StaffWorkspaceViewModel(
                 allowHttpLoopback = effectiveLoopback,
                 ioDispatcher = ioDispatcher,
                 authDenialListener = authDenialListener,
+                languagePreferences = preferences,
                 outboxHealthInspector = effectiveInspector
             ) as T
         }

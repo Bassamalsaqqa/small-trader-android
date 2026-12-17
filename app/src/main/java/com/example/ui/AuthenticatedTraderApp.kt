@@ -233,7 +233,7 @@ fun AuthenticatedTraderApp(
 
                         val traderViewModel: TraderViewModel = viewModel(
                             key = "trader_${companyId}_${actorId}_${deviceId}_gen_${generation}",
-                            factory = TraderViewModelFactory(repository)
+                            factory = TraderViewModelFactory(repository, uiState.language, staffViewModel::setLanguage)
                         )
                         androidx.compose.foundation.layout.Column {
                             if (com.example.BuildConfig.OFFLINE_OWNER_PILOT) {

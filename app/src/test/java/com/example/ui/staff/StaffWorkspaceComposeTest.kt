@@ -42,6 +42,67 @@ class StaffWorkspaceComposeTest {
     val composeTestRule = createComposeRule()
 
     @Test
+    fun languageSurvivesRecreationAndMerchantToggleWithoutSessionData() {
+        val context = org.robolectric.RuntimeEnvironment.getApplication()
+        val prefs = context.getSharedPreferences("display", android.content.Context.MODE_PRIVATE)
+        fun recreate() = StaffWorkspaceViewModel.Factory(
+            context, "", outboxHealthInspector = com.example.data.mobile.outbox.UnavailableOutboxHealthInspector()
+        ).create(StaffWorkspaceViewModel::class.java)
+
+        prefs.edit().clear().commit()
+        val first = recreate()
+        assertEquals(AppLanguage.AR, first.uiState.value.language)
+        first.toggleLanguage()
+        assertEquals(mapOf("language" to "en"), prefs.all)
+        val restored = recreate()
+        assertEquals(AppLanguage.EN, restored.uiState.value.language)
+        val merchant = com.example.viewmodel.TraderViewModel(
+            initialLanguage = restored.uiState.value.language,
+            onLanguageChanged = restored::setLanguage
+        )
+        assertEquals(AppLanguage.EN, merchant.uiState.value.language)
+        merchant.toggleLanguage()
+        assertEquals(AppLanguage.AR, restored.uiState.value.language)
+        assertEquals(AppLanguage.AR, recreate().uiState.value.language)
+        prefs.edit().putInt("language", 7).commit()
+        assertEquals(AppLanguage.AR, recreate().uiState.value.language)
+        prefs.edit().clear().commit()
+    }
+
+    @Test
+    fun deniedBannerSwitchesLanguageWithoutResubmittingAndClearsOnReset() {
+        val state = androidx.compose.runtime.mutableStateOf(
+            StaffWorkspaceUiState(phase = StaffWorkspacePhase.SIGN_IN, signInFailure = SignInFailure.DENIED)
+        )
+        composeTestRule.setContent {
+            val current = state.value
+            SmallTraderTheme(darkTheme = false, isRtl = current.language == AppLanguage.AR) {
+                StaffSignInScreen(
+                    uiState = current,
+                    onSignIn = { _, _, _ -> error("Unexpected sign-in request") },
+                    onToggleLanguage = {
+                        state.value = current.copy(
+                            language = if (current.language == AppLanguage.AR) AppLanguage.EN else AppLanguage.AR
+                        )
+                    },
+                    onToggleTheme = {}
+                )
+            }
+        }
+        val arabic = "الحساب المخصص لهذا الجهاز"
+        val english = "account assigned to this device"
+        composeTestRule.onNodeWithText(arabic, substring = true).assertExists()
+        composeTestRule.onNodeWithTag("staff_signin_lang_toggle").performClick()
+        composeTestRule.onNodeWithText(english, substring = true).assertExists()
+        composeTestRule.onNodeWithText(arabic, substring = true).assertDoesNotExist()
+        composeTestRule.onNodeWithTag("staff_signin_lang_toggle").performClick()
+        composeTestRule.onNodeWithText(arabic, substring = true).assertExists()
+        composeTestRule.onNodeWithText(english, substring = true).assertDoesNotExist()
+        composeTestRule.runOnIdle { state.value = state.value.copy(signInFailure = null) }
+        composeTestRule.onNodeWithTag("staff_signin_error_banner").assertDoesNotExist()
+    }
+
+    @Test
     fun signInScreen_rendersInputs_andSubmitsCredentials() {
         var remembered = false
         var submittedEmail = ""

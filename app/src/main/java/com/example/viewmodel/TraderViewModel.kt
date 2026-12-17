@@ -64,16 +64,20 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 
 class TraderViewModelFactory(
-    private val repository: TraderRepository
+    private val repository: TraderRepository,
+    private val initialLanguage: AppLanguage = AppLanguage.AR,
+    private val onLanguageChanged: (AppLanguage) -> Unit = {}
 ) : androidx.lifecycle.ViewModelProvider.Factory {
     @Suppress("UNCHECKED_CAST")
     override fun <T : ViewModel> create(modelClass: Class<T>): T {
-        return TraderViewModel(repository = repository) as T
+        return TraderViewModel(repository, initialLanguage, onLanguageChanged) as T
     }
 }
 
 class TraderViewModel(
-    private val repository: TraderRepository = OfflineDemoTraderRepository()
+    private val repository: TraderRepository = OfflineDemoTraderRepository(),
+    initialLanguage: AppLanguage = AppLanguage.AR,
+    private val onLanguageChanged: (AppLanguage) -> Unit = {}
 ) : ViewModel() {
 
     private val productionRepository = repository as? ProductionTraderRepository
@@ -83,6 +87,7 @@ class TraderViewModel(
 
     private val _uiState = MutableStateFlow(
         TraderUiState(
+            language = initialLanguage,
             products = initialProducts,
             stockMovements = repository.getStockMovements(),
             invoices = repository.getInvoices(),
@@ -475,10 +480,7 @@ class TraderViewModel(
     }
 
     fun toggleLanguage() {
-        _uiState.update { state ->
-            val next = if (state.language == AppLanguage.AR) AppLanguage.EN else AppLanguage.AR
-            state.copy(language = next)
-        }
+        setLanguage(if (_uiState.value.language == AppLanguage.AR) AppLanguage.EN else AppLanguage.AR)
     }
 
     fun toggleTheme() {
@@ -491,6 +493,7 @@ class TraderViewModel(
 
     fun setLanguage(language: AppLanguage) {
         _uiState.update { it.copy(language = language) }
+        onLanguageChanged(language)
     }
 
     fun switchUserSession(user: UserSession) {

@@ -1446,6 +1446,35 @@ class StaffWorkspaceViewModelTest {
     }
 
     @Test
+    fun deniedLoginSurvivesLanguageChangesUntilReset() = runTest(testDispatcher) {
+        var requests = 0
+        fakeCoordinator.loginResultProvider = { _, _, _, _ ->
+            requests++
+            CoordinatorResult.AuthDenied()
+        }
+        val vm = StaffWorkspaceViewModel(fakeCoordinator, "https://small-trader.example.com", ioDispatcher = testDispatcher)
+        advanceUntilIdle()
+        vm.signIn("staff@example.com", passwordOverride = "password")
+        advanceUntilIdle()
+        repeat(2) {
+            assertEquals(StaffWorkspacePhase.SIGN_IN, vm.uiState.value.phase)
+            assertEquals(SignInFailure.DENIED, vm.uiState.value.signInFailure)
+            assertNull(vm.uiState.value.errorMessage)
+            vm.toggleLanguage()
+            advanceUntilIdle()
+        }
+        assertEquals(1, requests)
+        vm.signIn("", passwordOverride = "")
+        assertNull(vm.uiState.value.signInFailure)
+        assertNotNull(vm.uiState.value.errorMessage)
+        assertEquals(1, requests)
+        vm.restoreSession()
+        advanceUntilIdle()
+        assertNull(vm.uiState.value.signInFailure)
+        assertNull(vm.uiState.value.errorMessage)
+    }
+
+    @Test
     fun signInShowsBilingualInitializationCategoriesWithoutLeakingServerDetails() = runTest(testDispatcher) {
         val cases = listOf(
             Triple(com.example.data.mobile.session.AuthenticationFailure.CONTRACT, "complete setup", "إعداد التطبيق"),

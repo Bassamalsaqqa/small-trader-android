@@ -84,6 +84,13 @@ fun StaffSignInScreen(
     initialRememberSession: Boolean = false
 ) {
     val lang = uiState.language
+    val signInError = when (uiState.signInFailure) {
+        SignInFailure.DENIED -> lang.tr(
+            "تعذر تسجيل الدخول. تحقق من بياناتك واستخدم الحساب المخصص لهذا الجهاز، أو تواصل مع المدير.",
+            "Sign-in failed. Check your details and use the account assigned to this device, or contact your manager."
+        )
+        null -> uiState.errorMessage
+    }
     val passwordFocus = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
 
@@ -177,7 +184,7 @@ fun StaffSignInScreen(
                     Spacer(modifier = Modifier.height(24.dp))
 
                     // Inline Error Banner
-                    if (uiState.errorMessage != null) {
+                    if (signInError != null) {
                         Card(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -188,7 +195,7 @@ fun StaffSignInScreen(
                             )
                         ) {
                             Text(
-                                text = uiState.errorMessage,
+                                text = signInError,
                                 color = MaterialTheme.colorScheme.onErrorContainer,
                                 fontSize = 13.sp,
                                 modifier = Modifier.padding(12.dp)
