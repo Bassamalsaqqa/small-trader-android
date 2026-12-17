@@ -1,5 +1,13 @@
 package com.example.ui
 
+import com.example.data.mobile.client.extractCompanyIdFromPath
+import com.example.data.mobile.outbox.CommandStatus
+import com.example.data.mobile.outbox.MerchantCommandStore
+import com.example.data.mobile.readclient.HttpMethod
+import com.example.data.mobile.readclient.ReadClientTransport
+import com.example.data.mobile.readclient.TransportRequest
+import com.example.data.mobile.readclient.TransportResponse
+import com.example.data.mobile.session.CoordinatorResult
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -182,7 +190,12 @@ fun AuthenticatedTraderApp(
                                 } else {
                                     openWorkspaceRepository(
                                         context.applicationContext, identity.coordinator, staffViewModel::getCoordinator,
-                                        readyState, identity.generation, transport, configuredOrigin, allowHttpLoopback
+                                        readyState, identity.generation, transport, configuredOrigin, allowHttpLoopback,
+                                        onDenied = {
+                                            staffViewModel.merchantRequestDenied(
+                                                identity.coordinator, identity.generation, identity.company.value
+                                            )
+                                        }
                                     ) { result ->
                                         value = result.map { repository ->
                                             workspace.install(identity, repository, staffViewModel)
@@ -314,6 +327,43 @@ internal class WorkspaceScope(
         return CurrentAuthScope(company, actor, device, current.session.token, generation)
     }
 
+    // Inspect the status before either merchant decoder handles a malformed denial.
+    fun guardMerchantRequests(
+        delegate: ReadClientTransport,
+        origin: String,
+        commands: MerchantCommandStore,
+        onDenied: () -> Unit
+    ): ReadClientTransport = object : ReadClientTransport {
+        override fun execute(request: TransportRequest): TransportResponse {
+            val ready = original.authState as? StaffAuthState.ReadReady
+            if (ready == null || request.baseOrigin != origin ||
+                extractCompanyIdFromPath(request.path) != company.value ||
+                request.headers["Authorization"] != "Bearer ${ready.session.token}" || invoke() == null
+            ) return delegate.execute(request)
+
+            val response = delegate.execute(request)
+            if (response.statusCode == 401 && invoke() != null &&
+                original.denyMerchantRequest(generation, ready) !is CoordinatorResult.StaleOperation
+            ) {
+                try {
+                    // UI teardown can close Room before the caller regains control.
+                    // If persistence fails, SUBMITTED still requires reconciliation.
+                    val key = request.headers["Idempotency-Key"]
+                    if (request.method != HttpMethod.GET && key != null) {
+                        val record = commands.findCommand(company.value, actor.value, device.value, key)
+                        if (record != null) commands.transitionStatus(
+                            company.value, record.commandId, CommandStatus.SUBMITTED,
+                            CommandStatus.UNKNOWN_ACK, "Authentication denied during submission"
+                        )
+                    }
+                } finally {
+                    onDenied()
+                }
+            }
+            return response
+        }
+    }
+
     fun permitsCapture(
         companyId: com.example.data.mobile.contract.ServerUlid,
         actorId: com.example.data.mobile.contract.ServerUlid,
@@ -330,6 +380,7 @@ internal suspend fun openWorkspaceRepository(
     transport: com.example.data.mobile.readclient.ReadClientTransport,
     configuredOrigin: String,
     allowHttpLoopback: Boolean,
+    onDenied: () -> Unit = {},
     publish: (Result<ProductionTraderRepository>) -> Unit
 ) {
     val authScopeProvider = WorkspaceScope(coord, coordinator, readyState, generation)
@@ -354,7 +405,8 @@ internal suspend fun openWorkspaceRepository(
                 ProductionTraderRepository.fromReadReady(
                     readReady = readyState,
                     outboxRepository = outboxRepo,
-                    transport = transport,
+                    transport = authScopeProvider.guardMerchantRequests(transport, configuredOrigin, commandStore, onDenied),
+                    syncTransport = transport,
                     baseOrigin = configuredOrigin,
                     allowHttpLoopback = allowHttpLoopback,
                     commandStore = commandStore,

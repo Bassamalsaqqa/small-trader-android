@@ -2,6 +2,13 @@ package com.example.data.mobile.integration
 
 import com.example.data.mobile.outbox.testOutboxRepository
 import android.content.Context
+import com.example.data.ProductionTraderRepository
+import com.example.data.mobile.offline.InMemoryOfflineLeaseStore
+import com.example.data.mobile.outbox.CommandStatus
+import com.example.data.mobile.outbox.RoomMerchantCommandStore
+import com.example.data.mobile.client.MobileMerchantApiClient
+import com.example.data.mobile.merchantread.MerchantReadClient
+import com.example.ui.WorkspaceScope
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.mobile.contract.CanonicalJsonSerializer
 import com.example.data.mobile.contract.ClientUuid
@@ -102,6 +109,7 @@ class AuthDenialOutboxLockIntegrationTest {
     private class MockIntegrationTransport : ReadClientTransport {
         var return401OnBootstrap: Boolean = false
         var return401OnProducts: Boolean = false
+        var beforeProductDenial: () -> Unit = {}
 
         override fun execute(request: TransportRequest): TransportResponse {
             val path = request.path
@@ -113,6 +121,7 @@ class AuthDenialOutboxLockIntegrationTest {
                 )
             }
             if (path.contains("/products") && return401OnProducts) {
+                beforeProductDenial()
                 return TransportResponse(
                     statusCode = 401,
                     headers = mapOf("content-type" to "application/json"),
@@ -209,6 +218,202 @@ class AuthDenialOutboxLockIntegrationTest {
         )
         sessionStore.saveSession(record)
     }
+
+    @Test fun initialSettingsDenialCannotPublishCachedWorkspace() = runBlocking(Dispatchers.IO) {
+        persistValidSession()
+        val coordinator = createCoordinator()
+        assertTrue(coordinator.restoreSession() is CoordinatorResult.Success)
+        val ready = coordinator.authState as StaffAuthState.ReadReady
+        var locked = false
+        var published = false
+        val denied = object : ReadClientTransport {
+            override fun execute(request: TransportRequest): TransportResponse {
+                assertTrue(request.path.endsWith("/settings/business"))
+                return TransportResponse(401, body = "{}")
+            }
+        }
+        com.example.ui.openWorkspaceRepository(
+            context, coordinator, { coordinator }, ready, coordinator.currentGeneration,
+            denied, baseOrigin, false, onDenied = { locked = true }
+        ) { result ->
+            published = true
+            result.getOrNull()?.close()
+        }
+        assertTrue(locked)
+        assertFalse(published)
+        assertTrue(coordinator.authState is StaffAuthState.Locked)
+    }
+
+    @Test fun products401LocksWorkspace() = merchantRead(route = "products")
+    @Test fun customers401LocksWorkspace() = merchantRead(route = "customers")
+    @Test fun purchases401LocksWorkspace() = merchantRead(route = "purchases")
+    @Test fun customer403KeepsWorkspace() = merchantRead(route = "customers", readStatus = 403)
+
+    @Test fun foreignAndUnauthenticatedFailuresCannotLockWorkspace() = runBlocking(Dispatchers.IO) {
+        persistValidSession()
+        val coordinator = createCoordinator()
+        assertTrue(coordinator.restoreSession() is CoordinatorResult.Success)
+        val ready = coordinator.authState as StaffAuthState.ReadReady
+        val scope = WorkspaceScope(coordinator, { coordinator }, ready, coordinator.currentGeneration)
+        val guarded = scope.guardMerchantRequests(object : ReadClientTransport {
+            override fun execute(request: TransportRequest) = TransportResponse(401, body = "")
+        }, baseOrigin, RoomMerchantCommandStore(database, cryptoEngine)) { error("Unexpected denial") }
+        val request = TransportRequest(HttpMethod.GET, "/api/mobile/v1/companies/${testCompanyUlid.value}/products",
+            baseOrigin, headers = mapOf("Authorization" to "Bearer ${ready.session.token}"))
+        guarded.execute(request.copy(headers = emptyMap()))
+        guarded.execute(request.copy(headers = mapOf("Authorization" to "Bearer obsolete")))
+        guarded.execute(request.copy(path = "/api/mobile/v1/auth/logout"))
+        guarded.execute(request.copy(baseOrigin = "https://other.example"))
+        guarded.execute(request.copy(path = "/api/mobile/v1/companies/${foreignCompanyUlid.value}/products"))
+        assertTrue(coordinator.authState === ready)
+        assertNotNull(scope())
+    }
+
+    @Test fun overlappingStaffAndMerchant401DeliverOneDenial() = runBlocking(Dispatchers.IO) {
+        persistValidSession()
+        var locks = 0
+        val coordinator = createCoordinator { scope ->
+            locks++
+            bridge.onAuthDenied(scope)
+        }
+        assertTrue(coordinator.restoreSession() is CoordinatorResult.Success)
+        val ready = coordinator.authState as StaffAuthState.ReadReady
+        val generation = coordinator.currentGeneration
+        val scope = WorkspaceScope(coordinator, { coordinator }, ready, generation)
+        val old = ready.copy(session = ready.session.copy(token = "obsolete-synthetic-token"))
+        assertTrue(coordinator.denyMerchantRequest(generation, old) is CoordinatorResult.StaleOperation)
+        var notifications = 0
+        val guarded = scope.guardMerchantRequests(object : ReadClientTransport {
+            override fun execute(request: TransportRequest) = TransportResponse(401, body = "")
+        }, baseOrigin, RoomMerchantCommandStore(database, cryptoEngine)) { notifications++ }
+        transport.return401OnProducts = true
+        transport.beforeProductDenial = {
+            MobileMerchantApiClient(guarded, baseOrigin) { ready.session.token }.getCustomers(testCompanyUlid)
+        }
+        assertTrue(coordinator.getProducts() is CoordinatorResult.StaleOperation)
+        assertEquals(1, locks)
+        assertEquals(1, notifications)
+        assertTrue(coordinator.authState is StaffAuthState.Locked)
+    }
+
+    @Test fun customerPost401PersistsUnknownAckBeforeTeardownWithoutReplay() = runBlocking(Dispatchers.IO) {
+        persistValidSession()
+        val coordinator = createCoordinator()
+        assertTrue(coordinator.restoreSession() is CoordinatorResult.Success)
+        val ready = coordinator.authState as StaffAuthState.ReadReady
+        val scope = WorkspaceScope(coordinator, { coordinator }, ready, coordinator.currentGeneration)
+        val commands = RoomMerchantCommandStore(database, cryptoEngine)
+        val id = "a0000000-0000-0000-0000-000000000017"
+        val key = "custcreate-$id"
+        fun record(store: RoomMerchantCommandStore) = checkNotNull(store.findCommand(
+            testCompanyUlid.value, testActorUlid.value, ready.session.deviceUuid.value, key
+        ))
+        var posts = 0
+        var notifications = 0
+        var digest = ""
+        val delegate = object : ReadClientTransport {
+            override fun execute(request: TransportRequest): TransportResponse {
+                if (request.path.endsWith("/settings/business")) return TransportResponse(200, body = "{}")
+                assertEquals(HttpMethod.POST, request.method)
+                assertTrue(request.path.endsWith("/customers"))
+                assertEquals(key, request.headers["Idempotency-Key"])
+                assertEquals(CommandStatus.SUBMITTED, record(commands).status)
+                digest = record(commands).payloadDigest
+                posts++
+                return TransportResponse(401, body = "malformed")
+            }
+        }
+        val guarded = scope.guardMerchantRequests(delegate, baseOrigin, commands) {
+            notifications++
+            assertEquals(CommandStatus.UNKNOWN_ACK, record(commands).status)
+        }
+        val repo = ProductionTraderRepository.fromReadReady(
+            ready, outboxRepository, guarded, baseOrigin, commands, scope,
+            offlineLeaseStore = InMemoryOfflineLeaseStore(), syncTransport = delegate
+        )
+        try {
+            repeat(2) { assertTrue(repo.createCustomer("Test", "", "", id).isFailure) }
+            assertEquals(1, posts)
+            assertEquals(1, notifications)
+            assertTrue(coordinator.authState is StaffAuthState.Locked)
+            assertTrue(outboxRepository.isQueueLocked(testCompanyUlid, testActorUlid, ready.session.deviceUuid))
+        } finally {
+            repo.close()
+        }
+        database.close()
+        database = OutboxDatabase.buildDatabase(context, name = dbFile.absolutePath, allowMainThreadQueries = true)
+        val reopened = RoomMerchantCommandStore(database, cryptoEngine)
+        val stored = record(reopened)
+        assertEquals(CommandStatus.UNKNOWN_ACK, stored.status)
+        assertEquals(digest, stored.payloadDigest)
+        assertEquals(id, stored.commandId)
+        assertTrue(String(reopened.decryptPayload(stored), Charsets.UTF_8).contains("Test"))
+    }
+
+    @Test fun settings401OnFirstLoad() = merchantRead(settingsStatus = 401)
+    @Test fun invoice401AfterSettings() = merchantRead()
+    @Test fun invoice403KeepsSession() = merchantRead(readStatus = 403)
+    @Test fun settings403KeepsSession() = merchantRead(settingsStatus = 403)
+    @Test fun delayedInvoice401PreservesReplacement() = merchantRead(replace = true)
+
+    private fun merchantRead(settingsStatus: Int = 200, readStatus: Int = 401, replace: Boolean = false, route: String = "sales/invoices") =
+        runBlocking(Dispatchers.IO) {
+            var invalidations = 0
+            val coordinator = DefaultStaffSessionCoordinator(
+                readClient = readClient, sessionStore = sessionStore, authDenialListener = bridge,
+                clock = testClock, invalidateOfflineBootstrap = { invalidations++ }
+            )
+            persistValidSession()
+            assertTrue(coordinator.restoreSession() is CoordinatorResult.Success)
+            val ready = coordinator.authState as StaffAuthState.ReadReady
+            val device = ready.session.deviceUuid
+            val scope = WorkspaceScope(coordinator, { coordinator }, ready, coordinator.currentGeneration)
+            val event = OutboxTestFixtures.createSampleEventV2(
+                companyId = testCompanyUlid, actorId = testActorUlid, deviceId = device,
+                localReceiptNumber = "MERCHANT-001"
+            )
+            assertTrue(outboxRepository.captureSaleV2(
+                companyId = testCompanyUlid, actorId = testActorUlid, deviceId = device,
+                currencyMinorUnits = 2, event = event
+            ) is CaptureResult.Created)
+            var notifications = 0
+            val guarded = scope.guardMerchantRequests(object : ReadClientTransport {
+                override fun execute(request: TransportRequest): TransportResponse {
+                    if (request.path.endsWith("/settings/business")) {
+                        return TransportResponse(settingsStatus, body = """{"default_currency_minor_units":2}""")
+                    }
+                    assertTrue(request.path.endsWith("/$route"))
+                    if (replace) {
+                        persistValidSession(token = "synthetic-replacement")
+                        assertTrue(coordinator.restoreSession() is CoordinatorResult.Success)
+                    }
+                    return TransportResponse(readStatus, body = "{}")
+                }
+            }, baseOrigin, RoomMerchantCommandStore(database, cryptoEngine)) { notifications++ }
+            val settings = MobileMerchantApiClient(guarded, baseOrigin) { ready.session.token }
+                .getBusinessSettings(testCompanyUlid)
+            assertEquals(settingsStatus == 200, settings.isSuccess)
+            if (settings.isSuccess) {
+                val api = MobileMerchantApiClient(guarded, baseOrigin) { ready.session.token }
+                when (route) {
+                    "products" -> api.getProducts(testCompanyUlid)
+                    "customers" -> api.getCustomers(testCompanyUlid)
+                    "purchases" -> api.getPurchases(testCompanyUlid)
+                    else -> MerchantReadClient(guarded, baseOrigin).getSalesInvoices(testCompanyUlid, token = ready.session.token)
+                }
+            }
+            val denied = !replace && (settingsStatus == 401 || settingsStatus == 200 && readStatus == 401)
+            assertEquals(denied, coordinator.authState is StaffAuthState.Locked)
+            assertEquals(if (denied) 1 else 0, notifications)
+            assertEquals(notifications, invalidations)
+            assertEquals(denied, outboxRepository.isQueueLocked(testCompanyUlid, testActorUlid, device))
+            if (replace) assertTrue((coordinator.authState as StaffAuthState.ReadReady).session.token == "synthetic-replacement")
+            if (denied) assertFalse(scope.permitsCapture(testCompanyUlid, testActorUlid, device))
+            val record = outboxRepository.getRecord(testCompanyUlid, testActorUlid, device, event.clientEventId)!!
+            assertEquals(event.computePayloadDigest().value, record.event.payloadDigest)
+            assertEquals((if (denied) OutboxStatus.AUTH_BLOCKED else OutboxStatus.PENDING).wireValue,
+                record.deliveryState.status)
+        }
 
     @Test
     fun testAccepted401CompositionThroughListenerLocksEmptyRoomQueueThenV2CaptureProducesAuthBlocked() = runBlocking(Dispatchers.IO) {

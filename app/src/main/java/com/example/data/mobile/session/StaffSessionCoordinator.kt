@@ -26,6 +26,9 @@ import java.util.concurrent.atomic.AtomicLong
  * encrypted session persistence, scoped read queries, and logout with generation guards.
  */
 interface StaffSessionCoordinator {
+    /** Accept only a denial for the exact session that sent this request. */
+    fun denyMerchantRequest(generation: Long, ready: StaffAuthState.ReadReady): CoordinatorResult<Nothing>
+
     /** Current observable lifecycle state. */
     val authState: StaffAuthState
 
@@ -367,11 +370,16 @@ class DefaultStaffSessionCoordinator(
         }
     }
 
+    override fun denyMerchantRequest(generation: Long, ready: StaffAuthState.ReadReady): CoordinatorResult<Nothing> =
+        handleTokenDenied(generation, ready.bootstrap.companyId, ready.session.actorUlid, ready)
+
     private fun handleTokenDenied(
-        opGen: Long, companyId: ServerUlid, actorId: ServerUlid
+        opGen: Long, companyId: ServerUlid, actorId: ServerUlid,
+        expectedReady: StaffAuthState.ReadReady? = null
     ): CoordinatorResult<Nothing> {
         val scope = synchronized(stateLock) {
             if (opGen != generation.get()) return CoordinatorResult.StaleOperation()
+            if (expectedReady != null && _authState !== expectedReady) return CoordinatorResult.StaleOperation()
             _authState = StaffAuthState.Locked(LockReason.AuthDenied())
             val deviceId = try {
                 sessionStore.installationId
@@ -1028,6 +1036,7 @@ class DefaultStaffSessionCoordinator(
         networkCategory: String,
         block: (token: String, companyId: ServerUlid) -> ReadClientResult<T>
     ): CoordinatorResult<T> {
+        val dispatched: StaffAuthState.ReadReady
         val opGen: Long
         val token: String
         val companyId: ServerUlid
@@ -1048,6 +1057,7 @@ class DefaultStaffSessionCoordinator(
                 return CoordinatorResult.Error("Session expired at ${ready.session.expiresAt}")
             }
 
+            dispatched = ready
             token = ready.session.token
             companyId = ready.session.selectedCompanyId
                 ?: return CoordinatorResult.Error("Session lacks selected company ID")
@@ -1066,10 +1076,11 @@ class DefaultStaffSessionCoordinator(
         }
 
         if (result is ReadClientResult.Auth401) {
-            return handleTokenDenied(opGen, companyId, actorUlid)
+            return handleTokenDenied(opGen, companyId, actorUlid, dispatched)
         }
         if (result is ReadClientResult.Forbidden403 && result.error.code == "FORBIDDEN_TENANT_MISMATCH") {
-            handleTokenDenied(opGen, companyId, actorUlid)
+            val denial = handleTokenDenied(opGen, companyId, actorUlid, dispatched)
+            if (denial is CoordinatorResult.StaleOperation) return denial
             return CoordinatorResult.Forbidden()
         }
 

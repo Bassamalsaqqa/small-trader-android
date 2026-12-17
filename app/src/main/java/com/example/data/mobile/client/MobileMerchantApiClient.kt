@@ -36,6 +36,10 @@ import com.example.model.PaymentAllocationInput
 import com.example.model.WesternFormatters
 
 private val MOBILE_COMPANY_PATH_REGEX = Regex("^/api/mobile/v[12]/companies/([0-7][0-9A-HJKMNP-TV-Z]{25})(?:/|\$)")
+
+internal fun extractCompanyIdFromPath(path: String): String? =
+    MOBILE_COMPANY_PATH_REGEX.find(path)?.groupValues?.getOrNull(1)
+
 private val SAFE_AUTHORITATIVE_ERROR_CODE_REGEX = Regex("^[A-Z0-9_]{1,64}\$")
 
 /**
@@ -118,9 +122,6 @@ class MobileMerchantApiClient(
         val companyId: String?,
         val idempotencyKey: String?
     )
-
-    private fun extractCompanyIdFromPath(path: String): String? =
-        MOBILE_COMPANY_PATH_REGEX.find(path)?.groupValues?.getOrNull(1)
 
     private fun headerIgnoreCase(headers: Map<String, String>, name: String): String? =
         headers.entries.firstOrNull { it.key.equals(name, ignoreCase = true) }?.value

@@ -398,6 +398,37 @@ class StaffWorkspaceViewModelTest {
     }
 
     @Test
+    fun merchantDenialRejectsStaleNotificationThenClearsWorkspace() = runTest(testDispatcher) {
+        fakeCoordinator.authState = fakeCoordinator.createReadReadyState(testCompanyId1, "Al-Zaytouna")
+        fakeCoordinator.restoreResult = CoordinatorResult.Success(fakeCoordinator.authState, generation = 1L, companyId = testCompanyId1)
+
+        val vm = StaffWorkspaceViewModel(
+            coordinator = fakeCoordinator,
+            configuredOrigin = "https://small-trader.example.com",
+            ioDispatcher = testDispatcher
+        )
+        advanceUntilIdle()
+
+        assertEquals(1, vm.uiState.value.products.size)
+
+        vm.merchantRequestDenied(fakeCoordinator, 1L, testCompanyId1.value)
+        advanceUntilIdle()
+        assertEquals(StaffWorkspacePhase.READ_READY, vm.uiState.value.phase)
+
+        fakeCoordinator.authState = StaffAuthState.Locked(com.example.data.mobile.session.LockReason.AuthDenied())
+        vm.merchantRequestDenied(fakeCoordinator, 0L, testCompanyId1.value)
+        advanceUntilIdle()
+        assertEquals(StaffWorkspacePhase.READ_READY, vm.uiState.value.phase)
+        assertEquals(1, vm.uiState.value.products.size)
+
+        vm.merchantRequestDenied(fakeCoordinator, 1L, testCompanyId1.value)
+        advanceUntilIdle()
+        assertEquals(StaffWorkspacePhase.LOCKED, vm.uiState.value.phase)
+        assertTrue(vm.uiState.value.products.isEmpty())
+        assertTrue(vm.uiState.value.customers.isEmpty())
+    }
+
+    @Test
     fun authDenial401_clearsDataImmediately_andLocksSession() = runTest(testDispatcher) {
         fakeCoordinator.authState = fakeCoordinator.createReadReadyState(testCompanyId1, "Al-Zaytouna")
         fakeCoordinator.restoreResult = CoordinatorResult.Success(fakeCoordinator.authState, generation = 1L, companyId = testCompanyId1)
@@ -1532,6 +1563,8 @@ class FakeStaffSessionCoordinator(
     private val initialActorId: ServerUlid,
     private val installId: ClientUuid
 ) : StaffSessionCoordinator {
+
+    override fun denyMerchantRequest(generation: Long, ready: StaffAuthState.ReadReady): CoordinatorResult<Nothing> = CoordinatorResult.StaleOperation()
 
     override var authState: StaffAuthState = StaffAuthState.LoggedOut
     override val installationId: ClientUuid = installId

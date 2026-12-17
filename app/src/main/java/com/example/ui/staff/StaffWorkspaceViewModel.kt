@@ -2048,6 +2048,15 @@ class StaffWorkspaceViewModel(
         }
     }
 
+    internal fun merchantRequestDenied(source: StaffSessionCoordinator, generation: Long, company: String) {
+        viewModelScope.launch {
+            val state = source.authState
+            if (coordinator === source && (state is StaffAuthState.Locked || state is StaffAuthState.StorageFailed)) {
+                handleSelectorDenial(generation, company)
+            }
+        }
+    }
+
     /**
      * Canonical handler for authentication denial (401), membership forbidden (403),
      * and session expiration from selector candidate fetching and query operations.

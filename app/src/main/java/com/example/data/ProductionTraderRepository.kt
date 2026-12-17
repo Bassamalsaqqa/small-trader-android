@@ -5345,7 +5345,9 @@ class ProductionTraderRepository(
             authoritativeMinorUnits: Int? = null,
             merchantReadClient: MerchantReadClient? = null,
             offlineLeaseStore: OfflineLeaseStore,
-            allowHttpLoopback: Boolean = false
+            allowHttpLoopback: Boolean = false,
+            // SaleSyncCoordinator owns its own denial and queue transitions.
+            syncTransport: ReadClientTransport = transport
         ): ProductionTraderRepository {
             val bootstrap = readReady.bootstrap
             val session = readReady.session
@@ -5369,7 +5371,7 @@ class ProductionTraderRepository(
             )
 
             val saleSyncGateway = HttpSaleSyncGateway(
-                transport = transport,
+                transport = syncTransport,
                 baseOrigin = baseOrigin,
                 tokenProvider = tokenProvider
             )
