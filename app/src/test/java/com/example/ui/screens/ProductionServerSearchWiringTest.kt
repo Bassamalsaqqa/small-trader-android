@@ -80,7 +80,7 @@ class ProductionServerSearchWiringTest {
     )
     private val defaultUnit = ProductDefaultUnit(
         unitId = ServerUlid.parse("01JCV8X9M2NQW3TYZ4R5S6789E"),
-        productUnitId = ServerUlid.parse("01JCV8X9M2NQW3TYZ4R5S6789P"),
+        productUnitId = baseUnit.id,
         conversionToBase = PositiveDecimalQuantity("1.000000"),
         salePrice = MoneyAmount("10.00")
     )
@@ -167,6 +167,10 @@ class ProductionServerSearchWiringTest {
 
         val mockTransport = object : ReadClientTransport {
             override fun execute(request: TransportRequest): TransportResponse {
+                if (request.method == HttpMethod.GET && request.path.endsWith("/products/${skuBarcodeProduct.id.value}")) {
+                    return TransportResponse(200, emptyMap(),
+                        """{"id":"${skuBarcodeProduct.id.value}","sale_unit_id":"${baseUnit.id.value}","sale_barcode":"${skuBarcodeProduct.barcode}"}""")
+                }
                 if (request.method == HttpMethod.GET && request.path.endsWith("/products")) {
                     val search = request.queryParams["search"]
                     val limit = request.queryParams["limit"]?.toIntOrNull() ?: 30
@@ -251,6 +255,8 @@ class ProductionServerSearchWiringTest {
         val filteredBarcode = vm.uiState.value.filteredProducts
         assertEquals("Search by Barcode must return matching item beyond first 30", 1, filteredBarcode.size)
         assertEquals("SKU-TARGET-99", filteredBarcode[0].sku)
+
+        assertEquals("Verified sale barcode", skuBarcodeProduct.barcode, filteredBarcode.single().barcode)
 
         // Add third product to basket
         vm.addProductToBasket(filteredBarcode[0], 3)
@@ -351,7 +357,11 @@ class ProductionServerSearchWiringTest {
     }
 
     private fun ProductCatalogItem.toJsonString(): String =
-        """{"id":"${id.value}","sku":"$sku","barcode":${if (barcode != null) "\"$barcode\"" else "null"},"name":"$name","unit_price":${if (unitPrice != null) "\"${unitPrice.lexeme}\"" else "null"},"tax_rate":${if (taxRate != null) "\"${taxRate.lexeme}\"" else "null"},"tax_rate_id":${if (taxRateId != null) "\"${taxRateId.value}\"" else "null"},"is_tracked":$isTracked,"available_quantity":"${availableQuantity.lexeme}","base_unit":{"id":"${baseUnit.id.value}","code":"${baseUnit.code}","name":"${baseUnit.name}"},"default_unit":{"unit_id":"${defaultUnit.unitId.value}","product_unit_id":"${defaultUnit.productUnitId.value}","conversion_to_base":"${defaultUnit.conversionToBase.lexeme}","sale_price":${if (defaultUnit.salePrice != null) "\"${defaultUnit.salePrice.lexeme}\"" else "null"}},"units":[]}"""
+        """{"id":"${id.value}","sku":"$sku","barcode":${if (barcode != null) "\"$barcode\"" else "null"},"name":"$name","unit_price":${if (unitPrice != null) "\"${unitPrice.lexeme}\"" else "null"},"tax_rate":${if (taxRate != null) "\"${taxRate.lexeme}\"" else "null"},"tax_rate_id":${if (taxRateId != null) "\"${taxRateId.value}\"" else "null"},"is_tracked":$isTracked,"available_quantity":"${availableQuantity.lexeme}","base_unit":{"id":"${baseUnit.id.value}","code":"${baseUnit.code}","name":"${baseUnit.name}"},"default_unit":{"unit_id":"${defaultUnit.unitId.value}","product_unit_id":"${defaultUnit.productUnitId.value}","conversion_to_base":"${defaultUnit.conversionToBase.lexeme}","sale_price":${if (defaultUnit.salePrice != null) "\"${defaultUnit.salePrice.lexeme}\"" else "null"}},"units":[{
+            "product_unit_id":"${defaultUnit.productUnitId.value}","unit_id":"${defaultUnit.unitId.value}",
+            "code":"${baseUnit.code}","name":"${baseUnit.name}","conversion_to_base":"${defaultUnit.conversionToBase.lexeme}",
+            "is_base":true,"is_default_sale":true,"sale_price":"${defaultUnit.salePrice?.lexeme}"
+        }]}"""
 
     private fun CustomerDirectoryItem.toJsonString(): String =
         """{"id":"${id.value}","code":${if (code != null) "\"$code\"" else "null"},"name":"$name","phone":${if (phone != null) "\"$phone\"" else "null"},"is_walk_in":$isWalkIn}"""
