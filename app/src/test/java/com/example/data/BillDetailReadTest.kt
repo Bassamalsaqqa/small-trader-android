@@ -66,6 +66,35 @@ class BillDetailReadTest {
         assertTrue(runCatching { parse("-1") }.isFailure)
     }
 
+    @Test fun receiptProductUsesOneScopedReadAndRejectsUnverifiedStock() = runBlocking {
+        val repo = repository(access + "inventory.stock.transfer")
+        val sku = "01JCV8X9M2NQW3TYZ4R5S00014"
+        val warehouse = "01JMB000000000000000000003"
+        val item = """{"id":"$sku","sku":"SKU","barcode":null,"name":"Test","unit_price":null,
+            "tax_rate":null,"tax_rate_id":null,"is_tracked":true,"available_quantity":"0.000000",
+            "base_unit":{"id":"$id","code":"PCS","name":"Piece"},
+            "default_unit":{"unit_id":"$id","product_unit_id":"$id","conversion_to_base":"1.000000","sale_price":null},
+            "units":[]}"""
+        fun page(row: String) = TransportResponse(200, body = """{"company_id":"${company.value}",
+            "generated_at":"2026-12-01T10:00:00Z","lookup_context":{"mode":"exact_ids","schema_version":"1",
+            "warehouse_id":"$warehouse","requested_ids":["$sku"]},"products":[$row]}""")
+        respond = { page(item) }
+        assertEquals(sku, repo.receiptProduct(sku)?.id)
+        assertEquals(HttpMethod.GET, requests.single().method)
+        assertEquals("/api/mobile/v1/companies/${company.value}/products", requests.single().path)
+        assertEquals(mapOf("ids" to sku, "warehouse_id" to warehouse), requests.single().queryParams)
+        assertTrue(repo.getProducts().isEmpty())
+        respond = { page("") }
+        assertNull(repo.receiptProduct(sku))
+        respond = { page(item.replace("true", "false")) }
+        assertNull(repo.receiptProduct(sku))
+        respond = { TransportResponse(403, body = "{}") }
+        assertTrue(runCatching { repo.receiptProduct(sku) }.isFailure)
+        respond = { generation++; page(item) }
+        assertTrue(runCatching { repo.receiptProduct(sku) }.isFailure)
+        assertEquals(5, requests.size)
+    }
+
     @Test fun explicitReadOnlyAndExactMixedLines() = runBlocking {
         val repo = repository()
         assertFalse(PurchasesFilter.TEXT_ONLY.matches(summary))

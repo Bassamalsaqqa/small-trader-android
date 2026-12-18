@@ -73,6 +73,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import com.example.model.AppLanguage
 import com.example.model.Product
 import com.example.model.PurchaseBill
@@ -1008,7 +1009,7 @@ fun PhysicalGoodsReceiptDialog(
     onConfirmGrnExactWithResult: ((operationId: String, productId: String, receivedQty: BigDecimal, batchNote: String, lineId: String?, onComplete: (Result<StockMovement>) -> Unit) -> Unit)? = null
 ) {
     val session = LocalReceiptSession.current
-    val observed = session?.state?.collectAsState()?.value
+    val observed = androidx.compose.runtime.key(session) { session?.state?.collectAsState()?.value }
 
     // Multi-line support: select active line
     val lines = if (reviewLineId != null) {
@@ -1041,9 +1042,23 @@ fun PhysicalGoodsReceiptDialog(
         rememberSaveable(bill.id, lineKey) { UUID.randomUUID().toString() }
     } else ""
 
-    val expectedProduct = remember(products, selectedLine) {
-        products.firstOrNull { it.id == selectedLine?.productId && it.isStockTracked }
+    val listedProduct = remember(products, selectedLine) {
+        products.firstOrNull { it.id == selectedLine?.productId }
     }
+    // Resolve only a fresh attempt. Replays use the saved terms even without catalog access.
+    val lookupId = selectedLine?.productId?.takeIf {
+        session != null && ready && pending == null && listedProduct == null && reviewLineId == null &&
+            !bill.isReceived && !selectedLine.isReceived && selectedLine.pendingQuantityExact.signum() > 0
+    }
+    var resolvedProduct by remember(session, submissionId, lineKey, lookupId) { mutableStateOf<Product?>(null) }
+    var checkingProduct by remember(session, submissionId, lineKey, lookupId) { mutableStateOf(lookupId != null) }
+    LaunchedEffect(session, submissionId, lineKey, lookupId) {
+        if (session != null && lookupId != null) {
+            resolvedProduct = session.resolveProduct(lookupId)
+            checkingProduct = false
+        }
+    }
+    val expectedProduct = listedProduct?.takeIf { it.isStockTracked } ?: resolvedProduct
 
     val maxReceivableQtyExact = if (selectedLine != null) {
         selectedLine.pendingQuantityExact
@@ -1081,6 +1096,10 @@ fun PhysicalGoodsReceiptDialog(
     val remainingAfterThis = remainingAfterThisExact.toInt()
 
     AlertDialog(
+        // Measure against the display like BillDialog so the editable form can resize
+        // without cycling through platform wrap-content window constraints.
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+        modifier = Modifier.padding(horizontal = 16.dp),
         onDismissRequest = {
             if (!isSubmittingGrn) {
                 closeReceipt()
@@ -1329,7 +1348,12 @@ fun PhysicalGoodsReceiptDialog(
                             )
                         }
                     }
-                } else {
+                } else if (checkingProduct || (session != null && (attempt == null || attempt.loading))) {
+                    Text(lang.tr("جارٍ التحقق من الاستلام…", "Checking receipt…"))
+                } else if (lookupId != null) {
+                    Text(lang.tr("تعذر التحقق من تتبع مخزون الصنف. أغلق السند وأعد المحاولة.",
+                        "Cannot verify stock tracking. Close and reopen the receipt to retry."))
+                } else if (session == null || ready) {
                     Text(
                         text = lang.tr(
                             "هذه الفاتورة لا تحتوي على صنف محدد قابل للتتبع المخزني.",

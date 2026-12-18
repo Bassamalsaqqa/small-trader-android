@@ -83,7 +83,7 @@ class TraderViewModel(
 
     private val productionRepository = repository as? ProductionTraderRepository
     internal val billReader: (suspend (PurchaseBill) -> PurchaseBill)? = productionRepository?.let { it::readBillDetail }
-    internal val receiptSession = productionRepository?.let { ReceiptSession(viewModelScope, it::receiptHistory) }
+    internal val receiptSession = productionRepository?.let { ReceiptSession(viewModelScope, it::receiptProduct, it::receiptHistory) }
     private val recoverSales = productionRepository?.takeIf { it.supportsSaleRecovery }
     private val initialSession = repository.getCurrentSession()
     private val initialProducts = repository.getProducts()

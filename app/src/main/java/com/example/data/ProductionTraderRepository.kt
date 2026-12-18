@@ -4260,6 +4260,12 @@ class ProductionTraderRepository(
         val completed: Map<String, ReceiptDraft> = emptyMap()
     )
 
+    internal suspend fun receiptProduct(id: String): Product? {
+        val batch = lookupProductsByIds(listOf(id), defaultWarehouse.id.value).getOrThrow()
+        // The scoped endpoint omits inactive and inaccessible products.
+        return batch.productsById[id]?.takeIf { it.isTracked }?.let(::mapProductFromCatalog)
+    }
+
     internal suspend fun receiptHistory(bill: String, line: String): ReceiptHistory = withContext(ioDispatcher) {
         requireActiveScope()
         val matches = commandStore.receiptsForLine(companyId.value, actorId.value, deviceId.value, line)

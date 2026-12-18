@@ -179,25 +179,93 @@ class BillDetailUiTest {
         ui.onNodeWithTag("grn_qty_input").assertDoesNotExist()
     }
 
-    @Test fun restartPartialOutsideCatalogPurchases() = partialOutsideCatalog(false)
+    @Test fun restartPartialOutsideCatalogPurchases() = outsideCatalog(false, recovery = true)
 
-    @Test fun restartPartialOutsideCatalogSupplier() = partialOutsideCatalog(true)
+    @Test fun restartPartialOutsideCatalogSupplier() = outsideCatalog(true, recovery = true)
 
-    private fun partialOutsideCatalog(fromSupplier: Boolean) {
+    @Test fun listedReceiptEnglish() = listedReceipt(AppLanguage.EN)
+    @Test fun listedReceiptArabic() = listedReceipt(AppLanguage.AR)
+
+    private fun listedReceipt(language: AppLanguage) {
+        val bill = summary.copy(summaryOnly = false, lines = listOf(
+            line.copy(receiptComplete = false, receivedQuantityExact = BigDecimal.ZERO, documentUnitName = "box")))
+        val sent = mutableListOf<List<String>>()
+        ui.setContent {
+            SmallTraderTheme(darkTheme = false, isRtl = language == AppLanguage.AR) {
+                PhysicalGoodsReceiptDialog(bill, listOf(product), language, {},
+                    onConfirmGrnExactWithResult = { _, sku, qty, _, row, _ ->
+                        sent.add(listOf(sku, qty.toPlainString(), checkNotNull(row)))
+                    })
+            }
+        }
+        ui.onNodeWithTag("confirm_grn_submit_button").assertIsEnabled()
+        ui.onNodeWithTag("grn_qty_input").performTextReplacement("0.500001")
+        ui.onNodeWithTag("confirm_grn_submit_button").performClick()
+        ui.runOnIdle { assertEquals(listOf(listOf(product.id, "0.500001", line.id)), sent) }
+    }
+
+    @Test fun freshOutsideCatalogPurchasesEnglishLarge() = outsideCatalog(false, recovery = false)
+    @Test fun freshOutsideCatalogSupplierArabicLarge() = outsideCatalog(true, recovery = false)
+
+    @Test fun changingReceiptSessionEnglishLarge() = changingReceiptSession(AppLanguage.EN)
+    @Test fun changingReceiptSessionArabicLarge() = changingReceiptSession(AppLanguage.AR)
+
+    @Config(qualifiers = "w320dp-h470dp")
+    @Test fun changingReceiptSessionArabicCompact() = changingReceiptSession(AppLanguage.AR)
+
+    @Config(qualifiers = "w320dp-h470dp")
+    @Test fun changingReceiptSessionDropsOldProductAndFailsClosed() = changingReceiptSession(AppLanguage.EN)
+
+    private fun changingReceiptSession(language: AppLanguage) {
+        val bill = summary.copy(summaryOnly = false, lines = listOf(
+            line.copy(receiptComplete = false, receivedQuantityExact = BigDecimal.ZERO)))
+        fun session(read: suspend (String) -> Product?) =
+            ReceiptSession(CoroutineScope(Dispatchers.Unconfined), read) { _, _ -> ReceiptHistory() }
+        val active = mutableStateOf(session { product })
+        ui.setContent {
+            SmallTraderTheme(darkTheme = false, isRtl = language == AppLanguage.AR) {
+                CompositionLocalProvider(LocalReceiptSession provides active.value) {
+                    PhysicalGoodsReceiptDialog(bill, emptyList(), language, {},
+                        onConfirmGrnExactWithResult = { _, _, _, _, _, _ -> fail("unexpected submission") })
+                }
+            }
+        }
+        ui.onNodeWithTag("confirm_grn_submit_button").assertIsEnabled()
+        for (replacement in listOf(session { throw SecurityException() }, session { null },
+            session { product.copy(isStockTracked = false) }, session { product.copy(id = "wrong") })) {
+            ui.runOnIdle { active.value = replacement }
+            ui.onNodeWithTag("confirm_grn_submit_button").assertIsNotEnabled()
+            ui.onNodeWithTag("grn_qty_input").assertDoesNotExist()
+            val warning = if (language == AppLanguage.AR) "تعذر التحقق من تتبع مخزون الصنف" else "Cannot verify stock tracking"
+            ui.onNodeWithText(warning, substring = true).assertExists()
+        }
+    }
+
+    @Config(qualifiers = "w320dp-h470dp")
+    @Test fun freshOutsideCatalogPurchasesEnglish() = outsideCatalog(false, recovery = false)
+    @Config(qualifiers = "w320dp-h470dp")
+    @Test fun freshOutsideCatalogSupplierArabic() = outsideCatalog(true, recovery = false)
+
+    private fun outsideCatalog(fromSupplier: Boolean, recovery: Boolean) {
         val supplier = repo.getSuppliers().first()
         val bill = summary.copy(supplierId = supplier.id)
         val screen = state.copy(
-            products = emptyList(), suppliers = listOf(supplier), selectedSupplierForDetail = supplier,
+            products = List(50) { product.copy(id = "other-$it") }, suppliers = listOf(supplier), selectedSupplierForDetail = supplier,
             purchaseBills = listOf(bill), language = if (fromSupplier) AppLanguage.AR else AppLanguage.EN
         )
-        val session = ReceiptSession(CoroutineScope(Dispatchers.Unconfined)) { billId, lineId ->
+        val reads = mutableListOf<String>()
+        val response = CompletableDeferred<Product?>()
+        val session = ReceiptSession(CoroutineScope(Dispatchers.Unconfined), readProduct = {
+            reads.add(it)
+            response.await()
+        }) { billId, lineId ->
             check(billId == bill.id && lineId == line.id)
-            ReceiptHistory(pending = ReceiptDraft("original", BigDecimal("0.4"), "saved", "2026-01-01", "warehouse"))
+            if (!recovery) ReceiptHistory() else ReceiptHistory(pending = ReceiptDraft("original", BigDecimal("0.4"), "saved", "2026-01-01", "warehouse"))
         }
         val reader: suspend (PurchaseBill) -> PurchaseBill = {
             it.copy(summaryOnly = false, lines = listOf(line.copy(
-                receiptComplete = false, receivedQuantityExact = BigDecimal("0.4"),
-                remainingQuantityExact = BigDecimal("0.6")
+                receiptComplete = false, receivedQuantityExact = if (recovery) BigDecimal("0.4") else BigDecimal.ZERO,
+                remainingQuantityExact = if (recovery) BigDecimal("0.6") else BigDecimal.ONE, documentUnitName = "box"
             )))
         }
         val sent = mutableListOf<List<String>>()
@@ -216,7 +284,27 @@ class BillDetailUiTest {
         }
         if (fromSupplier) ui.onNodeWithTag("open_bill_bill").performScrollTo().performClick()
         else ui.onNodeWithTag("purchase_bill_bill").performClick()
+        ui.runOnIdle { assertTrue(reads.isEmpty()) }
         ui.onNodeWithTag("receive_goods_button").performClick()
+        if (!recovery) {
+            ui.onNodeWithTag("confirm_grn_submit_button").assertIsNotEnabled()
+            ui.runOnIdle {
+                assertEquals(listOf(product.id), reads)
+                response.complete(product)
+            }
+            ui.onNodeWithTag("grn_qty_label").assertTextEquals("0 box")
+            ui.onNodeWithTag("grn_qty_input").performTextReplacement("0.500001")
+            ui.onNodeWithTag("confirm_grn_submit_button").performClick()
+            ui.runOnIdle {
+                assertEquals(listOf(product.id), reads)
+                val row = sent.single()
+                assertEquals(listOf(bill.id, product.id, "0.500001"), row.take(3))
+                assertEquals(line.id, row.last())
+                assertEquals(session.state.value?.operation, row[4])
+            }
+            return
+        }
+        ui.runOnIdle { assertTrue(reads.isEmpty()) }
         ui.onNodeWithTag("grn_original_quantity").assertTextContains("0.4", substring = true)
         ui.onNodeWithTag("grn_original_note").assertTextEquals("saved")
         ui.onNodeWithTag("grn_qty_input").assertDoesNotExist()

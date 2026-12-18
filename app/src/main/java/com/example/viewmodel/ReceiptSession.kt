@@ -2,6 +2,7 @@ package com.example.viewmodel
 
 import com.example.data.ProductionTraderRepository.ReceiptDraft
 import com.example.data.ProductionTraderRepository.ReceiptHistory
+import com.example.model.Product
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -26,10 +27,19 @@ internal data class ReceiptState(
 // Owned by TraderViewModel. A recreated dialog observes the same attempt and result.
 internal class ReceiptSession(
     private val scope: CoroutineScope,
+    private val readProduct: suspend (String) -> Product? = { null },
     private val lookup: suspend (String, String) -> ReceiptHistory
 ) {
     private val current = MutableStateFlow<ReceiptState?>(null)
     val state = current.asStateFlow()
+
+    suspend fun resolveProduct(id: String): Product? = try {
+        readProduct(id)?.takeIf { it.id == id && it.isStockTracked }
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (_: Exception) {
+        null
+    }
 
     fun open(bill: String, line: String) {
         val old = current.value
