@@ -280,6 +280,7 @@ class NativeMerchantWritesQualificationTest {
         val unrelated = CanonicalJsonSerializer.serialize(saved.require("lines"))
             .replace(bill.lines.single().id, "01JCV8X9M2NQW3TYZ4R5S00013").toByteArray()
         seed("other-line", unrelated)
+        assertEquals(1, store.receiptHistory(companyId.value, actorId.value, deviceId.value).count { it.commandId == "other-line" })
         assertTrue(store.receiptHistory(companyId.value, actorId.value, "other-device").isEmpty())
         assertTrue(store.receiptHistory(companyId.value, "other-actor", deviceId.value).isEmpty())
         assertTrue(store.receiptHistory("other-company", actorId.value, deviceId.value).isEmpty())
