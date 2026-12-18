@@ -984,13 +984,87 @@ CompanyScope::executeWithoutScope(function () use ($handoff, $fixtureSpecs, $ass
                 $available = $balances->where('warehouse_id', '!=', $transit->id)->sole();
                 if ((int) $movement->warehouse_id !== (int) $transit->id
                     || (int) $line->stock_movement_id !== (int) $movement->id
-                    || ! BigDecimal::of($inTransit->quantity_base)->isEqualTo('1')
-                    || ! BigDecimal::of($available->quantity_base)->isEqualTo('1')
+                    || ! BigDecimal::of($inTransit->quantity_base)->isEqualTo($field === 'paid_purchase_product' ? '0' : '1')
+                    || ! BigDecimal::of($available->quantity_base)->isEqualTo($field === 'paid_purchase_product' ? '2' : '1')
                     || ! BigDecimal::of($movement->quantity_delta_base)->isEqualTo('1.000000')
                     || ! BigDecimal::of($bill->grand_total_currency)->isEqualTo('100.000000')) {
                     throw new RuntimeException('Unexpected staged purchase movement, transit balance, available stock or total.');
                 }
                 if ($field === 'paid_purchase_product') {
+                    $events = array_map(static fn (string $row): array => json_decode($row, true, flags: JSON_THROW_ON_ERROR),
+                        file(getenv('PAIRED_PRIVATE_DIR').'/grn-proof', FILE_IGNORE_NEW_LINES));
+                    $notes = $db::table('goods_receipt_notes')->where('company_id', $company->id)
+                        ->where('purchase_id', $bill->id)->where('status', 'posted')->orderBy('id')->get();
+                    $physical = $db::table('warehouses')->where('company_id', $company->id)
+                        ->where('id', $available->warehouse_id)->where('is_transit', false)->where('is_default', true)->sole();
+                    $numbers = $db::table('document_sequences')->where('company_id', $company->id)
+                        ->where('document_type', 'goods_receipt')->sum($db::raw('next_number - 1'));
+                    if (array_column($events, 'status') !== [201, 200, 403, 201] || count($events) !== 4
+                        || $notes->count() !== 2 || (int) $numbers !== 2
+                        || $notes->pluck('idempotency_key')->unique()->count() !== 2
+                        || $notes->pluck('inventory_operation_id')->unique()->count() !== 2
+                        || $db::table('stock_movements')->where('product_id', $product->id)->count() !== 6) {
+                        throw new RuntimeException('Unexpected GRN traffic, stock legs or numbering.');
+                    }
+                    $initial = $events[0]['initial'];
+                    if (count($initial) !== 2 || (int) $initial[0]['warehouse_id'] !== (int) $transit->id
+                        || (int) $initial[1]['warehouse_id'] !== (int) $physical->id) {
+                        throw new RuntimeException('Missing staged paid purchase balances.');
+                    }
+                    $assertExactDecimal('1.000000', $initial[0]['quantity_base'], 'paid before GRN in transit');
+                    $assertExactDecimal('1.000000', $initial[1]['quantity_base'], 'paid before GRN physical');
+                    foreach ($events as $index => $event) {
+                        $tenant = $index === 2 ? $handoff['foreign_company'] : $company->public_id;
+                        $count = $index === 3 ? 2 : 1;
+                        $stock = $event['balances'];
+                        if ($event['path'] !== "/api/mobile/v1/companies/{$tenant}/purchases/{$bill->public_id}/grn"
+                            || $event['key'] !== $notes[$count - 1]->idempotency_key
+                            || ! preg_match('/^[a-f0-9]{64}$/D', $event['before'])
+                            || ($event['before'] === $event['after']) !== in_array($index, [1, 2], true)
+                            || ($index > 0 && $events[$index - 1]['after'] !== $event['before'])
+                            || $event['financialBefore'] !== $events[0]['financialBefore']
+                            || $event['financialAfter'] !== $events[0]['financialBefore']
+                            || $event['headers'] !== $count || $event['lines'] !== $count || $event['legs'] !== 2 * $count
+                            || count($stock) !== 2 || (int) $stock[0]['warehouse_id'] !== (int) $transit->id
+                            || (int) $stock[1]['warehouse_id'] !== (int) $physical->id) {
+                            throw new RuntimeException("GRN replay, authorization or posting mismatch at request {$index}.");
+                        }
+                        $assertExactDecimal($count === 1 ? '0.625000' : '0.000000', $stock[0]['quantity_base'], 'transit');
+                        $assertExactDecimal($count === 1 ? '1.375000' : '2.000000', $stock[1]['quantity_base'], 'physical');
+                    }
+                    foreach ($notes as $index => $note) {
+                        $qty = $index === 0 ? '0.375000' : '0.625000';
+                        $snapshot = json_decode($note->response_snapshot, true, flags: JSON_THROW_ON_ERROR);
+                        $issued = collect($snapshot['lines'])->sole();
+                        if ($snapshot['id'] !== $note->public_id || $snapshot['purchase_id'] !== $bill->public_id
+                            || $snapshot['receipt_date'] !== $note->receipt_date || $snapshot['grn_number'] !== $note->grn_number
+                            || $note->notes !== ($index === 0 ? 'first delivery' : 'second delivery')
+                            || (int) $note->warehouse_id !== (int) $physical->id
+                            || $snapshot['overall_receiving_status'] !== ($index === 0 ? 'partial' : 'received')
+                            || $issued['line_id'] !== $line->public_id || $issued['product_id'] !== $product->public_id
+                            || $issued['previously_received_quantity'] !== ($index === 0 ? '0.000000' : '0.375000')
+                            || $issued['remaining_quantity'] !== ($index === 0 ? '0.625000' : '0.000000')
+                            || $issued['received_now'] !== $qty) {
+                            throw new RuntimeException('Incorrect frozen GRN terms or quantities.');
+                        }
+                        $detail = $db::table('goods_receipt_note_lines')->where('company_id', $company->id)
+                            ->where('goods_receipt_note_id', $note->id)->where('purchase_line_id', $line->id)
+                            ->where('product_id', $product->id)->where('product_unit_id', $line->product_unit_id)->sole();
+                        $assertExactDecimal($qty, $detail->quantity, 'document units');
+                        $assertExactDecimal($qty, $detail->quantity_base, 'base units');
+                        $db::table('inventory_operations')->where('company_id', $company->id)->where('id', $note->inventory_operation_id)
+                            ->where('idempotency_key', 'grn_transfer_'.$note->idempotency_key)->sole();
+                        foreach ([
+                            [$detail->transfer_out_movement_id, StockMovement::TYPE_TRANSFER_OUT, $transit->id, '-'.$qty],
+                            [$detail->transfer_in_movement_id, StockMovement::TYPE_TRANSFER_IN, $physical->id, $qty],
+                        ] as [$id, $type, $warehouse, $delta]) {
+                            $leg = $db::table('stock_movements')->where('company_id', $company->id)->where('id', $id)
+                                ->where('inventory_operation_id', $note->inventory_operation_id)->where('product_id', $product->id)
+                                ->where('warehouse_id', $warehouse)->where('movement_type', $type)->sole();
+                            $assertExactDecimal($delta, $leg->quantity_delta_base, $type);
+                        }
+                    }
+                    $summary['partial_grn_replayed_once'] = true;
                     $payment = $db::table('vendor_payments')->where('company_id', $company->id)->where('vendor_id', $vendor->id)
                         ->where('idempotency_key', $bill->idempotency_key.'-pay')->where('money_account_id', $cash)
                         ->where('payment_method', 'cash')->where('currency_code', $bill->currency_code)
@@ -1063,5 +1137,9 @@ CompanyScope::executeWithoutScope(function () use ($handoff, $fixtureSpecs, $ass
             $summary['numbering'][$fixture['key']][$type] = $consumed;
         }
     }
+    if (empty($summary['partial_grn_replayed_once'])) {
+        throw new RuntimeException('Missing partial GRN proof.');
+    }
+    $assertExactDecimal('1.375000', file_get_contents(getenv('PAIRED_PRIVATE_DIR').'/grn-android-stock'), 'Android available after partial GRN');
     fwrite(STDOUT, json_encode($summary, JSON_PRETTY_PRINT | JSON_THROW_ON_ERROR).PHP_EOL);
 });

@@ -127,6 +127,93 @@ class PairedProductionSaleTest {
         read(original)
     }
 
+    private suspend fun qualifyPartialReceipt(
+        repo: ProductionTraderRepository, product: String, company: ServerUlid, foreign: ServerUlid,
+        upstream: ReadClientTransport, posts: List<Pair<TransportRequest, TransportResponse>>, evidence: File
+    ) {
+        val bill = repo.getPurchaseBills().single { it.lines.singleOrNull()?.productId == product }
+        val line = bill.lines.single()
+        val path = "/api/mobile/v1/companies/${company.value}/purchases/${bill.id}/grn"
+        val op = java.util.UUID.randomUUID().toString()
+        val next = java.util.UUID.randomUUID().toString()
+        fun checkDetail(received: String, remaining: String, complete: Boolean) {
+            val current = repo.getPurchaseBills().single { it.id == bill.id }
+            assertEquals(complete, current.isReceived)
+            assertEquals(0, BigDecimal("100").compareTo(current.totalExact))
+            assertEquals(0, BigDecimal("25").compareTo(current.paidExact))
+            val item = current.lines.single()
+            assertEquals(line.id, item.id)
+            assertEquals(0, BigDecimal(received).compareTo(item.receivedQuantityExact))
+            assertEquals(0, BigDecimal(remaining).compareTo(item.pendingQuantityExact))
+        }
+        assertTrue(repo.submitReceipt(bill.id, product, BigDecimal("0.375"), "first delivery", op, line.id).isFailure)
+        val (sent, response) = posts.single()
+        assertEquals(path, sent.path)
+        assertEquals(201, response.statusCode)
+        assertEquals("grn-$op", sent.headers["Idempotency-Key"])
+        val original = StrictJsonParser.parseObject(checkNotNull(sent.body))
+        val item = original.require("lines").asArray().elements.single().asObject()
+        assertEquals(line.id, item.require("purchase_line_id").asString())
+        assertEquals("0.375000", item.require("quantity").asString())
+        val pending = checkNotNull(repo.receiptHistory(bill.id, line.id).pending)
+        assertEquals(op, pending.operation)
+        assertEquals("first delivery", pending.note)
+        assertEquals(pending.note, original.require("notes").asString())
+        assertEquals(pending.date, original.require("receipt_date").asString())
+        assertEquals(pending.warehouse, original.require("destination_warehouse_id").asString())
+        assertEquals(BigDecimal("0.375000"), pending.quantity)
+        fun status() = repo.commandStore.findCommand(company.value, repo.actorId.value, repo.deviceId.value, "grn-$op")?.status
+        assertEquals(CommandStatus.UNKNOWN_ACK, status())
+        assertTrue(repo.submitReceipt(bill.id, product, pending.quantity, "changed", op, line.id, recovering = true).isFailure)
+        assertTrue(repo.submitReceipt(bill.id, product, BigDecimal("0.625"), "second delivery", next, line.id).isFailure)
+        assertEquals(1, posts.size)
+
+        val first = repo.submitReceipt(bill.id, product, pending.quantity, pending.note, pending.operation,
+            line.id, recovering = true).getOrThrow()
+        assertEquals(2, posts.size)
+        val (retry, replay) = posts.last()
+        assertEquals(path, retry.path)
+        assertEquals(sent.body, retry.body)
+        assertEquals(sent.headers["Idempotency-Key"], retry.headers["Idempotency-Key"])
+        assertEquals(200, replay.statusCode)
+        assertEquals("true", replay.headers.entries.single { it.key.equals("X-Idempotent-Replay", true) }.value)
+        val snapshot = StrictJsonParser.parseObject(response.body)
+        assertEquals(snapshot, StrictJsonParser.parseObject(replay.body))
+        assertEquals(first.id, snapshot.require("id").asString())
+        assertEquals("partial", snapshot.require("overall_receiving_status").asString())
+        assertEquals("0.625000", snapshot.require("lines").asArray()[0].asObject().require("remaining_quantity").asString())
+        assertEquals(0, BigDecimal("0.375").compareTo(first.deltaExact))
+        assertEquals(CommandStatus.COMPLETED, status())
+        checkDetail("0.375", "0.625", false)
+        // Compare Android's actual refreshed stock with the independent DB observation in verify.php.
+        evidence.writeText(checkNotNull(first.resultingStockExact).toPlainString())
+        Files.setPosixFilePermissions(evidence.toPath(), setOf(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE))
+        val denied = upstream.execute(TransportRequest(HttpMethod.POST, path.replace(company.value, foreign.value),
+            sent.baseOrigin, headers = sent.headers, body = sent.body))
+        assertEquals(403, denied.statusCode)
+        assertFalse(denied.body.contains(first.id))
+
+        suspend fun receiveRest(reviewed: Set<String>) = repo.submitReceipt(bill.id, product,
+            BigDecimal("0.625"), "second delivery", next, line.id, reviewedReceipts = reviewed)
+        assertTrue(receiveRest(emptySet()).isFailure)
+        assertEquals(2, posts.size)
+        val history = repo.receiptHistory(bill.id, line.id)
+        assertNull(history.pending)
+        assertEquals(setOf(first.id), history.completed.keys)
+        val reviewed = history.completed.getValue(first.id)
+        assertEquals(pending, reviewed)
+        val second = receiveRest(setOf(reviewed.operation)).getOrThrow()
+        assertEquals(3, posts.size)
+        assertEquals(path, posts.last().first.path)
+        assertEquals("grn-$next", posts.last().first.headers["Idempotency-Key"])
+        assertEquals(201, posts.last().second.statusCode)
+        assertNotEquals(first.id, second.id)
+        assertEquals(0, BigDecimal("0.625").compareTo(second.deltaExact))
+        assertEquals(0, BigDecimal("2").compareTo(checkNotNull(second.resultingStockExact)))
+        assertEquals(setOf(first.id, second.id), repo.receiptHistory(bill.id, line.id).completed.keys)
+        checkDetail("1", "0", true)
+    }
+
     private suspend fun qualifyLegacyPurchase(
         transport: ReadClientTransport, origin: String, company: ServerUlid,
         fixture: StrictJsonObject, repo: ProductionTraderRepository,
@@ -307,6 +394,7 @@ class PairedProductionSaleTest {
         val managerDevice = ClientUuid.parse(handoff.require("manager_device").asString())
         val foreignCompany = ServerUlid.parse(handoff.require("foreign_company").asString())
 
+        val grnPosts = CopyOnWriteArrayList<Pair<TransportRequest, TransportResponse>>()
         val upstream = OkHttpTransport(origin, allowHttpLoopback = true)
         var dropOnlineCommitReply = false
         var dropOnlineRequestBeforeServer = false
@@ -364,6 +452,12 @@ class PairedProductionSaleTest {
                 val exchange = RecordedHttpExchange(request.method, request.path, response.statusCode, response.body)
                 observedExchanges.add(exchange)
                 allExchanges.add(exchange)
+                if (request.method == HttpMethod.POST && request.path.endsWith("/grn")) {
+                    grnPosts.add(request to response)
+                    if (grnPosts.size == 1 && response.statusCode == 201) {
+                        throw HttpTransportException(HttpTransportException.CATEGORY_NETWORK_IO, "Dropped committed GRN ACK")
+                    }
+                }
                 if (request.method == HttpMethod.POST && request.path.endsWith("/sales/online-cash")) {
                     retainedOnlineCommit = request
                     if (dropOnlineCommitReply && response.statusCode in 200..201) {
@@ -1026,6 +1120,9 @@ class PairedProductionSaleTest {
                                         for (account in listOf(null, bootstrap.approvedCashAccount.id)) {
                                             qualifyLegacyPurchase(transport, origin, company, fixture, mgrRepo, allExchanges, account) { managerLogin.token }
                                         }
+                                        qualifyPartialReceipt(mgrRepo, fixture.require("paid_purchase_product").asString(),
+                                            company, foreignCompany, upstream, grnPosts,
+                                            File(requireNotNull(File(requireNotNull(path)).parentFile), "grn-android-stock"))
                                         // Exercise the same on-demand reads as the live expense screen.
                                         val utilities = mgrRepo.loadExpenseCategories().getOrThrow().single { it.code == "PAIR-UTIL" }
                                         mgrRepo.refreshExpenses().getOrThrow()

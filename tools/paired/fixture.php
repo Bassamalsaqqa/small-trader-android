@@ -81,6 +81,7 @@ $assignManagerMember = static function (Company $company, User $member): void {
         'money.receipt.view',
         'inventory.stock.view',
         'inventory.stock.adjust',
+        'inventory.stock.transfer',
         'purchasing.purchase.view', 'purchasing.cost.view',
         'purchasing.purchase.create', 'purchasing.purchase.post', 'money.vendor_payment.create',
         'money.expense.view',
