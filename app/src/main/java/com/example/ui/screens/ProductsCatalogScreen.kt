@@ -65,6 +65,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -126,7 +127,8 @@ fun ProductsCatalogScreen(
     val canEditProducts = state.currentSession.canEditProducts()
     val canViewCost = state.currentSession.canViewCost()
     val isDemo = state.currentSession.isDemoSession
-    var stockFilter by rememberSaveable(isDemo) { mutableStateOf(CatalogStockFilter.ALL) }
+    // Keep restored demo-only filters out of a live catalog after activity recreation.
+    var stockFilter by key(isDemo) { rememberSaveable { mutableStateOf(CatalogStockFilter.ALL) } }
     var isCreateProductOpen by rememberSaveable { mutableStateOf(false) }
     var isStockTransferPreviewOpen by rememberSaveable { mutableStateOf(false) }
 
@@ -147,7 +149,7 @@ fun ProductsCatalogScreen(
     }
     val activeProducts = if (state.isScopeInvalidated) emptyList() else state.products
     val hasMoreCatalog = !state.isScopeInvalidated && state.productsHasMore
-    val (lowOrOutCount, outOfStockCount, nonStockCount) = remember(activeProducts) {
+    val (lowOrOutCount, outOfStockCount, nonStockCount) = remember(activeProducts, isDemo) {
         var lowOrOut = 0
         var outOfStock = 0
         var nonStock = 0
@@ -159,7 +161,7 @@ fun ProductsCatalogScreen(
                 nonStock++
             }
         }
-        Triple(lowOrOut, outOfStock, nonStock)
+        Triple(if (isDemo) lowOrOut else 0, outOfStock, nonStock)
     }
     val visibleCategories = state.visibleProductCategories
     val effectiveSelectedCategory = state.effectiveSelectedCategory

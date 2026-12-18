@@ -1,6 +1,7 @@
 package com.example
 
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasScrollAction
@@ -10,6 +11,8 @@ import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
@@ -233,10 +236,11 @@ class LiveSurfacesIntegrationUiTest {
             language = AppLanguage.EN
         )
 
+        val displayed = mutableStateOf(state)
         composeTestRule.setContent {
-            SmallTraderTheme(darkTheme = false, isRtl = false) {
+            SmallTraderTheme(darkTheme = false, isRtl = displayed.value.language == AppLanguage.AR) {
                 HomeScreen(
-                    state = state,
+                    state = displayed.value,
                     onStartNewSale = {},
                     onOpenScanner = {},
                     onOpenPrinter = {},
@@ -278,6 +282,17 @@ class LiveSurfacesIntegrationUiTest {
         composeTestRule.onNodeWithText("Low stock items: 3").assertIsDisplayed().assertHasNoClickAction()
         composeTestRule.onNodeWithText("Page one only", substring = true).assertDoesNotExist()
         composeTestRule.onNodeWithTag("home_catalog_button").assertDoesNotExist()
+        composeTestRule.runOnIdle { displayed.value = state.copy(language = AppLanguage.AR) }
+        composeTestRule.onNodeWithTag("home_screen_list")
+            .performScrollToNode(hasTestTag("home_live_low_stock"))
+        composeTestRule.onNodeWithText("عدد الأصناف منخفضة المخزون: 3").assertIsDisplayed().assertHasNoClickAction()
+        for (metrics in listOf(liveMetrics.copy(lowStockCount = 0), liveMetrics.copy(lowStockCount = null), null)) {
+            composeTestRule.runOnIdle { displayed.value = displayed.value.copy(liveHomeMetrics = metrics) }
+            composeTestRule.onNodeWithTag("home_screen_list")
+                .performScrollToNode(hasTestTag("view_all_invoices_button"))
+            composeTestRule.onNodeWithTag("home_live_low_stock").assertDoesNotExist()
+            composeTestRule.onNodeWithTag("home_catalog_button").assertDoesNotExist()
+        }
         assertEquals(null, state.copy(isScopeInvalidated = true).liveLowStockCount)
         assertEquals(null, state.copy(liveHomeMetrics = null).liveLowStockCount)
     }
@@ -386,16 +401,45 @@ class LiveSurfacesIntegrationUiTest {
             language = AppLanguage.EN,
             products = listOf(fraction, empty)
         )
+        var consumed = 0
         composeTestRule.setContent {
             SmallTraderTheme(darkTheme = false, isRtl = false) {
-                ProductsCatalogScreen(state, {}, {}, {})
+                ProductsCatalogScreen(state, {}, {}, {}, launchLowStock = true, onLowStockConsumed = { consumed++ })
             }
         }
+        composeTestRule.runOnIdle { assertEquals(1, consumed) }
         composeTestRule.onNodeWithText("In stock: 0.375").assertIsDisplayed()
         composeTestRule.onNodeWithTag("catalog_stock_filter_LOW").assertDoesNotExist()
         composeTestRule.onNodeWithTag("catalog_stock_filter_OUT").performClick()
         composeTestRule.onNodeWithText("In stock: 0.375").assertDoesNotExist()
         composeTestRule.onNodeWithText("Out (0)").assertIsDisplayed()
+    }
+
+    @Test
+    @Config(qualifiers = "w393dp-h852dp-xxhdpi")
+    fun restoredDemoRestockFilterCannotHideLiveCatalogRows() {
+        val restoration = StateRestorationTester(composeTestRule)
+        val session = SampleCatalog.demoStaff.first()
+        val row = SampleCatalog.initialProducts.first().copy(
+            isStockTracked = true, stockCount = 1, stockCountExact = BigDecimal.ONE,
+            minStockThresholdExact = BigDecimal.TEN
+        )
+        var demo = true
+        restoration.setContent {
+            SmallTraderTheme(darkTheme = false, isRtl = false) {
+                ProductsCatalogScreen(
+                    TraderUiState(currentSession = session.copy(isDemoSession = demo),
+                        language = AppLanguage.EN, products = listOf(row)),
+                    {}, {}, {}
+                )
+            }
+        }
+        composeTestRule.onNodeWithTag("catalog_stock_filter_LOW").performClick().assertIsSelected()
+        demo = false
+        restoration.emulateSavedInstanceStateRestore()
+        composeTestRule.onNodeWithTag("catalog_stock_filter_ALL").assertIsSelected()
+        composeTestRule.onNodeWithTag("catalog_stock_filter_LOW").assertDoesNotExist()
+        composeTestRule.onNodeWithText("need reorder", substring = true).assertDoesNotExist()
     }
 
     @Test
