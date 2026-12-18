@@ -432,6 +432,15 @@ class OkHttpTransport(
             val responseBody = try {
                 readResponseBody(response)
             } catch (failure: Exception) {
+                // Keep malformed responses as failures, but never lose a known permission denial.
+                if (statusCode == 403 && (failure is IOException || failure is HttpTransportException)) {
+                    val category = when (failure) {
+                        is HttpTransportException -> failure.category
+                        is InterruptedIOException -> HttpTransportException.CATEGORY_TIMEOUT
+                        else -> HttpTransportException.CATEGORY_NETWORK_IO
+                    }
+                    throw HttpTransportException(category, "Forbidden response body unreadable", httpStatusCode = statusCode)
+                }
                 // A broken error payload cannot undo an authentication denial already on the wire.
                 // Leave isSuccess false so the failed stream is closed and the call canceled.
                 if (statusCode != 401 || (failure !is IOException && failure !is HttpTransportException)) {

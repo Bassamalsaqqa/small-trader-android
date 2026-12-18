@@ -1199,8 +1199,7 @@ class ProductionTraderRepository(
     }
 
     private suspend fun loadPurchasePages() {
-        if (!isScopeActive()) return
-        val active = requireActiveScope()
+        val active = historyScope() ?: return
         val prior = _purchasesFlow.value.associateBy { it.id }
         val bills = mutableListOf<PurchaseBill>()
         historyStatus.value = PurchaseHistoryStatus.LOADING
@@ -1209,15 +1208,19 @@ class ProductionTraderRepository(
             do {
                 currentCoroutineContext().ensureActive()
                 check(requireActiveScope() == active)
-                val response = apiClient.getPurchases(companyId, beforeId)
+                val response = apiClient.getPurchases(companyId, beforeId).getOrThrow()
                 currentCoroutineContext().ensureActive()
                 check(requireActiveScope() == active)
-                val fields = response.getOrThrow().properties
+                val fields = response.properties
                 val legacy = beforeId == null && "has_more" !in fields && "next_before_id" !in fields
                 if (!legacy || "company_id" in fields) {
                     require(fields["company_id"]?.asString() == companyId.value)
                 }
-                val rows = requireNotNull(fields["purchases"] ?: fields["data"]).asArray()
+                // Laravel publishes the same ordered rows under both aliases.
+                val purchases = fields["purchases"]
+                val data = fields["data"]
+                require(purchases == null || data == null || purchases == data)
+                val rows = requireNotNull(purchases ?: data).asArray()
                 fields["count"]?.let { require(it.asInt() == rows.size) }
                 // Only a fully validated page can contribute to a partial history.
                 val page = ArrayList<PurchaseBill>(rows.size)
@@ -1249,21 +1252,32 @@ class ProductionTraderRepository(
                 bills.addAll(page)
             } while (beforeId != null)
 
-            currentCoroutineContext().ensureActive()
-            check(requireActiveScope() == active)
+            if (publishPurchases(active, prior, bills, complete = true)) {
+                historyStatus.value = PurchaseHistoryStatus.COMPLETE
+            }
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
-            if (isScopeActive()) markHistoryIncomplete()
             throw cancelled
         } catch (error: Exception) {
+            // A known denial takes precedence over cancellation of this refresh. Only
+            // invalidate this session's in-memory projection, never durable commands.
+            val status = (error as? com.example.data.mobile.readclient.http.HttpTransportException)?.httpStatusCode
+            val denied = status == 401 || status == 403
+            if (denied && historyScope() == active) _purchasesFlow.value = emptyList()
             currentCoroutineContext().ensureActive()
-            if (!isScopeActive()) return
-            if (active == requireActiveScope()) publishPurchases(prior, bills, complete = false)
-            markHistoryIncomplete()
+            if (historyScope() != active) return
+            if (!denied && error !is SecurityException) {
+                if (!publishPurchases(active, prior, bills, complete = false)) return
+            }
             _lastRefreshError.value = error.message
-            return
+        } finally {
+            if (historyStatus.value == PurchaseHistoryStatus.LOADING && isScopeActive()) markHistoryIncomplete()
         }
-        publishPurchases(prior, bills, complete = true)
-        historyStatus.value = PurchaseHistoryStatus.COMPLETE
+    }
+
+    private fun historyScope(): CurrentAuthScope? = try {
+        requireActiveScope()
+    } catch (_: SecurityException) {
+        null
     }
 
     private fun markHistoryIncomplete() {
@@ -1271,21 +1285,27 @@ class ProductionTraderRepository(
             else PurchaseHistoryStatus.INCOMPLETE
     }
 
-    private fun publishPurchases(
+    private suspend fun publishPurchases(
+        active: CurrentAuthScope,
         prior: Map<String, PurchaseBill>,
         fetched: List<PurchaseBill>,
         complete: Boolean
-    ) {
-        // StateFlow retries this merge if a post, receipt or status change races publication.
+    ): Boolean {
+        // Recheck the full scope and cancellation on every retry, after the potentially large merge.
+        val context = currentCoroutineContext()
         _purchasesFlow.update { current ->
-            requireActiveScope()
             val merged = linkedMapOf<String, PurchaseBill>()
             for (row in current) if (prior[row.id] != row) merged[row.id] = row
-            if (complete && merged.isEmpty()) return@update fetched
-            for (row in fetched) merged.putIfAbsent(row.id, row)
-            if (!complete) for (row in current) merged.putIfAbsent(row.id, row)
-            merged.values.sortedByDescending { it.id }
+            val result = if (complete && merged.isEmpty()) fetched else {
+                for (row in fetched) merged.putIfAbsent(row.id, row)
+                if (!complete) for (row in current) merged.putIfAbsent(row.id, row)
+                merged.values.sortedByDescending { it.id }
+            }
+            if (historyScope() != active) return false
+            context.ensureActive()
+            result
         }
+        return true
     }
 
     override suspend fun refreshExpenses(): Result<Unit> = withContext(ioDispatcher) {

@@ -344,6 +344,9 @@ class OkHttpTransportLoopbackServerTest {
     @Test fun oversizedPreserves401() = unusableBody(401, OkHttpTransport.MAX_PAYLOAD_BYTES + 1L)
     @Test fun truncatedPreserves401() = unusableBody(401, 8)
     @Test fun invalidUtf8StillRejects403() = unusableBody(403, 1, HttpTransportException.CATEGORY_MALFORMED_UTF8)
+    @Test fun oversizedStillRejects403() =
+        unusableBody(403, OkHttpTransport.MAX_PAYLOAD_BYTES + 1L, HttpTransportException.CATEGORY_PAYLOAD_TOO_LARGE)
+    @Test fun truncatedStillRejects403() = unusableBody(403, 8, "io")
     @Test fun oversizedStillRejects503() =
         unusableBody(503, OkHttpTransport.MAX_PAYLOAD_BYTES + 1L, HttpTransportException.CATEGORY_PAYLOAD_TOO_LARGE)
 
@@ -370,7 +373,13 @@ class OkHttpTransportLoopbackServerTest {
             assertEquals("", response.body)
             assertEquals("received", response.headers.entries.single { it.key.equals("X-Test", true) }.value)
         } else {
-            assertEquals(category, assertThrows(HttpTransportException::class.java) { transport.execute(request) }.category)
+            val failure = assertThrows(HttpTransportException::class.java) { transport.execute(request) }
+            if (category == "io") {
+                assertTrue(failure.category in setOf(HttpTransportException.CATEGORY_NETWORK_IO, HttpTransportException.CATEGORY_TIMEOUT))
+            } else {
+                assertEquals(category, failure.category)
+            }
+            if (status == 403) assertEquals(403, failure.httpStatusCode)
         }
         assertEquals(1, attempts.get())
     }

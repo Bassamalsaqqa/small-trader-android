@@ -5,6 +5,7 @@ import com.example.data.mobile.contract.ClientUuid
 import com.example.data.mobile.contract.ServerUlid
 import com.example.data.mobile.contract.StrictJsonParser
 import com.example.data.mobile.readclient.*
+import com.example.data.mobile.readclient.http.HttpTransportException
 import com.example.ui.screens.PurchasesFilter
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.launch
@@ -156,7 +157,7 @@ class BillDetailReadTest {
         }
         val cursor = next?.let { "\"$it\"" } ?: "null"
         return """{"company_id":"${company.value}","count":${rows.size},"purchases":$rows,
-            "has_more":${next != null},"next_before_id":$cursor}"""
+            "data":$rows,"has_more":${next != null},"next_before_id":$cursor}"""
     }
 
     @Test fun restartFindsOldestPartialBillInPurchasesAndSupplierHistory() = runBlocking {
@@ -288,5 +289,119 @@ class BillDetailReadTest {
         assertTrue(job.isCancelled)
         assertEquals(2, requests.size)
         assertTrue(fresh.getPurchaseBills().isEmpty())
+    }
+
+    @Test fun conflictingAliasesRejectEvenWhenBothListsAreValid() = runBlocking {
+        val repo = repository()
+        respond = { TransportResponse(200, body = page(7..7).replaceFirst(billId(7), billId(6))) }
+        repo.refreshPurchases()
+        assertTrue(repo.getPurchaseBills().isEmpty())
+        assertEquals(PurchaseHistoryStatus.FAILED, repo.purchaseHistoryStatus.value)
+        respond = { TransportResponse(200, body = page(7..7)) }
+        repo.refreshPurchases()
+        assertEquals(billId(7), repo.getPurchaseBills().single().id)
+        assertEquals(PurchaseHistoryStatus.COMPLETE, repo.purchaseHistoryStatus.value)
+    }
+
+    @Test fun authDenialOnContinuationDoesNotPublishBufferedBills() = runBlocking {
+        for (code in listOf(401, 403)) {
+            requests.clear()
+            val repo = repository()
+            repo.seedPurchaseBill(summary)
+            respond = {
+                if (requests.size == 1) TransportResponse(200, body = page(9..9, billId(9)))
+                else TransportResponse(code, body = "{}")
+            }
+            repo.refreshPurchases()
+            assertEquals(2, requests.size)
+            assertTrue(repo.getPurchaseBills().isEmpty())
+            assertEquals(PurchaseHistoryStatus.FAILED, repo.purchaseHistoryStatus.value)
+        }
+    }
+
+    @Test fun timeoutKeepsHistoryOnlyWithoutDenialHeaders() = runBlocking {
+        for (status in listOf(null, 403)) {
+            requests.clear()
+            val repo = repository()
+            repo.seedPurchaseBill(summary)
+            respond = {
+                if (requests.size == 1) TransportResponse(200, body = page(9..9, billId(9)))
+                else throw HttpTransportException(HttpTransportException.CATEGORY_TIMEOUT, "Timeout", status)
+            }
+            repo.refreshPurchases()
+            assertEquals(2, requests.size)
+            val expected = if (status == null) listOf(billId(9), id) else emptyList()
+            assertEquals(expected, repo.getPurchaseBills().map { it.id })
+            assertEquals(if (status == null) PurchaseHistoryStatus.INCOMPLETE else PurchaseHistoryStatus.FAILED,
+                repo.purchaseHistoryStatus.value)
+        }
+    }
+
+    @Test fun cancelledContinuationStillHonorsKnownDenialForOriginalScope() = runBlocking {
+        for (replaceSession in listOf(false, true)) {
+            requests.clear()
+            val repo = repository()
+            repo.seedPurchaseBill(summary)
+            val job = launch {
+                respond = {
+                    if (requests.size == 1) TransportResponse(200, body = page(9..9, billId(9)))
+                    else {
+                        if (replaceSession) generation++
+                        cancel()
+                        TransportResponse(403, body = "{}")
+                    }
+                }
+                repo.refreshPurchases()
+            }
+            job.join()
+            assertTrue(job.isCancelled)
+            assertEquals(2, requests.size)
+            assertEquals(if (replaceSession) listOf(summary) else emptyList(), repo.getPurchaseBills())
+        }
+    }
+
+    @Test fun cancelledContinuationPreservesConcurrentWriteAndDiscardsBuffer() = runBlocking {
+        val repo = repository()
+        val job = launch {
+            respond = {
+                if (requests.size == 1) TransportResponse(200, body = page(9..9, billId(9)))
+                else {
+                    repo.seedPurchaseBill(summary)
+                    cancel()
+                    TransportResponse(200, body = page(8..8))
+                }
+            }
+            repo.refreshPurchases()
+        }
+        job.join()
+        assertTrue(job.isCancelled)
+        assertEquals(2, requests.size)
+        assertEquals(listOf(summary), repo.getPurchaseBills())
+        assertEquals(PurchaseHistoryStatus.INCOMPLETE, repo.purchaseHistoryStatus.value)
+    }
+
+    @Test fun malformedOrDuplicatePageCannotOverwriteConcurrentReceipt() = runBlocking {
+        val repo = repository()
+        val received = summary.copy(isReceived = true)
+        for (bad in listOf(
+            page(7 downTo 6).replace(billId(6), billId(7)),
+            page(7 downTo 6).replace(billId(6), "invalid"),
+            page(7..7).replace("\"count\":1", "\"count\":2"),
+            page(7..7).replaceFirst(billId(7), billId(6))
+        )) {
+            requests.clear()
+            repo.seedPurchaseBill(summary)
+            respond = {
+                if (requests.size == 1) TransportResponse(200, body = page(9..9, billId(9)))
+                else {
+                    repo.seedPurchaseBill(received)
+                    TransportResponse(200, body = bad)
+                }
+            }
+            repo.refreshPurchases()
+            assertEquals(PurchaseHistoryStatus.INCOMPLETE, repo.purchaseHistoryStatus.value)
+            assertEquals(listOf(billId(9), id), repo.getPurchaseBills().map { it.id })
+            assertEquals(received, repo.getPurchaseBills().last())
+        }
     }
 }
