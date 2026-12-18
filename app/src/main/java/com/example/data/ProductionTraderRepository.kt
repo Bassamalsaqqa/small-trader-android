@@ -230,6 +230,7 @@ class ProductionTraderRepository(
         idempotencyKey: String,
         canonicalPayloadBytes: ByteArray,
         isReceiptStatusChecked: Boolean = false,
+        reviewedReceipts: Set<String> = emptySet(),
         validateResponse: ((StrictJsonObject) -> Result<StrictJsonObject>)? = null,
         postAction: suspend (key: String) -> Result<StrictJsonObject>
     ): Result<StrictJsonObject> {
@@ -258,7 +259,8 @@ class ProductionTraderRepository(
                 commandType = commandType,
                 idempotencyKey = idempotencyKey,
                 payloadDigest = payloadDigest.value,
-                canonicalPayloadBytes = canonicalPayloadBytes
+                canonicalPayloadBytes = canonicalPayloadBytes,
+                reviewedReceipts = reviewedReceipts
             )
 
             // A retired purchase must never be claimed by a stale submitter.
@@ -500,6 +502,9 @@ class ProductionTraderRepository(
             ?: obj.properties["paid_amount"]?.asString()?.let { BigDecimal(it) }
             ?: obj.properties["paid_ils"]?.asString()?.let { BigDecimal(it) }
             ?: BigDecimal.ZERO
+        fun position(field: String) = obj.properties[field]?.asString()?.toBigDecimal()?.also {
+            require(it.signum() >= 0) { "Invalid purchase position" }
+        }
         val isReceived = (obj.properties["is_received"] as? StrictJsonBoolean)?.value
             ?: (obj.properties["receiving_status"]?.asString() == "received")
         val itemsSummary = obj.properties["items_summary"]?.asString() ?: ""
@@ -565,6 +570,10 @@ class ProductionTraderRepository(
             itemsSummary = itemsSummary.ifBlank { linesList.joinToString(" • ") { "${it.quantityExact.stripTrailingZeros().toPlainString()}x ${it.productNameAr}" } },
             isReceived = isReceived || (linesList.isNotEmpty() && linesList.all { it.isReceived }),
             lines = linesList,
+            serverOutstandingExact = position("remaining_exact"),
+            returnedExact = position("returned_exact") ?: BigDecimal.ZERO,
+            status = obj.properties["status"]?.let { it.asStringOrNull().orEmpty() } ?: "posted",
+            summaryOnly = linesRaw !is StrictJsonArray,
             currency = currency,
             currencyMinorUnits = currencyMinorUnits
         )
@@ -1176,24 +1185,58 @@ class ProductionTraderRepository(
         )
     }
 
-    private suspend fun refreshPurchases() {
+    internal suspend fun refreshPurchases() {
+        if (!currentSession.canReadBills()) return
         try {
-            val res = apiClient.getPurchases(companyId)
-            if (res.isSuccess) {
-                val root = res.getOrThrow()
-                val dataElem = root.properties["purchases"] ?: root.properties["data"]
-                if (dataElem is com.example.data.mobile.contract.StrictJsonArray) {
-                    val list = (0 until dataElem.size).mapNotNull { i ->
-                        val obj = dataElem[i] as? com.example.data.mobile.contract.StrictJsonObject ?: return@mapNotNull null
-                        parseAuthoritativePurchaseBill(obj)
-                    }
-                    _purchasesFlow.value = list
+            val active = requireActiveScope()
+            val prior = _purchasesFlow.value
+            val bills = mutableListOf<PurchaseBill>()
+            var beforeId: ServerUlid? = null
+            do {
+                currentCoroutineContext().ensureActive()
+                check(requireActiveScope() == active)
+                val response = apiClient.getPurchases(companyId, beforeId)
+                currentCoroutineContext().ensureActive()
+                check(requireActiveScope() == active)
+                val fields = response.getOrThrow().properties
+                val legacy = beforeId == null && "has_more" !in fields && "next_before_id" !in fields
+                if (!legacy || "company_id" in fields) {
+                    require(fields["company_id"]?.asString() == companyId.value)
                 }
-            } else {
-                _lastRefreshError.value = res.exceptionOrNull()?.message
-            }
+                val rows = requireNotNull(fields["purchases"] ?: fields["data"]).asArray()
+                fields["count"]?.let { require(it.asInt() == rows.size) }
+                for (row in rows.elements) {
+                    val bill = parseAuthoritativePurchaseBill(row.asObject())
+                    // The index is strictly descending, including across page boundaries.
+                    if (!legacy) require(bills.isEmpty() || bill.id < bills.last().id)
+                    bills.add(bill)
+                }
+                if (legacy) {
+                    require(bills.distinctBy { it.id }.size == bills.size)
+                    break
+                }
+                val more = requireNotNull(fields["has_more"] as? StrictJsonBoolean).value
+                val cursor = fields["next_before_id"]
+                beforeId = if (more) {
+                    require(rows.size > 0)
+                    val next = ServerUlid.parse(requireNotNull(cursor).asString())
+                    require(next.value == bills.last().id)
+                    next
+                } else {
+                    require(cursor == null || cursor == StrictJsonNull)
+                    null
+                }
+            } while (beforeId != null)
+
+            currentCoroutineContext().ensureActive()
+            check(requireActiveScope() == active)
+            // Keep newer local writes or refreshes that arrived during pagination.
+            _purchasesFlow.compareAndSet(prior, bills)
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
         } catch (e: Exception) {
-            _lastRefreshError.value = e.message
+            currentCoroutineContext().ensureActive()
+            if (isScopeActive()) _lastRefreshError.value = e.message
         }
     }
 
@@ -4058,6 +4101,50 @@ class ProductionTraderRepository(
         }
     }
 
+    // The list endpoint omits lines. Keep the authorized GET local to the caller.
+    internal class BillNoLongerPosted(val status: String) : IllegalStateException()
+
+    internal suspend fun readBillDetail(summary: PurchaseBill): PurchaseBill = withContext(ioDispatcher) {
+        val scope = requireActiveScope()
+        check(currentSession.canReadBills() && summary.isPosted)
+        val raw = apiClient.getPurchase(companyId, ServerUlid.parse(summary.id)).getOrThrow()
+        check(scope == requireActiveScope())
+        val status = raw.require("status").asString()
+        if (status != "posted") {
+            check(raw.require("id").asString() == summary.id &&
+                raw.require("supplier_id").asString() == summary.supplierId &&
+                raw.require("bill_number").asString() == summary.billNumber &&
+                raw.require("currency").asString() == summary.currency)
+            // Invalidate only the unchanged list row. Never publish detail lines.
+            _purchasesFlow.update { bills ->
+                check(scope == requireActiveScope())
+                bills.map { if (it == summary) it.copy(status = status) else it }
+            }
+            throw BillNoLongerPosted(status)
+        }
+        val rows = raw.require("lines").asArray().elements
+        raw.require("total_exact").asString()
+        raw.require("paid_exact").asString()
+        check(raw.require("receiving_status").asString() in setOf("received", "partial", "pending"))
+        rows.forEach {
+            val row = it.asObject()
+            row.require("previously_received_quantity").asString()
+            row.require("remaining_quantity").asString()
+            check(row.require("is_received") is StrictJsonBoolean)
+        }
+        val bill = parseAuthoritativePurchaseBill(raw)
+        check(bill.id == summary.id && bill.supplierId == summary.supplierId &&
+            bill.billNumber == summary.billNumber && raw.require("currency").asString() == summary.currency)
+        check(bill.lines.size == rows.size && bill.lines.distinctBy { it.id }.size == rows.size)
+        check(bill.lines.all {
+            it.quantityExact.signum() > 0 && it.receivedQuantityExact.signum() >= 0 &&
+                checkNotNull(it.remainingQuantityExact).signum() >= 0 &&
+                it.receivedQuantityExact + checkNotNull(it.remainingQuantityExact) <= it.quantityExact
+        })
+        check(scope == requireActiveScope())
+        bill
+    }
+
     private fun loadPurchaseDetail(
         receipt: StrictJsonObject,
         supplier: String?,
@@ -4097,19 +4184,52 @@ class ProductionTraderRepository(
         val warehouse: String
     )
 
-    internal suspend fun pendingReceipt(bill: String, line: String): ReceiptDraft? = withContext(ioDispatcher) {
+    internal data class ReceiptHistory(
+        val pending: ReceiptDraft? = null,
+        val completed: Map<String, ReceiptDraft> = emptyMap()
+    )
+
+    internal suspend fun receiptHistory(bill: String, line: String): ReceiptHistory = withContext(ioDispatcher) {
         requireActiveScope()
         val matches = commandStore.receiptsForLine(companyId.value, actorId.value, deviceId.value, line)
-        if (matches.isEmpty()) return@withContext null
-        // Multiple historical attempts and legacy arrays need manual reconciliation.
-        val record = matches.single()
-        check(record.commandType == "purchase.grn" && record.idempotencyKey == "grn-${record.commandId}")
-        val body = StrictJsonParser.parseObject(commandStore.decryptPayload(record).decodeToString())
-        check(body.require("purchase_id").asString() == bill)
-        val item = body.require("lines").asArray().elements.single().asObject()
-        ReceiptDraft(record.commandId, item.require("quantity").asString().toBigDecimal(),
-            body.properties["notes"]?.asString().orEmpty(), body.require("receipt_date").asString(),
-            body.require("destination_warehouse_id").asString())
+        fun terms(record: MerchantCommandRecord, confirmed: StrictJsonObject? = null): ReceiptDraft {
+            check(record.commandType == "purchase.grn" && record.idempotencyKey == "grn-${record.commandId}")
+            val payload = StrictJsonParser.parse(commandStore.decryptPayload(record).decodeToString(throwOnInvalidSequence = true))
+            // Code 15 stored document quantities only. A frozen GRN supplies display metadata,
+            // never the missing request terms for a replay. received_now uses base units.
+            if (payload is StrictJsonArray) {
+                check(record.status == CommandStatus.COMPLETED)
+                val receipt = checkNotNull(confirmed)
+                check(receipt.require("purchase_id").asString() == bill)
+                val issued = receipt.require("lines").asArray().elements.single().asObject()
+                check(issued.require("line_id").asString() == line)
+                val item = payload.elements.single().asObject()
+                check(item.require("purchase_line_id").asString() == line)
+                val quantity = item.require("quantity").asString().toBigDecimal()
+                val date = receipt.require("receipt_date").asString()
+                val warehouse = receipt.require("destination_warehouse").asString()
+                check(quantity.signum() > 0 && date.isNotBlank() && warehouse.isNotBlank())
+                return ReceiptDraft(record.commandId, quantity, "", date, warehouse)
+            }
+            val body = payload.asObject()
+            check(body.require("purchase_id").asString() == bill)
+            val item = body.require("lines").asArray().elements.single().asObject()
+            check(item.require("purchase_line_id").asString() == line)
+            return ReceiptDraft(record.commandId, item.require("quantity").asString().toBigDecimal(),
+                body.properties["notes"]?.asString().orEmpty(), body.require("receipt_date").asString(),
+                body.require("destination_warehouse_id").asString())
+        }
+        val (completed, unresolved) = matches.partition { it.status == CommandStatus.COMPLETED }
+        // Never turn an unresolved attempt into a fresh receipt.
+        val history = if (unresolved.isNotEmpty()) ReceiptHistory(pending = terms(unresolved.single()))
+        else ReceiptHistory(completed = completed.sortedByDescending { it.updatedAt }.associate { record ->
+            val receipt = readCachedCommandResponse(record)
+            val id = receipt.require("id").asString()
+            check(id.isNotBlank())
+            id to terms(record, receipt)
+        }.also { check(it.size == completed.size) })
+        requireActiveScope()
+        history
     }
 
     override suspend fun confirmPhysicalGoodsReceipt(
@@ -4142,7 +4262,8 @@ class ProductionTraderRepository(
 
     internal suspend fun submitReceipt(
         billId: String, productId: String, receivedQty: BigDecimal, batchNote: String,
-        operationId: String, lineId: String?, recovering: Boolean = false
+        operationId: String, lineId: String?, recovering: Boolean = false,
+        reviewedReceipts: Set<String> = emptySet()
     ): Result<StockMovement> = withContext(ioDispatcher) {
         requireActiveScope()
         if (!ServerUlid.isValid(billId)) {
@@ -4155,7 +4276,16 @@ class ProductionTraderRepository(
             return@withContext Result.failure(IllegalArgumentException("Received quantity must be strictly positive: $receivedQty"))
         }
 
-        val existingBill = _purchasesFlow.value.firstOrNull { it.id == billId }
+        val cached = _purchasesFlow.value.firstOrNull { it.id == billId }
+        val existingBill = if (cached != null && cached.lines.isEmpty()) {
+            try {
+                readBillDetail(cached)
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                return@withContext Result.failure(error)
+            }
+        } else cached
             ?: run {
                 val fetch = apiClient.getPurchase(companyId, ServerUlid.parse(billId)).getOrNull()
                 if (fetch != null) parseAuthoritativePurchaseBill(fetch) else null
@@ -4247,6 +4377,7 @@ class ProductionTraderRepository(
 
             executeDurableCommand(
                 commandType = "purchase.grn",
+                reviewedReceipts = reviewedReceipts,
                 validateResponse = { response ->
                     runCatching {
                         require(response.require("id").asString().isNotBlank())
@@ -4275,30 +4406,37 @@ class ProductionTraderRepository(
         val grnPublicId = snapshot.properties["id"]?.asString()
             ?: return@withContext Result.failure(IllegalStateException("Server did not return official GRN public ID"))
 
-        // Refresh authoritative product stock from server (NO local addition!)
-        val refreshedProduct = apiClient.getProduct(companyId, ServerUlid.parse(productId)).getOrNull()
-        val authoritativeStockExact: BigDecimal? = refreshedProduct?.properties?.get("available_quantity")?.asString()?.let { BigDecimal(it) }
-            ?: refreshedProduct?.properties?.get("stock_quantity")?.asString()?.let { BigDecimal(it) }
-
+        // The durable acknowledgement is final. Refreshes are independent and optional.
+        suspend fun <T> refresh(fetch: suspend () -> T): T? {
+            requireActiveScope()
+            val result = try {
+                fetch()
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
+            }
+            requireActiveScope()
+            return result
+        }
+        val authoritativeStockExact = refresh {
+            val product = apiClient.getProduct(companyId, ServerUlid.parse(productId)).getOrThrow()
+            (product.properties["available_quantity"] ?: product.properties["stock_quantity"])
+                ?.asString()?.toBigDecimal()
+        }
         if (authoritativeStockExact != null) {
             _productsFlow.update { list ->
                 list.map { p ->
-                    if (p.id == productId) {
-                        p.copy(
-                            stockCountExact = authoritativeStockExact,
-                            stockCount = authoritativeStockExact.toInt()
-                        )
-                    } else p
+                    if (p.id == productId) p.copy(stockCountExact = authoritativeStockExact,
+                        stockCount = authoritativeStockExact.toInt()) else p
                 }
             }
         }
-
-        // Refresh purchase bill from server
-        apiClient.getPurchase(companyId, ServerUlid.parse(billId)).getOrNull()?.let { updatedPurchaseObj ->
-            val updatedBill = parseAuthoritativePurchaseBill(updatedPurchaseObj)
-            _purchasesFlow.update { list ->
-                list.map { if (it.id == billId) updatedBill else it }
-            }
+        refresh {
+            parseAuthoritativePurchaseBill(apiClient.getPurchase(companyId, ServerUlid.parse(billId)).getOrThrow())
+                .also { check(it.id == billId) }
+        }?.let { updatedBill ->
+            _purchasesFlow.update { list -> list.map { if (it.id == billId) updatedBill else it } }
         }
 
         // Detail and request quantities are document units. Only the posted GRN supplies base units.
@@ -4314,7 +4452,7 @@ class ProductionTraderRepository(
         val movement = StockMovement(
             id = grnPublicId,
             productId = productId,
-            date = snapshot.properties["posted_at"]?.asString() ?: WesternFormatters.currentDate(),
+            date = (snapshot.properties["posted_at"] as? StrictJsonString)?.value ?: WesternFormatters.currentDate(),
             deltaExact = baseDelta ?: BigDecimal.ZERO,
             reasonAr = "سند استلام بضاعة: $batchNote",
             reasonEn = "Goods Receipt: $batchNote",

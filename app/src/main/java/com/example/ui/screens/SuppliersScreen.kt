@@ -937,7 +937,7 @@ fun SupplierDetailScreen(
     val supplier = state.selectedSupplierForDetail ?: return
     val canManageSuppliers = state.currentSession.canManageSuppliers()
 
-    val bills = remember(state.purchaseBills, supplier.id) {
+    val bills = if (state.isScopeInvalidated || !state.currentSession.canReadBills()) emptyList() else remember(state.purchaseBills, supplier.id) {
         state.purchaseBills.filter { it.supplierId == supplier.id }
     }
     val payments = remember(state.supplierPayments, supplier.id) {
@@ -961,7 +961,7 @@ fun SupplierDetailScreen(
 
     var isEditSupplierOpen by rememberSaveable(supplier.id) { mutableStateOf(false) }
     var isPurchaseReturnPreviewOpen by rememberSaveable(supplier.id) { mutableStateOf(false) }
-    var activeBillForGrn by remember(supplier.id) { mutableStateOf<PurchaseBill?>(null) }
+    var selectedBillId by rememberSaveable(state.currentSession.id, supplier.id) { mutableStateOf<String?>(null) }
 
     val currency = state.businessInfo.defaultCurrency
     val owedExact = supplier.balanceOwedExact
@@ -1301,7 +1301,9 @@ fun SupplierDetailScreen(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = lang.tr(
+                            text = if (!state.currentSession.canReadBills()) {
+                                lang.tr("عرض الفواتير غير متاح", "Bill access restricted")
+                            } else lang.tr(
                                 "لا توجد فواتير شراء سابقة مسجلة لهذا المورد.",
                                 "No purchase bills recorded for this supplier yet."
                             ),
@@ -1316,8 +1318,7 @@ fun SupplierDetailScreen(
                     PurchaseBillRow(
                         bill = bill,
                         lang = lang,
-                        canReceiveStock = canManageSuppliers && (onConfirmGoodsReceiptResult != null || onConfirmGoodsReceipt != null),
-                        onOpenReceiveGoodsDialog = { activeBillForGrn = bill }
+                        onOpenBill = { selectedBillId = bill.id }
                     )
                 }
             }
@@ -1397,48 +1398,20 @@ fun SupplierDetailScreen(
         )
     }
 
-    // Physical Goods Receipt (GRN) Dialog
-    if (activeBillForGrn != null && (onConfirmGoodsReceiptWithResult != null || onConfirmGoodsReceiptResult != null || onConfirmGoodsReceipt != null)) {
-        val currentGrnBill = activeBillForGrn!!
-        PhysicalGoodsReceiptDialog(
-            bill = currentGrnBill,
-            products = state.products,
-            lang = lang,
-            onDismiss = { activeBillForGrn = null },
-            onConfirmGrnResult = { operationId, productId, receivedQty, batchNote, lineId ->
-                if (onConfirmGoodsReceiptResult != null) {
-                    val res = onConfirmGoodsReceiptResult(currentGrnBill.id, productId, receivedQty, batchNote, operationId, lineId)
-                    if (res.isSuccess) {
-                        activeBillForGrn = null
-                    }
-                    res
-                } else {
-                    val ok = onConfirmGoodsReceipt!!(currentGrnBill.id, productId, receivedQty, batchNote)
-                    if (ok) {
-                        activeBillForGrn = null
-                        Result.success(
-                            StockMovement(
-                                id = "sm_grn",
-                                productId = productId,
-                                date = "today",
-                                delta = receivedQty,
-                                reasonAr = batchNote,
-                                reasonEn = batchNote,
-                                resultingStock = 0
-                            )
-                        )
-                    } else {
-                        Result.failure(Exception(state.supplierActionMessage(lang).ifBlank { "Goods receipt failed" }))
-                    }
-                }
-            },
-            onConfirmGrnExactWithResult = if (onConfirmGoodsReceiptWithResult != null) {
-                { operationId, productId, receivedQty, batchNote, lineId, onComplete ->
-                    onConfirmGoodsReceiptWithResult(currentGrnBill.id, productId, receivedQty, batchNote, operationId, lineId, onComplete)
-                }
-            } else null,
-            errorMessage = if (state.isSupplierActionError) state.supplierActionMessage(lang) else null
-        )
+    bills.firstOrNull { it.id == selectedBillId }?.let { summary ->
+        BillDialog(summary, state, { selectedBillId = null }) { detail ->
+            PurchaseBillDetailView(
+                bill = detail,
+                supplier = supplier,
+                state = state,
+                lang = lang,
+                onBack = { selectedBillId = null },
+                onSupplier = { selectedBillId = null },
+                onConfirmPhysicalGoodsReceipt = onConfirmGoodsReceipt,
+                onConfirmPhysicalGoodsReceiptResult = onConfirmGoodsReceiptResult,
+                onConfirmPhysicalGoodsReceiptWithResult = onConfirmGoodsReceiptWithResult
+            )
+        }
     }
 
     // Supplier Cash Disbursement Dialog (ST-38 Specification: 850 - 200 = 650 ₪)

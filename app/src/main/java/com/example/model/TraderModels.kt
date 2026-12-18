@@ -72,6 +72,11 @@ data class UserSession(
     fun canManageInventory(): Boolean = permissions?.any { it in setOf("inventory.product.manage", "inventory.stock.view", "inventory.stock.adjust") } ?: (role == UserRole.OWNER || role == UserRole.MANAGER)
     fun canViewReports(): Boolean = permissions?.contains("reports.financial.view") ?: (role == UserRole.OWNER || role == UserRole.MANAGER)
     fun canManageSuppliers(): Boolean = permissions?.contains("vendors.view") ?: (role == UserRole.OWNER || role == UserRole.MANAGER)
+    fun canReadBills(): Boolean = canManageSuppliers() && (permissions?.let {
+        "purchasing.purchase.view" in it && "purchasing.cost.view" in it
+    } ?: isDemoSession)
+    fun canReceiveBills(): Boolean = canReadBills() &&
+        (permissions?.contains("inventory.stock.transfer") ?: canManageInventory())
     fun canRecordPurchase(): Boolean = canManageSuppliers() && (permissions?.let {
         "purchasing.purchase.create" in it && "purchasing.purchase.post" in it &&
             "purchasing.purchase.view" in it && "purchasing.cost.view" in it
@@ -798,8 +803,14 @@ data class PurchaseBill(
     val expectedQuantityExact: BigDecimal = BigDecimal.valueOf(expectedQuantity.toLong()),
     val receivedQuantityExact: BigDecimal = BigDecimal.valueOf(receivedQuantity.toLong()),
     val currency: String = "ILS",
-    val currencyMinorUnits: Int = 2
+    val currencyMinorUnits: Int = 2,
+    val serverOutstandingExact: BigDecimal? = null,
+    val returnedExact: BigDecimal = BigDecimal.ZERO,
+    val summaryOnly: Boolean = false,
+    // Local demo bills and legacy payloads predate the status field.
+    val status: String = "posted"
 ) {
+    val isPosted: Boolean get() = status == "posted"
     val billNumberInt: Int get() = billNumber.filter { it.isDigit() }.toIntOrNull() ?: 0
 
     constructor(
@@ -886,7 +897,9 @@ data class PurchaseBill(
 
     val totalIls: Double get() = totalExact.toDouble()
     val paidIls: Double get() = paidExact.toDouble()
-    val remainingPayableExact: BigDecimal get() = (totalExact - paidExact).coerceAtLeast(BigDecimal.ZERO)
+    val remainingPayableExact: BigDecimal
+        get() = if (!isPosted) BigDecimal.ZERO else serverOutstandingExact
+            ?: (totalExact - paidExact - returnedExact).coerceAtLeast(BigDecimal.ZERO)
     val remainingPayableIls: Double get() = remainingPayableExact.toDouble()
     val isIls: Boolean get() = currency.equals("ILS", ignoreCase = true)
     val formattedTotal: String get() = WesternFormatters.formatCurrency(totalExact, currency, currencyMinorUnits)
@@ -894,7 +907,9 @@ data class PurchaseBill(
     val formattedRemainingPayable: String get() = WesternFormatters.formatCurrency(remainingPayableExact, currency, currencyMinorUnits)
 
     val effectiveLines: List<PurchaseLineItem>
-        get() = if (lines.isNotEmpty()) {
+        get() = if (!isPosted) {
+            emptyList()
+        } else if (lines.isNotEmpty()) {
             lines
         } else if (!expectedProductId.isNullOrBlank() && expectedQuantityExact > BigDecimal.ZERO) {
             listOf(
@@ -914,14 +929,14 @@ data class PurchaseBill(
     val pendingQuantity: Int get() = pendingQuantityExact.toInt()
 
     val pendingQuantityExact: BigDecimal
-        get() = if (isReceived) BigDecimal.ZERO else if (lines.isNotEmpty()) {
+        get() = if (!isPosted || isReceived) BigDecimal.ZERO else if (lines.isNotEmpty()) {
             lines.fold(BigDecimal.ZERO) { acc, it -> acc.add(it.pendingQuantityExact) }
         } else {
             (expectedQuantityExact - receivedQuantityExact).coerceAtLeast(BigDecimal.ZERO)
         }
 
     val isPartiallyReceived: Boolean
-        get() = !isReceived && (
+        get() = isPosted && !isReceived && (
             if (lines.isNotEmpty()) lines.any { it.receivedQuantityExact.signum() > 0 } && lines.any { !it.isReceived }
             else receivedQuantityExact > BigDecimal.ZERO && receivedQuantityExact < expectedQuantityExact
         )

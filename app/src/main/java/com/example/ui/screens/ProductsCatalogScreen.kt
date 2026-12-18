@@ -338,7 +338,7 @@ fun ProductsCatalogScreen(
             // Inward Goods / Purchases Banner (Strictly guarded for Supplier Managers)
             if (state.currentSession.canManageSuppliers()) {
                 val pendingReceiptBillsCount = remember(state.purchaseBills) {
-                    state.purchaseBills.count { !it.isReceived && it.expectedProductId != null && it.expectedQuantity > 0 }
+                    state.purchaseBills.count(PurchasesFilter.AWAITING_RECEIPT::matches)
                 }
                 Surface(
                     onClick = onOpenPurchases,

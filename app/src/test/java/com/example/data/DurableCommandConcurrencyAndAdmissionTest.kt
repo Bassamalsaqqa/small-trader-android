@@ -46,16 +46,21 @@ import java.util.concurrent.atomic.AtomicInteger
 class DurableCommandConcurrencyAndAdmissionTest {
     @Test
     fun grnRestartAndDismissalRequireExplicitOriginalReplayThenAllowAnotherPartial() = runBlocking {
-        val posts = mutableListOf<TransportRequest>()
+        val posts = java.util.concurrent.CopyOnWriteArrayList<TransportRequest>()
+        val refreshes = AtomicInteger()
         val transport = object : ReadClientTransport {
             override fun execute(request: TransportRequest): TransportResponse {
-                if (request.method != HttpMethod.POST) return TransportResponse(404, body = "{}")
+                if (request.method != HttpMethod.POST) {
+                    if (posts.size == 5) throw kotlinx.coroutines.CancellationException("refresh cancelled")
+                    refreshes.incrementAndGet()
+                    return TransportResponse(200, body = """{"available_quantity":"invalid","lines":false}""")
+                }
                 posts.add(request)
                 return when (posts.size) {
                     1 -> TransportResponse(503, body = "{}")
                     3 -> TransportResponse(422, headers = mapOf("Content-Type" to "application/json"),
                         body = """{"error":{"code":"VALIDATION_FAILED","message":"Invalid quantity"}}""")
-                    else -> TransportResponse(200, body = """{"id":"01JCV8X9M2NQW3TYZ4R5S00071"}""")
+                    else -> TransportResponse(200, body = """{"id":"01JCV8X9M2NQW3TYZ4R5S0007${posts.size}"}""")
                 }
             }
         }
@@ -85,18 +90,54 @@ class DurableCommandConcurrencyAndAdmissionTest {
             val restarted = repo(db, companyId)
             assertTrue(restarted.send("changed", "3").isFailure)
             assertEquals(1, posts.size)
-            val draft = checkNotNull(restarted.pendingReceipt(bill.id, line.id))
+            val draft = checkNotNull(restarted.receiptHistory(bill.id, line.id).pending)
             assertEquals("original", draft.operation)
             assertEquals(actorId.value, draft.warehouse)
             restarted.submitReceipt(bill.id, line.productId, draft.quantity, draft.note,
                 draft.operation, line.id, recovering = true).getOrThrow()
             assertEquals(posts.first().body, posts.last().body)
             assertEquals(posts.first().headers["Idempotency-Key"], posts.last().headers["Idempotency-Key"])
-            assertNull(restarted.pendingReceipt(bill.id, line.id))
-            assertTrue(restarted.send("next").isFailure)
-            assertNull(restarted.pendingReceipt(bill.id, line.id))
-            restarted.send("corrected", "1").getOrThrow()
+            assertEquals(2, refreshes.get())
+            assertTrue(restarted.send("unreviewed").isFailure)
+        }
+        ProductionTraderRepository.clearInFlightForTest()
+        withDatabase { db ->
+            val reopened = repo(db, companyId)
+            val history = reopened.receiptHistory(bill.id, line.id)
+            assertNull(history.pending)
+            val prior = history.completed.getValue("01JCV8X9M2NQW3TYZ4R5S00072")
+            assertEquals("original", prior.operation)
+            assertEquals(actorId.value, prior.warehouse)
+            assertEquals(BigDecimal("2.000000"), prior.quantity)
+            assertEquals("lot", prior.note)
+            assertTrue(reopened.send("after-death").isFailure)
+            assertEquals(2, posts.size)
+            suspend fun reviewed(key: String) = reopened.submitReceipt(
+                bill.id, line.productId, BigDecimal.ONE, "another lot", key, line.id,
+                reviewedReceipts = setOf(prior.operation)
+            )
+            assertTrue(reviewed("rejected").isFailure)
+            val results = coroutineScope {
+                listOf("second", "racing").map { async(Dispatchers.IO) { reviewed(it) } }.map { it.await() }
+            }
+            assertEquals(1, results.count { it.isSuccess })
+            assertTrue(reviewed("stale-review").isFailure)
+            assertEquals(2, reopened.receiptHistory(bill.id, line.id).completed.size)
             assertEquals(4, posts.size)
+            val reviewedIds = reopened.receiptHistory(bill.id, line.id).completed.values.map { it.operation }.toSet()
+            try {
+                reopened.submitReceipt(bill.id, line.productId, BigDecimal.ONE, "third lot",
+                    "cancelled", line.id, reviewedReceipts = reviewedIds)
+                throw AssertionError("Refresh cancellation must propagate")
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                assertEquals("refresh cancelled", cancelled.message)
+            }
+        }
+        withDatabase { db ->
+            val reopened = repo(db, companyId)
+            assertEquals(3, reopened.receiptHistory(bill.id, line.id).completed.size)
+            assertTrue(reopened.send("duplicate-after-cancellation").isFailure)
+            assertEquals(5, posts.size)
         }
     }
 

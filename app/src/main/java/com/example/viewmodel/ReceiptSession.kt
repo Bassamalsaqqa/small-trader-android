@@ -1,6 +1,7 @@
 package com.example.viewmodel
 
 import com.example.data.ProductionTraderRepository.ReceiptDraft
+import com.example.data.ProductionTraderRepository.ReceiptHistory
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -13,6 +14,8 @@ internal data class ReceiptState(
     val line: String,
     val operation: String = UUID.randomUUID().toString(),
     val pending: ReceiptDraft? = null,
+    val completed: Map<String, ReceiptDraft> = emptyMap(),
+    val reviewedReceipts: Set<String> = emptySet(),
     val loading: Boolean = true,
     val busy: Boolean = false,
     val blocked: Boolean = false,
@@ -23,7 +26,7 @@ internal data class ReceiptState(
 // Owned by TraderViewModel. A recreated dialog observes the same attempt and result.
 internal class ReceiptSession(
     private val scope: CoroutineScope,
-    private val lookup: suspend (String, String) -> ReceiptDraft?
+    private val lookup: suspend (String, String) -> ReceiptHistory
 ) {
     private val current = MutableStateFlow<ReceiptState?>(null)
     val state = current.asStateFlow()
@@ -38,8 +41,10 @@ internal class ReceiptSession(
         current.value = request
         scope.launch {
             val result = try {
-                val draft = lookup(request.bill, request.line)
-                request.copy(loading = false, pending = draft, operation = draft?.operation ?: request.operation)
+                val history = lookup(request.bill, request.line)
+                val draft = history.pending
+                request.copy(loading = false, pending = draft, completed = history.completed,
+                    operation = draft?.operation ?: request.operation)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -49,8 +54,16 @@ internal class ReceiptSession(
         }
     }
 
+    fun acknowledge(shown: ReceiptState) {
+        if (shown.completed.isEmpty() || shown.busy || shown.loading || shown.blocked) return
+        current.compareAndSet(shown, shown.copy(
+            completed = emptyMap(), reviewedReceipts = shown.completed.values.map { it.operation }.toSet(),
+            failed = false
+        ))
+    }
+
     fun submit(ready: ReceiptState, send: ((Boolean) -> Unit) -> Unit) {
-        if (ready.loading || ready.busy || ready.blocked || ready.confirmed) return
+        if (ready.loading || ready.busy || ready.blocked || ready.confirmed || ready.completed.isNotEmpty()) return
         val sending = ready.copy(busy = true, failed = false)
         if (!current.compareAndSet(ready, sending)) return
         send { success ->

@@ -334,6 +334,7 @@ object EndpointSecurity {
                 "catalog_snapshot_version" -> basePath.endsWith("/products")
                 "search" -> basePath.endsWith("/products") || basePath.endsWith("/customers") || basePath.endsWith("/suppliers") || basePath.endsWith("/sales/invoices")
                 "limit" -> basePath.endsWith("/products") || basePath.endsWith("/customers") || basePath.endsWith("/suppliers") || basePath.endsWith("/sales/invoices") || basePath.endsWith("/movements") || basePath.endsWith("/statement") || basePath.endsWith("/settlement-targets") || basePath.endsWith("/outstanding")
+                "before_id" -> basePath.endsWith("/purchases")
                 "cursor" -> basePath.endsWith("/products") || basePath.endsWith("/customers") || basePath.endsWith("/sales/invoices") || basePath.endsWith("/movements") || basePath.endsWith("/statement") || basePath.endsWith("/settlement-targets") || basePath.endsWith("/outstanding")
                 "currency" -> basePath.endsWith("/settlement-targets") || basePath.endsWith("/outstanding")
                 "idempotency_key" -> basePath.endsWith("/receipts/status")
@@ -353,6 +354,7 @@ object EndpointSecurity {
                     val max = if (basePath.endsWith("/settlement-targets") || basePath.endsWith("/outstanding")) 250 else 100
                     validateLimit(value.toIntOrNull() ?: throw IllegalArgumentException("Invalid limit"), maxLimit = max)
                 }
+                "before_id" -> require(ServerUlid.isValid(value)) { "Invalid purchase cursor" }
                 "cursor" -> {
                     val isSettlementOrOutstanding = basePath.endsWith("/settlement-targets") || basePath.endsWith("/outstanding")
                     val maxLimit = if (isSettlementOrOutstanding) 512 else 255

@@ -964,8 +964,9 @@ class MerchantPurchaseAccountingRegressionTest {
             }
         }
 
-        // 1. Open GRN dialog from supplier bill row
-        composeTestRule.onNodeWithTag("open_grn_dialog_button_${bill.billNumber}").performScrollTo().performClick()
+        // 1. Open the bill, then the GRN dialog.
+        composeTestRule.onNodeWithTag("open_bill_${bill.id}").performScrollTo().performClick()
+        composeTestRule.onNodeWithTag("receive_goods_button").performClick()
         composeTestRule.waitForIdle()
 
         // 2. Select SECOND line chip

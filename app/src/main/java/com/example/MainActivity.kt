@@ -111,6 +111,7 @@ fun SmallTraderApp(
     traderViewModel: TraderViewModel = viewModel()
 ) {
     androidx.compose.runtime.CompositionLocalProvider(
+        com.example.ui.screens.LocalBillReader provides traderViewModel.billReader,
         com.example.ui.screens.LocalReceiptSession provides traderViewModel.receiptSession
     ) {
         TraderContent(traderViewModel)

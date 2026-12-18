@@ -1616,7 +1616,7 @@ class OfflineDemoTraderRepository(
     ): Result<SettlementTargetsResponse> {
         val sup = suppliers.firstOrNull { it.id == supplierId }
             ?: return Result.failure(NoSuchElementException("Supplier not found: $supplierId"))
-        val unpaidBills = purchaseBills.filter { it.supplierId == supplierId }
+        val unpaidBills = purchaseBills.filter { it.isPosted && it.supplierId == supplierId }
         val targets = unpaidBills.map { bill ->
             val total = bill.totalExact ?: BigDecimal(bill.totalIls.toString()).setScale(2, RoundingMode.HALF_UP)
             com.example.model.SettlementTarget(

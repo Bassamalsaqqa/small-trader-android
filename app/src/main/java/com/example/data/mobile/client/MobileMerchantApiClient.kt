@@ -762,9 +762,10 @@ class MobileMerchantApiClient(
     // Purchases & GRN
     // -------------------------------------------------------------------------
 
-    fun getPurchases(companyId: ServerUlid): Result<StrictJsonObject> {
+    fun getPurchases(companyId: ServerUlid, beforeId: ServerUlid? = null): Result<StrictJsonObject> {
         val path = "/api/mobile/v1/companies/${companyId.value}/purchases"
-        return execute(HttpMethod.GET, path)
+        val query = beforeId?.let { mapOf("before_id" to it.value) } ?: emptyMap()
+        return execute(HttpMethod.GET, path, queryParams = query)
     }
 
     fun getPurchase(companyId: ServerUlid, purchaseId: ServerUlid): Result<StrictJsonObject> {

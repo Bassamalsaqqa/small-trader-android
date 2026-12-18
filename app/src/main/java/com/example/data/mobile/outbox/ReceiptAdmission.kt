@@ -13,16 +13,23 @@ private fun receiptLines(bytes: ByteArray): Set<String> {
 
 internal fun MerchantCommandStore.receiptsForLine(
     company: String, actor: String, device: String, line: String
-) = pendingReceipts(company, actor, device).filter { line in receiptLines(decryptPayload(it)) }
+) = receiptHistory(company, actor, device).filter { line in receiptLines(decryptPayload(it)) }
 
 // Called inside the same SQLite transaction (or memory lock) as insertion.
 internal fun MerchantCommandStore.checkReceiptAdmission(
-    company: String, actor: String, device: String, operation: String, bytes: ByteArray
+    company: String, actor: String, device: String, operation: String, bytes: ByteArray,
+    reviewedReceipts: Set<String>
 ) {
-    val lines = receiptLines(bytes)
-    for (other in pendingReceipts(company, actor, device)) {
-        check(other.commandId == operation || receiptLines(decryptPayload(other)).none { it in lines }) {
-            "Resolve the previous receipt for this line first"
+    val line = receiptLines(bytes).single()
+    val matches = receiptsForLine(company, actor, device, line)
+    check(matches.none { it.commandId != operation && it.status != CommandStatus.COMPLETED }) {
+        "Resolve the previous receipt for this line first"
+    }
+    // Existing operations retain their original terms and key. A fresh key requires
+    // review of exactly the completions present at insertion, even after a race.
+    if (matches.none { it.commandId == operation }) {
+        check(matches.map { it.commandId }.toSet() == reviewedReceipts) {
+            "Review confirmed receipts before starting another receipt"
         }
     }
 }

@@ -81,7 +81,8 @@ class TraderViewModel(
 ) : ViewModel() {
 
     private val productionRepository = repository as? ProductionTraderRepository
-    internal val receiptSession = productionRepository?.let { ReceiptSession(viewModelScope, it::pendingReceipt) }
+    internal val billReader: (suspend (PurchaseBill) -> PurchaseBill)? = productionRepository?.let { it::readBillDetail }
+    internal val receiptSession = productionRepository?.let { ReceiptSession(viewModelScope, it::receiptHistory) }
     private val recoverSales = productionRepository?.takeIf { it.supportsSaleRecovery }
     private val initialSession = repository.getCurrentSession()
     private val initialProducts = repository.getProducts()
@@ -6231,8 +6232,10 @@ class TraderViewModel(
             try {
                 val result = kotlinx.coroutines.withContext(Dispatchers.IO) {
                     val attempt = receiptSession?.state?.value
-                    if (productionRepository != null && attempt?.operation == opId && attempt.pending != null) {
-                        productionRepository.submitReceipt(billId, productId, receivedQty, batchNote, opId, lineId, recovering = true)
+                    if (productionRepository != null && attempt?.operation == opId && attempt.busy &&
+                        attempt.bill == billId && attempt.line == lineId) {
+                        productionRepository.submitReceipt(billId, productId, receivedQty, batchNote, opId, lineId,
+                            recovering = attempt.pending != null, reviewedReceipts = attempt.reviewedReceipts)
                     } else {
                         repository.confirmPhysicalGoodsReceipt(billId, productId, receivedQty, batchNote, session, opId, lineId)
                     }

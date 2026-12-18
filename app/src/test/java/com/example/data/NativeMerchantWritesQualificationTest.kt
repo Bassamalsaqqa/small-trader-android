@@ -254,9 +254,9 @@ class NativeMerchantWritesQualificationTest {
                 bill.id, line.productId, BigDecimal(qty), note, testSession, op, line.id
             ).isFailure)
         }
-        fun seed(op: String, bytes: ByteArray) {
+        fun seed(op: String, bytes: ByteArray, reviewed: Set<String> = emptySet()) {
             store.recordPendingCommand(companyId.value, op, actorId.value, deviceId.value, "purchase.grn",
-                "grn-$op", digestBytes(bytes).value, bytes)
+                "grn-$op", digestBytes(bytes).value, bytes, reviewed)
             assertTrue(store.markSubmitted(companyId.value, op))
             assertTrue(store.markUnknownAck(companyId.value, op, "Lost response"))
         }
@@ -273,21 +273,42 @@ class NativeMerchantWritesQualificationTest {
         submit("changed", qty = "0.2")
         assertEquals(1, posts.size)
         assertTrue(store.markCompleted(companyId.value, "first", """{"id":"first"}""".toByteArray()))
-        seed("legacy", CanonicalJsonSerializer.serializeToUtf8Bytes(saved.require("lines")))
+        seed("legacy", CanonicalJsonSerializer.serializeToUtf8Bytes(saved.require("lines")), setOf("first"))
         submit("legacy")
         submit("new-after-legacy")
         assertNull(store.findCommand(companyId.value, actorId.value, deviceId.value, "grn-new-after-legacy"))
         val unrelated = CanonicalJsonSerializer.serialize(saved.require("lines"))
             .replace(bill.lines.single().id, "01JCV8X9M2NQW3TYZ4R5S00013").toByteArray()
         seed("other-line", unrelated)
-        assertTrue(store.pendingReceipts(companyId.value, actorId.value, "other-device").isEmpty())
-        assertTrue(store.pendingReceipts(companyId.value, "other-actor", deviceId.value).isEmpty())
-        assertTrue(store.pendingReceipts("other-company", actorId.value, deviceId.value).isEmpty())
+        assertTrue(store.receiptHistory(companyId.value, actorId.value, "other-device").isEmpty())
+        assertTrue(store.receiptHistory(companyId.value, "other-actor", deviceId.value).isEmpty())
+        assertTrue(store.receiptHistory("other-company", actorId.value, deviceId.value).isEmpty())
         assertTrue(store.markCompleted(companyId.value, "legacy", """{"id":"old"}""".toByteArray()))
+        val reader = ProductionTraderRepository.forTesting(
+            apiClient = MobileMerchantApiClient(transport, "https://api.test.example") { "test-token" },
+            companyId = companyId, actorId = actorId, deviceId = deviceId,
+            warehouseId = warehouseId, commandStore = store
+        )
+        val otherLine = "01JCV8X9M2NQW3TYZ4R5S00013"
+        assertTrue(runCatching { reader.receiptHistory(bill.id, otherLine) }.isFailure)
+        val receipt = """{"id":"GRN-2","purchase_id":"${bill.id}","lines":[{"line_id":"$otherLine","received_now":"1.2"}],
+            "receipt_date":"2026-01-02","destination_warehouse":"Main"}"""
+        assertTrue(store.markCompleted(companyId.value, "other-line", receipt.toByteArray()))
+        assertTrue(runCatching { reader.receiptHistory("wrong", otherLine) }.isFailure)
+        assertTrue(runCatching { reader.receiptHistory(bill.id, bill.lines.single().id) }.isFailure)
+        val history = reader.receiptHistory(bill.id, otherLine)
+        assertNull(history.pending)
+        val display = history.completed.getValue("GRN-2")
+        assertEquals("other-line", display.operation)
+        assertEquals(BigDecimal("0.100000"), display.quantity)
+        assertEquals("Main", display.warehouse)
+        assertEquals("2026-01-02", display.date)
+        assertEquals(1, posts.size)
         submit("legacy")
         assertEquals(CommandStatus.COMPLETED, store.findCommand(companyId.value, actorId.value, deviceId.value, "grn-legacy")?.status)
 
-        seed("retry", CanonicalJsonSerializer.serializeToUtf8Bytes(StrictJsonObject(prior)))
+        submit("blocked-after-legacy")
+        seed("retry", CanonicalJsonSerializer.serializeToUtf8Bytes(StrictJsonObject(prior)), setOf("first", "legacy"))
         fun unreadable(error: Exception) = object : MerchantCommandStore by store {
             override fun decryptPayload(record: MerchantCommandRecord): ByteArray = throw error
         }
@@ -1127,7 +1148,7 @@ class NativeMerchantWritesQualificationTest {
         val store = object : MerchantCommandStore by InMemoryMerchantCommandStore() {
             override fun recordPendingCommand(
                 companyId: String, commandId: String, actorId: String, deviceId: String,
-                commandType: String, idempotencyKey: String, payloadDigest: String, canonicalPayloadBytes: ByteArray
+                commandType: String, idempotencyKey: String, payloadDigest: String, canonicalPayloadBytes: ByteArray, reviewedReceipts: Set<String>
             ): MerchantCommandRecord {
                 writes++
                 error("Unexpected durable command")

@@ -643,8 +643,8 @@ data class TraderUiState(
     val shiftSupplierDisbursementsIls: Double
         get() {
             val fromBills = purchaseBills
-                .filter { it.date.startsWith(todayDate) && it.paidIls > 0.0 }
-                .fold(BigDecimal.ZERO) { acc, bill -> acc.add(BigDecimal(bill.paidIls.toString())) }
+                .filter { it.isPosted && it.date.startsWith(todayDate) && it.paidExact.signum() > 0 }
+                .fold(BigDecimal.ZERO) { acc, bill -> acc.add(bill.paidExact) }
             val fromPayments = supplierPayments
                 .filter { it.date.startsWith(todayDate) && it.amountIls > 0.0 }
                 .fold(BigDecimal.ZERO) { acc, pay -> acc.add(BigDecimal(pay.amountIls.toString())) }
