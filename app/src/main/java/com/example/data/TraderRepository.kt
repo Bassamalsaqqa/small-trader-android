@@ -539,6 +539,7 @@ class OfflineDemoTraderRepository(
                 priceExact = exactPrice,
                 costExact = exactCost,
                 minStockThreshold = minStockThreshold,
+                minStockThresholdExact = minStockThreshold.toBigDecimal(),
                 warehouseName = cleanWarehouse.ifBlank { null },
                 lotBatchCode = cleanLot,
                 expiryDate = cleanExpiry,
@@ -620,20 +621,20 @@ class OfflineDemoTraderRepository(
         if (!currentProd.isStockTracked) {
             return Result.failure(IllegalStateException("هذا الصنف غير مقيد بجرد مخزني ولا يمكن تعديل كميته | Non-stock item does not track physical inventory quantities"))
         }
-        val candidate = currentProd.stockCount + adjustment
-        if (candidate < 0) {
-            return Result.failure(IllegalStateException("لا يمكن تقليل المخزون إلى ما دون الصفر | Cannot reduce stock below zero. Current: ${currentProd.stockCount}, Delta: $adjustment"))
+        val candidate = currentProd.stockCountExact + adjustment.toBigDecimal()
+        if (candidate.signum() < 0) {
+            return Result.failure(IllegalStateException("لا يمكن تقليل المخزون إلى ما دون الصفر | Cannot reduce stock below zero. Current: ${currentProd.stockCountExact}, Delta: $adjustment"))
         }
 
-        products[idx] = currentProd.copy(stockCount = candidate, stockCountExact = BigDecimal.valueOf(candidate.toLong()))
+        products[idx] = currentProd.copy(stockCount = candidate.toInt(), stockCountExact = candidate)
         val movement = StockMovement(
             id = "sm_${System.currentTimeMillis()}",
             productId = productId,
             date = WesternFormatters.currentTimestamp(),
-            delta = adjustment,
+            deltaExact = adjustment.toBigDecimal(),
             reasonAr = reason.ifEmpty { "تعديل جرد يدوي" },
             reasonEn = reason.ifEmpty { "Manual inventory adjustment" },
-            resultingStock = candidate
+            resultingStockExact = candidate
         )
         stockMovements.add(0, movement)
         _productsFlow.value = products.toList()
