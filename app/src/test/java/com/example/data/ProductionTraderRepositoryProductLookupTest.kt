@@ -5,6 +5,7 @@ import com.example.data.mobile.contract.ClientUuid
 import com.example.data.mobile.contract.ServerUlid
 import com.example.data.mobile.offline.InMemoryOfflineLeaseStore
 import com.example.data.mobile.readclient.http.OkHttpTransport
+import com.example.model.AppLanguage
 import com.example.model.Product
 import com.example.model.ProductCategory
 import kotlinx.coroutines.CancellationException
@@ -513,6 +514,9 @@ class ProductionTraderRepositoryProductLookupTest {
         assertEquals(0, BigDecimal("58.000000").compareTo(mapped.priceExact!!))
         assertEquals("صندوق", mapped.unitAr)
         assertEquals("BOX", mapped.unitEn)
+        assertEquals("قطعة", mapped.stockUnit(AppLanguage.AR))
+        assertEquals("PCS", mapped.stockUnit(AppLanguage.EN))
+        assertEquals(0, BigDecimal("24").compareTo(mapped.stockCountExact))
         assertEquals("", mapped.barcode)
         assertEquals(listOf(mapped), ProductSearch.search(repo.getProducts(), "00.4,56"))
         assertEquals(1, s.requestCount)

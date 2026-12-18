@@ -163,7 +163,9 @@ data class Product(
     val conversionToBaseExact: BigDecimal = BigDecimal.ONE,
     val sku: String? = null,
     val saleCurrencyMinorUnits: Int? = null,
-    internal val catalogBarcodeHint: String? = null
+    internal val catalogBarcodeHint: String? = null,
+    val stockUnitAr: String? = null,
+    val stockUnitEn: String? = null
 ) {
     val code: String? get() = sku
     constructor(
@@ -278,6 +280,7 @@ data class Product(
 
     fun name(lang: AppLanguage): String = lang.tr(nameAr, nameEn)
     fun unit(lang: AppLanguage): String = lang.tr(unitAr, unitEn)
+    fun stockUnit(lang: AppLanguage): String = lang.tr(stockUnitAr ?: unitAr, stockUnitEn ?: unitEn)
     fun warehouse(lang: AppLanguage): String = warehouseName ?: lang.tr("المستودع الرئيسي", "Main Warehouse")
     val isOutOfStock: Boolean
         get() = isStockTracked && stockCountExact.signum() <= 0

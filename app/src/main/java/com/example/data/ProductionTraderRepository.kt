@@ -1391,6 +1391,8 @@ class ProductionTraderRepository(
             unitEn = resolvedUnitEn,
             stockCount = stockCountExact.toInt(),
             stockCountExact = stockCountExact,
+            stockUnitAr = item.baseUnit.name,
+            stockUnitEn = item.baseUnit.code,
             minStockThreshold = null, // Catalog rows do not include a reorder threshold.
             accentHex = 0xFF2E7D32,
             isStockTracked = item.isTracked,

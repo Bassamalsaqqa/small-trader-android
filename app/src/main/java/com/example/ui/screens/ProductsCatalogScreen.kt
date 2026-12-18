@@ -686,16 +686,20 @@ private fun CatalogDirectoryRow(
     val isOutOfStock = product.isOutOfStock
     val isLowStock = !isOutOfStock && product.isLowStock
 
+    val available = WesternFormatters.formatQuantity(product.stockCountExact).let { quantity ->
+        val stockUnit = product.stockUnit(lang)
+        if (stockUnit == product.unit(lang)) quantity else "$quantity $stockUnit"
+    }
     val stockBadgeText = when {
         !product.isStockTracked -> lang.tr("بدون جرد", "Non-stock")
         isOutOfStock -> lang.tr("نفد (0)", "Out (0)")
         isLowStock -> lang.tr(
-            "منخفض: ${WesternFormatters.formatQuantity(product.stockCountExact)}",
-            "Low: ${WesternFormatters.formatQuantity(product.stockCountExact)}"
+            "منخفض: $available",
+            "Low: $available"
         )
         else -> lang.tr(
-            "متوفر: ${WesternFormatters.formatQuantity(product.stockCountExact)}",
-            "In stock: ${WesternFormatters.formatQuantity(product.stockCountExact)}"
+            "متوفر: $available",
+            "In stock: $available"
         )
     }
 
@@ -1302,7 +1306,7 @@ fun ProductDetailScreen(
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                     Text(
-                                        text = "${WesternFormatters.formatQuantity(product.stockCountExact)} ${product.unit(lang)}",
+                                        text = "${WesternFormatters.formatQuantity(product.stockCountExact)} ${product.stockUnit(lang)}",
                                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                                         color = when {
                                             isOutOfStock -> TraderTheme.financial.debit
@@ -1321,7 +1325,7 @@ fun ProductDetailScreen(
                                     )
                                     Text(
                                         text = product.minStockThresholdExact?.let {
-                                            "${WesternFormatters.formatQuantity(it)} ${product.unit(lang)}"
+                                            "${WesternFormatters.formatQuantity(it)} ${product.stockUnit(lang)}"
                                         } ?: "—",
                                         style = MaterialTheme.typography.titleSmall.copy(
                                             fontFamily = MonoFontFamily,
@@ -1880,7 +1884,7 @@ fun ProductDetailScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        text = "${product.name(lang)} • ${lang.tr("المخزون الحالي:", "Current Stock:")} ${WesternFormatters.formatQuantity(product.stockCountExact)}",
+                        text = "${product.name(lang)} • ${lang.tr("المخزون الحالي:", "Current Stock:")} ${WesternFormatters.formatQuantity(product.stockCountExact)} ${product.stockUnit(lang)}",
                         style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -1980,8 +1984,8 @@ fun ProductDetailScreen(
                                 )
                             } else {
                                 lang.tr(
-                                    "الرصيد الناتج بعد التعديل: ${WesternFormatters.formatQuantity(resultingStock)} ${product.unit(lang)}",
-                                    "Resulting stock after adjustment: ${WesternFormatters.formatQuantity(resultingStock)} ${product.unit(lang)}"
+                                    "الرصيد الناتج بعد التعديل: ${WesternFormatters.formatQuantity(resultingStock)} ${product.stockUnit(lang)}",
+                                    "Resulting stock after adjustment: ${WesternFormatters.formatQuantity(resultingStock)} ${product.stockUnit(lang)}"
                                 )
                             },
                             style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
