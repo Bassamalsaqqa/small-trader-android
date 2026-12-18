@@ -1,6 +1,9 @@
 package com.example.ui.screens
 
 import android.content.Intent
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import com.example.data.mobile.merchantread.LiveInvoiceRecord
 import java.math.BigDecimal
 import androidx.compose.animation.AnimatedVisibility
@@ -151,7 +154,8 @@ fun ReceiptScreen(
     val scrollState = rememberScrollState()
     val clipboardManager = LocalClipboardManager.current
     val context = LocalContext.current
-    var localActionFeedback by remember(receipt?.id) { mutableStateOf<String?>(null) }
+    var shareFailed by remember(receipt?.id, lang) { mutableStateOf(false) }
+    var localActionFeedback by remember(receipt?.id, lang) { mutableStateOf<String?>(null) }
     var isSalesReturnPreviewOpen by remember(receipt?.id) { mutableStateOf(false) }
     var isInvoiceDetailsExpanded by rememberSaveable(receipt?.id) { mutableStateOf(false) }
 
@@ -1284,6 +1288,16 @@ fun ReceiptScreen(
                         )
                     }
 
+                    localActionFeedback?.let { feedback ->
+                        Text(
+                            text = feedback,
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = if (shareFailed) MaterialTheme.colorScheme.error else TraderTheme.financial.income,
+                            modifier = Modifier.testTag("receipt_share_feedback")
+                                .semantics { liveRegion = LiveRegionMode.Polite }
+                        )
+                    }
+
                     // Secondary Action Buttons (Accessible >= 48dp touch targets, icon-only print to prevent text wrapping)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -1318,11 +1332,7 @@ fun ReceiptScreen(
                             onClick = {
                                 val shareText = onShareReceipt?.invoke(receipt)
                                     ?: buildPlainTextDocument(receipt, state.businessInfo, lang, liveDetail)
-                                localActionFeedback = lang.tr(
-                                    "تم تجهيز نص الوثيقة للمشاركة (${WesternFormatters.formatInvoiceCode(receipt.invoiceNumber)})",
-                                    "Document text prepared for sharing (${WesternFormatters.formatInvoiceCode(receipt.invoiceNumber)})"
-                                )
-                                runCatching {
+                                shareFailed = try {
                                     val sendIntent = Intent().apply {
                                         action = Intent.ACTION_SEND
                                         putExtra(Intent.EXTRA_TEXT, shareText)
@@ -1333,6 +1343,20 @@ fun ReceiptScreen(
                                         lang.tr("مشاركة الفاتورة / الإيصال", "Share Invoice / Receipt")
                                     )
                                     context.startActivity(shareIntent)
+                                    false
+                                } catch (_: RuntimeException) {
+                                    true
+                                }
+                                localActionFeedback = if (shareFailed) {
+                                    lang.tr(
+                                        "تعذّر فتح خيارات المشاركة. حاول مجدداً أو اختر «نسخ النص».",
+                                        "Couldn’t open sharing options. Try again or choose Copy Text."
+                                    )
+                                } else {
+                                    lang.tr(
+                                        "تم تجهيز نص الوثيقة للمشاركة (${WesternFormatters.formatInvoiceCode(receipt.invoiceNumber)})",
+                                        "Document text prepared for sharing (${WesternFormatters.formatInvoiceCode(receipt.invoiceNumber)})"
+                                    )
                                 }
                             },
                             shape = RoundedCornerShape(10.dp),
@@ -1355,6 +1379,7 @@ fun ReceiptScreen(
                                 val copyText = onCopyReceipt?.invoke(receipt)
                                     ?: buildPlainTextDocument(receipt, state.businessInfo, lang, liveDetail)
                                 clipboardManager.setText(AnnotatedString(copyText))
+                                shareFailed = false
                                 val count = state.receiptCopyCount + 1
                                 localActionFeedback = if (count > 1) {
                                     lang.tr(
@@ -1398,15 +1423,6 @@ fun ReceiptScreen(
                                 "Sales Return / Credit Note Preview"
                             ),
                             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
-                        )
-                    }
-
-                    if (localActionFeedback != null) {
-                        Text(
-                            text = localActionFeedback!!,
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = TraderTheme.financial.income,
-                            modifier = Modifier.testTag("receipt_share_feedback")
                         )
                     }
                 }

@@ -1,6 +1,15 @@
 package com.example
 
+import android.content.ActivityNotFoundException
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.ContextWrapper
+import android.content.Intent
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
@@ -49,6 +58,72 @@ class InvoiceDraftPresentationTest {
         returned = BigDecimal.ZERO, totalExact = BigDecimal(total), paidExact = BigDecimal.ZERO,
         returnedExact = BigDecimal.ZERO, remainingExact = BigDecimal(total)
     )
+
+    @Test fun receiptShare_failureRetryAndCopyEnglish() = checkSharing(AppLanguage.EN)
+
+    @Test fun receiptShare_failureRetryAndCopyArabic() = checkSharing(AppLanguage.AR)
+
+    private fun checkSharing(lang: AppLanguage) {
+        val posted = MerchantReadAdapter.toDomainInvoiceRecord(item("12.345678", "posted"))
+        val state = TraderUiState(activeReceipt = posted, language = lang, isNewlyCompletedSale = true)
+        val app = org.robolectric.RuntimeEnvironment.getApplication()
+        val clipboard = app.getSystemService(ClipboardManager::class.java)!!
+        clipboard.setPrimaryClip(ClipData.newPlainText("", "unchanged"))
+        var fail = true
+        compose.setContent {
+            val base = LocalContext.current
+            val context = remember(base) {
+                object : ContextWrapper(base) {
+                    override fun startActivity(intent: Intent) {
+                        if (fail) throw ActivityNotFoundException("private diagnostic")
+                        super.startActivity(intent)
+                    }
+                }
+            }
+            CompositionLocalProvider(LocalContext provides context) {
+                SmallTraderTheme(isRtl = lang == AppLanguage.AR) {
+                    ReceiptScreen(state, onPrintReceipt = {}, onStartNewSale = {}, onBackToHome = {})
+                }
+            }
+        }
+        fun share() {
+            compose.onNodeWithTag("share_receipt_button").performScrollTo().performClick()
+            compose.waitForIdle()
+        }
+        val feedback = compose.onNodeWithTag("receipt_share_feedback")
+        val failure = lang.tr(
+            "تعذّر فتح خيارات المشاركة. حاول مجدداً أو اختر «نسخ النص».",
+            "Couldn’t open sharing options. Try again or choose Copy Text."
+        )
+        share()
+        feedback.assertTextEquals(failure).assertIsDisplayed()
+        assertEquals("unchanged", clipboard.primaryClip!!.getItemAt(0).text.toString())
+        compose.runOnIdle { fail = false }
+        share()
+        val chooser = org.robolectric.Shadows.shadowOf(app).nextStartedActivity
+        assertEquals(Intent.ACTION_CHOOSER, chooser.action)
+        assertEquals(lang.tr("مشاركة الفاتورة / الإيصال", "Share Invoice / Receipt"),
+            chooser.getCharSequenceExtra(Intent.EXTRA_TITLE))
+        val send = chooser.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)!!
+        assertEquals(Intent.ACTION_SEND, send.action)
+        assertEquals("text/plain", send.type)
+        assertEquals(setOf(Intent.EXTRA_TEXT), send.extras!!.keySet())
+        val text = send.getStringExtra(Intent.EXTRA_TEXT)!!
+        assertTrue(text.contains("INV-801"))
+        assertTrue(text.contains(lang.tr("فاتورة مبيعات آجلة", "Credit Sales Invoice")))
+        val code = WesternFormatters.formatInvoiceCode(posted.invoiceNumber)
+        feedback.assertTextEquals(lang.tr(
+            "تم تجهيز نص الوثيقة للمشاركة ($code)", "Document text prepared for sharing ($code)"
+        ))
+        assertEquals("unchanged", clipboard.primaryClip!!.getItemAt(0).text.toString())
+
+        compose.runOnIdle { fail = true }
+        share()
+        feedback.assertTextEquals(failure)
+        compose.onNodeWithTag("copy_receipt_text_button").performScrollTo().performClick()
+        feedback.assertTextEquals(lang.tr("تم نسخ نص الوثيقة للحافظة", "Document text copied to clipboard"))
+        assertEquals(text, clipboard.primaryClip!!.getItemAt(0).text.toString())
+    }
 
     @Test
     fun drafts_zeroAndNonzero_listFallbackAndLoadedDetail_neverOfferIssuance_inArabicAndEnglish() {
