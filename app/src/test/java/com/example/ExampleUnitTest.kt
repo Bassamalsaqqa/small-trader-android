@@ -26,6 +26,32 @@ import java.math.BigDecimal
 import java.math.RoundingMode
 
 class ExampleUnitTest {
+    @Test
+    fun expenseVisibilityAndRecordingRespectTheTwoServerPermissions() {
+        val reader = UserSession("1", "Clerk", "clerk", UserRole.OWNER, "", "", isDemoSession = false,
+            permissions = setOf("money.expense.view"))
+        assertTrue(reader.canManageExpenses())
+        assertFalse(reader.canRecordExpense())
+        val warehouse = reader.copy(permissions = setOf("inventory.stock.view"))
+        assertFalse(warehouse.canEditProducts())
+        assertFalse(warehouse.canAdjustStock())
+        assertFalse(warehouse.canViewCost())
+        assertTrue(warehouse.copy(permissions = setOf("inventory.stock.adjust")).canAdjustStock())
+        assertFalse(reader.copy(permissions = setOf("money.expense.manage")).canRecordExpense())
+        assertTrue(reader.copy(permissions = setOf("money.expense.view", "money.expense.manage")).canRecordExpense())
+    }
+
+    @Test
+    fun moneyEntryKeepsExactLocalizedAmountsAndRejectsImplicitRounding() {
+        assertEquals(BigDecimal("1234.56"), WesternFormatters.parseMoneyInput("١٬٢٣٤٫٥٦", 2))
+        assertEquals(BigDecimal("90071992547409.93"), WesternFormatters.parseMoneyInput("90071992547409.93", 2))
+        assertEquals(BigDecimal("12.345"), WesternFormatters.parseMoneyInput("12.345", 3))
+        assertEquals(BigDecimal("12.30"), WesternFormatters.parseMoneyInput("12,30", 2))
+        for (invalid in listOf("", "-1", "0", "0.001", "1.234", "1e9", "NaN", "Infinity", "1.2.3")) {
+            assertEquals(invalid, null, WesternFormatters.parseMoneyInput(invalid, 2))
+        }
+    }
+
 
     // =========================================================================
     // 1. Idempotency & Replay Handling at Repository and UI Boundary
@@ -439,7 +465,7 @@ class ExampleUnitTest {
 
         // Privileged operations must be rejected
         val oliveOil = viewModel.uiState.value.products.first { it.id == "p_olive_oil" }
-        assertFalse("Cashier cannot update prices", viewModel.updateProductPrice(oliveOil.id, 99.00))
+        assertFalse("Cashier cannot update prices", viewModel.updateProductPrice(oliveOil, java.math.BigDecimal("99.00")))
         assertFalse("Cashier cannot adjust inventory", viewModel.adjustProductStock(oliveOil.id, 10, "تعديل"))
         assertFalse("Cashier cannot record purchase bills", viewModel.recordPurchaseBill("sup_01", "فاتورة", 200.0, 50.0))
         assertFalse("Cashier cannot disburse supplier cash", viewModel.paySupplierAmount("sup_01", 100.0))
@@ -1097,6 +1123,15 @@ class ExampleUnitTest {
         assertEquals(null, walkInState.selectedCustomer)
         assertEquals(3, walkInState.basketItemCount)
         assertEquals("All 3 units are stock-tracked", 3, walkInState.stockUnitsToDeduct)
+        val packed = walkInState.basket.single { it.product.id == zaatar.id }
+            .copy(product = zaatar.copy(conversionToBaseExact = BigDecimal("6.000000")))
+        val packsOnly = walkInState.copy(basket = listOf(packed))
+        assertEquals(12, packsOnly.stockUnitsToDeduct)
+        assertEquals(0, packsOnly.stockUnitsToDeductExact.compareTo(packsOnly.basketBaseDemandExact(zaatar.id)))
+        val loose = walkInState.basket.single { it.product.id == oliveOil.id }.copy(quantity = BigDecimal("0.375"))
+        val service = loose.copy(product = oliveOil.copy(isStockTracked = false))
+        val mixed = walkInState.copy(basket = listOf(packed, loose, service))
+        assertEquals(0, BigDecimal("12.375").compareTo(mixed.stockUnitsToDeductExact))
         assertEquals(0, walkInState.customLinesCount)
         assertEquals(71.00, walkInState.basketSubtotalIls, 0.001)
         assertEquals(0.0, walkInState.calculatedDiscountIls, 0.001)
@@ -1597,8 +1632,8 @@ class ExampleUnitTest {
             nameEn = "Premium Nabulsi Halva",
             category = ProductCategory.PANTRY,
             barcode = "6251090009911",
-            priceIls = 26.00,
-            costIls = 19.50,
+            priceIls = java.math.BigDecimal("26.00"),
+            costIls = java.math.BigDecimal("19.50"),
             unitAr = "علبة 700 غم",
             unitEn = "700g Tub",
             initialStock = 14,
@@ -1623,8 +1658,8 @@ class ExampleUnitTest {
             nameEn = "Nabulsi Halva with Pistachio",
             category = ProductCategory.PANTRY,
             barcode = halva.barcode,
-            priceIls = 28.50,
-            costIls = 21.00,
+            priceIls = java.math.BigDecimal("28.50"),
+            costIls = java.math.BigDecimal("21.00"),
             unitAr = "كغم موزون",
             unitEn = "Weighted kg",
             initialStock = halva.stockCountInt, // Stock count preserved; adjusted via stock movements
@@ -1651,8 +1686,8 @@ class ExampleUnitTest {
                 nameEn = "Unauthorized Edit",
                 category = ProductCategory.PANTRY,
                 barcode = halva.barcode,
-                priceIls = 5.00,
-                costIls = 1.00,
+                priceIls = java.math.BigDecimal("5.00"),
+                costIls = java.math.BigDecimal("1.00"),
                 unitAr = "قطعة",
                 unitEn = "Item",
                 initialStock = 99,

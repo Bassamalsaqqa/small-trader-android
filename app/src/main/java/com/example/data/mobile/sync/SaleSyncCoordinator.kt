@@ -115,10 +115,16 @@ class SaleSyncCoordinatorImpl(
         )
         requireActiveScope()
         when (outcome) {
+            is SyncStatusOutcome.Rejected -> {
+                if (outcome.receipt.companyId != intent.companyId || outcome.receipt.clientEventId != intent.clientEventId ||
+                    outcome.receipt.payloadDigest != digest ||
+                    !outboxRepository.recordVerifiedRejection(intent.companyId, intent.actorId, intent.deviceId, outcome.receipt))
+                    return SyncStatusOutcome.TransientUnknown(SyncDiagnostics.INVALID_SERVER_ACK)
+            }
             is SyncStatusOutcome.Posted -> {
                 val ack = outcome.ack
                 if (!isValidAck(ack, intent.companyId, intent.clientEventId, digest, intent) ||
-                    record.status == OutboxStatus.CONFLICT || record.status == OutboxStatus.AUTH_BLOCKED ||
+                    record.status == OutboxStatus.AUTH_BLOCKED ||
                     !outboxRepository.reconcileDeliveryConfirmation(
                         intent.companyId, intent.actorId, intent.deviceId, intent.clientEventId,
                         digest, ack.invoiceUlid, ack.paymentUlid, ack.serverAcknowledgedAt
@@ -368,6 +374,11 @@ class SaleSyncCoordinatorImpl(
             }
 
             when (statusOutcome) {
+                is SyncStatusOutcome.Rejected -> {
+                    if (statusOutcome.receipt.companyId == companyId && statusOutcome.receipt.clientEventId == clientEventId &&
+                        statusOutcome.receipt.payloadDigest == payloadDigest &&
+                        outboxRepository.recordVerifiedRejection(companyId, actorId, deviceId, statusOutcome.receipt, batch.claimToken)) conflictCount++
+                }
                 is SyncStatusOutcome.Posted -> {
                     // Event was already posted on server: validate exact acknowledgement fields
                     val ack = statusOutcome.ack
@@ -469,6 +480,11 @@ class SaleSyncCoordinatorImpl(
                     }
 
                     when (submitOutcome) {
+                        is SyncSubmitOutcome.Rejected -> {
+                            if (submitOutcome.receipt.companyId == companyId && submitOutcome.receipt.clientEventId == clientEventId &&
+                                submitOutcome.receipt.payloadDigest == payloadDigest &&
+                                outboxRepository.recordVerifiedRejection(companyId, actorId, deviceId, submitOutcome.receipt, batch.claimToken)) conflictCount++
+                        }
                         is SyncSubmitOutcome.Posted -> {
                             val ack = submitOutcome.ack
                             if (isValidAck(ack, companyId, clientEventId, payloadDigest, expectedIntent)) {

@@ -39,6 +39,8 @@ enum class MfaMode {
     RECOVERY_CODE
 }
 
+enum class SignInFailure { DENIED }
+
 /**
  * High-level lifecycle phase of the Staff Read Workspace.
  */
@@ -110,7 +112,8 @@ data class StaffWorkspaceUiState(
 
     // Active selection consumers
     val selectedProduct: ProductCatalogItem? = null,
-    val selectedCustomer: CustomerDirectoryItem? = null
+    val selectedCustomer: CustomerDirectoryItem? = null,
+    val signInFailure: SignInFailure? = null
 ) {
     val isQueueProcessingReady: Boolean
         get() = outboxHealthResult?.isOperational == true

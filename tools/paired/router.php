@@ -13,4 +13,47 @@ register_shutdown_function(static function () use ($path): void {
     error_log(sprintf('[paired-http] %s %s -> %s', $method, $path, $status === false ? 'unknown' : (string) $status));
 });
 $app = require __DIR__.'/boot.php';
+// Hash the owned disposable database around the actual recovery request.
+$lookup = $_SERVER['REQUEST_METHOD'] === 'POST' && str_ends_with($path, '/purchases/recovery');
+$grn = $_SERVER['REQUEST_METHOD'] === 'POST' && str_ends_with($path, '/grn');
+$financial = ['purchases', 'purchase_lines', 'vendor_payments', 'vendor_payment_allocations',
+    'posting_batches', 'posting_lines'];
+$economic = [...$financial, 'stock_movements', 'inventory_balances', 'inventory_cost_states',
+    'goods_receipt_notes', 'goods_receipt_note_lines', 'inventory_operations', 'document_sequences'];
+$fingerprint = static function (array $tables): string {
+    $rows = [];
+    foreach ($tables as $table) {
+        $rows[$table] = Illuminate\Support\Facades\DB::table($table)->orderBy('id')->get()->all();
+    }
+    return hash('sha256', serialize($rows));
+};
+if ($lookup || $grn) {
+    $before = $fingerprint($economic);
+}
+if ($grn) {
+    $db = Illuminate\Support\Facades\DB::class;
+    $readBalances = static fn () => $db::table('inventory_balances as b')
+        ->join('products as p', 'p.id', '=', 'b.product_id')
+        ->join('warehouses as w', 'w.id', '=', 'b.warehouse_id')
+        ->whereColumn('b.company_id', 'p.company_id')->whereColumn('w.company_id', 'p.company_id')
+        ->where('p.sku', 'PAIR-PAID')->orderByDesc('w.is_transit')
+        ->get(['b.quantity_base', 'w.is_transit', 'w.id as warehouse_id']);
+    $initial = $readBalances();
+    $payables = $fingerprint($financial);
+}
 $app->handleRequest(Illuminate\Http\Request::capture());
+if ($lookup) {
+    file_put_contents(getenv('PAIRED_PRIVATE_DIR').'/purchase-proof', $before.' '.$fingerprint($economic).PHP_EOL, FILE_APPEND);
+}
+if ($grn) {
+    $proof = [
+        'path' => $path, 'status' => http_response_code(), 'key' => $_SERVER['HTTP_IDEMPOTENCY_KEY'] ?? null,
+        'before' => $before, 'after' => $fingerprint($economic),
+        'financialBefore' => $payables, 'financialAfter' => $fingerprint($financial),
+        'headers' => $db::table('goods_receipt_notes')->count(),
+        'lines' => $db::table('goods_receipt_note_lines')->count(),
+        'legs' => $db::table('stock_movements')->whereIn('movement_type', ['transfer_out', 'transfer_in'])->count(),
+        'initial' => $initial, 'balances' => $readBalances(),
+    ];
+    file_put_contents(getenv('PAIRED_PRIVATE_DIR').'/grn-proof', json_encode($proof, JSON_THROW_ON_ERROR).PHP_EOL, FILE_APPEND | LOCK_EX);
+}

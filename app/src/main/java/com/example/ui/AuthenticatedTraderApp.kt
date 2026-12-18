@@ -1,10 +1,21 @@
 package com.example.ui
 
+import com.example.data.mobile.client.extractCompanyIdFromPath
+import com.example.data.mobile.outbox.CommandStatus
+import com.example.data.mobile.outbox.MerchantCommandStore
+import com.example.data.mobile.readclient.EndpointSecurity
+import com.example.data.mobile.readclient.HttpMethod
+import com.example.data.mobile.readclient.ReadClientTransport
+import com.example.data.mobile.readclient.TransportRequest
+import com.example.data.mobile.readclient.TransportResponse
+import com.example.data.mobile.session.CoordinatorResult
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
@@ -12,12 +23,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.SmallTraderApp
 import com.example.data.mobile.offline.authorizesCapture
 import com.example.data.CurrentAuthScope
 import com.example.data.ProductionTraderRepository
+import com.example.data.mobile.contract.ClientUuid
+import com.example.data.mobile.contract.ServerUlid
 import com.example.data.mobile.integration.OutboxAuthDenialBridge
 import com.example.data.mobile.session.AndroidKeyStoreCryptoEngine
 import com.example.data.mobile.outbox.OutboxDatabase
@@ -39,7 +55,10 @@ import com.example.ui.staff.StaffWorkspaceViewModel
 import com.example.ui.theme.SmallTraderTheme
 import com.example.viewmodel.TraderViewModel
 import com.example.viewmodel.TraderViewModelFactory
+import com.example.data.mobile.session.StaffSessionCoordinator
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.currentCoroutineContext
 
 /**
  * Root Composable for the Full Authenticated Small Trader App Shell.
@@ -72,6 +91,24 @@ fun AuthenticatedTraderApp(
     )
 
     val uiState by staffViewModel.uiState.collectAsStateWithLifecycle()
+    val workspace: TraderWorkspace = viewModel()
+    val activity = LocalActivity.current
+    val coord = staffViewModel.getCoordinator()?.takeIf { uiState.phase == StaffWorkspacePhase.READ_READY }
+    val readyState = coord?.authState as? StaffAuthState.ReadReady
+    val transport = coord?.transport
+    val identity = if (coord != null && readyState != null && transport != null) {
+        TraderIdentity(
+            coord, coord.currentGeneration, readyState.bootstrap.companyId,
+            readyState.session.actorUlid, readyState.session.deviceUuid
+        )
+    } else null
+    DisposableEffect(workspace, identity, activity) {
+        // A scope can change while there is no composition between activities.
+        workspace.retainOnly(identity)
+        onDispose {
+            if (activity?.isChangingConfigurations != true) workspace.clearTrader()
+        }
+    }
     var enterRestrictedOffline by remember(uiState.phase) { androidx.compose.runtime.mutableStateOf(false) }
 
     SmallTraderTheme(
@@ -142,73 +179,34 @@ fun AuthenticatedTraderApp(
                     )
                 }
                 StaffWorkspacePhase.READ_READY -> {
-                    val coord = staffViewModel.getCoordinator()
-                    val readyState = coord?.authState as? StaffAuthState.ReadReady
-                    val transport = coord?.transport
-                    if (readyState != null && transport != null) {
-                        val companyId = readyState.bootstrap.companyId.value
-                        val actorId = readyState.session.actorUlid.value
-                        val deviceId = readyState.session.deviceUuid.value
-                        val generation = coord.currentGeneration
-
-                        var loadAttempt by remember(companyId, actorId, deviceId, generation) { androidx.compose.runtime.mutableIntStateOf(0) }
-                        val repositoryLoad by androidx.compose.runtime.key(companyId, actorId, deviceId, generation, loadAttempt) {
-                            androidx.compose.runtime.produceState<Result<ProductionTraderRepository>?>(
+                    if (readyState != null && transport != null && identity != null) {
+                        var loadAttempt by remember(identity) { androidx.compose.runtime.mutableIntStateOf(0) }
+                        val repositoryLoad by androidx.compose.runtime.key(identity, loadAttempt) {
+                            androidx.compose.runtime.produceState<Result<TraderWorkspace.Entry>?>(
                                 initialValue = null
                             ) {
-                                var created: ProductionTraderRepository? = null
-                                try {
-                                    val loaded = kotlinx.coroutines.withContext(Dispatchers.IO) {
-                                        val db = OutboxDatabase.buildDatabase(context.applicationContext)
-                                        val leaseStore = com.example.data.mobile.offline.SqliteOfflineLeaseStore(context.applicationContext) { db.openHelper.writableDatabase }
-                                        val cryptoEngine = AndroidKeyStoreCryptoEngine()
-                                        val commandStore = RoomMerchantCommandStore(db, cryptoEngine)
-                                        val authScopeProvider: () -> CurrentAuthScope? = {
-                                            val currentCoord = staffViewModel.getCoordinator()
-                                            val currentReady = currentCoord?.authState as? StaffAuthState.ReadReady
-                                            if (currentReady != null && currentCoord.isScopeActive(currentCoord.currentGeneration, currentReady.bootstrap.companyId)) {
-                                                CurrentAuthScope(
-                                                    companyId = currentReady.bootstrap.companyId,
-                                                    actorId = currentReady.session.actorUlid,
-                                                    deviceId = currentReady.session.deviceUuid,
-                                                    generation = currentCoord.currentGeneration,
-                                                    token = currentReady.session.token
-                                                )
-                                            } else {
-                                                null
-                                            }
+                                val retained = workspace.entry
+                                if (retained != null) {
+                                    value = Result.success(retained)
+                                } else {
+                                    openWorkspaceRepository(
+                                        context.applicationContext, identity.coordinator, staffViewModel::getCoordinator,
+                                        readyState, identity.generation, transport, configuredOrigin, allowHttpLoopback,
+                                        onDenied = {
+                                            staffViewModel.merchantRequestDenied(
+                                                identity.coordinator, identity.generation, identity.company.value
+                                            )
                                         }
-                                        val captureScope = requireNotNull(authScopeProvider())
-                                        val outboxRepo = OutboxRepositoryImpl(database = db, requireLeaseAuthorization = true,
-                                            leaseAuthority = { lease, event ->
-                                                authScopeProvider() == captureScope && captureScope.companyId == lease.companyId &&
-                                                    captureScope.actorId == lease.actorId && captureScope.deviceId == lease.deviceId &&
-                                                leaseStore.authorizesCapture(lease, event)
-                                            })
-                                        try { ProductionTraderRepository.fromReadReady(
-                                            readReady = readyState,
-                                            outboxRepository = outboxRepo,
-                                            transport = transport,
-                                            baseOrigin = configuredOrigin,
-                                            commandStore = commandStore,
-                                            offlineLeaseStore = leaseStore,
-                                            authScopeProvider = authScopeProvider,
-                                            onClose = { db.close() }
-                                        ).also { created = it } } catch (error: Exception) { db.close(); throw error }
+                                    ) { result ->
+                                        value = result.map { repository ->
+                                            workspace.install(identity, repository, staffViewModel)
+                                        }
                                     }
-                                    created = loaded
-                                    value = Result.success(loaded)
-                                } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                                    created?.close()
-                                    throw cancelled
-                                } catch (error: Exception) {
-                                    created?.close()
-                                    value = Result.failure(error)
                                 }
                             }
                         }
-                        val repository = repositoryLoad?.getOrNull()
-                        if (repository == null) {
+                        val trader = repositoryLoad?.getOrNull()
+                        if (trader == null) {
                             if (repositoryLoad == null) {
                                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                                     CircularProgressIndicator()
@@ -224,21 +222,11 @@ fun AuthenticatedTraderApp(
                             return@Box
                         }
 
-                        androidx.compose.runtime.DisposableEffect(repository) {
-                            onDispose {
-                                repository.close()
-                            }
-                        }
-
-                        val traderViewModel: TraderViewModel = viewModel(
-                            key = "trader_${companyId}_${actorId}_${deviceId}_gen_${generation}",
-                            factory = TraderViewModelFactory(repository)
-                        )
                         androidx.compose.foundation.layout.Column {
                             if (com.example.BuildConfig.OFFLINE_OWNER_PILOT) {
-                                OfflinePilotControls(repository, traderViewModel)
+                                OfflinePilotControls(trader.repository, trader.model)
                             }
-                            SmallTraderApp(traderViewModel = traderViewModel)
+                            SmallTraderApp(traderViewModel = trader.model)
                         }
                     } else {
                         Box(
@@ -276,5 +264,184 @@ fun AuthenticatedTraderApp(
                 }
             }
         }
+    }
+}
+
+internal data class TraderIdentity(
+    val coordinator: StaffSessionCoordinator,
+    val generation: Long,
+    val company: ServerUlid,
+    val actor: ServerUlid,
+    val device: ClientUuid
+)
+
+/** Retain the pair across recreation. Clearing the child store lets TraderViewModel close its repository. */
+internal class TraderWorkspace : ViewModel() {
+    private val store = ViewModelStore()
+    data class Entry(val repository: ProductionTraderRepository, val model: TraderViewModel)
+    var entry: Entry? = null
+        private set
+    private var identity: TraderIdentity? = null
+
+    fun retainOnly(current: TraderIdentity?) {
+        if (identity != current || entry?.repository?.isScopeActive() == false) clearTrader()
+    }
+
+    fun install(
+        current: TraderIdentity,
+        repository: ProductionTraderRepository,
+        staff: StaffWorkspaceViewModel
+    ): Entry {
+        check(entry == null)
+        val factory = TraderViewModelFactory(repository, staff.uiState.value.language, staff::setLanguage)
+        val model = ViewModelProvider.create(store, factory)[TraderViewModel::class]
+        identity = current
+        return Entry(repository, model).also { entry = it }
+    }
+
+    fun clearTrader() {
+        entry = null
+        identity = null
+        store.clear()
+    }
+
+    override fun onCleared() = clearTrader()
+}
+
+/** Bind identity before suspension. Credentials may rotate inside this generation. */
+internal class WorkspaceScope(
+    private val original: StaffSessionCoordinator,
+    private val coordinator: () -> StaffSessionCoordinator?,
+    ready: StaffAuthState.ReadReady,
+    private val generation: Long
+) : () -> CurrentAuthScope? {
+    private val company = ready.bootstrap.companyId
+    private val actor = ready.session.actorUlid
+    private val device = ready.session.deviceUuid
+
+    override fun invoke(): CurrentAuthScope? {
+        val current = original.authState as? StaffAuthState.ReadReady ?: return null
+        if (coordinator() !== original || current.bootstrap.companyId != company ||
+            current.session.selectedCompanyId != company || current.session.actorUlid != actor ||
+            current.session.deviceUuid != device || original.currentGeneration != generation ||
+            !original.isScopeActive(generation, company)) return null
+        return CurrentAuthScope(company, actor, device, current.session.token, generation)
+    }
+
+    // Inspect the status before either merchant decoder handles a malformed denial.
+    fun guardMerchantRequests(
+        delegate: ReadClientTransport,
+        origin: String,
+        commands: MerchantCommandStore,
+        allowHttpLoopback: Boolean = false,
+        onDenied: () -> Unit
+    ): ReadClientTransport = object : ReadClientTransport {
+        private val validatedOrigin = EndpointSecurity.validateBaseOrigin(origin, allowHttpLoopback)
+
+        override fun execute(request: TransportRequest): TransportResponse {
+            // Merchant writes can carry the configured spelling while reads use the validated origin.
+            val requestOrigin = EndpointSecurity.validateBaseOrigin(request.baseOrigin, allowHttpLoopback)
+            val ready = original.authState as? StaffAuthState.ReadReady
+            if (ready == null || requestOrigin != validatedOrigin ||
+                extractCompanyIdFromPath(request.path) != company.value ||
+                request.headers["Authorization"] != "Bearer ${ready.session.token}" || invoke() == null
+            ) return delegate.execute(request)
+
+            val response = delegate.execute(
+                if (request.baseOrigin == validatedOrigin) request else request.copy(baseOrigin = validatedOrigin)
+            )
+            if (response.statusCode == 401 && invoke() != null &&
+                original.denyMerchantRequest(generation, ready) !is CoordinatorResult.StaleOperation
+            ) {
+                try {
+                    // UI teardown can close Room before the caller regains control.
+                    // If persistence fails, SUBMITTED still requires reconciliation.
+                    val key = request.headers["Idempotency-Key"]
+                    if (request.method != HttpMethod.GET && key != null) {
+                        val record = commands.findCommand(company.value, actor.value, device.value, key)
+                        if (record != null) commands.transitionStatus(
+                            company.value, record.commandId, CommandStatus.SUBMITTED,
+                            CommandStatus.UNKNOWN_ACK, "Authentication denied during submission"
+                        )
+                    }
+                } finally {
+                    onDenied()
+                }
+            }
+            return response
+        }
+    }
+
+    fun permitsCapture(
+        companyId: com.example.data.mobile.contract.ServerUlid,
+        actorId: com.example.data.mobile.contract.ServerUlid,
+        deviceId: com.example.data.mobile.contract.ClientUuid
+    ): Boolean = companyId == company && actorId == actor && deviceId == device && invoke() != null
+}
+
+internal suspend fun openWorkspaceRepository(
+    context: android.content.Context,
+    coord: StaffSessionCoordinator,
+    coordinator: () -> StaffSessionCoordinator?,
+    readyState: StaffAuthState.ReadReady,
+    generation: Long,
+    transport: com.example.data.mobile.readclient.ReadClientTransport,
+    configuredOrigin: String,
+    allowHttpLoopback: Boolean,
+    onDenied: () -> Unit = {},
+    publish: (Result<ProductionTraderRepository>) -> Unit
+) {
+    val authScopeProvider = WorkspaceScope(coord, coordinator, readyState, generation)
+    var created: ProductionTraderRepository? = null
+    try {
+        val loaded = kotlinx.coroutines.withContext(Dispatchers.IO) {
+            val db = OutboxDatabase.buildDatabase(context.applicationContext)
+            try {
+                val leaseStore = OutboxDatabase.withWorkspaceWriter {
+                    checkNotNull(authScopeProvider())
+                    com.example.data.mobile.offline.SqliteOfflineLeaseStore(context.applicationContext) { db.openHelper.writableDatabase }
+                }
+                val cryptoEngine = AndroidKeyStoreCryptoEngine()
+                val commandStore = RoomMerchantCommandStore(db, cryptoEngine)
+                currentCoroutineContext().ensureActive()
+                checkNotNull(authScopeProvider())
+                val outboxRepo = OutboxRepositoryImpl(database = db, requireLeaseAuthorization = true,
+                    leaseAuthority = { lease, event ->
+                        authScopeProvider.permitsCapture(lease.companyId, lease.actorId, lease.deviceId) &&
+                            leaseStore.authorizesCapture(lease, event)
+                    })
+                ProductionTraderRepository.fromReadReady(
+                    readReady = readyState,
+                    outboxRepository = outboxRepo,
+                    transport = authScopeProvider.guardMerchantRequests(
+                        transport, configuredOrigin, commandStore, allowHttpLoopback, onDenied
+                    ),
+                    syncTransport = transport,
+                    baseOrigin = configuredOrigin,
+                    allowHttpLoopback = allowHttpLoopback,
+                    commandStore = commandStore,
+                    offlineLeaseStore = leaseStore,
+                    authScopeProvider = authScopeProvider,
+                    partialPaymentOnline = {
+                        val manager = context.applicationContext.getSystemService(android.net.ConnectivityManager::class.java)
+                        manager?.getNetworkCapabilities(manager.activeNetwork)
+                            ?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
+                    },
+                    onClose = { db.close() }
+                ).also { created = it }
+            } catch (error: Exception) {
+                db.close()
+                throw error
+            }
+        }
+        currentCoroutineContext().ensureActive()
+        if (authScopeProvider() == null) loaded.close() else publish(Result.success(loaded))
+    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+        created?.close()
+        throw cancelled
+    } catch (error: Exception) {
+        created?.close()
+        currentCoroutineContext().ensureActive()
+        if (authScopeProvider() != null) publish(Result.failure(error))
     }
 }

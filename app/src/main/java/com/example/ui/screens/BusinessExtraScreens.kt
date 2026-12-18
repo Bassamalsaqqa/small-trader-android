@@ -99,8 +99,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.model.AppLanguage
 import com.example.model.ExpenseCategory
+import com.example.model.ExpenseEntry
 import com.example.model.Product
 import com.example.model.TraderScreen
+import com.example.viewmodel.ReadStatus
 import com.example.model.UserRole
 import com.example.model.UserSession
 import com.example.model.WesternFormatters
@@ -119,7 +121,6 @@ import com.example.data.mobile.merchantread.LiveShiftSummary
 import com.example.data.mobile.merchantread.LiveTreasurySummary
 import com.example.data.mobile.merchantread.TreasuryAccountItem
 import kotlin.math.abs
-import kotlin.math.max
 
 /**
  * Returns an appropriate Material Icon for each ExpenseCategory.
@@ -137,35 +138,45 @@ private fun expenseCategoryIcon(category: ExpenseCategory): ImageVector = when (
 // 1. OPERATING EXPENSES & EXPENSE HISTORY (ST-44 v02 Canonical)
 // ============================================================================
 
+internal fun filteredExpenseTotals(entries: List<ExpenseEntry>): Map<String, BigDecimal> =
+    entries.groupBy { it.currency }.mapValues { (_, rows) ->
+        rows.sumOf { if (it.reversed) BigDecimal.ZERO else it.amountExact }
+    }
+
 @Composable
 fun ExpensesScreen(
     state: TraderUiState,
     onOpenAddExpenseDialog: () -> Unit,
+    onRetry: () -> Unit = {},
     onDismissFeedback: () -> Unit = {}
 ) {
     val lang = state.language
     val financial = TraderTheme.financial
-    val canManageExpenses = state.currentSession.canManageExpenses()
+    val canManageExpenses = state.currentSession.canRecordExpense()
+    val demo = state.currentSession.isDemoSession
+    val status = state.readStatusFor(TraderScreen.EXPENSES)
 
     var searchQuery by rememberSaveable { mutableStateOf("") }
-    var selectedCategory by remember { mutableStateOf<ExpenseCategory?>(null) }
+    var selectedCategory by remember(lang) { mutableStateOf<String?>(null) }
 
-    val filteredExpenses = remember(state.expenses, searchQuery, selectedCategory) {
+    val filteredExpenses = remember(state.expenses, searchQuery, selectedCategory, lang) {
         val q = searchQuery.trim().lowercase()
         state.expenses.filter { exp ->
-            val matchesCat = selectedCategory == null || exp.category == selectedCategory
+            val matchesCat = selectedCategory == null || exp.categoryLabel(lang) == selectedCategory
             if (!matchesCat) return@filter false
             if (q.isEmpty()) return@filter true
             exp.titleAr.lowercase().contains(q) ||
                 exp.titleEn.lowercase().contains(q) ||
-                exp.category.labelAr.lowercase().contains(q) ||
-                exp.category.labelEn.lowercase().contains(q) ||
+                exp.categoryLabel(lang).lowercase().contains(q) ||
+                exp.categoryLabel(if (lang == AppLanguage.AR) AppLanguage.EN else AppLanguage.AR).lowercase().contains(q) ||
                 exp.date.contains(q)
         }
     }
 
-    val filteredTotalIls = remember(filteredExpenses) {
-        filteredExpenses.sumOf { it.amountIls }
+    val filteredTotals = remember(filteredExpenses) {
+        filteredExpenseTotals(filteredExpenses).map { (currency, total) ->
+            WesternFormatters.formatCurrency(total, currency)
+        }.joinToString("\n")
     }
 
     val todayExpenses = remember(state.expenses, state.todayDate) {
@@ -270,8 +281,8 @@ fun ExpensesScreen(
                             )
                             Text(
                                 text = lang.tr(
-                                    "صرف النثريات والمصاريف من الصندوق متاح للمالك أو المدير فقط.",
-                                    "Recording cash drawer expenses is restricted to Owner or Manager."
+                                    "يمكنك عرض المصاريف فقط.",
+                                    "You have read-only access to expenses."
                                 ),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -321,8 +332,15 @@ fun ExpensesScreen(
                     }
                 }
 
-                // ST-44 Hero Summary Card (Shift Cash vs Total)
-                StitchCard(
+                if (!demo) {
+                    when (status) {
+                        ReadStatus.FAILED -> TextButton(onClick = onRetry) {
+                            Text(lang.tr("تعذر تحميل المصاريف. إعادة المحاولة", "Expenses unavailable. Retry"))
+                        }
+                        ReadStatus.LOADING -> Text(lang.tr("جارٍ تحميل المصاريف…", "Loading expenses…"))
+                        ReadStatus.READY -> Text(lang.tr("آخر ٥٠ مصروفًا كحد أقصى", "Up to 50 most recent expenses"))
+                    }
+                } else StitchCard(
                     shape = RoundedCornerShape(12.dp),
                     containerColor = MaterialTheme.colorScheme.surface,
                     contentPadding = PaddingValues(14.dp)
@@ -482,18 +500,13 @@ fun ExpensesScreen(
                         },
                         modifier = Modifier.heightIn(min = 48.dp)
                     )
-                    ExpenseCategory.entries.forEach { cat ->
+                    val categories = if (demo) ExpenseCategory.entries.map { it.label(lang) }
+                        else state.expenses.map { it.categoryLabel(lang) }.distinct()
+                    categories.forEach { label ->
                         FilterChip(
-                            selected = selectedCategory == cat,
-                            onClick = { selectedCategory = if (selectedCategory == cat) null else cat },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = expenseCategoryIcon(cat),
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            },
-                            label = { Text(cat.label(lang)) },
+                            selected = selectedCategory == label,
+                            onClick = { selectedCategory = label.takeUnless { it == selectedCategory } },
+                            label = { Text(label) },
                             modifier = Modifier.heightIn(min = 48.dp)
                         )
                     }
@@ -532,7 +545,7 @@ fun ExpensesScreen(
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Text(
-                                text = StitchBidiUtils.formatIls(filteredTotalIls),
+                                text = filteredTotals,
                                 style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
                                 color = financial.debit
                             )
@@ -541,7 +554,7 @@ fun ExpensesScreen(
                 }
             }
 
-            if (filteredExpenses.isEmpty()) {
+            if (filteredExpenses.isEmpty() && status == ReadStatus.READY) {
                 item {
                     Surface(
                         shape = RoundedCornerShape(12.dp),
@@ -635,7 +648,7 @@ fun ExpensesScreen(
                                             color = MaterialTheme.colorScheme.surfaceVariant
                                         ) {
                                             Text(
-                                                text = expense.category.label(lang),
+                                                text = expense.categoryLabel(lang),
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                 maxLines = 1,
@@ -672,12 +685,13 @@ fun ExpensesScreen(
 
                             Column(horizontalAlignment = Alignment.End) {
                                 Text(
-                                    text = "- " + StitchBidiUtils.formatIls(expense.amountIls),
+                                    text = (if (expense.reversed) "" else "− ") + WesternFormatters.formatCurrency(expense.amountExact, expense.currency),
                                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                                     color = financial.debit
                                 )
                                 Text(
-                                    text = lang.tr("سند #${expense.id.takeLast(4)}", "Voucher #${expense.id.takeLast(4)}"),
+                                    text = if (expense.reversed) lang.tr("تم العكس", "Reversed")
+                                        else expense.voucherNumber ?: lang.tr("سند #${expense.id.takeLast(4)}", "Voucher #${expense.id.takeLast(4)}"),
                                     style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -687,8 +701,7 @@ fun ExpensesScreen(
                 }
             }
 
-            // ST-44 v02 Truthful Accounting Note
-            item {
+            if (demo) item {
                 Surface(
                     shape = RoundedCornerShape(10.dp),
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
@@ -733,20 +746,24 @@ fun ExpensesScreen(
 fun AddExpenseDialog(
     state: TraderUiState,
     onDismiss: () -> Unit,
-    onConfirmExpense: (String, ExpenseCategory, Double, String?) -> Unit
+    onRetry: () -> Unit = {},
+    onConfirmExpense: (String, ExpenseCategory, BigDecimal, String?) -> Unit
 ) {
     val lang = state.language
     val financial = TraderTheme.financial
     var titleText by rememberSaveable { mutableStateOf("") }
     var selectedCategory by rememberSaveable { mutableStateOf(ExpenseCategory.TRANSPORT) }
     var selectedServerCategoryId by rememberSaveable {
-        mutableStateOf(state.serverExpenseCategories.firstOrNull()?.id ?: "")
+        mutableStateOf("")
     }
     var amountText by rememberSaveable { mutableStateOf("") }
     var localError by remember { mutableStateOf<String?>(null) }
 
-    val parsedAmount = amountText.toDoubleOrNull() ?: 0.0
-    val quickPresets = listOf(20.0, 50.0, 60.0, 100.0, 200.0)
+    val parsedAmount = WesternFormatters.parseMoneyInput(amountText, state.businessInfo.defaultCurrencyMinorUnits) ?: BigDecimal.ZERO
+    val demo = state.currentSession.isDemoSession
+    val currency = state.businessInfo.defaultCurrency
+    val categoryReady = demo || state.serverExpenseCategories.any { it.id == selectedServerCategoryId }
+    val quickPresets = listOf(20, 50, 60, 100, 200)
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -805,7 +822,7 @@ fun AddExpenseDialog(
                             amountText = WesternFormatters.sanitizeWesternDigits(it)
                             localError = null
                         },
-                        label = { Text(lang.tr("المبلغ المصروف نقداً (₪) *", "Cash Amount (₪) *")) },
+                        label = { Text(lang.tr("المبلغ ($currency) *", "Amount ($currency) *")) },
                         placeholder = { Text("0.00") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
@@ -824,14 +841,14 @@ fun AddExpenseDialog(
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         quickPresets.forEach { preset ->
-                            val isSelected = abs(parsedAmount - preset) < 0.01
+                            val isSelected = parsedAmount.compareTo(preset.toBigDecimal()) == 0
                             FilterChip(
                                 selected = isSelected,
                                 onClick = {
-                                    amountText = WesternFormatters.formatNumber(preset).removeSuffix(".00")
+                                    amountText = preset.toString()
                                     localError = null
                                 },
-                                label = { Text("${preset.toInt()} ₪") },
+                                label = { Text("$preset $currency") },
                                 modifier = Modifier.heightIn(min = 48.dp)
                             )
                         }
@@ -889,6 +906,14 @@ fun AddExpenseDialog(
                                     modifier = Modifier.heightIn(min = 48.dp)
                                 )
                             }
+                        } else if (!demo) {
+                            when (state.expenseCategoryStatus) {
+                                ReadStatus.FAILED -> TextButton(onClick = onRetry) {
+                                    Text(lang.tr("تعذر تحميل التصنيفات. إعادة المحاولة", "Categories unavailable. Retry"))
+                                }
+                                ReadStatus.READY -> Text(lang.tr("أضف تصنيفًا نشطًا من الموقع أولاً", "Add an active category on the web first."))
+                                else -> Text(lang.tr("جارٍ تحميل التصنيفات…", "Loading categories…"))
+                            }
                         } else {
                             ExpenseCategory.entries.forEach { cat ->
                                 FilterChip(
@@ -909,8 +934,7 @@ fun AddExpenseDialog(
                     }
                 }
 
-                // Live Drawer Deduction Preview Card (ST-45 v02)
-                Surface(
+                if (demo) Surface(
                     shape = RoundedCornerShape(10.dp),
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
@@ -936,7 +960,7 @@ fun AddExpenseDialog(
                             )
                         }
 
-                        if (parsedAmount > 0.0) {
+                        if (parsedAmount > BigDecimal.ZERO) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -948,7 +972,7 @@ fun AddExpenseDialog(
                                     color = financial.debit
                                 )
                                 Text(
-                                    text = "- " + StitchBidiUtils.formatIls(parsedAmount),
+                                    text = "- " + WesternFormatters.formatCurrency(parsedAmount, currency),
                                     style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
                                     color = financial.debit
                                 )
@@ -966,7 +990,7 @@ fun AddExpenseDialog(
                                     style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold)
                                 )
                                 Text(
-                                    text = StitchBidiUtils.formatIls(max(0.0, state.expectedBookCashIls - parsedAmount)),
+                                    text = StitchBidiUtils.formatIls(BigDecimal.valueOf(state.expectedBookCashIls).subtract(parsedAmount)),
                                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                                     color = MaterialTheme.colorScheme.primary
                                 )
@@ -986,12 +1010,13 @@ fun AddExpenseDialog(
         },
         confirmButton = {
             Button(
+                enabled = categoryReady && !state.isActionBusy,
                 onClick = {
                     when {
                         titleText.trim().isEmpty() -> {
                             localError = lang.tr("يرجى كتابة بيان المصروف", "Please enter an expense description")
                         }
-                        parsedAmount <= 0.0 -> {
+                        parsedAmount <= BigDecimal.ZERO -> {
                             localError = lang.tr("يرجى إدخال مبلغ صحيح أكبر من صفر", "Please enter a valid amount greater than zero")
                         }
                         else -> {
@@ -1009,10 +1034,10 @@ fun AddExpenseDialog(
                     .testTag("confirm_add_expense_button")
             ) {
                 Text(
-                    text = if (parsedAmount > 0.0) {
+                    text = if (parsedAmount > BigDecimal.ZERO) {
                         lang.tr(
-                            "تأكيد صرف ${StitchBidiUtils.formatIls(parsedAmount)}",
-                            "Confirm ${StitchBidiUtils.formatIls(parsedAmount)}"
+                            "تأكيد صرف ${WesternFormatters.formatCurrency(parsedAmount, currency)}",
+                            "Confirm ${WesternFormatters.formatCurrency(parsedAmount, currency)}"
                         )
                     } else {
                         lang.tr("تأكيد الصرف", "Confirm Disbursement")
@@ -1029,19 +1054,6 @@ fun AddExpenseDialog(
                 Text(lang.tr("إلغاء", "Cancel"))
             }
         }
-    )
-}
-
-@Composable
-fun AddExpenseDialog(
-    state: TraderUiState,
-    onDismiss: () -> Unit,
-    onConfirmExpense: (String, ExpenseCategory, Double) -> Unit
-) {
-    AddExpenseDialog(
-        state = state,
-        onDismiss = onDismiss,
-        onConfirmExpense = { title, cat, amt, _ -> onConfirmExpense(title, cat, amt) }
     )
 }
 
@@ -2408,7 +2420,7 @@ fun FinancialReportsScreen(
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
 
                     // 4. Critical Inventory Alerts
-                    val lowStock = state.lowStockProducts
+                    val lowStock = if (isDemo) state.lowStockProducts.size else state.liveLowStockCount
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -2420,12 +2432,16 @@ fun FinancialReportsScreen(
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         StitchBadge(
-                            text = if (lowStock.isEmpty()) {
-                                lang.tr("المخزون كافٍ", "Stock OK")
-                            } else {
-                                "${lowStock.size} " + lang.tr("أصناف حرجة", "critical")
+                            text = when (lowStock) {
+                                null -> "—"
+                                0 -> if (isDemo) lang.tr("المخزون كافٍ", "Stock OK") else "0"
+                                else -> "$lowStock " + lang.tr("أصناف حرجة", "critical")
                             },
-                            tone = if (lowStock.isEmpty()) StitchBadgeTone.SUCCESS else StitchBadgeTone.WARNING
+                            tone = when (lowStock) {
+                                null -> StitchBadgeTone.NEUTRAL
+                                0 -> StitchBadgeTone.SUCCESS
+                                else -> StitchBadgeTone.WARNING
+                            }
                         )
                     }
                 }

@@ -55,6 +55,49 @@ class OkHttpTransportLoopbackServerTest {
     }
 
     @Test
+    fun bootstrapCurrencyMetadataReachesRealTransportAndStrictParser() {
+        val fixture = generateSequence(java.io.File(System.getProperty("user.dir"))) { it.parentFile }
+            .map { java.io.File(it, "docs/integration/mobile-v1/fixtures/golden-bootstrap.json") }
+            .first { it.isFile }.readText()
+            .replace("01JCV8X9M2NQW3TYZ4R5S6789A", validCompanyUlid.value)
+            .replace("\"base_currency\": \"ILS\"", "\"base_currency\": \"ILS\", \"currency_minor_units\": 2")
+        val requests = java.util.concurrent.atomic.AtomicInteger()
+        server!!.createContext("/api/mobile/v1/companies/${validCompanyUlid.value}/bootstrap") { exchange ->
+            requests.incrementAndGet()
+            assertEquals("GET", exchange.requestMethod)
+            assertEquals("include=currency_minor_units", exchange.requestURI.rawQuery)
+            assertEquals("Bearer $validToken", exchange.requestHeaders.getFirst("Authorization"))
+            val bytes = fixture.toByteArray(StandardCharsets.UTF_8)
+            exchange.responseHeaders.set("Content-Type", "application/json")
+            exchange.sendResponseHeaders(200, bytes.size.toLong())
+            exchange.responseBody.use { it.write(bytes) }
+            exchange.close()
+        }
+        val client = SmallTraderReadClient(OkHttpTransport(baseOrigin, allowHttpLoopback = true), baseOrigin, allowHttpLoopback = true)
+        val result = client.getBootstrap(validToken, validCompanyUlid, includeCurrencyMinorUnits = true)
+        assertTrue("Actual transport and parser must accept startup metadata: $result", result is ReadClientResult.Success)
+        assertEquals(1, requests.get())
+    }
+
+    @Test
+    fun bootstrapIncludeRemainsBoundedAndUnavailableOnOtherEndpoints() {
+        val transport = OkHttpTransport(baseOrigin, allowHttpLoopback = true)
+        for ((suffix, value) in listOf(
+            "bootstrap" to "currency_minor_units,private",
+            "bootstrap" to "",
+            "bootstrap" to "CURRENCY_MINOR_UNITS",
+            "products" to "currency_minor_units",
+            "auth/challenge" to "currency_minor_units"
+        )) {
+            val path = if (suffix.startsWith("auth/")) "/api/mobile/v1/$suffix" else "/api/mobile/v1/companies/${validCompanyUlid.value}/$suffix"
+            val error = assertThrows(HttpTransportException::class.java) {
+                transport.execute(TransportRequest(HttpMethod.GET, path, baseOrigin, mapOf("include" to value)))
+            }
+            assertEquals(HttpTransportException.CATEGORY_SECURITY_VIOLATION, error.category)
+        }
+    }
+
+    @Test
     fun testRealLoopbackGetRoundTrip() {
         server!!.createContext("/api/mobile/v1/companies/${validCompanyUlid.value}/products", HttpHandler { exchange ->
             assertEquals("GET", exchange.requestMethod)
@@ -295,6 +338,50 @@ class OkHttpTransportLoopbackServerTest {
         val response = transport.execute(req)
         assertEquals(401, response.statusCode)
         assertEquals(errorJson, response.body)
+    }
+
+    @Test fun invalidUtf8Preserves401() = unusableBody(401, 1)
+    @Test fun oversizedPreserves401() = unusableBody(401, OkHttpTransport.MAX_PAYLOAD_BYTES + 1L)
+    @Test fun truncatedPreserves401() = unusableBody(401, 8)
+    @Test fun invalidUtf8StillRejects403() = unusableBody(403, 1, HttpTransportException.CATEGORY_MALFORMED_UTF8)
+    @Test fun oversizedStillRejects403() =
+        unusableBody(403, OkHttpTransport.MAX_PAYLOAD_BYTES + 1L, HttpTransportException.CATEGORY_PAYLOAD_TOO_LARGE)
+    @Test fun truncatedStillRejects403() = unusableBody(403, 8, "io")
+    @Test fun oversizedStillRejects503() =
+        unusableBody(503, OkHttpTransport.MAX_PAYLOAD_BYTES + 1L, HttpTransportException.CATEGORY_PAYLOAD_TOO_LARGE)
+
+    private fun unusableBody(status: Int, length: Long, category: String? = null) {
+        val path = "/api/mobile/v1/companies/${validCompanyUlid.value}/products"
+        val attempts = java.util.concurrent.atomic.AtomicInteger()
+        server!!.createContext(path) { exchange ->
+            attempts.incrementAndGet()
+            exchange.responseHeaders.set("Connection", "close")
+            exchange.responseHeaders.set("X-Test", "received")
+            exchange.sendResponseHeaders(status, length)
+            try {
+                exchange.responseBody.write(if (length == 1L) 0xff else 65)
+                exchange.responseBody.flush()
+            } finally {
+                exchange.close()
+            }
+        }
+        val transport = OkHttpTransport(baseOrigin, allowHttpLoopback = true, readTimeoutMs = 1500)
+        val request = TransportRequest(HttpMethod.GET, path, baseOrigin, headers = mapOf("Authorization" to "Bearer $validToken"))
+        if (category == null) {
+            val response = transport.execute(request)
+            assertEquals(401, response.statusCode)
+            assertEquals("", response.body)
+            assertEquals("received", response.headers.entries.single { it.key.equals("X-Test", true) }.value)
+        } else {
+            val failure = assertThrows(HttpTransportException::class.java) { transport.execute(request) }
+            if (category == "io") {
+                assertTrue(failure.category in setOf(HttpTransportException.CATEGORY_NETWORK_IO, HttpTransportException.CATEGORY_TIMEOUT))
+            } else {
+                assertEquals(category, failure.category)
+            }
+            if (status == 403) assertEquals(403, failure.httpStatusCode)
+        }
+        assertEquals(1, attempts.get())
     }
 
     @Test

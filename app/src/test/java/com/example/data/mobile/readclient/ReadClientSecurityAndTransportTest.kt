@@ -18,6 +18,22 @@ import java.math.BigDecimal
 class ReadClientSecurityAndTransportTest {
 
     @Test
+    fun purchaseRecoveryOnlyAllowsExactCompanyPost() {
+        val path = "/api/mobile/v1/companies/01JCV8X9M2NQW3TYZ4R5S6789A/purchases/recovery"
+        EndpointSecurity.validateMethodAndPath(HttpMethod.POST, path)
+        for (method in listOf(HttpMethod.GET, HttpMethod.PUT, HttpMethod.DELETE)) {
+            assertThrows(IllegalArgumentException::class.java) {
+                EndpointSecurity.validateMethodAndPath(method, path)
+            }
+        }
+        for (invalid in listOf("$path/", "$path?key=1", path.replace("01JC", "81JC"))) {
+            assertThrows(IllegalArgumentException::class.java) {
+                EndpointSecurity.validateMethodAndPath(HttpMethod.POST, invalid)
+            }
+        }
+    }
+
+    @Test
     fun testBaseOriginValidation() {
         // Valid HTTPS origins (default)
         assertEquals("https://api.smalltrader.example", EndpointSecurity.validateBaseOrigin("https://api.smalltrader.example"))

@@ -317,6 +317,19 @@ class SmallTraderReadClientWorkflowTest {
     }
 
     @Test
+    fun testLocalTransportContractFailuresDoNotMasqueradeAsNetworkFailures() {
+        val categories = listOf("SECURITY_VIOLATION", "PAYLOAD_TOO_LARGE", "MALFORMED_UTF8", "UNSUPPORTED_PROTOCOL")
+        for (category in categories) {
+            val transport = MockTransport()
+            transport.exceptionToThrow = com.example.data.mobile.readclient.http.HttpTransportException(category, "private-token-query-details")
+            val result = SmallTraderReadClient(transport, baseOrigin).getBootstrap(dummyToken, dummyCompanyId)
+            assertTrue(result is ReadClientResult.ParseFailure)
+            assertEquals("TRANSPORT_CONTRACT_ERROR", (result as ReadClientResult.ParseFailure).category)
+            assertFalse(result.toString().contains("private-token"))
+        }
+    }
+
+    @Test
     fun testNetworkUnknownOnTransportException() {
         val transport = MockTransport()
         transport.exceptionToThrow = IOException("Connection refused by peer")
@@ -459,6 +472,8 @@ class SmallTraderReadClientWorkflowTest {
         val pf = result as ReadClientResult.ParseFailure
         assertEquals("PARSE_ERROR", pf.category)
         assertFalse("Must not leak secret in toString", pf.toString().contains("SuperSecretSecret123!"))
+        assertFalse("The login request must redact its one-time nonce", request.toString().contains(request.nonce))
+        assertFalse("The login request must redact its password", request.toString().contains(request.password))
     }
 
     @Test

@@ -122,8 +122,8 @@ fun StaffMfaScreen(
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
                         text = lang.tr(
-                            "أدخل الرمز لتأكيد هويتك والوصول لمساحة الاستعلام",
-                            "Enter verification code to access staff read workspace"
+                            "أدخل الرمز لتأكيد هويتك وتسجيل الدخول",
+                            "Enter your verification code to sign in"
                         ),
                         fontSize = 13.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant

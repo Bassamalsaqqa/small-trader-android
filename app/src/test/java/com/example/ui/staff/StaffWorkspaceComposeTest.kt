@@ -24,6 +24,7 @@ import com.example.data.mobile.readclient.CustomerDirectoryItem
 import com.example.data.mobile.readclient.ProductBaseUnit
 import com.example.data.mobile.readclient.ProductCatalogItem
 import com.example.data.mobile.readclient.ProductDefaultUnit
+import com.example.BuildConfig
 import com.example.model.AppLanguage
 import com.example.ui.theme.SmallTraderTheme
 import org.junit.Assert.assertEquals
@@ -39,6 +40,67 @@ class StaffWorkspaceComposeTest {
 
     @get:Rule
     val composeTestRule = createComposeRule()
+
+    @Test
+    fun languageSurvivesRecreationAndMerchantToggleWithoutSessionData() {
+        val context = org.robolectric.RuntimeEnvironment.getApplication()
+        val prefs = context.getSharedPreferences("display", android.content.Context.MODE_PRIVATE)
+        fun recreate() = StaffWorkspaceViewModel.Factory(
+            context, "", outboxHealthInspector = com.example.data.mobile.outbox.UnavailableOutboxHealthInspector()
+        ).create(StaffWorkspaceViewModel::class.java)
+
+        prefs.edit().clear().commit()
+        val first = recreate()
+        assertEquals(AppLanguage.AR, first.uiState.value.language)
+        first.toggleLanguage()
+        assertEquals(mapOf("language" to "en"), prefs.all)
+        val restored = recreate()
+        assertEquals(AppLanguage.EN, restored.uiState.value.language)
+        val merchant = com.example.viewmodel.TraderViewModel(
+            initialLanguage = restored.uiState.value.language,
+            onLanguageChanged = restored::setLanguage
+        )
+        assertEquals(AppLanguage.EN, merchant.uiState.value.language)
+        merchant.toggleLanguage()
+        assertEquals(AppLanguage.AR, restored.uiState.value.language)
+        assertEquals(AppLanguage.AR, recreate().uiState.value.language)
+        prefs.edit().putInt("language", 7).commit()
+        assertEquals(AppLanguage.AR, recreate().uiState.value.language)
+        prefs.edit().clear().commit()
+    }
+
+    @Test
+    fun deniedBannerSwitchesLanguageWithoutResubmittingAndClearsOnReset() {
+        val state = androidx.compose.runtime.mutableStateOf(
+            StaffWorkspaceUiState(phase = StaffWorkspacePhase.SIGN_IN, signInFailure = SignInFailure.DENIED)
+        )
+        composeTestRule.setContent {
+            val current = state.value
+            SmallTraderTheme(darkTheme = false, isRtl = current.language == AppLanguage.AR) {
+                StaffSignInScreen(
+                    uiState = current,
+                    onSignIn = { _, _, _ -> error("Unexpected sign-in request") },
+                    onToggleLanguage = {
+                        state.value = current.copy(
+                            language = if (current.language == AppLanguage.AR) AppLanguage.EN else AppLanguage.AR
+                        )
+                    },
+                    onToggleTheme = {}
+                )
+            }
+        }
+        val arabic = "الحساب المخصص لهذا الجهاز"
+        val english = "account assigned to this device"
+        composeTestRule.onNodeWithText(arabic, substring = true).assertExists()
+        composeTestRule.onNodeWithTag("staff_signin_lang_toggle").performClick()
+        composeTestRule.onNodeWithText(english, substring = true).assertExists()
+        composeTestRule.onNodeWithText(arabic, substring = true).assertDoesNotExist()
+        composeTestRule.onNodeWithTag("staff_signin_lang_toggle").performClick()
+        composeTestRule.onNodeWithText(arabic, substring = true).assertExists()
+        composeTestRule.onNodeWithText(english, substring = true).assertDoesNotExist()
+        composeTestRule.runOnIdle { state.value = state.value.copy(signInFailure = null) }
+        composeTestRule.onNodeWithTag("staff_signin_error_banner").assertDoesNotExist()
+    }
 
     @Test
     fun signInScreen_rendersInputs_andSubmitsCredentials() {
@@ -65,6 +127,10 @@ class StaffWorkspaceComposeTest {
             }
         }
 
+        composeTestRule.onNodeWithText("تسجيل الدخول إلى حسابك").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("staff_signin_version")
+            .performScrollTo().assertTextContains("الإصدار \u2066${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})\u2069")
+
         // Enter email and password
         composeTestRule.onNodeWithTag("staff_signin_email_input").performTextInput("staff@al-zaytouna.ps")
         composeTestRule.onNodeWithTag("staff_signin_password_input").performTextInput("Pass1234!")
@@ -77,6 +143,21 @@ class StaffWorkspaceComposeTest {
         assertEquals(true, remembered)
         assertEquals("staff@al-zaytouna.ps", submittedEmail)
         assertEquals("Pass1234!", submittedPassword)
+    }
+
+    @Test
+    fun englishSignInShowsAccountTitleAndActualBuildVersion() {
+        composeTestRule.setContent {
+            SmallTraderTheme(darkTheme = false, isRtl = false) {
+                StaffSignInScreen(
+                    uiState = StaffWorkspaceUiState(language = AppLanguage.EN),
+                    onSignIn = { _, _, _ -> }, onToggleLanguage = {}, onToggleTheme = {}
+                )
+            }
+        }
+        composeTestRule.onNodeWithText("Sign in to your account").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("staff_signin_version").performScrollTo()
+            .assertTextContains("Version \u2066${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})\u2069")
     }
 
     @Test

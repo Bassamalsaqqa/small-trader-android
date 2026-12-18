@@ -3,6 +3,12 @@
 declare(strict_types=1);
 
 require __DIR__.'/boot.php';
+
+// Laravel console exception rendering must never turn a failed proof into exit 0.
+set_exception_handler(static function (Throwable $error): never {
+    fwrite(STDERR, "Paired verification failed (".get_class($error).").\n");
+    exit(1);
+});
 use App\Models\{
     Company,
     CompanyMobileSetting,
@@ -73,11 +79,16 @@ $fixtureSpecs = [
     'ils_exclusive' => [
         'currency' => 'ILS',
         'minor_units' => 2,
-        'expected_sales' => 5,
+        'expected_sales' => 7,
+        'expected_rejected_online_receipts' => 3,
         'main_opening_stock' => '100.000000',
         'main_remaining_stock' => '92.750000',
         'low_opening_stock' => '1.000000',
         'low_remaining_stock' => '1.000000',
+        'online_reject_opening_stock' => '1.000000',
+        'online_reject_adjustment_stock' => '5.000000',
+        'online_reject_adjustment_decrease_stock' => '-2.250000',
+        'online_reject_remaining_stock' => '0.500000',
         'vectors' => [
             [
                 'name' => 'ils_online_exclusive_1_5',
@@ -149,16 +160,98 @@ $fixtureSpecs = [
                 'grand_total' => '26.100000',
                 'payment' => '26.100000',
             ],
+            [
+                'name' => 'ils_online_exclusive_corrected_2_0',
+                'product_role' => 'online_reject',
+                'representation' => 'v2_online_sale_intent',
+                'quantity' => '2.000000',
+                'unit_price' => '10.000000',
+                'tax_mode' => 'exclusive',
+                'tax_rate' => '16.000000',
+                'tax_inclusive' => false,
+                'subtotal' => '20.000000',
+                'discount' => '0.000000',
+                'tax' => '3.200000',
+                'grand_total' => '23.200000',
+                'payment' => '23.200000',
+            ],
+            [
+                'name' => 'ils_online_exclusive_draft_recovered_1_25',
+                'product_role' => 'online_reject',
+                'representation' => 'v2_online_sale_intent',
+                'quantity' => '1.250000',
+                'unit_price' => '10.000000',
+                'tax_mode' => 'exclusive',
+                'tax_rate' => '16.000000',
+                'tax_inclusive' => false,
+                'subtotal' => '12.500000',
+                'discount' => '0.000000',
+                'tax' => '2.000000',
+                'grand_total' => '14.500000',
+                'payment' => '14.500000',
+            ],
+        ],
+        'rejected_online_vectors' => [
+            [
+                'name' => 'ils_online_rejected_overtender_2_0',
+                'product_role' => 'online_reject',
+                'quantity' => '2.000000',
+                'unit_price' => '10.000000',
+                'tax_mode' => 'exclusive',
+                'tax_rate' => '16.000000',
+                'tax_inclusive' => false,
+                'subtotal' => '20.000000',
+                'discount' => '0.000000',
+                'tax' => '3.200000',
+                'grand_total' => '23.200000',
+                'payment' => '23.200000',
+                'conflict_code' => 'INSUFFICIENT_STOCK',
+            ],
+            [
+                'name' => 'ils_online_rejected_old_conflict_10_0',
+                'product_role' => 'online_reject',
+                'quantity' => '10.000000',
+                'unit_price' => '10.000000',
+                'tax_mode' => 'exclusive',
+                'tax_rate' => '16.000000',
+                'tax_inclusive' => false,
+                'subtotal' => '100.000000',
+                'discount' => '0.000000',
+                'tax' => '16.000000',
+                'grand_total' => '116.000000',
+                'payment' => '116.000000',
+                'conflict_code' => 'INSUFFICIENT_STOCK',
+            ],
+            [
+                'name' => 'ils_online_rejected_revoked_device_8_0',
+                'product_role' => 'online_reject',
+                'quantity' => '8.000000',
+                'unit_price' => '10.000000',
+                'tax_mode' => 'exclusive',
+                'tax_rate' => '16.000000',
+                'tax_inclusive' => false,
+                'subtotal' => '80.000000',
+                'discount' => '0.000000',
+                'tax' => '12.800000',
+                'grand_total' => '92.800000',
+                'payment' => '92.800000',
+                'conflict_code' => 'INSUFFICIENT_STOCK',
+            ],
         ],
     ],
     'jod_inclusive' => [
         'currency' => 'JOD',
         'minor_units' => 3,
         'expected_sales' => 5,
+        'expected_rejected_online_receipts' => 0,
         'main_opening_stock' => '100.000000',
         'main_remaining_stock' => '93.625000',
         'low_opening_stock' => null,
         'low_remaining_stock' => null,
+        'online_reject_opening_stock' => null,
+        'online_reject_adjustment_stock' => null,
+        'online_reject_adjustment_decrease_stock' => null,
+        'online_reject_remaining_stock' => null,
         'vectors' => [
             [
                 'name' => 'jod_online_inclusive_1_375',
@@ -231,16 +324,37 @@ $fixtureSpecs = [
                 'payment' => '21.250000',
             ],
         ],
+        'rejected_online_vectors' => [],
     ],
     'ils_notax' => [
         'currency' => 'ILS',
         'minor_units' => 2,
-        'expected_sales' => 2,
+        'expected_sales' => 3,
+        'expected_rejected_online_receipts' => 0,
         'main_opening_stock' => '100.000000',
-        'main_remaining_stock' => '96.000000',
+        'main_remaining_stock' => '94.750000',
         'low_opening_stock' => null,
         'low_remaining_stock' => null,
+        'online_reject_opening_stock' => null,
+        'online_reject_adjustment_stock' => null,
+        'online_reject_adjustment_decrease_stock' => null,
+        'online_reject_remaining_stock' => null,
         'vectors' => [
+            [
+                'name' => 'notax_registered_partial',
+                'representation' => 'v2_online_sale_intent',
+                'quantity' => '1.250000',
+                'unit_price' => '10.000000',
+                'tax_mode' => 'notax',
+                'tax_rate' => null,
+                'tax_inclusive' => false,
+                'subtotal' => '12.500000',
+                'discount' => '0.000000',
+                'tax' => '0.000000',
+                'grand_total' => '12.500000',
+                'payment' => '4.370000',
+                'remaining' => '8.130000',
+            ],
             [
                 'name' => 'notax_offline_1_5',
                 'representation' => 'offline_sale_intake',
@@ -270,6 +384,7 @@ $fixtureSpecs = [
                 'payment' => '25.000000',
             ],
         ],
+        'rejected_online_vectors' => [],
     ],
 ];
 
@@ -278,31 +393,67 @@ foreach ($fixtureSpecs as $specKey => $spec) {
     if (count($spec['vectors']) !== $spec['expected_sales']) {
         throw new RuntimeException("Fixture spec [{$specKey}] vector count mismatch.");
     }
-    $soldQty = BigDecimal::zero();
+    if (count($spec['rejected_online_vectors']) !== $spec['expected_rejected_online_receipts']) {
+        throw new RuntimeException("Fixture spec [{$specKey}] rejected vector count mismatch.");
+    }
+    $mainSoldQty = BigDecimal::zero();
+    $onlineRejectSoldQty = BigDecimal::zero();
     foreach ($spec['vectors'] as $vector) {
-        $soldQty = $soldQty->plus($vector['quantity']);
+        $role = $vector['product_role'] ?? 'main';
+        if ($role === 'online_reject') {
+            $onlineRejectSoldQty = $onlineRejectSoldQty->plus($vector['quantity']);
+        } else {
+            $mainSoldQty = $mainSoldQty->plus($vector['quantity']);
+        }
         $derived = $computeExpectedLine($vector['quantity'], $vector['unit_price'], $vector['tax_mode'], $vector['tax_rate'], $spec['minor_units']);
+        if (isset($vector['remaining'])) {
+            $derived['payment'] = (string) BigDecimal::of($derived['grand_total'])->minus($vector['remaining']);
+        }
         foreach ($derived as $field => $val) {
             if ($val !== $vector[$field]) {
                 throw new RuntimeException("Fixture spec [{$specKey}][{$vector['name']}] {$field} derivation mismatch.");
             }
         }
     }
-    $expectedRemain = (string) BigDecimal::of($spec['main_opening_stock'])->minus($soldQty)->toScale(6, RoundingMode::UNNECESSARY);
+    foreach ($spec['rejected_online_vectors'] as $rejVector) {
+        $derived = $computeExpectedLine($rejVector['quantity'], $rejVector['unit_price'], $rejVector['tax_mode'], $rejVector['tax_rate'], $spec['minor_units']);
+        foreach ($derived as $field => $val) {
+            if ($val !== $rejVector[$field]) {
+                throw new RuntimeException("Fixture spec [{$specKey}][{$rejVector['name']}] {$field} derivation mismatch.");
+            }
+        }
+    }
+    $expectedRemain = (string) BigDecimal::of($spec['main_opening_stock'])->minus($mainSoldQty)->toScale(6, RoundingMode::UNNECESSARY);
     if ($expectedRemain !== $spec['main_remaining_stock']) {
         throw new RuntimeException("Fixture spec [{$specKey}] remaining stock derivation mismatch: {$expectedRemain}.");
     }
+    if ($spec['online_reject_remaining_stock'] !== null) {
+        $expectedRejectRemain = (string) BigDecimal::of($spec['online_reject_opening_stock'])
+            ->plus($spec['online_reject_adjustment_stock'])
+            ->plus($spec['online_reject_adjustment_decrease_stock'] ?? '0.000000')
+            ->minus($onlineRejectSoldQty)
+            ->toScale(6, RoundingMode::UNNECESSARY);
+        if ($expectedRejectRemain !== $spec['online_reject_remaining_stock']) {
+            throw new RuntimeException("Fixture spec [{$specKey}] online reject remaining stock derivation mismatch: {$expectedRejectRemain}.");
+        }
+    }
 }
 
-$assertCompanyCountsAndRecon = static function (string $companyPublicId, int $expectedSales): Company {
+$assertCompanyCountsAndRecon = static function (string $companyPublicId, int $expectedSales, int $expectedRejectedOnlineReceipts = 0): Company {
     $company = Company::where('public_id', $companyPublicId)->firstOrFail();
     $owner = User::findOrFail(CompanyUser::where('company_id', $company->id)->where('is_owner', true)->value('user_id'));
     app(CompanyContext::class)->setCompany($company, $owner);
-    foreach ([SalesInvoice::class, CustomerPayment::class, MobileEventReceipt::class] as $model) {
+    foreach ([SalesInvoice::class, CustomerPayment::class] as $model) {
         $actual = $model::where('company_id', $company->id)->count();
         if ($actual !== $expectedSales) {
             throw new RuntimeException("Expected {$expectedSales} rows of {$model} for {$companyPublicId}, got {$actual}.");
         }
+    }
+    $completedReceipts = MobileEventReceipt::where('company_id', $company->id)->where('status', 'completed')->count();
+    $rejectedReceipts = MobileEventReceipt::where('company_id', $company->id)->where('status', 'rejected')->count();
+    $totalReceipts = MobileEventReceipt::where('company_id', $company->id)->count();
+    if ($completedReceipts !== $expectedSales || $rejectedReceipts !== $expectedRejectedOnlineReceipts || $totalReceipts !== ($expectedSales + $expectedRejectedOnlineReceipts)) {
+        throw new RuntimeException("Unexpected MobileEventReceipt counts for {$companyPublicId}: completed={$completedReceipts}, rejected={$rejectedReceipts}, total={$totalReceipts}.");
     }
     $stockCount = StockMovement::where('company_id', $company->id)->where('movement_type', StockMovement::TYPE_SALE)->count();
     if ($stockCount !== $expectedSales) {
@@ -393,12 +544,85 @@ $assertFixtureExactStockAndSnapshots = static function (Company $company, array 
             throw new RuntimeException("Unexpected movement type [{$mv->movement_type}] in {$key}.");
         }
     }
-    if ($openingCount !== 1 || $saleCount !== $spec['expected_sales']) {
+    $mainExpectedSales = count(array_filter($spec['vectors'], static fn (array $v): bool => ($v['product_role'] ?? 'main') === 'main'));
+    if ($openingCount !== 1 || $saleCount !== $mainExpectedSales) {
         throw new RuntimeException("Unexpected movement counts in {$key}: opening={$openingCount}, sale={$saleCount}.");
     }
     $assertExactDecimal($spec['main_remaining_stock'], (string) $netMovementQty->toScale(6, RoundingMode::UNNECESSARY), "{$key}.main_movement_sum");
     $expectedSoldDelta = (string) BigDecimal::of($spec['main_remaining_stock'])->minus($spec['main_opening_stock'])->toScale(6, RoundingMode::UNNECESSARY);
     $assertExactDecimal($expectedSoldDelta, (string) $saleDeltaQty->toScale(6, RoundingMode::UNNECESSARY), "{$key}.main_sale_delta_sum");
+
+    $onlineRejectProduct = null;
+    if ($spec['online_reject_remaining_stock'] !== null) {
+        $rejectPublicId = $fixture['online_reject_product'] ?? null;
+        if (!is_string($rejectPublicId) || $rejectPublicId === '') {
+            throw new RuntimeException("Missing online_reject_product in handoff for {$key}.");
+        }
+        $onlineRejectProduct = Product::where('company_id', $company->id)
+            ->where('public_id', $rejectPublicId)
+            ->firstOrFail();
+        $rejectBalanceCount = InventoryBalance::where('company_id', $company->id)
+            ->where('product_id', $onlineRejectProduct->id)
+            ->count();
+        if ($rejectBalanceCount !== 1) {
+            throw new RuntimeException("Expected 1 inventory balance row for online_reject product in {$key}, got {$rejectBalanceCount}.");
+        }
+        $rejectBalance = InventoryBalance::where('company_id', $company->id)
+            ->where('warehouse_id', $warehouseId)
+            ->where('product_id', $onlineRejectProduct->id)
+            ->firstOrFail();
+        $assertExactDecimal($spec['online_reject_remaining_stock'], (string) $rejectBalance->quantity_base, "{$key}.online_reject_inventory_balance");
+
+        $rejectCostState = InventoryCostState::where('company_id', $company->id)
+            ->where('product_id', $onlineRejectProduct->id)
+            ->firstOrFail();
+        $assertExactDecimal($spec['online_reject_remaining_stock'], (string) $rejectCostState->quantity_base, "{$key}.online_reject_inventory_cost_state");
+
+        $rejectMovements = StockMovement::where('company_id', $company->id)
+            ->where('product_id', $onlineRejectProduct->id)
+            ->orderBy('id')
+            ->get();
+        $rejOpeningCount = 0;
+        $rejAdjCount = 0;
+        $rejAdjDecCount = 0;
+        $rejSaleCount = 0;
+        $rejNetQty = BigDecimal::zero();
+        $rejSaleQty = BigDecimal::zero();
+        foreach ($rejectMovements as $mv) {
+            $rejNetQty = $rejNetQty->plus((string) $mv->quantity_delta_base);
+            if ($mv->movement_type === StockMovement::TYPE_OPENING_BALANCE) {
+                $rejOpeningCount++;
+                $assertExactDecimal($spec['online_reject_opening_stock'], (string) $mv->quantity_delta_base, "{$key}.online_reject_opening");
+            } elseif ($mv->movement_type === StockMovement::TYPE_ADJUSTMENT_INCREASE) {
+                $rejAdjCount++;
+                $assertExactDecimal($spec['online_reject_adjustment_stock'], (string) $mv->quantity_delta_base, "{$key}.online_reject_adjustment");
+                $adjBatchId = PostingBatch::where('company_id', $company->id)
+                    ->where('source_type', 'stock_adjustment')
+                    ->where('source_id', $mv->id)
+                    ->value('id');
+                $assertBalancedPostingBatch($company, $adjBatchId !== null ? (int) $adjBatchId : null, 'stock_adjustment', (int) $mv->id, "{$key}.online_reject_adjustment");
+            } elseif ($mv->movement_type === StockMovement::TYPE_ADJUSTMENT_DECREASE) {
+                $rejAdjDecCount++;
+                $assertExactDecimal($spec['online_reject_adjustment_decrease_stock'], (string) $mv->quantity_delta_base, "{$key}.online_reject_adjustment_decrease");
+                $adjDecBatchId = PostingBatch::where('company_id', $company->id)
+                    ->where('source_type', 'stock_adjustment')
+                    ->where('source_id', $mv->id)
+                    ->value('id');
+                $assertBalancedPostingBatch($company, $adjDecBatchId !== null ? (int) $adjDecBatchId : null, 'stock_adjustment', (int) $mv->id, "{$key}.online_reject_adjustment_decrease");
+            } elseif ($mv->movement_type === StockMovement::TYPE_SALE) {
+                $rejSaleCount++;
+                $rejSaleQty = $rejSaleQty->plus((string) $mv->quantity_delta_base);
+            } else {
+                throw new RuntimeException("Unexpected movement type [{$mv->movement_type}] on online_reject_product in {$key}.");
+            }
+        }
+        $expectedRejSales = count(array_filter($spec['vectors'], static fn (array $v): bool => ($v['product_role'] ?? 'main') === 'online_reject'));
+        $expectedRejAdjDec = $spec['online_reject_adjustment_decrease_stock'] !== null ? 1 : 0;
+        if ($rejOpeningCount !== 1 || $rejAdjCount !== 1 || $rejAdjDecCount !== $expectedRejAdjDec || $rejSaleCount !== $expectedRejSales) {
+            throw new RuntimeException("Unexpected online_reject movement counts in {$key}: opening={$rejOpeningCount}, adj_inc={$rejAdjCount}, adj_dec={$rejAdjDecCount}, sale={$rejSaleCount}.");
+        }
+        $assertExactDecimal($spec['online_reject_remaining_stock'], (string) $rejNetQty->toScale(6, RoundingMode::UNNECESSARY), "{$key}.online_reject_movement_sum");
+    }
 
     if ($spec['low_remaining_stock'] !== null) {
         $lowPublicId = $fixture['low_stock_product'] ?? null;
@@ -464,13 +688,18 @@ $assertFixtureExactStockAndSnapshots = static function (Company $company, array 
 
     foreach ($spec['vectors'] as $vector) {
         $vLabel = "{$key}.{$vector['name']}";
+        $productRole = $vector['product_role'] ?? 'main';
+        $targetProduct = $productRole === 'online_reject' ? $onlineRejectProduct : $mainProduct;
+        if ($targetProduct === null) {
+            throw new RuntimeException("Missing target product [{$productRole}] for {$vLabel}.");
+        }
         $sumSubtotal = $sumSubtotal->plus($vector['subtotal']);
         $sumDiscount = $sumDiscount->plus($vector['discount']);
         $sumTax = $sumTax->plus($vector['tax']);
         $sumGrandTotal = $sumGrandTotal->plus($vector['grand_total']);
         $sumPayments = $sumPayments->plus($vector['payment']);
 
-        $candidates = $receipts->filter(function (MobileEventReceipt $receipt) use ($vector, $mainProduct): bool {
+        $candidates = $receipts->filter(function (MobileEventReceipt $receipt) use ($vector, $targetProduct): bool {
             if ($receipt->status !== 'completed' || $receipt->representation !== $vector['representation']) {
                 return false;
             }
@@ -479,7 +708,7 @@ $assertFixtureExactStockAndSnapshots = static function (Company $company, array 
                 return false;
             }
             $line = $inv->lines->first();
-            if ((int) $line->product_id !== (int) $mainProduct->id) {
+            if ((int) $line->product_id !== (int) $targetProduct->id) {
                 return false;
             }
             if (!BigDecimal::of((string) $line->quantity)->isEqualTo($vector['quantity'])) {
@@ -551,8 +780,11 @@ $assertFixtureExactStockAndSnapshots = static function (Company $company, array 
             || !BigDecimal::of((string) $invoice->exchange_rate)->isEqualTo('1')) {
             throw new RuntimeException("Invoice currency/minor-units/FX mismatch for {$vLabel}.");
         }
-        if (!is_array($invoice->customer_snapshot) || ($invoice->customer_snapshot['name_ar'] ?? null) !== 'نقدي'
-            || ($invoice->customer_snapshot['name_en'] ?? null) !== 'Synthetic walk in') {
+        $partial = isset($vector['remaining']);
+        $customerEn = $partial ? 'Synthetic registered customer' : 'Synthetic walk in';
+        $customerAr = $partial ? 'عميل مسجل' : 'نقدي';
+        if (!is_array($invoice->customer_snapshot) || ($invoice->customer_snapshot['name_ar'] ?? null) !== $customerAr
+            || ($invoice->customer_snapshot['name_en'] ?? null) !== $customerEn) {
             throw new RuntimeException("Invalid invoice customer_snapshot for {$vLabel}.");
         }
         if (!is_array($invoice->company_snapshot) || ($invoice->company_snapshot['name_ar'] ?? null) !== 'اختبار'
@@ -586,8 +818,8 @@ $assertFixtureExactStockAndSnapshots = static function (Company $company, array 
         } else {
             $assertExactDecimal($vector['tax_rate'], $line->tax_rate_snapshot, "{$vLabel}.line.tax_rate_snapshot");
         }
-        if ($line->product_sku !== $mainProduct->sku || $line->product_name_ar !== 'اختبار'
-            || $line->product_name_en !== 'Synthetic stock' || $line->unit_name_ar !== 'قطعة' || $line->unit_name_en !== 'Piece') {
+        if ($line->product_sku !== $targetProduct->sku || $line->product_name_ar !== 'اختبار'
+            || $line->product_name_en !== $targetProduct->name_en || $line->unit_name_ar !== 'قطعة' || $line->unit_name_en !== 'Piece') {
             throw new RuntimeException("Invalid line product/unit snapshot for {$vLabel}.");
         }
         $assertExactDecimal($vector['quantity'], (string) $line->quantity, "{$vLabel}.line.quantity");
@@ -604,7 +836,7 @@ $assertFixtureExactStockAndSnapshots = static function (Company $company, array 
         $assertExactDecimal($vector['grand_total'], (string) $line->line_total_base, "{$vLabel}.line.line_total_base");
 
         $movement = StockMovement::where('company_id', $company->id)->where('id', $line->stock_movement_id)->firstOrFail();
-        if ((int) $movement->product_id !== (int) $mainProduct->id || $movement->movement_type !== StockMovement::TYPE_SALE
+        if ((int) $movement->product_id !== (int) $targetProduct->id || $movement->movement_type !== StockMovement::TYPE_SALE
             || $movement->source_type !== 'sales_invoice' || (int) $movement->source_id !== (int) $invoice->id) {
             throw new RuntimeException("Invalid stock movement link for {$vLabel}.");
         }
@@ -616,7 +848,7 @@ $assertFixtureExactStockAndSnapshots = static function (Company $company, array 
             throw new RuntimeException("Invalid posted payment metadata for {$vLabel}.");
         }
         if (!is_array($payment->company_snapshot) || ($payment->company_snapshot['name_en'] ?? null) !== 'Synthetic paired fixture '.$key
-            || !is_array($payment->customer_snapshot) || ($payment->customer_snapshot['name_en'] ?? null) !== 'Synthetic walk in'
+            || !is_array($payment->customer_snapshot) || ($payment->customer_snapshot['name_en'] ?? null) !== $customerEn
             || !is_array($payment->money_account_snapshot) || ($payment->money_account_snapshot === [])) {
             throw new RuntimeException("Invalid payment stored snapshots for {$vLabel}.");
         }
@@ -632,12 +864,109 @@ $assertFixtureExactStockAndSnapshots = static function (Company $company, array 
         $assertExactDecimal($vector['payment'], (string) $allocation->allocated_amount, "{$vLabel}.allocation.allocated_amount");
         $assertExactDecimal($vector['payment'], (string) $allocation->payment_currency_amount, "{$vLabel}.allocation.payment_currency_amount");
         $assertBalancedPostingBatch($company, $payment->posting_batch_id, 'customer_payment', (int) $payment->id, "{$vLabel}.payment");
+        if ($partial) {
+            $customer = App\Models\Customer::where('company_id', $company->id)
+                ->where('public_id', $fixture['registered_customer'])->where('status', 'active')->sole();
+            $cash = App\Models\MoneyAccount::where('company_id', $company->id)
+                ->where('account_type', App\Models\MoneyAccount::TYPE_CASH)
+                ->where('id', $setting->approved_cash_account_id)->sole();
+            if ((int) $customer->id === (int) $setting->walk_in_customer_id
+                || (int) $invoice->customer_id !== (int) $customer->id
+                || (int) $payment->customer_id !== (int) $customer->id
+                || (int) $payment->money_account_id !== (int) $cash->id
+                || $payment->payment_method !== 'cash'
+                || ($submitted['client_event_id'] ?? null) !== $receipt->client_event_id
+                || ($submitted['customer_id'] ?? null) !== $customer->public_id
+                || ($submitted['payment']['settlement_mode'] ?? null) !== 'partial'
+                || ($submitted['payment']['payment_method'] ?? null) !== 'cash'
+                || ($submitted['payment']['cash_account_id'] ?? null) !== $cash->public_id) {
+                throw new RuntimeException("Invalid registered partial cash identity or terms for {$vLabel}.");
+            }
+            $assertExactDecimal($vector['payment'], $allocation->base_amount_applied_to_receivable, "{$vLabel}.relief");
+            $balance = app(App\Domain\Sales\Queries\CustomerBalanceQuery::class)
+                ->execute([$customer->id])[$customer->id][$spec['currency']];
+            $assertExactDecimal($vector['grand_total'], $balance['invoiced'], "{$vLabel}.invoiced");
+            $assertExactDecimal($vector['remaining'], $balance['outstanding'], "{$vLabel}.outstanding");
+            $ar = App\Models\LedgerAccount::where('company_id', $company->id)
+                ->where('system_key', 'accounts_receivable')->sole();
+            foreach ([
+                [$invoice->posting_batch_id, $ar->id, $vector['grand_total'], '0.000000'],
+                [$payment->posting_batch_id, $ar->id, '0.000000', $vector['payment']],
+                [$payment->posting_batch_id, $cash->ledger_account_id, $vector['payment'], '0.000000'],
+            ] as [$batchId, $accountId, $debit, $credit]) {
+                $leg = App\Models\PostingLine::where('company_id', $company->id)
+                    ->where('posting_batch_id', $batchId)->where('ledger_account_id', $accountId)->sole();
+                $assertExactDecimal($debit, $leg->debit_base, "{$vLabel}.{$accountId}.debit");
+                $assertExactDecimal($credit, $leg->credit_base, "{$vLabel}.{$accountId}.credit");
+            }
+        }
     }
 
     if (count(array_unique($matchedReceiptIds)) !== $spec['expected_sales']
         || count(array_unique($matchedInvoiceIds)) !== $spec['expected_sales']
         || count(array_unique($matchedPaymentIds)) !== $spec['expected_sales']) {
         throw new RuntimeException("Vector matching did not cover all distinct receipts/invoices/payments for {$key}.");
+    }
+
+    $matchedRejectedReceiptIds = [];
+    foreach ($spec['rejected_online_vectors'] as $rejVector) {
+        $rLabel = "{$key}.{$rejVector['name']}";
+        $targetProduct = ($rejVector['product_role'] ?? 'main') === 'online_reject' ? $onlineRejectProduct : $mainProduct;
+        if ($targetProduct === null) {
+            throw new RuntimeException("Missing target product for rejected vector {$rLabel}.");
+        }
+        $rejCandidates = $receipts->filter(function (MobileEventReceipt $receipt) use ($rejVector, $targetProduct, $spec): bool {
+            if ($receipt->status !== 'rejected' || $receipt->representation !== 'v2_online_sale_intent') {
+                return false;
+            }
+            $submitted = json_decode((string) $receipt->original_canonical_bytes, true, flags: JSON_THROW_ON_ERROR);
+            if (!is_array($submitted) || ($submitted['currency'] ?? null) !== $spec['currency']
+                || !is_array($submitted['lines'] ?? null) || count($submitted['lines']) !== 1) {
+                return false;
+            }
+            $subLine = $submitted['lines'][0];
+            if (($subLine['product_id'] ?? null) !== (string) $targetProduct->public_id) {
+                return false;
+            }
+
+            return BigDecimal::of((string) ($subLine['quantity'] ?? '0'))->isEqualTo($rejVector['quantity']);
+        })->values();
+        if ($rejCandidates->count() !== 1) {
+            throw new RuntimeException("Expected 1 rejected receipt for {$rLabel}, got {$rejCandidates->count()}.");
+        }
+        /** @var MobileEventReceipt $rejReceipt */
+        $rejReceipt = $rejCandidates->first();
+        if ($rejReceipt->sales_invoice_id !== null || $rejReceipt->sales_invoice_public_id !== null
+            || $rejReceipt->customer_payment_id !== null || $rejReceipt->customer_payment_public_id !== null
+            || $rejReceipt->command_receipt_id !== null
+            || $rejReceipt->salesInvoice !== null || $rejReceipt->customerPayment !== null) {
+            throw new RuntimeException("Rejected receipt [{$rLabel}] leaked non-null financial/command references.");
+        }
+        $submitted = json_decode((string) $rejReceipt->original_canonical_bytes, true, flags: JSON_THROW_ON_ERROR);
+        $subLine = $submitted['lines'][0];
+        $assertExactDecimal($rejVector['quantity'], (string) ($subLine['quantity'] ?? ''), "{$rLabel}.submitted.quantity");
+        $assertExactDecimal($rejVector['unit_price'], (string) ($subLine['unit_price'] ?? ''), "{$rLabel}.submitted.unit_price");
+        if ((bool) ($subLine['tax_inclusive'] ?? null) !== $rejVector['tax_inclusive']) {
+            throw new RuntimeException("Rejected submitted tax_inclusive mismatch for {$rLabel}.");
+        }
+        $assertExactDecimal($rejVector['tax_rate'] ?? '0.000000', (string) ($subLine['tax_rate'] ?? ''), "{$rLabel}.submitted.tax_rate");
+        $assertExactDecimal($rejVector['payment'], is_string($submitted['payment']['amount'] ?? null) ? $submitted['payment']['amount'] : null, "{$rLabel}.submitted.payment");
+
+        $terminal = $rejReceipt->terminal_canonical_result;
+        if (!is_array($terminal)
+            || ($terminal['status'] ?? null) !== 'rejected'
+            || ($terminal['resolution_status'] ?? null) !== 'rejected'
+            || ($terminal['conflict_code'] ?? null) !== $rejVector['conflict_code']
+            || !is_string($terminal['conflict_reason'] ?? null) || trim((string) $terminal['conflict_reason']) === ''
+            || !is_string($terminal['parked_at'] ?? null) || trim((string) $terminal['parked_at']) === ''
+            || ($terminal['invoice_id'] ?? null) !== null
+            || ($terminal['payment_id'] ?? null) !== null) {
+            throw new RuntimeException("Invalid terminal_canonical_result on rejected receipt [{$rLabel}].");
+        }
+        $matchedRejectedReceiptIds[] = (int) $rejReceipt->id;
+    }
+    if (count(array_unique($matchedRejectedReceiptIds)) !== $spec['expected_rejected_online_receipts']) {
+        throw new RuntimeException("Rejected vector matching did not cover all rejected receipts for {$key}.");
     }
 
     // Verify company-wide posted sums reconcile exactly with expected vector aggregates.
@@ -662,7 +991,15 @@ $assertFixtureExactStockAndSnapshots = static function (Company $company, array 
     $assertExactDecimal((string) $sumPayments->toScale(6, RoundingMode::UNNECESSARY), (string) $actualPaymentSum->toScale(6, RoundingMode::UNNECESSARY), "{$key}.aggregate.payment");
 };
 
-CompanyScope::executeWithoutScope(function () use ($handoff, $fixtureSpecs, $assertCompanyCountsAndRecon, $assertFixtureExactStockAndSnapshots): void {
+CompanyScope::executeWithoutScope(function () use ($handoff, $fixtureSpecs, $assertCompanyCountsAndRecon, $assertFixtureExactStockAndSnapshots, $assertExactDecimal): void {
+    $proof = file_get_contents(getenv('PAIRED_PRIVATE_DIR').'/purchase-proof');
+    $db = Illuminate\Support\Facades\DB::class;
+    if (! preg_match('/\A([a-f0-9]{64}) \1\n([a-f0-9]{64}) \2\n\z/', (string) $proof)
+        || $db::table('purchases')->count() !== 2 || $db::table('purchase_lines')->count() !== 2
+        || $db::table('vendor_payments')->count() !== 1 || $db::table('vendor_payment_allocations')->count() !== 1
+        || $db::table('stock_movements')->where('movement_type', StockMovement::TYPE_PURCHASE)->count() !== 2) {
+        throw new RuntimeException('Missing or non-unique read-only purchase recovery proof.');
+    }
     $seenKeys = [];
     $summary = ['fixtures' => [], 'reconciliations' => [
         'AccountingReconciliationService',
@@ -679,19 +1016,146 @@ CompanyScope::executeWithoutScope(function () use ($handoff, $fixtureSpecs, $ass
         }
         $seenKeys[] = $key;
         $spec = $fixtureSpecs[$key];
-        if ((int) $fixture['expected_sales'] !== $spec['expected_sales'] || (string) $fixture['currency'] !== $spec['currency']) {
+        if ((int) $fixture['expected_sales'] !== $spec['expected_sales']
+            || (int) ($fixture['expected_rejected_online_receipts'] ?? -1) !== $spec['expected_rejected_online_receipts']
+            || (string) $fixture['currency'] !== $spec['currency']) {
             throw new RuntimeException("Handoff fixture metadata mismatch for [{$key}].");
         }
-        $company = $assertCompanyCountsAndRecon((string) $fixture['company'], $spec['expected_sales']);
+        $company = $assertCompanyCountsAndRecon((string) $fixture['company'], $spec['expected_sales'], $spec['expected_rejected_online_receipts']);
         $assertFixtureExactStockAndSnapshots($company, $fixture, $spec);
+        if ($key === 'ils_notax') {
+            $summary['registered_partial_cash'] = [
+                'currency' => 'ILS', 'total' => '12.500000', 'paid' => '4.370000', 'remaining' => '8.130000',
+            ];
+        }
+        if (isset($fixture['purchase_product'])) {
+            $vendor = $db::table('vendors')->where('company_id', $company->id)->where('public_id', $fixture['purchase_vendor'])->sole();
+            $cash = CompanyMobileSetting::where('company_id', $company->id)->sole()->approved_cash_account_id;
+            foreach (['purchase_product', 'paid_purchase_product'] as $field) {
+                $product = Product::where('company_id', $company->id)->where('public_id', $fixture[$field])->sole();
+                $line = $db::table('purchase_lines')->where('product_id', $product->id)->sole();
+                $bill = $db::table('purchases')->where('company_id', $company->id)->where('is_staged', true)
+                    ->where('id', $line->purchase_id)->where('vendor_id', $vendor->id)->where('currency_code', $fixture['currency'])
+                    ->whereNotNull('posted_at')->whereNotNull('posting_batch_id')->sole();
+                $movement = StockMovement::where('company_id', $company->id)->where('product_id', $product->id)
+                    ->where('movement_type', StockMovement::TYPE_PURCHASE)->sole();
+                $transit = $db::table('warehouses')->where('company_id', $company->id)
+                    ->where('id', $bill->warehouse_id)->where('is_transit', true)->sole();
+                $balances = InventoryBalance::where('company_id', $company->id)->where('product_id', $product->id)->get();
+                $inTransit = $balances->where('warehouse_id', $transit->id)->sole();
+                $available = $balances->where('warehouse_id', '!=', $transit->id)->sole();
+                if ((int) $movement->warehouse_id !== (int) $transit->id
+                    || (int) $line->stock_movement_id !== (int) $movement->id
+                    || ! BigDecimal::of($inTransit->quantity_base)->isEqualTo($field === 'paid_purchase_product' ? '0' : '1')
+                    || ! BigDecimal::of($available->quantity_base)->isEqualTo($field === 'paid_purchase_product' ? '2' : '1')
+                    || ! BigDecimal::of($movement->quantity_delta_base)->isEqualTo('1.000000')
+                    || ! BigDecimal::of($bill->grand_total_currency)->isEqualTo('100.000000')) {
+                    throw new RuntimeException('Unexpected staged purchase movement, transit balance, available stock or total.');
+                }
+                if ($field === 'paid_purchase_product') {
+                    $events = array_map(static fn (string $row): array => json_decode($row, true, flags: JSON_THROW_ON_ERROR),
+                        file(getenv('PAIRED_PRIVATE_DIR').'/grn-proof', FILE_IGNORE_NEW_LINES));
+                    $notes = $db::table('goods_receipt_notes')->where('company_id', $company->id)
+                        ->where('purchase_id', $bill->id)->where('status', 'posted')->orderBy('id')->get();
+                    $physical = $db::table('warehouses')->where('company_id', $company->id)
+                        ->where('id', $available->warehouse_id)->where('is_transit', false)->where('is_default', true)->sole();
+                    $numbers = $db::table('document_sequences')->where('company_id', $company->id)
+                        ->where('document_type', 'goods_receipt')->sum($db::raw('next_number - 1'));
+                    if (array_column($events, 'status') !== [201, 200, 403, 201] || count($events) !== 4
+                        || $notes->count() !== 2 || (int) $numbers !== 2
+                        || $notes->pluck('idempotency_key')->unique()->count() !== 2
+                        || $notes->pluck('inventory_operation_id')->unique()->count() !== 2
+                        || $db::table('stock_movements')->where('product_id', $product->id)->count() !== 6) {
+                        throw new RuntimeException('Unexpected GRN traffic, stock legs or numbering.');
+                    }
+                    $initial = $events[0]['initial'];
+                    if (count($initial) !== 2 || (int) $initial[0]['warehouse_id'] !== (int) $transit->id
+                        || (int) $initial[1]['warehouse_id'] !== (int) $physical->id) {
+                        throw new RuntimeException('Missing staged paid purchase balances.');
+                    }
+                    $assertExactDecimal('1.000000', $initial[0]['quantity_base'], 'paid before GRN in transit');
+                    $assertExactDecimal('1.000000', $initial[1]['quantity_base'], 'paid before GRN physical');
+                    foreach ($events as $index => $event) {
+                        $tenant = $index === 2 ? $handoff['foreign_company'] : $company->public_id;
+                        $count = $index === 3 ? 2 : 1;
+                        $stock = $event['balances'];
+                        if ($event['path'] !== "/api/mobile/v1/companies/{$tenant}/purchases/{$bill->public_id}/grn"
+                            || $event['key'] !== $notes[$count - 1]->idempotency_key
+                            || ! preg_match('/^[a-f0-9]{64}$/D', $event['before'])
+                            || ($event['before'] === $event['after']) !== in_array($index, [1, 2], true)
+                            || ($index > 0 && $events[$index - 1]['after'] !== $event['before'])
+                            || $event['financialBefore'] !== $events[0]['financialBefore']
+                            || $event['financialAfter'] !== $events[0]['financialBefore']
+                            || $event['headers'] !== $count || $event['lines'] !== $count || $event['legs'] !== 2 * $count
+                            || count($stock) !== 2 || (int) $stock[0]['warehouse_id'] !== (int) $transit->id
+                            || (int) $stock[1]['warehouse_id'] !== (int) $physical->id) {
+                            throw new RuntimeException("GRN replay, authorization or posting mismatch at request {$index}.");
+                        }
+                        $assertExactDecimal($count === 1 ? '0.625000' : '0.000000', $stock[0]['quantity_base'], 'transit');
+                        $assertExactDecimal($count === 1 ? '1.375000' : '2.000000', $stock[1]['quantity_base'], 'physical');
+                    }
+                    foreach ($notes as $index => $note) {
+                        $qty = $index === 0 ? '0.375000' : '0.625000';
+                        $snapshot = json_decode($note->response_snapshot, true, flags: JSON_THROW_ON_ERROR);
+                        $issued = collect($snapshot['lines'])->sole();
+                        if ($snapshot['id'] !== $note->public_id || $snapshot['purchase_id'] !== $bill->public_id
+                            || $snapshot['receipt_date'] !== $note->receipt_date || $snapshot['grn_number'] !== $note->grn_number
+                            || $note->notes !== ($index === 0 ? 'first delivery' : 'second delivery')
+                            || (int) $note->warehouse_id !== (int) $physical->id
+                            || $snapshot['overall_receiving_status'] !== ($index === 0 ? 'partial' : 'received')
+                            || $issued['line_id'] !== $line->public_id || $issued['product_id'] !== $product->public_id
+                            || $issued['previously_received_quantity'] !== ($index === 0 ? '0.000000' : '0.375000')
+                            || $issued['remaining_quantity'] !== ($index === 0 ? '0.625000' : '0.000000')
+                            || $issued['received_now'] !== $qty) {
+                            throw new RuntimeException('Incorrect frozen GRN terms or quantities.');
+                        }
+                        $detail = $db::table('goods_receipt_note_lines')->where('company_id', $company->id)
+                            ->where('goods_receipt_note_id', $note->id)->where('purchase_line_id', $line->id)
+                            ->where('product_id', $product->id)->where('product_unit_id', $line->product_unit_id)->sole();
+                        $assertExactDecimal($qty, $detail->quantity, 'document units');
+                        $assertExactDecimal($qty, $detail->quantity_base, 'base units');
+                        $db::table('inventory_operations')->where('company_id', $company->id)->where('id', $note->inventory_operation_id)
+                            ->where('idempotency_key', 'grn_transfer_'.$note->idempotency_key)->sole();
+                        foreach ([
+                            [$detail->transfer_out_movement_id, StockMovement::TYPE_TRANSFER_OUT, $transit->id, '-'.$qty],
+                            [$detail->transfer_in_movement_id, StockMovement::TYPE_TRANSFER_IN, $physical->id, $qty],
+                        ] as [$id, $type, $warehouse, $delta]) {
+                            $leg = $db::table('stock_movements')->where('company_id', $company->id)->where('id', $id)
+                                ->where('inventory_operation_id', $note->inventory_operation_id)->where('product_id', $product->id)
+                                ->where('warehouse_id', $warehouse)->where('movement_type', $type)->sole();
+                            $assertExactDecimal($delta, $leg->quantity_delta_base, $type);
+                        }
+                    }
+                    $summary['partial_grn_replayed_once'] = true;
+                    $payment = $db::table('vendor_payments')->where('company_id', $company->id)->where('vendor_id', $vendor->id)
+                        ->where('idempotency_key', $bill->idempotency_key.'-pay')->where('money_account_id', $cash)
+                        ->where('payment_method', 'cash')->where('currency_code', $bill->currency_code)
+                        ->whereNotNull('posted_at')->whereNotNull('posting_batch_id')->sole();
+                    $allocation = $db::table('vendor_payment_allocations')->where('company_id', $company->id)
+                        ->where('vendor_payment_id', $payment->id)->where('purchase_id', $bill->id)->whereNull('application_event_id')->sole();
+                    $assertExactDecimal('25.000000', $payment->amount, 'payment');
+                    $assertExactDecimal('25.000000', $allocation->allocated_amount, 'allocated');
+                    $assertExactDecimal('25.000000', $allocation->payment_currency_amount, 'payment currency');
+                }
+            }
+            $totals = app(App\Domain\Purchasing\Queries\VendorBalanceQuery::class)->execute([$vendor->id])[$vendor->id][$fixture['currency']];
+            $assertExactDecimal('200.000000', $totals['purchased'], 'supplier purchases');
+            $assertExactDecimal('25.000000', $totals['paid'], 'supplier paid');
+            $assertExactDecimal('175.000000', $totals['balance'], 'supplier outstanding');
+            $summary['legacy_paid_recovered'] = true;
+            $summary['legacy_credit_recovered'] = true;
+        }
         $summary['fixtures'][$key] = [
             'currency' => $spec['currency'],
             'sales_invoices' => $spec['expected_sales'],
             'customer_payments' => $spec['expected_sales'],
-            'mobile_event_receipts' => $spec['expected_sales'],
+            'mobile_event_receipts_completed' => $spec['expected_sales'],
+            'mobile_event_receipts_rejected' => $spec['expected_rejected_online_receipts'],
+            'mobile_event_receipts' => $spec['expected_sales'] + $spec['expected_rejected_online_receipts'],
             'sale_stock_movements' => $spec['expected_sales'],
             'main_remaining_stock' => $spec['main_remaining_stock'],
             'low_remaining_stock' => $spec['low_remaining_stock'],
+            'online_reject_remaining_stock' => $spec['online_reject_remaining_stock'],
             'six_reconciliations_healthy' => true,
         ];
     }
@@ -702,6 +1166,9 @@ CompanyScope::executeWithoutScope(function () use ($handoff, $fixtureSpecs, $ass
         throw new RuntimeException('Handoff fixture keys do not match expected specification set.');
     }
 
+    if (empty($summary["legacy_credit_recovered"])) {
+        throw new RuntimeException("Missing legacy credit fixture.");
+    }
     $foreignCompany = $assertCompanyCountsAndRecon((string) $handoff['foreign_company'], 0);
     if (StockMovement::where('company_id', $foreignCompany->id)->count() !== 0
         || InventoryBalance::where('company_id', $foreignCompany->id)->count() !== 0
@@ -717,5 +1184,24 @@ CompanyScope::executeWithoutScope(function () use ($handoff, $fixtureSpecs, $ass
         'inventory_cost_states' => 0,
         'six_reconciliations_healthy' => true,
     ];
+    // In a new fixture, only committed sales and payments should consume either document sequence.
+    $summary['numbering'] = [];
+    foreach ($handoff['fixtures'] as $fixture) {
+        $company = Company::query()->where('public_id', $fixture['company'])->sole();
+        $summary['numbering'][$fixture['key']] = [];
+        foreach (['sales_invoice', 'customer_payment'] as $type) {
+            $consumed = (int) Illuminate\Support\Facades\DB::table('document_sequences')
+                ->where('company_id', $company->id)->where('document_type', $type)
+                ->sum(Illuminate\Support\Facades\DB::raw('next_number - 1'));
+            if ($consumed !== (int) $fixture['expected_sales']) {
+                throw new RuntimeException("Unexpected document sequence consumption for {$fixture['key']}, {$type}: {$consumed}");
+            }
+            $summary['numbering'][$fixture['key']][$type] = $consumed;
+        }
+    }
+    if (empty($summary['partial_grn_replayed_once'])) {
+        throw new RuntimeException('Missing partial GRN proof.');
+    }
+    $assertExactDecimal('1.375000', file_get_contents(getenv('PAIRED_PRIVATE_DIR').'/grn-android-stock'), 'Android available after partial GRN');
     fwrite(STDOUT, json_encode($summary, JSON_PRETTY_PRINT | JSON_THROW_ON_ERROR).PHP_EOL);
 });

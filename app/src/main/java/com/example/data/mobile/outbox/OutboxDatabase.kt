@@ -6,6 +6,10 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 /**
  * Room database for persistent, bounded offline sales outbox.
@@ -30,6 +34,17 @@ abstract class OutboxDatabase : RoomDatabase() {
     abstract fun outboxDao(): OutboxDao
 
     companion object {
+        // The workspace and inspector open separate Room instances for the same file.
+        // Both onOpen and the health snapshot need the SQLite writer. Keep network I/O
+        // outside this cancellable process-local gate.
+        private val workspaceWriter = Mutex()
+
+        internal suspend fun <T> withWorkspaceWriter(block: () -> T): T =
+            workspaceWriter.withLock {
+                currentCoroutineContext().ensureActive()
+                block()
+            }
+
         const val DATABASE_NAME = "small_trader_outbox.db"
 
         const val CREATE_MERCHANT_COMMANDS_SQL = """
@@ -124,7 +139,21 @@ abstract class OutboxDatabase : RoomDatabase() {
                 db.beginTransaction()
                 try {
                     ensureMerchantCommandsTable(db)
+                    db.execSQL("CREATE TABLE IF NOT EXISTS outbox_local_cash (company_id TEXT NOT NULL, actor_id TEXT NOT NULL, device_id TEXT NOT NULL, client_event_id TEXT NOT NULL, payload_digest TEXT NOT NULL, encrypted_payload BLOB NOT NULL, PRIMARY KEY(company_id, client_event_id))")
                     db.execSQL("CREATE TABLE IF NOT EXISTS offline_queue_revision (company_id TEXT NOT NULL, actor_id TEXT NOT NULL, device_id TEXT NOT NULL, revision INTEGER NOT NULL, PRIMARY KEY(company_id,actor_id,device_id))")
+                    db.execSQL(
+                        """
+                        CREATE TABLE IF NOT EXISTS `outbox_display_metadata` (
+                            `company_id` TEXT NOT NULL,
+                            `client_event_id` TEXT NOT NULL,
+                            `actor_id` TEXT NOT NULL,
+                            `device_id` TEXT NOT NULL,
+                            `payload_digest` TEXT NOT NULL,
+                            `encrypted_payload` BLOB NOT NULL,
+                            PRIMARY KEY(`company_id`, `client_event_id`)
+                        )
+                        """.trimIndent()
+                    )
                     for (operation in listOf("INSERT", "UPDATE", "DELETE")) {
                         val row = if (operation == "DELETE") "OLD" else "NEW"
                         db.execSQL("DROP TRIGGER IF EXISTS offline_queue_revision_${operation.lowercase()}")

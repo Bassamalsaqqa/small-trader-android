@@ -185,7 +185,7 @@ class DefaultOutboxHealthInspector(
         val maxEnvelopeBytesPlusOne = maxEnvelopeBytes + 1
 
         val result = try {
-            database.runInTransaction<OutboxHealthResult> {
+            inspectInTransaction {
                 // Gather scoped count, classifications, auth lock, and bounded initial page under ONE coherent transaction
                 val snapshot = database.outboxDao().getScopedHealthSnapshot(
                     companyId = companyId,
@@ -202,7 +202,7 @@ class DefaultOutboxHealthInspector(
                 val globalTotal = snapshot.totalGlobalEvents
 
                 if (isScopeLocked && scopedTotal == 0) {
-                    return@runInTransaction OutboxHealthResult(
+                    return@inspectInTransaction OutboxHealthResult(
                         status = OutboxHealthStatus.AUTH_BLOCKED,
                         totalEvents = 0,
                         probedCount = 0,
@@ -224,7 +224,7 @@ class DefaultOutboxHealthInspector(
                         try {
                             payloadCipher.prepare(true)
                         } catch (e: OutboxStorageException) {
-                            return@runInTransaction when (e.error) {
+                            return@inspectInTransaction when (e.error) {
                                 OutboxStorageError.KEY_LOCKED -> OutboxHealthResult(
                                     status = OutboxHealthStatus.ENCRYPTED_LOCKED,
                                     totalEvents = 0,
@@ -265,7 +265,7 @@ class DefaultOutboxHealthInspector(
                         }
                     }
 
-                    return@runInTransaction OutboxHealthResult(
+                    return@inspectInTransaction OutboxHealthResult(
                         status = OutboxHealthStatus.NEW_EMPTY,
                         totalEvents = 0,
                         probedCount = 0,
@@ -297,7 +297,7 @@ class DefaultOutboxHealthInspector(
                                 } catch (e: CancellationException) {
                                     throw e
                                 } catch (_: OutboxStorageException) {
-                                    return@runInTransaction OutboxHealthResult(
+                                    return@inspectInTransaction OutboxHealthResult(
                                         status = OutboxHealthStatus.CORRUPT, totalEvents = scopedTotal,
                                         probedCount = 0, isSampleProbe = false, isScopeLocked = isScopeLocked,
                                         messageEn = "Some stored sales need help before syncing.",
@@ -329,7 +329,7 @@ class DefaultOutboxHealthInspector(
                     } else {
                         "تتطلب السجلات ترقية التنسيق قبل المزامنة. لم نقم بتعديل المبيعات المحفوظة. بعض السجلات تحتاج إلى مساعدة قبل المزامنة."
                     }
-                    return@runInTransaction OutboxHealthResult(
+                    return@inspectInTransaction OutboxHealthResult(
                         status = status,
                         totalEvents = scopedTotal,
                         probedCount = nonEncryptedCount,
@@ -345,7 +345,7 @@ class DefaultOutboxHealthInspector(
 
                 // Check scope lock for non-empty queue
                 if (isScopeLocked) {
-                    return@runInTransaction OutboxHealthResult(
+                    return@inspectInTransaction OutboxHealthResult(
                         status = OutboxHealthStatus.AUTH_BLOCKED,
                         totalEvents = scopedTotal,
                         probedCount = 0,
@@ -363,7 +363,7 @@ class DefaultOutboxHealthInspector(
                 try {
                     payloadCipher.prepare(true)
                 } catch (e: OutboxStorageException) {
-                    return@runInTransaction when (e.error) {
+                    return@inspectInTransaction when (e.error) {
                         OutboxStorageError.KEY_LOCKED -> OutboxHealthResult(
                             status = OutboxHealthStatus.ENCRYPTED_LOCKED,
                             totalEvents = scopedTotal,
@@ -420,7 +420,7 @@ class DefaultOutboxHealthInspector(
                         if (verifiedCount >= targetProbeLimit) break
 
                         if (row.payloadLength > maxEnvelopeBytes) {
-                            return@runInTransaction OutboxHealthResult(
+                            return@inspectInTransaction OutboxHealthResult(
                                 status = OutboxHealthStatus.CORRUPT,
                                 totalEvents = scopedTotal,
                                 probedCount = verifiedCount + 1,
@@ -441,7 +441,7 @@ class DefaultOutboxHealthInspector(
                             } else {
                                 OutboxHealthStatus.MIXED_QUEUE
                             }
-                            return@runInTransaction OutboxHealthResult(
+                            return@inspectInTransaction OutboxHealthResult(
                                 status = status,
                                 totalEvents = scopedTotal,
                                 probedCount = verifiedCount + 1,
@@ -475,7 +475,7 @@ class DefaultOutboxHealthInspector(
                         try {
                             payloadCipher.decrypt(eventEntity)
                         } catch (e: OutboxStorageException) {
-                            return@runInTransaction when (e.error) {
+                            return@inspectInTransaction when (e.error) {
                                 OutboxStorageError.KEY_LOCKED -> OutboxHealthResult(
                                     status = OutboxHealthStatus.ENCRYPTED_LOCKED,
                                     totalEvents = scopedTotal,
@@ -528,7 +528,7 @@ class DefaultOutboxHealthInspector(
                         } catch (e: CancellationException) {
                             throw e
                         } catch (_: Exception) {
-                            return@runInTransaction OutboxHealthResult(
+                            return@inspectInTransaction OutboxHealthResult(
                                 status = OutboxHealthStatus.CORRUPT,
                                 totalEvents = scopedTotal,
                                 probedCount = verifiedCount + 1,
@@ -565,7 +565,7 @@ class DefaultOutboxHealthInspector(
                 val isSampleProbe = (maxProbeCount > 0 && maxProbeCount < scopedTotal) || (verifiedCount < scopedTotal)
 
                 if (isSampleProbe) {
-                    return@runInTransaction OutboxHealthResult(
+                    return@inspectInTransaction OutboxHealthResult(
                         status = OutboxHealthStatus.PARTIAL_UNCHECKED,
                         totalEvents = scopedTotal,
                         probedCount = verifiedCount,
@@ -579,7 +579,7 @@ class DefaultOutboxHealthInspector(
                     )
                 }
 
-                return@runInTransaction OutboxHealthResult(
+                return@inspectInTransaction OutboxHealthResult(
                     status = OutboxHealthStatus.HEALTHY,
                     totalEvents = scopedTotal,
                     probedCount = verifiedCount,
@@ -609,4 +609,9 @@ class DefaultOutboxHealthInspector(
 
         return@withContext result
     }
+
+    private suspend fun inspectInTransaction(block: () -> OutboxHealthResult): OutboxHealthResult =
+        OutboxDatabase.withWorkspaceWriter {
+            database.runInTransaction<OutboxHealthResult> { block() }
+        }
 }

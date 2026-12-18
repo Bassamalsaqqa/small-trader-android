@@ -1,7 +1,12 @@
 package com.example
 
+import androidx.compose.foundation.layout.Box
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -10,13 +15,23 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performImeAction
+import androidx.compose.ui.test.performKeyInput
+import androidx.compose.ui.test.performTextInput
 import com.example.data.OfflineDemoTraderRepository
+import com.example.data.SampleCatalog
+import com.example.model.AppLanguage
+import com.example.model.BasketItem
 import com.example.model.DiscountPreset
+import com.example.model.Product
 import com.example.model.ProductCategory
 import com.example.model.TraderScreen
 import com.example.ui.screens.NewSaleScreen
 import com.example.ui.theme.SmallTraderTheme
+import com.example.viewmodel.TraderUiState
 import com.example.viewmodel.TraderViewModel
+import java.math.BigDecimal
+import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -31,6 +46,58 @@ class NewSaleScreenDesignTest {
 
     @get:Rule
     val composeTestRule = createComposeRule()
+
+    @Test
+    fun exactSkuEnterAndImeSubmitOnceInArabic() = checkSearchDispatch(AppLanguage.AR)
+
+    @Test
+    @Config(sdk = [35], qualifiers = "en-rUS-w393dp-h852dp-xxhdpi")
+    fun exactSkuEnterAndImeSubmitOnceInEnglish() = checkSearchDispatch(AppLanguage.EN)
+
+    @OptIn(ExperimentalTestApi::class)
+    private fun checkSearchDispatch(language: AppLanguage) {
+        val initial = fractionalBasketUiState(language)
+        val sku = "PAIRED-001"
+        val product = initial.products.single().copy(sku = sku)
+        val states = MutableStateFlow(initial.copy(products = listOf(product), basket = emptyList()))
+        val added = mutableListOf<Product>()
+        var escapedKeys = 0
+        composeTestRule.setContent {
+            val state by states.collectAsState()
+            SmallTraderTheme(isRtl = language.isRtl) {
+                Box(Modifier.onKeyEvent {
+                    escapedKeys++
+                    false
+                }) {
+                    NewSaleScreen(
+                        state = state,
+                        onSearchQueryChange = { states.value = state.copy(searchQuery = it) },
+                        onSelectCategory = {},
+                        onAddProduct = { added.add(it) },
+                        onDecrementProduct = {},
+                        onRemoveProduct = {},
+                        onClearBasket = {},
+                        onOpenScanner = {},
+                        onOpenCustomItem = {},
+                        onProceedToInvoiceReview = {}
+                    )
+                }
+            }
+        }
+
+        val search = composeTestRule.onNodeWithTag("product_search_input")
+        search.performClick().performTextInput(sku)
+        for ((index, key) in listOf(Key.Enter, Key.NumPadEnter).withIndex()) {
+            search.performClick().performKeyInput { keyDown(key) }
+            search.performKeyInput { keyUp(key) }
+            composeTestRule.runOnIdle {
+                assertEquals(List(index + 1) { product }, added)
+                assertEquals(0, escapedKeys)
+            }
+        }
+        search.performClick().performImeAction()
+        composeTestRule.runOnIdle { assertEquals(List(3) { product }, added) }
+    }
 
     @Test
     fun newSaleScreen_rendersNormalSearchActiveBasketFilledAndCheckoutReadyStates_inLightAndDarkThemes() {
@@ -114,11 +181,11 @@ class NewSaleScreenDesignTest {
         composeTestRule.onNodeWithTag("inc_product_p_olive_oil").performClick()
         composeTestRule.waitForIdle()
 
-        // Second tap increments to 2 units -> inline line math "38.00 ₪ × 2 = 76.00 ₪"
+        // Second tap increments to 2 units; the catalog shows their actual selected total.
         composeTestRule.onNodeWithTag("qty_product_p_olive_oil", useUnmergedTree = true)
             .assertTextContains("2")
-        composeTestRule.onNodeWithText("38.00 ₪ × 2 = 76.00 ₪", substring = true, useUnmergedTree = true)
-            .assertIsDisplayed()
+        composeTestRule.onNodeWithTag("product_basket_total_p_olive_oil", useUnmergedTree = true)
+            .assertIsDisplayed().assertTextContains("76.00", substring = true)
 
         // Add Jenin Za'atar (16.50 ₪) -> total 92.50 ₪ (3 units across 2 lines)
         composeTestRule.onNodeWithTag("add_product_p_zaatar_jenin").performClick()
@@ -160,5 +227,122 @@ class NewSaleScreenDesignTest {
         composeTestRule.waitForIdle()
 
         assertEquals(TraderScreen.INVOICE_REVIEW, viewModel.uiState.value.currentScreen)
+    }
+
+    private fun fractionalBasketUiState(language: AppLanguage): TraderUiState {
+        val weightedProduct = Product(
+            id = "p_weighted_cheese",
+            nameAr = "جبنة بلدية",
+            nameEn = "Local Cheese",
+            category = ProductCategory.PANTRY,
+            barcode = "62500001",
+            priceExact = BigDecimal("20.00"),
+            unitAr = "كغم",
+            unitEn = "KG",
+            stockCount = 5,
+            accentHex = 0xFF1D4E89,
+            isStockTracked = true,
+            stockCountExact = BigDecimal("5.00"),
+            conversionToBaseExact = BigDecimal.ONE
+        )
+        return TraderUiState(
+            currentSession = SampleCatalog.demoStaff.first(),
+            products = listOf(weightedProduct),
+            basket = listOf(BasketItem(weightedProduct, BigDecimal("0.75"))),
+            language = language
+        )
+    }
+
+    private fun assertCollapsedDockShows075NotZero(stateHolder: MutableStateFlow<TraderUiState>) {
+        composeTestRule.setContent {
+            val state by stateHolder.collectAsState()
+            SmallTraderTheme(darkTheme = state.isDarkTheme, isRtl = state.language.isRtl) {
+                NewSaleScreen(
+                    state = state,
+                    onSearchQueryChange = {},
+                    onSelectCategory = {},
+                    onAddProduct = {},
+                    onDecrementProduct = {},
+                    onRemoveProduct = {},
+                    onClearBasket = {},
+                    onOpenScanner = {},
+                    onOpenCustomItem = {},
+                    onProceedToInvoiceReview = {}
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("toggle_basket_drawer_button")
+            .assertIsDisplayed()
+            .assertTextContains("0.75")
+        composeTestRule.onNodeWithTag("basket_subtotal_text", useUnmergedTree = true)
+            .assertIsDisplayed()
+            .assertTextContains("\u206615.00 ₪\u2069")
+        composeTestRule.onNodeWithText("0.75 قطع في السلة").assertIsDisplayed()
+        composeTestRule.onNodeWithText("0").assertDoesNotExist()
+        composeTestRule.onNodeWithText("0 قطع في السلة").assertDoesNotExist()
+
+        stateHolder.value = stateHolder.value.copy(language = AppLanguage.EN)
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("toggle_basket_drawer_button")
+            .assertIsDisplayed()
+            .assertTextContains("0.75")
+        composeTestRule.onNodeWithTag("basket_subtotal_text", useUnmergedTree = true)
+            .assertIsDisplayed()
+            .assertTextContains("\u206615.00 ₪\u2069")
+        composeTestRule.onNodeWithText("0.75 units in basket").assertIsDisplayed()
+        composeTestRule.onNodeWithText("0").assertDoesNotExist()
+        composeTestRule.onNodeWithText("0 units in basket").assertDoesNotExist()
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "ar-rEG-w360dp-h780dp-xhdpi")
+    fun newSaleScreen_compactCollapsedDock_fractionalBasketQuantity_displays075NotZero() {
+        assertCollapsedDockShows075NotZero(MutableStateFlow(fractionalBasketUiState(AppLanguage.AR)))
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "ar-rEG-w393dp-h852dp-xxhdpi")
+    fun newSaleScreen_standardCollapsedDock_fractionalBasketQuantity_displays075NotZero() {
+        assertCollapsedDockShows075NotZero(MutableStateFlow(fractionalBasketUiState(AppLanguage.AR)))
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "en-rUS-w960dp-h720dp-mdpi")
+    fun newSaleScreen_wideCartHeader_fractionalBasketQuantity_displays075NotZero() {
+        val stateHolder = MutableStateFlow(fractionalBasketUiState(AppLanguage.EN))
+        composeTestRule.setContent {
+            val state by stateHolder.collectAsState()
+            SmallTraderTheme(darkTheme = state.isDarkTheme, isRtl = state.language.isRtl) {
+                NewSaleScreen(
+                    state = state,
+                    onSearchQueryChange = {},
+                    onSelectCategory = {},
+                    onAddProduct = {},
+                    onDecrementProduct = {},
+                    onRemoveProduct = {},
+                    onClearBasket = {},
+                    onOpenScanner = {},
+                    onOpenCustomItem = {},
+                    onProceedToInvoiceReview = {}
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithText("Active Cart (1 items • 0.75 units)").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Active Cart (1 items • 0 units)").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("basket_subtotal_text", useUnmergedTree = true)
+            .assertIsDisplayed()
+            .assertTextContains("\u206615.00 ₪\u2069")
+
+        stateHolder.value = stateHolder.value.copy(language = AppLanguage.AR)
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("سلة البيع (1 أصناف • 0.75 وحدات)").assertIsDisplayed()
+        composeTestRule.onNodeWithText("سلة البيع (1 أصناف • 0 وحدات)").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("basket_subtotal_text", useUnmergedTree = true)
+            .assertIsDisplayed()
+            .assertTextContains("\u206615.00 ₪\u2069")
     }
 }

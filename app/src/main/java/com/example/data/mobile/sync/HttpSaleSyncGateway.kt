@@ -208,6 +208,15 @@ class HttpSaleSyncGateway(
                                 )
                             )
                         }
+                        "parked_conflict" -> {
+                            require(expectedIntent != null) { "Rejection requires retained online intent" }
+                            require(PayloadDigest.parse(root.require("payload_digest").asString()) == payloadDigest)
+                            require(root.require("official_invoice") is StrictJsonNull)
+                            val conflict = root.require("conflict") as? StrictJsonObject
+                                ?: error("Missing conflict")
+                            require(conflict.require("resolution_status").asString() == "rejected")
+                            SyncStatusOutcome.Rejected(ServerSaleRejection(companyId, clientEventId, payloadDigest))
+                        }
                         "unknown" -> SyncStatusOutcome.NotFound
                         else -> SyncStatusOutcome.TransientUnknown("Unrecognized server status")
                     }
@@ -300,6 +309,7 @@ class HttpSaleSyncGateway(
                     // bound to original retained canonical profile or verified offline event.
                     when (val status = checkStatus(companyId, actorId, deviceId, clientEventId, payloadDigest, expectedIntent = expectedIntent)) {
                         is SyncStatusOutcome.Posted -> SyncSubmitOutcome.Posted(status.ack)
+                        is SyncStatusOutcome.Rejected -> SyncSubmitOutcome.Rejected(status.receipt)
                         is SyncStatusOutcome.AuthDenied -> SyncSubmitOutcome.AuthDenied()
                         is SyncStatusOutcome.MembershipDenied -> SyncSubmitOutcome.MembershipDenied(membershipRevoked = status.membershipRevoked)
                         is SyncStatusOutcome.BusinessConflict -> SyncSubmitOutcome.BusinessConflict()
@@ -308,7 +318,14 @@ class HttpSaleSyncGateway(
                 }
                 401 -> SyncSubmitOutcome.AuthDenied("Authentication required or token expired")
                 403 -> SyncSubmitOutcome.MembershipDenied("Tenant membership or action permission denied", membershipRevoked = membershipRevoked(response.body))
-                409 -> SyncSubmitOutcome.BusinessConflict("Duplicate payload or ledger conflict")
+                409 -> if (expectedIntent == null) SyncSubmitOutcome.BusinessConflict()
+                else when (val status = checkStatus(companyId, actorId, deviceId, clientEventId, payloadDigest, expectedIntent)) {
+                    is SyncStatusOutcome.Posted -> SyncSubmitOutcome.Posted(status.ack)
+                    is SyncStatusOutcome.Rejected -> SyncSubmitOutcome.Rejected(status.receipt)
+                    is SyncStatusOutcome.AuthDenied -> SyncSubmitOutcome.AuthDenied()
+                    is SyncStatusOutcome.MembershipDenied -> SyncSubmitOutcome.MembershipDenied(membershipRevoked = status.membershipRevoked)
+                    else -> SyncSubmitOutcome.TransientUnknown()
+                }
                 else -> SyncSubmitOutcome.TransientUnknown("Server returned HTTP ${response.statusCode}")
             }
         } catch (e: HttpTransportException) {

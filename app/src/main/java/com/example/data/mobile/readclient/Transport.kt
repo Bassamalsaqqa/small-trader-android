@@ -167,6 +167,7 @@ object EndpointSecurity {
         Regex("""^/api/mobile/v1/companies/[0-7][0-9A-HJKMNP-TV-Z]{25}/sales/returns/preview$"""),
         Regex("""^/api/mobile/v1/companies/[0-7][0-9A-HJKMNP-TV-Z]{25}/sales/returns$"""),
         Regex("""^/api/mobile/v1/companies/[0-7][0-9A-HJKMNP-TV-Z]{25}/purchases$"""),
+        Regex("""^/api/mobile/v1/companies/[0-7][0-9A-HJKMNP-TV-Z]{25}/purchases/recovery$"""),
         Regex("""^/api/mobile/v1/companies/[0-7][0-9A-HJKMNP-TV-Z]{25}/purchases/[0-7][0-9A-HJKMNP-TV-Z]{25}$"""),
         Regex("""^/api/mobile/v1/companies/[0-7][0-9A-HJKMNP-TV-Z]{25}/purchases/[0-7][0-9A-HJKMNP-TV-Z]{25}/grn$"""),
         Regex("""^/api/mobile/v1/companies/[0-7][0-9A-HJKMNP-TV-Z]{25}/purchases/returns/preview$"""),
@@ -273,12 +274,67 @@ object EndpointSecurity {
         }
     }
 
+    private fun validateLookupQueryValues(ids: String, warehouseId: String) {
+        require(warehouseId.length == ProductLookupQuery.ULID_LENGTH && ServerUlid.isValid(warehouseId)) {
+            "Invalid warehouse_id: must be a canonical 26-char Crockford ULID"
+        }
+        val encodedWarehouseLen = java.net.URLEncoder.encode(warehouseId, "UTF-8").length
+        require(encodedWarehouseLen in ProductLookupQuery.ULID_LENGTH..ProductLookupQuery.MAX_RAW_WAREHOUSE_BYTES) {
+            "Encoded warehouse_id exceeds raw byte bounds"
+        }
+
+        require(ids.length in ProductLookupQuery.ULID_LENGTH..ProductLookupQuery.MAX_DECODED_IDS_BYTES) {
+            "Parameter 'ids' decoded length must be ${ProductLookupQuery.ULID_LENGTH}..${ProductLookupQuery.MAX_DECODED_IDS_BYTES} bytes"
+        }
+        val encodedIdsLen = java.net.URLEncoder.encode(ids, "UTF-8").length
+        require(encodedIdsLen in ProductLookupQuery.ULID_LENGTH..ProductLookupQuery.MAX_RAW_IDS_BYTES) {
+            "Parameter 'ids' encoded length must be ${ProductLookupQuery.ULID_LENGTH}..${ProductLookupQuery.MAX_RAW_IDS_BYTES} bytes"
+        }
+
+        val parts = ids.split(',')
+        require(parts.size in 1..ProductLookupQuery.MAX_LOOKUP_IDS) {
+            "Parameter 'ids' must contain 1..${ProductLookupQuery.MAX_LOOKUP_IDS} ULIDs"
+        }
+        val seen = HashSet<String>(parts.size)
+        for (part in parts) {
+            require(ServerUlid.isValid(part)) {
+                "Each id in 'ids' must be a canonical 26-char Crockford ULID"
+            }
+            require(seen.add(part)) {
+                "Duplicate product IDs are not allowed in 'ids'"
+            }
+        }
+    }
+
     fun validateEndpointQueryParams(basePath: String, queryParams: Map<String, String>) {
+        val isProductsEndpoint = basePath.endsWith("/products")
+        val hasLookupParams = isProductsEndpoint && queryParams.keys.any {
+            it == "ids" || it == "warehouse_id" || it.startsWith("ids[") || it.startsWith("warehouse_id[")
+        }
+        if (hasLookupParams) {
+            for (key in queryParams.keys) {
+                require(!key.startsWith("ids[") && !key.startsWith("warehouse_id[")) {
+                    "Lookup parameters must be scalar strings, not arrays"
+                }
+            }
+            require(queryParams.containsKey("ids") && queryParams.containsKey("warehouse_id")) {
+                "Both 'ids' and 'warehouse_id' are required together in exact-ID lookup mode"
+            }
+            val unexpectedOrConflicting = queryParams.keys - setOf("ids", "warehouse_id")
+            require(unexpectedOrConflicting.isEmpty()) {
+                "Conflicting or unknown query parameters in exact-ID lookup mode: $unexpectedOrConflicting"
+            }
+            validateLookupQueryValues(queryParams["ids"]!!, queryParams["warehouse_id"]!!)
+            return
+        }
+
         for ((key, value) in queryParams) {
             val isAllowed = when (key) {
+                "include" -> basePath.endsWith("/bootstrap")
                 "catalog_snapshot_version" -> basePath.endsWith("/products")
                 "search" -> basePath.endsWith("/products") || basePath.endsWith("/customers") || basePath.endsWith("/suppliers") || basePath.endsWith("/sales/invoices")
                 "limit" -> basePath.endsWith("/products") || basePath.endsWith("/customers") || basePath.endsWith("/suppliers") || basePath.endsWith("/sales/invoices") || basePath.endsWith("/movements") || basePath.endsWith("/statement") || basePath.endsWith("/settlement-targets") || basePath.endsWith("/outstanding")
+                "before_id" -> basePath.endsWith("/purchases")
                 "cursor" -> basePath.endsWith("/products") || basePath.endsWith("/customers") || basePath.endsWith("/sales/invoices") || basePath.endsWith("/movements") || basePath.endsWith("/statement") || basePath.endsWith("/settlement-targets") || basePath.endsWith("/outstanding")
                 "currency" -> basePath.endsWith("/settlement-targets") || basePath.endsWith("/outstanding")
                 "idempotency_key" -> basePath.endsWith("/receipts/status")
@@ -291,12 +347,14 @@ object EndpointSecurity {
                 "Disallowed query parameter '$key' for endpoint '$basePath'"
             }
             when (key) {
+                "include" -> require(value == "currency_minor_units") { "Unsupported bootstrap metadata include" }
                 "catalog_snapshot_version" -> require(value.length in 1..64 && value.none { it.isISOControl() }) { "Invalid catalog snapshot version" }
                 "search" -> validateSearchQuery(value)
                 "limit" -> {
                     val max = if (basePath.endsWith("/settlement-targets") || basePath.endsWith("/outstanding")) 250 else 100
                     validateLimit(value.toIntOrNull() ?: throw IllegalArgumentException("Invalid limit"), maxLimit = max)
                 }
+                "before_id" -> require(ServerUlid.isValid(value)) { "Invalid purchase cursor" }
                 "cursor" -> {
                     val isSettlementOrOutstanding = basePath.endsWith("/settlement-targets") || basePath.endsWith("/outstanding")
                     val maxLimit = if (isSettlementOrOutstanding) 512 else 255
@@ -330,13 +388,66 @@ object EndpointSecurity {
     }
 
     fun validateRawQueryString(basePath: String, queryString: String) {
-        val isSettlementOrOutstanding = basePath.endsWith("/settlement-targets") || basePath.endsWith("/outstanding")
-        val maxLen = if (isSettlementOrOutstanding) 1024 else 512
-        require(queryString.length <= maxLen) { "Query string exceeds maximum length bound" }
+        val isProductsEndpoint = basePath.endsWith("/products")
         require(queryString.none { it == '\r' || it == '\n' || it.code < 32 || it.code == 127 }) {
             "Query string contains prohibited control characters"
         }
         val pairs = queryString.split('&')
+        val targetsLookup = isProductsEndpoint && pairs.any { pair ->
+            if (pair.isEmpty()) return@any false
+            val rawKey = pair.substringBefore('=')
+            val decodedKey = try {
+                java.net.URLDecoder.decode(rawKey, "UTF-8")
+            } catch (_: Exception) {
+                rawKey
+            }
+            decodedKey == "ids" ||
+                decodedKey == "warehouse_id" ||
+                decodedKey.startsWith("ids[") ||
+                decodedKey.startsWith("warehouse_id[")
+        }
+        if (targetsLookup) {
+            require(queryString.length <= ProductLookupQuery.MAX_RAW_LOOKUP_QUERY_BYTES) {
+                "Lookup query string exceeds maximum length bound"
+            }
+            val map = LinkedHashMap<String, String>(2)
+            for (pair in pairs) {
+                require(pair.isNotEmpty()) { "Malformed empty query parameter in exact-ID lookup request" }
+                val eqIdx = pair.indexOf('=')
+                require(eqIdx > 0) { "Query parameter in exact-ID lookup mode must include '=' and non-empty key" }
+                val rawKey = pair.substring(0, eqIdx)
+                val rawVal = pair.substring(eqIdx + 1)
+                require(!rawKey.contains('+') && !rawVal.contains('+')) {
+                    "Unencoded '+' is not allowed in exact-ID lookup query parameters"
+                }
+                val decodedKey = java.net.URLDecoder.decode(rawKey, "UTF-8")
+                require(!decodedKey.startsWith("ids[") && !decodedKey.startsWith("warehouse_id[")) {
+                    "Lookup parameters must be scalar strings, not arrays"
+                }
+                require(decodedKey == "ids" || decodedKey == "warehouse_id") {
+                    "Conflicting or unknown query parameter '$decodedKey' in exact-ID lookup mode"
+                }
+                require(!map.containsKey(decodedKey)) {
+                    "Duplicate query parameter '$decodedKey' is not allowed"
+                }
+                if (decodedKey == "ids") {
+                    require(rawVal.length in ProductLookupQuery.ULID_LENGTH..ProductLookupQuery.MAX_RAW_IDS_BYTES) {
+                        "Raw encoded 'ids' parameter length must be ${ProductLookupQuery.ULID_LENGTH}..${ProductLookupQuery.MAX_RAW_IDS_BYTES} bytes"
+                    }
+                } else {
+                    require(rawVal.length in ProductLookupQuery.ULID_LENGTH..ProductLookupQuery.MAX_RAW_WAREHOUSE_BYTES) {
+                        "Raw encoded 'warehouse_id' parameter length must be ${ProductLookupQuery.ULID_LENGTH}..${ProductLookupQuery.MAX_RAW_WAREHOUSE_BYTES} bytes"
+                    }
+                }
+                map[decodedKey] = java.net.URLDecoder.decode(rawVal, "UTF-8")
+            }
+            validateEndpointQueryParams(basePath, map)
+            return
+        }
+
+        val isSettlementOrOutstanding = basePath.endsWith("/settlement-targets") || basePath.endsWith("/outstanding")
+        val maxLen = if (isSettlementOrOutstanding) 1024 else 512
+        require(queryString.length <= maxLen) { "Query string exceeds maximum length bound" }
         val map = mutableMapOf<String, String>()
         for (pair in pairs) {
             if (pair.isBlank()) continue
@@ -365,6 +476,9 @@ object EndpointSecurity {
     fun validateMethodAndPath(method: HttpMethod, path: String) {
         validatePath(path)
         val basePath = if (path.contains('?')) path.substringBefore('?') else path
+        if (basePath.endsWith("/purchases/recovery")) {
+            require(method == HttpMethod.POST && path == basePath) { "Purchase recovery requires POST without a query." }
+        }
         when (method) {
             HttpMethod.POST -> {
                 val isChallenge = basePath == "/api/mobile/v1/auth/challenge"
@@ -384,6 +498,7 @@ object EndpointSecurity {
                     Regex("""^/api/mobile/v1/companies/[0-7][0-9A-HJKMNP-TV-Z]{25}/sales/returns/preview$""").matches(basePath) ||
                     Regex("""^/api/mobile/v1/companies/[0-7][0-9A-HJKMNP-TV-Z]{25}/sales/returns$""").matches(basePath) ||
                     Regex("""^/api/mobile/v1/companies/[0-7][0-9A-HJKMNP-TV-Z]{25}/purchases$""").matches(basePath) ||
+                    Regex("""^/api/mobile/v1/companies/[0-7][0-9A-HJKMNP-TV-Z]{25}/purchases/recovery$""").matches(basePath) ||
                     Regex("""^/api/mobile/v1/companies/[0-7][0-9A-HJKMNP-TV-Z]{25}/purchases/[0-7][0-9A-HJKMNP-TV-Z]{25}/grn$""").matches(basePath) ||
                     Regex("""^/api/mobile/v1/companies/[0-7][0-9A-HJKMNP-TV-Z]{25}/purchases/returns/preview$""").matches(basePath) ||
                     Regex("""^/api/mobile/v1/companies/[0-7][0-9A-HJKMNP-TV-Z]{25}/purchases/returns$""").matches(basePath) ||

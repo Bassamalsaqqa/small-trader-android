@@ -247,7 +247,7 @@ abstract class OutboxDao {
         JOIN outbox_events AS event USING (company_id, client_event_id)
         WHERE state.company_id = :companyId AND state.actor_id = :actorId AND state.device_id = :deviceId
           AND event.event_version = 2 AND event.device_lease_id IS NULL
-          AND state.status != 'confirmed'
+          AND state.status NOT IN ('confirmed', 'rejection_acknowledged')
         ORDER BY state.created_at, state.client_event_id
         LIMIT 1
     """)
@@ -389,7 +389,7 @@ abstract class OutboxDao {
             updated_at = :nowMillis
         WHERE company_id = :companyId
           AND client_event_id = :clientEventId
-          AND status != 'confirmed'
+          AND status NOT IN ('confirmed', 'rejected', 'rejection_acknowledged')
     """)
     abstract fun markConflict(
         companyId: String,
@@ -488,7 +488,7 @@ abstract class OutboxDao {
           AND client_event_id = :clientEventId
           AND actor_id = :actorId
           AND device_id = :deviceId
-          AND (status IN ('in_flight', 'unknown_ack') OR (:allowPending AND status = 'pending'))
+          AND (status IN ('in_flight', 'unknown_ack') OR (:allowPending AND status IN ('pending', 'conflict')))
     """)
     abstract fun reconcileConfirmation(
         allowPending: Boolean,

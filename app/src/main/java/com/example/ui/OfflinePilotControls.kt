@@ -19,35 +19,15 @@ internal fun OfflinePilotControls(repository: ProductionTraderRepository, viewMo
     val state by viewModel.uiState.collectAsState()
     val context = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
-    var offline by remember(repository) { mutableStateOf(true) }
     var busy by remember(repository) { mutableStateOf(false) }
     var status by remember(repository) { mutableStateOf("") }
     val maxPages = BuildConfig.OFFLINE_CATALOG_MAX_PAGES.toIntOrNull()?.takeIf { it > 0 }
     val maxProducts = BuildConfig.OFFLINE_CATALOG_MAX_PRODUCTS.toIntOrNull()?.takeIf { it > 0 }
     val configured = BuildConfig.OFFLINE_OWNER_PILOT && maxPages != null && maxProducts != null
+    val offline = !hasValidatedConnection(viewModel)
     DisposableEffect(repository, configured) {
-        val manager = context.getSystemService(ConnectivityManager::class.java)
-        var disposed = false
-        fun update() {
-            val online = manager.getNetworkCapabilities(manager.activeNetwork)
-                ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
-            scope.launch(kotlinx.coroutines.Dispatchers.Main.immediate) {
-                if (disposed) return@launch
-                offline = !online
-                viewModel.setNetworkOffline(!online)
-            }
-        }
-        val callback = object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) = update()
-            override fun onLost(network: Network) = update()
-            override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) = update()
-        }
-        manager.registerDefaultNetworkCallback(callback)
-        update()
         viewModel.setOfflineSalesCapabilityEnabled(configured)
         onDispose {
-            disposed = true
-            manager.unregisterNetworkCallback(callback)
             repository.isOfflineSalesCapabilityEnabled = false
         }
     }
@@ -85,4 +65,37 @@ internal fun OfflinePilotControls(repository: ProductionTraderRepository, viewMo
             Text("Synchronize pending sales / مزامنة المبيعات المعلقة")
         }
     }
+}
+
+/** Connectivity is also needed by online checkout when offline capture is disabled. */
+@Composable
+internal fun hasValidatedConnection(pilot: TraderViewModel? = null): Boolean {
+    val context = LocalContext.current.applicationContext
+    val scope = rememberCoroutineScope()
+    var validated by remember(context) { mutableStateOf(false) }
+    DisposableEffect(context, pilot) {
+        val manager = context.getSystemService(ConnectivityManager::class.java) ?: return@DisposableEffect onDispose { }
+        var disposed = false
+        fun update() {
+            val online = manager.getNetworkCapabilities(manager.activeNetwork)
+                ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
+            scope.launch(kotlinx.coroutines.Dispatchers.Main.immediate) {
+                if (disposed) return@launch
+                validated = online
+                pilot?.setNetworkOffline(!online)
+            }
+        }
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) = update()
+            override fun onLost(network: Network) = update()
+            override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) = update()
+        }
+        manager.registerDefaultNetworkCallback(callback)
+        update()
+        onDispose {
+            disposed = true
+            manager.unregisterNetworkCallback(callback)
+        }
+    }
+    return validated
 }

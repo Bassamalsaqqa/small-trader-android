@@ -4,6 +4,7 @@ import com.example.data.mobile.contract.CanonicalSerializationException
 import com.example.data.mobile.contract.ServerUlid
 import com.example.data.mobile.contract.StrictJsonObject
 import com.example.data.mobile.contract.StrictJsonParser
+import com.example.data.mobile.readclient.http.HttpTransportException
 
 /**
  * Bounded query parameters for catalog and customer directory pagination.
@@ -222,6 +223,34 @@ class SmallTraderReadClient(
     }
 
     /**
+     * Fetch bounded exact-ID products scoped to one active non-transit warehouse.
+     * GET /api/mobile/v1/companies/{companyId}/products?ids=...&warehouse_id=...
+     *
+     * Fails closed on legacy 6-key envelopes, hybrid envelopes, tenant mismatch,
+     * warehouse mismatch, or requested_ids mismatch.
+     */
+    fun lookupProducts(
+        token: String,
+        companyId: ServerUlid,
+        query: ProductLookupQuery
+    ): ReadClientResult<ProductLookupResponse> {
+        val path = EndpointSecurity.productsPath(companyId)
+        val transportRequest = TransportRequest(
+            method = HttpMethod.GET,
+            path = path,
+            baseOrigin = validatedBaseOrigin,
+            queryParams = query.toQueryParams(),
+            headers = mapOf(
+                "Accept" to "application/json",
+                "Authorization" to buildAuthHeader(token)
+            )
+        )
+        return executeRequest(transportRequest) { obj ->
+            ProductLookupResponse.parseVerified(obj, companyId, query)
+        }
+    }
+
+    /**
      * Fetch bounded customer directory for tenant company.
      * GET /api/mobile/v1/companies/{companyId}/customers
      *
@@ -305,7 +334,16 @@ class SmallTraderReadClient(
             }
         } catch (e: Exception) {
             if (e is java.util.concurrent.CancellationException) throw e
-            ReadClientResult.NetworkUnknown(category = "NETWORK_ERROR")
+            if (e is HttpTransportException && e.category in setOf(
+                    HttpTransportException.CATEGORY_SECURITY_VIOLATION,
+                    HttpTransportException.CATEGORY_PAYLOAD_TOO_LARGE,
+                    HttpTransportException.CATEGORY_MALFORMED_UTF8,
+                    HttpTransportException.CATEGORY_UNSUPPORTED_PROTOCOL
+                )) {
+                ReadClientResult.ParseFailure(category = "TRANSPORT_CONTRACT_ERROR")
+            } else {
+                ReadClientResult.NetworkUnknown(category = "NETWORK_ERROR")
+            }
         }
     }
 

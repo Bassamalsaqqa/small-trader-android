@@ -15,6 +15,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import com.example.ui.navigation.*
 import com.example.ui.shell.QuickActionSheet
+import com.example.ui.shell.QuickPartyPickerDialog
 import com.example.ui.screens.PeopleHubScreen
 import com.example.ui.screens.PurchasesScreen
 import androidx.compose.foundation.layout.heightIn
@@ -109,9 +110,20 @@ class MainActivity : ComponentActivity() {
 fun SmallTraderApp(
     traderViewModel: TraderViewModel = viewModel()
 ) {
+    androidx.compose.runtime.CompositionLocalProvider(
+        com.example.ui.screens.LocalBillReader provides traderViewModel.billReader,
+        com.example.ui.screens.LocalReceiptSession provides traderViewModel.receiptSession
+    ) {
+        TraderContent(traderViewModel)
+    }
+}
+
+@Composable
+private fun TraderContent(traderViewModel: TraderViewModel) {
     val state by traderViewModel.uiState.collectAsStateWithLifecycle()
 
     val screenStates = rememberSaveableStateHolder()
+    val purchaseStates = key(state.purchaseFormId) { rememberSaveableStateHolder() }
     val saleScreenStates = key(state.saleSessionId) { rememberSaveableStateHolder() }
     val canNavigateBack = state.isQuickActionOpen || state.pendingAction != null || state.currentScreen != TraderScreen.HOME ||
         state.isScannerSheetOpen ||
@@ -176,23 +188,28 @@ fun SmallTraderApp(
                                 CustomersScreen(state, traderViewModel::selectCustomerForDetail,
                                 { traderViewModel.openAddCustomerDialog(true) },
                                 { customer -> traderViewModel.assignCustomerToSale(customer); traderViewModel.navigateTo(TraderScreen.NEW_SALE) },
-                                traderViewModel::openPaymentCollectionForCustomer, traderViewModel::dismissCustomerFeedback,
+                                if (MerchantAction.COLLECT.allowed(state.currentSession)) { cust -> traderViewModel.openPaymentCollectionForCustomer(cust) } else null,
+                                traderViewModel::dismissCustomerFeedback,
                                 onRetryRefresh = { traderViewModel.loadScreen(TraderScreen.CUSTOMERS, retry = true) },
                                 onSearchCustomers = traderViewModel::searchCustomers) },
-                            suppliers = { SuppliersScreen(
-                                state = state,
-                                onSupplierClick = traderViewModel::selectSupplierForDetail,
-                                onOpenReceivePurchaseDialog = { traderViewModel.openReceivePurchaseDialog(true) },
-                                onDismissFeedback = traderViewModel::dismissSupplierFeedback,
-                                onSaveSupplier = traderViewModel::saveSupplier,
-                                onSaveSupplierWithResult = { sid, name, comp, phone, onComplete ->
-                                    traderViewModel.saveSupplier(sid, name, comp, phone, onComplete)
-                                },
-                                onSearchSuppliers = traderViewModel::searchSuppliers,
-                                onPrepareSupplierCreateDraft = traderViewModel::prepareSupplierCreateDraft
-                            ) })
+                            suppliers = {
+                                androidx.compose.runtime.LaunchedEffect(traderViewModel) { traderViewModel.loadScreen(TraderScreen.SUPPLIERS) }
+                                SuppliersScreen(
+                                    state = state,
+                                    onSupplierClick = traderViewModel::selectSupplierForDetail,
+                                    onOpenReceivePurchaseDialog = { traderViewModel.openReceivePurchaseDialog(true) },
+                                    onDismissFeedback = traderViewModel::dismissSupplierFeedback,
+                                    onSaveSupplier = traderViewModel::saveSupplier,
+                                    onSaveSupplierWithResult = { sid, name, comp, phone, onComplete ->
+                                        traderViewModel.saveSupplier(sid, name, comp, phone, onComplete)
+                                    },
+                                    onSearchSuppliers = traderViewModel::searchSuppliers,
+                                    onPrepareSupplierCreateDraft = traderViewModel::prepareSupplierCreateDraft,
+                                    onRetryRefresh = { traderViewModel.loadScreen(TraderScreen.SUPPLIERS, retry = true) }
+                                ) })
                         TraderScreen.PURCHASES -> PurchasesScreen(
                             state = state,
+                            onRetryPurchaseHistory = traderViewModel::retryPurchaseHistory,
                             onNewPurchase = { traderViewModel.openReceivePurchaseDialog(true) },
                             onSupplier = traderViewModel::selectSupplierForDetail,
                             onConfirmPhysicalGoodsReceipt = { billId, productId, qty, note ->
@@ -236,8 +253,12 @@ fun SmallTraderApp(
                         }
 
                         TraderScreen.NEW_SALE -> {
+                            androidx.compose.runtime.LaunchedEffect(traderViewModel) {
+                                traderViewModel.loadScreen(TraderScreen.PRODUCTS_CATALOG)
+                            }
                             NewSaleScreen(
                                 state = state,
+                                onRetryCatalog = { traderViewModel.loadScreen(TraderScreen.PRODUCTS_CATALOG, retry = true) },
                                 onSearchQueryChange = traderViewModel::updateSearchQuery,
                                 onSelectCategory = traderViewModel::selectCategory,
                                 onAddProduct = { product -> traderViewModel.addProductToBasket(product, 1) },
@@ -249,7 +270,10 @@ fun SmallTraderApp(
                                 onProceedToInvoiceReview = {
                                     traderViewModel.navigateTo(TraderScreen.INVOICE_REVIEW)
                                 },
-                                onOpenSaleOptions = { traderViewModel.navigateTo(TraderScreen.INVOICE_REVIEW) }
+                                onOpenSaleOptions = { traderViewModel.navigateTo(TraderScreen.INVOICE_REVIEW) },
+                                onIncrementLine = traderViewModel::incrementBasketLine,
+                                onDecrementLine = traderViewModel::decrementBasketLine,
+                                onRemoveLine = traderViewModel::removeBasketLine
                             )
                         }
 
@@ -268,15 +292,31 @@ fun SmallTraderApp(
                                     traderViewModel.navigateTo(TraderScreen.CASH_PAYMENT)
                                 },
                                 onSaveDraft = { traderViewModel.saveCurrentBasketAsDraft() },
-                                onResumeDraft = traderViewModel::resumeSaleDraft,
+                                onResumeDraft = { draftId ->
+                                    traderViewModel.resumeSaleDraft(draftId, allowInsufficientStock = true) { success ->
+                                        if (success && traderViewModel.uiState.value.currentScreen != TraderScreen.INVOICE_REVIEW) {
+                                            traderViewModel.navigateTo(TraderScreen.INVOICE_REVIEW)
+                                        }
+                                    }
+                                },
+                                onCancelDraftRecovery = traderViewModel::clearBasket,
+                                onUpdateLineQuantity = { lineId, qty ->
+                                    traderViewModel.updateBasketLineQuantity(lineId, qty)
+                                },
                                 onDeleteDraft = traderViewModel::deleteSaleDraft,
                                 onFormatQuotation = traderViewModel::formatQuotationShareText,
                                 onSearchCustomers = traderViewModel::searchCustomers,
-                                onSelectLineTax = traderViewModel::selectSaleLineTax
+                                onSelectLineTax = traderViewModel::selectSaleLineTax,
+                                onIncrementLine = traderViewModel::incrementBasketLine,
+                                onDecrementLine = traderViewModel::decrementBasketLine,
+                                onRemoveLine = traderViewModel::removeBasketLine,
+                                onSelectBasketLineTax = traderViewModel::selectBasketLineTax
                             )
                         }
 
                         TraderScreen.CASH_PAYMENT -> {
+                            val onlinePartial = !state.currentSession.isDemoSession &&
+                                (if (BuildConfig.OFFLINE_OWNER_PILOT) !state.isNetworkOffline else com.example.ui.hasValidatedConnection())
                             CashPaymentScreen(
                                 state = state,
                                 onSetExactAmount = traderViewModel::setCashExactAmount,
@@ -288,9 +328,11 @@ fun SmallTraderApp(
                                 onDismissCheckoutError = traderViewModel::dismissCheckoutError,
                                 onEditInvoice = { traderViewModel.navigateTo(TraderScreen.INVOICE_REVIEW) },
                                 onCompleteSale = { traderViewModel.completeCashSale(asCreditDebt = false) },
+                                onCompletePartialSale = if (onlinePartial) traderViewModel::completePartialSale else null,
                                 onCompleteCreditSale = { traderViewModel.completeCashSale(asCreditDebt = true) },
                                 onSearchCustomers = traderViewModel::searchCustomers,
-                                onCheckHeldStatus = traderViewModel::checkHeldSaleStatus
+                                onCheckHeldStatus = traderViewModel::checkHeldSaleStatus,
+                                onAcknowledgeRejectedSale = traderViewModel::acknowledgeRejectedSale
                             )
                         }
 
@@ -374,14 +416,13 @@ fun SmallTraderApp(
 
                         TraderScreen.PRODUCT_DETAIL -> {
                             ProductDetailScreen(
+                                loadEdit = traderViewModel::loadProductEdit,
+                                saveEdit = traderViewModel::saveProductEdit,
+                                reviewEdit = traderViewModel::reviewProductEdit,
+                                retryEdit = traderViewModel::retryProductEdit,
                                 state = state,
                                 onBack = { traderViewModel.navigateBack() },
-                                onUpdatePrice = { productId, newPrice ->
-                                    traderViewModel.updateProductPrice(productId, newPrice)
-                                },
-                                onUpdatePriceWithResult = { productId, newPrice, onComplete ->
-                                    traderViewModel.updateProductPrice(productId, newPrice, onComplete)
-                                },
+                                onUpdatePrice = traderViewModel::updateProductPrice,
                                 onAdjustStock = { productId, delta, reason ->
                                     traderViewModel.adjustProductStock(productId, delta, reason)
                                 },
@@ -409,7 +450,8 @@ fun SmallTraderApp(
                                         expiryDate = expiry,
                                         isWeightedDisplayOnly = isWeighted
                                     )
-                                }
+                                },
+                                onRetryHistory = { pid -> traderViewModel.loadProductStockHistory(pid) }
                             )
                         }
 
@@ -423,9 +465,9 @@ fun SmallTraderApp(
                                     traderViewModel.assignCustomerToSale(cust)
                                     traderViewModel.navigateTo(TraderScreen.NEW_SALE)
                                 },
-                                onQuickCollectPayment = { cust ->
-                                    traderViewModel.openPaymentCollectionForCustomer(cust)
-                                },
+                                onQuickCollectPayment = if (MerchantAction.COLLECT.allowed(state.currentSession)) {
+                                    { cust -> traderViewModel.openPaymentCollectionForCustomer(cust) }
+                                } else null,
                                 onDismissFeedback = traderViewModel::dismissCustomerFeedback,
                                 onRetryRefresh = { traderViewModel.loadScreen(TraderScreen.CUSTOMERS, retry = true) },
                                 onSearchCustomers = traderViewModel::searchCustomers
@@ -453,14 +495,16 @@ fun SmallTraderApp(
                                     traderViewModel.updateCustomer(cid, name, phone, addr, upPhone, upAddr, upLimit, limitExact, onComplete)
                                 },
                                 onFormatStatementText = { cid ->
-                                    state.customers.firstOrNull { it.id == cid }?.let {
+                                    (state.customers.firstOrNull { it.id == cid } ?: state.selectedCustomerForDetail?.takeIf { it.id == cid })?.let {
                                         traderViewModel.formatCustomerStatementText(it)
                                     } ?: ""
-                                }
+                                },
+                                onRetryStatement = { cid -> traderViewModel.loadCustomerStatement(cid) }
                             )
                         }
 
                         TraderScreen.SUPPLIERS -> {
+                            androidx.compose.runtime.LaunchedEffect(traderViewModel) { traderViewModel.loadScreen(TraderScreen.SUPPLIERS) }
                             SuppliersScreen(
                                 state = state,
                                 onSupplierClick = traderViewModel::selectSupplierForDetail,
@@ -473,13 +517,15 @@ fun SmallTraderApp(
                                 onSearchSuppliers = traderViewModel::searchSuppliers,
                                 onPrepareSupplierCreateDraft = traderViewModel::prepareSupplierCreateDraft,
                                 launchCreate = state.pendingAction == MerchantAction.SUPPLIER,
-                                onLaunchConsumed = traderViewModel::consumeAction
+                                onLaunchConsumed = traderViewModel::consumeAction,
+                                onRetryRefresh = { traderViewModel.loadScreen(TraderScreen.SUPPLIERS, retry = true) }
                             )
                         }
 
                         TraderScreen.SUPPLIER_DETAIL -> {
                             SupplierDetailScreen(
                                 state = state,
+                                onRetryPurchaseHistory = traderViewModel::retryPurchaseHistory,
                                 onBack = {
                                     traderViewModel.resetSupplierSettlementTargets()
                                     traderViewModel.navigateBack()
@@ -500,6 +546,7 @@ fun SmallTraderApp(
                                 onLoadMoreSupplierTargets = { supplierId ->
                                     traderViewModel.loadSupplierSettlementTargets(supplierId, resetPagination = false)
                                 },
+                                onPrepareSupplierPaymentDraft = traderViewModel::prepareSupplierPaymentDraft,
                                 onOpenReceivePurchaseDialog = { traderViewModel.openReceivePurchaseDialog(true) },
                                 onDismissFeedback = traderViewModel::dismissSupplierFeedback,
                                 onSaveSupplier = traderViewModel::saveSupplier,
@@ -517,9 +564,11 @@ fun SmallTraderApp(
                         }
 
                         TraderScreen.EXPENSES -> {
+                            androidx.compose.runtime.LaunchedEffect(traderViewModel) { traderViewModel.loadScreen(TraderScreen.EXPENSES) }
                             ExpensesScreen(
                                 state = state,
                                 onOpenAddExpenseDialog = { traderViewModel.openAddExpenseDialog(true) },
+                                onRetry = { traderViewModel.loadScreen(TraderScreen.EXPENSES, retry = true) },
                                 onDismissFeedback = traderViewModel::dismissExpenseFeedback
                             )
                         }
@@ -562,76 +611,43 @@ fun SmallTraderApp(
                 }
                 if (state.isQuickActionOpen) QuickActionSheet(state,
                     { traderViewModel.setQuickActionOpen(false) }, traderViewModel::openMerchantAction)
-                if (state.pendingAction == MerchantAction.COLLECT || state.pendingAction == MerchantAction.PAY && state.currentScreen != TraderScreen.SUPPLIER_DETAIL) {
-                    androidx.compose.material3.AlertDialog(
-                        onDismissRequest = traderViewModel::consumeAction,
-                        title = { androidx.compose.material3.Text(state.language.tr("اختار الحساب", "Choose account")) },
-                        text = { androidx.compose.foundation.lazy.LazyColumn {
-                            if (state.pendingAction == MerchantAction.COLLECT) {
-                                if (state.customers.isEmpty()) {
-                                    item {
-                                        androidx.compose.material3.Text(
-                                            text = state.language.tr("لا يوجد زبائن مسجلون", "No registered customers"),
-                                            style = androidx.compose.material3.MaterialTheme.typography.bodyMedium,
-                                            color = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                        if (MerchantAction.CUSTOMER.allowed(state.currentSession)) {
-                                            androidx.compose.material3.TextButton(
-                                                onClick = {
-                                                    traderViewModel.consumeAction()
-                                                    traderViewModel.openMerchantAction(MerchantAction.CUSTOMER)
-                                                },
-                                                modifier = androidx.compose.ui.Modifier.heightIn(min = 48.dp)
-                                            ) {
-                                                androidx.compose.material3.Text(state.language.tr("إضافة زبون جديد", "Add new customer"))
-                                            }
-                                        }
-                                    }
-                                } else {
-                                    items(state.customers.size) { index ->
-                                        val customer = state.customers[index]
-                                        androidx.compose.material3.TextButton(
-                                            onClick = {
-                                                traderViewModel.consumeAction()
-                                                traderViewModel.openPaymentCollectionForCustomer(customer)
-                                            },
-                                            modifier = androidx.compose.ui.Modifier.heightIn(min = 48.dp)
-                                        ) { androidx.compose.material3.Text(customer.name(state.language)) }
-                                    }
-                                }
-                            } else if (state.currentSession.canManageSuppliers()) {
-                                if (state.suppliers.isEmpty()) {
-                                    item {
-                                        androidx.compose.material3.Text(
-                                            text = state.language.tr("لا يوجد موردون مسجلون", "No registered suppliers"),
-                                            style = androidx.compose.material3.MaterialTheme.typography.bodyMedium,
-                                            color = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                        androidx.compose.material3.TextButton(
-                                            onClick = {
-                                                traderViewModel.consumeAction()
-                                                traderViewModel.openMerchantAction(MerchantAction.SUPPLIER)
-                                            },
-                                            modifier = androidx.compose.ui.Modifier.heightIn(min = 48.dp)
-                                        ) {
-                                            androidx.compose.material3.Text(state.language.tr("إضافة مورد جديد", "Add new supplier"))
-                                        }
-                                    }
-                                } else {
-                                    items(state.suppliers.size) { index ->
-                                        val supplier = state.suppliers[index]
-                                        androidx.compose.material3.TextButton(
-                                            onClick = { traderViewModel.openSupplierPayment(supplier) },
-                                            modifier = androidx.compose.ui.Modifier.heightIn(min = 48.dp)
-                                        ) {
-                                            androidx.compose.material3.Text(supplier.name(state.language))
-                                        }
-                                    }
-                                }
+                val showQuickCollectPicker = state.pendingAction == MerchantAction.COLLECT &&
+                    MerchantAction.COLLECT.allowed(state.currentSession)
+                val showQuickPayPicker = state.pendingAction == MerchantAction.PAY &&
+                    state.currentScreen != TraderScreen.SUPPLIER_DETAIL &&
+                    MerchantAction.PAY.allowed(state.currentSession)
+                if (showQuickCollectPicker || showQuickPayPicker) {
+                    val pickerAction = if (showQuickCollectPicker) MerchantAction.COLLECT else MerchantAction.PAY
+                    QuickPartyPickerDialog(
+                        state = state,
+                        action = pickerAction,
+                        onDismiss = traderViewModel::consumeAction,
+                        onSearchCustomers = traderViewModel::searchCustomers,
+                        onSearchSuppliers = traderViewModel::searchSuppliers,
+                        onSelectCustomer = { customer ->
+                            traderViewModel.consumeAction()
+                            traderViewModel.openPaymentCollectionForCustomer(customer)
+                        },
+                        onSelectSupplier = { supplier ->
+                            traderViewModel.openSupplierPayment(supplier)
+                        },
+                        onCreateCustomer = if (MerchantAction.CUSTOMER.allowed(state.currentSession)) {
+                            {
+                                traderViewModel.consumeAction()
+                                traderViewModel.openMerchantAction(MerchantAction.CUSTOMER)
                             }
-                        } }, confirmButton = {}, dismissButton = {
-                            androidx.compose.material3.TextButton(onClick = traderViewModel::consumeAction) { androidx.compose.material3.Text(state.language.tr("إلغاء", "Cancel")) }
-                        })
+                        } else null,
+                        onCreateSupplier = if (MerchantAction.SUPPLIER.allowed(state.currentSession)) {
+                            {
+                                traderViewModel.consumeAction()
+                                traderViewModel.openMerchantAction(MerchantAction.SUPPLIER)
+                            }
+                        } else null,
+                        onRetryDirectory = {
+                            val dirScreen = if (pickerAction == MerchantAction.COLLECT) TraderScreen.CUSTOMERS else TraderScreen.SUPPLIERS
+                            traderViewModel.loadScreen(dirScreen, retry = true)
+                        }
+                    )
                 }
                 // Simulated Barcode Scanner Bottom Sheet
                 if (state.isScannerSheetOpen) {
@@ -693,6 +709,16 @@ fun SmallTraderApp(
                                 allocations = allocations
                             )
                         },
+                        onConfirmPaymentExactWithResult = { customerId, amount, note, paymentId, allocations, onComplete ->
+                            traderViewModel.confirmCustomerCollectionResult(
+                                customerId = customerId,
+                                amount = amount,
+                                note = note,
+                                paymentId = paymentId,
+                                allocations = allocations,
+                                onComplete = onComplete
+                            )
+                        },
                         settlementTargets = state.customerSettlementTargets,
                         isLoadingTargets = state.isLoadingCustomerSettlementTargets,
                         targetsError = state.customerSettlementTargetsError,
@@ -700,7 +726,12 @@ fun SmallTraderApp(
                         onLoadMoreTargets = { traderViewModel.loadCustomerSettlementTargets(cust.id) },
                         onRetryTargets = { traderViewModel.loadCustomerSettlementTargets(cust.id, resetPagination = true) },
                         currency = state.businessInfo.defaultCurrency,
-                        minorUnits = state.businessInfo.defaultCurrencyMinorUnits
+                        minorUnits = state.businessInfo.defaultCurrencyMinorUnits,
+                        operationId = state.draftCustomerPaymentOperationId.takeIf { it.isNotBlank() },
+                        initialDraft = state.activeCustomerPaymentDraft,
+                        isRecovering = state.isCustomerPaymentRecovering,
+                        isSubmitting = state.isCustomerPaymentSubmitting,
+                        inlineError = state.customerPaymentError
                     )
                     }
                 }
@@ -725,10 +756,11 @@ fun SmallTraderApp(
 
                 // Add Expense Dialog
                 if (state.isAddExpenseDialogOpen) {
-                    screenStates.SaveableStateProvider("form_expense_${state.expenses.size}") {
+                    screenStates.SaveableStateProvider("form_expense_${state.draftExpenseOperationId}") {
                     AddExpenseDialog(
                         state = state,
                         onDismiss = { traderViewModel.openAddExpenseDialog(false) },
+                        onRetry = { traderViewModel.openAddExpenseDialog(true) },
                         onConfirmExpense = { title, category, amountIls, categoryId ->
                             traderViewModel.addExpense(title, category, amountIls, categoryId)
                         }
@@ -738,7 +770,11 @@ fun SmallTraderApp(
 
                 // Receive Purchase Bill Dialog
                 if (state.isReceivePurchaseDialogOpen) {
-                    screenStates.SaveableStateProvider("form_purchase_${state.purchaseBills.size}") {
+                    if (state.purchaseRecoveryRequired) {
+                        com.example.ui.screens.PurchaseRecoveryDialog(
+                            state, traderViewModel::checkPreviousPurchase, traderViewModel::acknowledgePurchase
+                        ) { traderViewModel.openReceivePurchaseDialog(false) }
+                    } else purchaseStates.SaveableStateProvider(state.purchaseFormId) {
                     ReceivePurchaseBillDialog(
                         state = state,
                         onDismiss = { traderViewModel.openReceivePurchaseDialog(false) },
@@ -763,14 +799,6 @@ fun SmallTraderApp(
                                 expectedProductId = expectedProductId,
                                 expectedQuantity = expectedQty,
                                 onComplete = onComplete
-                            )
-                        },
-                        onConfirmStructuredBill = { supplierId, lines, paidNowIls, note ->
-                            traderViewModel.recordStructuredPurchaseBill(
-                                supplierId = supplierId,
-                                lines = lines,
-                                paidNowIls = paidNowIls,
-                                note = note
                             )
                         },
                         onConfirmStructuredBillWithResult = { supplierId, lines, paidNowIls, note, onComplete ->

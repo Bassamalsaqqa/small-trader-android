@@ -54,7 +54,16 @@ enum class GatewayDiagnosticCategory {
  * - toString() never leaks raw untrusted reason, errorMessage, or header text from hostile gateways.
  * - Typed category metadata provides safe inspection for callers.
  */
+/** Verified receipt identity; carries no server prose or financial mapping. */
+data class ServerSaleRejection(
+    val companyId: ServerUlid,
+    val clientEventId: ClientUuid,
+    val payloadDigest: PayloadDigest
+)
+
 sealed interface SyncStatusOutcome {
+    data class Rejected(val receipt: ServerSaleRejection) : SyncStatusOutcome
+
     /**
      * The event was already accepted, ledgered, and confirmed on the server.
      */
@@ -119,6 +128,8 @@ sealed interface SyncStatusOutcome {
  * - Typed category metadata provides safe inspection for callers.
  */
 sealed interface SyncSubmitOutcome {
+    data class Rejected(val receipt: ServerSaleRejection) : SyncSubmitOutcome
+
     /**
      * Successfully accepted and committed by the server, returning authoritative receipt.
      */

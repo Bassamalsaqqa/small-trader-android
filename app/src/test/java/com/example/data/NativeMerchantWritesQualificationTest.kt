@@ -29,9 +29,13 @@ import com.example.data.mobile.readclient.ReadClientTransport
 import com.example.data.mobile.readclient.TransportRequest
 import com.example.data.mobile.readclient.TransportResponse
 import com.example.data.mobile.session.JvmAesGcmCryptoEngine
+import com.example.model.TraderScreen
 import com.example.model.ExpenseCategory
 import com.example.model.Product
 import com.example.model.ProductCategory
+import com.example.model.structuredTotal
+import com.example.ui.screens.purchaseDecimal
+import com.example.ui.screens.purchasePayment
 import com.example.model.PurchaseBill
 import com.example.model.PurchaseLineItem
 import com.example.model.ServerExpenseCategory
@@ -74,7 +78,7 @@ import java.util.UUID
  * 4. Official server IDs and bill numbers preserved
  * 5. Stock never locally derived (refreshed strictly from server)
  * 6. Ambiguous same-SKU lines rejected when lineId missing
- * 7. Durable command replay uses same key bytes and single POST when status is posted
+ * 7. Purchase retries preserve the original request after a lost response
  * 8. Auth scope change (wrong actor/device/generation) produces zero POST
  * 9. Real category ULID required for expenses, unknown balances remain null
  * 10. Production factory requires real durable store; no InMemory default
@@ -130,7 +134,7 @@ class NativeMerchantWritesQualificationTest {
                     request.method == HttpMethod.POST && request.path.contains("/purchases") -> {
                         TransportResponse(
                             statusCode = 201,
-                            body = """{"id":"01JCV8X9M2NQW3TYZ4R5S00004","bill_number":"BILL-2026-001"}"""
+                            body = """{"id":"01JCV8X9M2NQW3TYZ4R5S00004","bill_number":"BILL-2026-001","status":"posted","total_ils":"50.00","posted_at":"2026-01-01T00:00:00Z"}"""
                         )
                     }
                     request.method == HttpMethod.GET && request.path.contains("/purchases/01JCV8X9M2NQW3TYZ4R5S00004") -> {
@@ -200,6 +204,9 @@ class NativeMerchantWritesQualificationTest {
         assertTrue(postReq!!.path.contains("/api/mobile/v1/companies/${companyId.value}/purchases"))
 
         val postJson = StrictJsonParser.parseObject(postReq.body ?: "")
+        assertEquals("01JCV8X9M2NQW3TYZ4R5S00015", postJson.require("supplier_id").asString())
+        assertEquals("20.000000", postJson.require("paid_now").asString())
+        assertEquals(repo.approvedCashAccount.id.value, postJson.require("account_id").asString())
         val linesArray = postJson.require("lines").asArray()
         assertEquals(1, linesArray.elements.size)
         val lineJson = linesArray.elements[0].asObject()
@@ -216,6 +223,114 @@ class NativeMerchantWritesQualificationTest {
     // -------------------------------------------------------------------------
     // 2. GRN payload uses 'lines' (NOT 'received_lines'), explicit destination warehouse ULID, and exact fractional qty
     // -------------------------------------------------------------------------
+    @Test
+    fun grnRetriesBindOriginalTermsAndRejectLegacyArrays(): Unit = runBlocking {
+        val posts = mutableListOf<TransportRequest>()
+        val transport = object : ReadClientTransport {
+            override fun execute(request: TransportRequest): TransportResponse {
+                if (request.method == HttpMethod.POST) posts.add(request)
+                return TransportResponse(503, body = "{}")
+            }
+        }
+        val store = InMemoryMerchantCommandStore()
+        val bill = PurchaseBill(
+            id = "01JCV8X9M2NQW3TYZ4R5S00004", billNumber = "B-1", totalExact = BigDecimal.ONE,
+            supplierId = "01JCV8X9M2NQW3TYZ4R5S00015",
+            lines = listOf(PurchaseLineItem(
+                id = "01JCV8X9M2NQW3TYZ4R5S00012",
+                productId = "01JCV8X9M2NQW3TYZ4R5S00014",
+                quantityExact = BigDecimal.ONE, unitCostExact = BigDecimal.ONE
+            ))
+        )
+        suspend fun submit(op: String, qty: String = "0.1", note: String = "lot", warehouse: ServerUlid = warehouseId, commands: MerchantCommandStore = store) {
+            val repo = ProductionTraderRepository.forTesting(
+                apiClient = MobileMerchantApiClient(transport, "https://api.test.example") { "test-token" },
+                companyId = companyId, actorId = actorId, deviceId = deviceId,
+                warehouseId = warehouse, commandStore = commands
+            )
+            repo.seedPurchaseBill(bill)
+            val line = bill.lines.single()
+            assertTrue(repo.confirmPhysicalGoodsReceipt(
+                bill.id, line.productId, BigDecimal(qty), note, testSession, op, line.id
+            ).isFailure)
+        }
+        fun seed(op: String, bytes: ByteArray, reviewed: Set<String> = emptySet()) {
+            store.recordPendingCommand(companyId.value, op, actorId.value, deviceId.value, "purchase.grn",
+                "grn-$op", digestBytes(bytes).value, bytes, reviewed)
+            assertTrue(store.markSubmitted(companyId.value, op))
+            assertTrue(store.markUnknownAck(companyId.value, op, "Lost response"))
+        }
+        submit("precision", qty = "0.1000001")
+        assertNull(store.findCommand(companyId.value, actorId.value, deviceId.value, "grn-precision"))
+        submit("first")
+        val first = checkNotNull(store.findCommand(companyId.value, actorId.value, deviceId.value, "grn-first"))
+        val saved = StrictJsonParser.parseObject(store.decryptPayload(first).decodeToString())
+        val wire = StrictJsonParser.parseObject(checkNotNull(posts.single().body))
+        assertEquals(wire.properties + ("purchase_id" to StrictJsonString(bill.id)), saved.properties)
+
+        val prior = saved.properties + ("receipt_date" to StrictJsonString("2020-01-02"))
+        submit("reopened")
+        submit("changed", qty = "0.2")
+        assertEquals(1, posts.size)
+        assertTrue(store.markCompleted(companyId.value, "first", """{"id":"first"}""".toByteArray()))
+        seed("legacy", CanonicalJsonSerializer.serializeToUtf8Bytes(saved.require("lines")), setOf("first"))
+        submit("legacy")
+        submit("new-after-legacy")
+        assertNull(store.findCommand(companyId.value, actorId.value, deviceId.value, "grn-new-after-legacy"))
+        val unrelated = CanonicalJsonSerializer.serialize(saved.require("lines"))
+            .replace(bill.lines.single().id, "01JCV8X9M2NQW3TYZ4R5S00013").toByteArray()
+        seed("other-line", unrelated)
+        assertEquals(1, store.receiptHistory(companyId.value, actorId.value, deviceId.value).count { it.commandId == "other-line" })
+        assertTrue(store.receiptHistory(companyId.value, actorId.value, "other-device").isEmpty())
+        assertTrue(store.receiptHistory(companyId.value, "other-actor", deviceId.value).isEmpty())
+        assertTrue(store.receiptHistory("other-company", actorId.value, deviceId.value).isEmpty())
+        assertTrue(store.markCompleted(companyId.value, "legacy", """{"id":"old"}""".toByteArray()))
+        val reader = ProductionTraderRepository.forTesting(
+            apiClient = MobileMerchantApiClient(transport, "https://api.test.example") { "test-token" },
+            companyId = companyId, actorId = actorId, deviceId = deviceId,
+            warehouseId = warehouseId, commandStore = store
+        )
+        val otherLine = "01JCV8X9M2NQW3TYZ4R5S00013"
+        assertTrue(runCatching { reader.receiptHistory(bill.id, otherLine) }.isFailure)
+        val receipt = """{"id":"GRN-2","purchase_id":"${bill.id}","lines":[{"line_id":"$otherLine","received_now":"1.2"}],
+            "receipt_date":"2026-01-02","destination_warehouse":"Main"}"""
+        assertTrue(store.markCompleted(companyId.value, "other-line", receipt.toByteArray()))
+        assertTrue(runCatching { reader.receiptHistory("wrong", otherLine) }.isFailure)
+        assertTrue(runCatching { reader.receiptHistory(bill.id, bill.lines.single().id) }.isFailure)
+        val history = reader.receiptHistory(bill.id, otherLine)
+        assertNull(history.pending)
+        val display = history.completed.getValue("GRN-2")
+        assertEquals("other-line", display.operation)
+        assertEquals(BigDecimal("0.100000"), display.quantity)
+        assertEquals("Main", display.warehouse)
+        assertEquals("2026-01-02", display.date)
+        assertEquals(1, posts.size)
+        submit("legacy")
+        assertEquals(CommandStatus.COMPLETED, store.findCommand(companyId.value, actorId.value, deviceId.value, "grn-legacy")?.status)
+
+        submit("blocked-after-legacy")
+        seed("retry", CanonicalJsonSerializer.serializeToUtf8Bytes(StrictJsonObject(prior)), setOf("first", "legacy"))
+        fun unreadable(error: Exception) = object : MerchantCommandStore by store {
+            override fun decryptPayload(record: MerchantCommandRecord): ByteArray = throw error
+        }
+        submit("retry", commands = unreadable(javax.crypto.AEADBadTagException()))
+        val cancellation = kotlinx.coroutines.CancellationException("cancelled")
+        try {
+            submit("retry", commands = unreadable(cancellation))
+            fail("Storage cancellation must propagate")
+        } catch (caught: kotlinx.coroutines.CancellationException) {
+            assertEquals(cancellation.message, caught.message)
+        }
+        submit("retry", qty = "0.2")
+        submit("retry", note = "other")
+        submit("retry", warehouse = ServerUlid.parse("01JMB000000000000000000004"))
+        assertEquals(1, posts.size)
+        submit("retry", qty = "0.1000000")
+        assertEquals(2, posts.size)
+        assertEquals("grn-retry", posts.last().headers["Idempotency-Key"])
+        assertEquals(prior - "purchase_id", StrictJsonParser.parseObject(checkNotNull(posts.last().body)).properties)
+    }
+
     @Test
     fun test2_grnPayloadUsesLinesAndExplicitWarehouseAndFractionalQty(): Unit = runBlocking {
         val recordedRequests = mutableListOf<TransportRequest>()
@@ -405,7 +520,7 @@ class NativeMerchantWritesQualificationTest {
                 return when {
                     request.method == HttpMethod.POST -> TransportResponse(
                         201,
-                        body = """{"id":"$officialBillId","bill_number":"$officialBillNumber"}"""
+                        body = """{"id":"$officialBillId","bill_number":"$officialBillNumber","status":"posted","total_ils":"100.00","posted_at":"2026-01-01T00:00:00Z"}"""
                     )
                     request.method == HttpMethod.GET && request.path.contains("/purchases/$officialBillId") -> {
                         TransportResponse(
@@ -486,7 +601,6 @@ class NativeMerchantWritesQualificationTest {
         val centralProductId = "01JCV8X9M2NQW3TYZ4R5S00053"
         val centralLineId = "01JCV8X9M2NQW3TYZ4R5S00052"
         val centralGrnId = "01JCV8X9M2NQW3TYZ4R5S00055"
-        val grnLineId = "01JCV8X9M2NQW3TYZ4R5S00054"
         val supplierId = "01JCV8X9M2NQW3TYZ4R5S00015"
 
         val transport = object : ReadClientTransport {
@@ -499,7 +613,7 @@ class NativeMerchantWritesQualificationTest {
                                 "id": "$centralGrnId",
                                 "grn_number": "GRN-2026-0002",
                                 "destination_warehouse_id": "${warehouseId.value}",
-                                "lines": [{"id":"$grnLineId","purchase_line_id":"$centralLineId","received_now":"5.000000"}]
+                                "lines": [{"line_id":"$centralLineId","product_id":"$centralProductId","received_now":"60.000000"}]
                             }"""
                         )
                     }
@@ -576,26 +690,23 @@ class NativeMerchantWritesQualificationTest {
                 isStockTracked = true
             )
         )
-        repo.seedPurchaseBill(
-            PurchaseBill(
-                id = centralBillId,
-                billNumber = "BILL-CEN",
-                supplierId = supplierId,
-                totalExact = BigDecimal("50.00"),
-                paidExact = BigDecimal("50.00"),
-                lines = listOf(
-                    PurchaseLineItem(
-                        id = centralLineId,
-                        productId = centralProductId,
-                        productNameAr = "صنف مركزي",
-                        productNameEn = "Central Stocked Item",
-                        quantityExact = BigDecimal("5.000000"),
-                        receivedQuantityExact = BigDecimal.ZERO,
-                        unitCostExact = BigDecimal("10.00")
-                    )
-                )
-            )
+        val bill = repo.parseAuthoritativePurchaseBill(StrictJsonParser.parseObject("""{
+            "id":"$centralBillId","bill_number":"BILL-CEN","supplier_id":"$supplierId",
+            "date":"2026-11-19","total":"50.00","receiving_status":"partial",
+            "lines":[{"id":"$centralLineId","product_id":"$centralProductId","unit_name":"Carton",
+                "ordered_quantity":"10.000000","previously_received_quantity":"2.000000",
+                "remaining_quantity":"5.000000","is_received":false}]
+        }"""))
+        repo.seedPurchaseBill(bill)
+        assertEquals("Carton", bill.lines.single().documentUnitName)
+        assertEquals(BigDecimal("2.000000"), bill.lines.single().receivedQuantityExact)
+        assertEquals(BigDecimal("5.000000"), bill.pendingQuantityExact)
+        assertEquals(5, bill.pendingQuantity)
+        assertTrue(bill.isPartiallyReceived)
+        val excess = repo.confirmPhysicalGoodsReceipt(
+            centralBillId, centralProductId, BigDecimal("5.000001"), "", testSession, lineId = centralLineId
         )
+        assertTrue(excess.exceptionOrNull() is IllegalArgumentException)
 
         val result = repo.confirmPhysicalGoodsReceipt(
             billId = centralBillId,
@@ -612,6 +723,9 @@ class NativeMerchantWritesQualificationTest {
         // Resulting stock must be the server's authoritative 99.000000, NOT locally computed 15
         assertEquals(BigDecimal("99.000000"), movement!!.resultingStockExact)
 
+        // Five historical cartons produced sixty base units, irrespective of current catalog units.
+        assertEquals(BigDecimal("60.000000"), movement.deltaExact)
+        assertEquals(BigDecimal("60.000000"), repo.getStockMovements().first { it.id == centralGrnId }.deltaExact)
         val updatedProd = repo.getProducts().first { it.id == centralProductId }
         assertEquals(BigDecimal("99.000000"), updatedProd.stockCountExact)
     }
@@ -683,13 +797,532 @@ class NativeMerchantWritesQualificationTest {
     }
 
     // -------------------------------------------------------------------------
-    // 7. Durable command replay uses same key bytes and single POST when status is posted
+    // 7. Purchase retries preserve the original request after a lost response
     // -------------------------------------------------------------------------
     @Test
-    fun test7_durableCommandReplayUsesSameKeyBytesAndSinglePostWhenStatusIsPosted(): Unit = runBlocking {
+    fun purchaseEntryRejectsInvalidOrUnrepresentableCash() {
+        for (text in listOf("1000", "١٬٠٠٠", "1,000.00", "1.000,00")) {
+            assertEquals(0, BigDecimal("1000").compareTo(purchasePayment(text, 2)!!))
+            assertEquals(0, BigDecimal("1000").compareTo(purchaseDecimal(text, 6)!!))
+        }
+        assertNull(purchaseDecimal("1,000", 6))
+        assertNull(purchaseDecimal("1,001", 6))
+        assertEquals(BigDecimal("1000000"), purchaseDecimal("1,000,000", 6))
+        assertNull(purchaseDecimal("1,00,00", 6))
+        assertNull(purchaseDecimal("100000000000000", 6))
+        assertEquals(BigDecimal.ZERO, purchasePayment("", 2))
+        assertEquals(BigDecimal("1.20"), purchasePayment("1,20", 2))
+        assertEquals(BigDecimal("1.00"), purchasePayment("1.00", 0))
+        assertNull(purchasePayment("1.01", 0))
+        assertNull(purchasePayment("1.01", 1))
+        for (invalid in listOf("1e2", "-1", "NaN", "1..2", "1.001", "1,00,1", "12٬34", "1234,000", "100000000000000")) {
+            assertNull(purchasePayment(invalid, 3))
+        }
+    }
+
+    @Test
+    fun legacyPendingPurchaseAfterRestart() = pendingPurchaseAfterRestart(true)
+
+    @Test
+    fun currentPendingPurchaseAfterRestart() = pendingPurchaseAfterRestart(false)
+
+    @Test
+    fun rejectedPendingPurchaseAfterRestart() = pendingPurchaseAfterRestart(false, reject = true)
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private fun pendingPurchaseAfterRestart(legacy: Boolean, reject: Boolean = false): Unit = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val file = File(context.filesDir, "pending_purchase_${UUID.randomUUID()}.db")
+        val crypto = JvmAesGcmCryptoEngine()
+        fun openDb() = OutboxDatabase.buildDatabase(context, file.absolutePath, allowMainThreadQueries = true)
+        var db = openDb()
+        var store = RoomMerchantCommandStore(db, crypto)
+        val posts = mutableListOf<TransportRequest>()
+        val supplier = "01JCV8X9M2NQW3TYZ4R5S00015"
+        val product = "01JCV8X9M2NQW3TYZ4R5S00014"
+        val lines = """[{"product_id":"$product","quantity":"1.000000","unit_cost_ils":"10.000000"}]"""
+        val body = """{"lines":$lines,"paid_now":"0.000000","supplier_id":"$supplier"}"""
+        val bytes = (if (legacy) lines else body).toByteArray()
+        val transport = object : ReadClientTransport {
+            override fun execute(request: TransportRequest): TransportResponse {
+                if (request.method == HttpMethod.POST) {
+                    val active = checkNotNull(store.getActiveDraftRecord(companyId.value, actorId.value, deviceId.value, "purchase"))
+                    assertEquals(CommandStatus.SUBMITTED, active.status)
+                    posts.add(request)
+                    if (reject) return TransportResponse(422, headers = mapOf("Content-Type" to "application/json"),
+                        body = """{"error":{"code":"VALIDATION_FAILED","message":"Invalid cost"}}""")
+                }
+                if (request.path.contains("/suppliers/")) return TransportResponse(404, body = "{}")
+                val detail = if (request.method == HttpMethod.GET) ""","supplier_id":"$supplier","paid_ils":"0.00","lines":[{"id":"01JCV8X9M2NQW3TYZ4R5S00012","product_id":"$product","quantity":"1","unit_cost_ils":"10.00"}]""" else ""
+                return TransportResponse(200, body = """{"id":"01JCV8X9M2NQW3TYZ4R5S00071","bill_number":"B1","status":"posted","total_ils":"10.00","posted_at":"2026-01-01T00:00:00Z"$detail}""")
+            }
+        }
+        fun restart(): ProductionTraderRepository {
+            db.close()
+            db = openDb()
+            store = RoomMerchantCommandStore(db, crypto)
+            return ProductionTraderRepository.forTesting(
+                apiClient = MobileMerchantApiClient(transport, "https://api.test.example") { "test-token" },
+                companyId = companyId, actorId = actorId, deviceId = deviceId,
+                warehouseId = warehouseId, commandStore = store,
+                permissions = setOf("vendors.view", "purchasing.purchase.view", "purchasing.cost.view",
+                    "purchasing.purchase.create", "purchasing.purchase.post"))
+        }
+        Dispatchers.setMain(kotlinx.coroutines.test.UnconfinedTestDispatcher())
+        try {
+            val op = restart().getDraftOperationId("purchase")
+            val key = "purch-$op"
+            val saved = store.recordPendingCommand(companyId.value, op, actorId.value, deviceId.value,
+                "purchase.bill", key, digestBytes(bytes).value, bytes)
+            val repo = restart()
+            assertEquals(op, repo.getDraftOperationId("purchase"))
+            assertEquals(saved, repo.getActiveDraftRecord("purchase"))
+            assertFalse(saved.payloadBytes.contentEquals(bytes))
+            assertEquals(op, repo.rotateDraftOperationId("purchase"))
+            assertTrue(repo.recordStructuredPurchaseBill(supplier,
+                listOf(PurchaseLineItem(productId = product, quantity = 1, unitCostExact = BigDecimal.ONE)),
+                BigDecimal.ZERO, testSession, "", op).isFailure)
+            assertTrue(posts.isEmpty())
+            assertEquals(saved, repo.getActiveDraftRecord("purchase"))
+            assertTrue("PENDING must open recovery after restart", repo.needsPurchaseRecovery())
+            assertTrue(repo.recoverPurchase(op).isFailure)
+            assertTrue(posts.isEmpty())
+            val review = checkNotNull(repo.purchaseReview(op))
+            assertEquals(legacy, review.requiresReentry)
+            assertEquals(listOf(PurchaseReviewLine(product, "1.000000", "10.000000")), review.lines)
+            val restricted = ProductionTraderRepository.forTesting(
+                apiClient = MobileMerchantApiClient(transport, "https://api.test.example") { "test-token" },
+                companyId = companyId, actorId = actorId, deviceId = deviceId,
+                warehouseId = warehouseId, commandStore = store, permissions = emptySet())
+            assertNull(restricted.purchaseReview(op))
+            assertFalse(restricted.setAsideUnsentPurchase(review))
+            assertTrue(restricted.recoverPurchase(op, review).isFailure)
+            assertFalse(repo.setAsideUnsentPurchase(review.copy(actor = "other")))
+            assertFalse(repo.setAsideUnsentPurchase(review.copy(device = "other")))
+            assertFalse(repo.setAsideUnsentPurchase(review.copy(company = "other")))
+            assertFalse(repo.setAsideUnsentPurchase(review.copy(generation = review.generation + 1)))
+            assertTrue(repo.recoverPurchase(op, review.copy(actor = "other")).isFailure)
+            assertEquals(saved, repo.getActiveDraftRecord("purchase"))
+            val vm = TraderViewModel(repo)
+            vm.openReceivePurchaseDialog(true)
+            assertEquals(review, vm.uiState.value.purchaseReview)
+            vm.openReceivePurchaseDialog(false)
+            assertEquals(saved, repo.getActiveDraftRecord("purchase"))
+            vm.openReceivePurchaseDialog(true)
+            assertTrue(posts.isEmpty())
+            vm.checkPreviousPurchase()
+            kotlinx.coroutines.withTimeout(5000) {
+                while (vm.uiState.value.checkingPurchase) kotlinx.coroutines.delay(1)
+            }
+            if (legacy) {
+                assertNull(review.supplier)
+                assertNull(review.paid)
+                assertFalse(vm.uiState.value.purchaseRecoveryRequired)
+                assertTrue(vm.uiState.value.isReceivePurchaseDialogOpen)
+                val next = vm.uiState.value.draftPurchaseOperationId
+                assertNotEquals(op, next)
+                assertTrue(posts.isEmpty())
+                val restored = restart()
+                assertEquals(next, restored.getDraftOperationId("purchase"))
+                val archived = checkNotNull(store.findCommand(companyId.value, actorId.value, deviceId.value, key))
+                assertEquals(CommandStatus.FAILED, archived.status)
+                assertArrayEquals(saved.payloadBytes, archived.payloadBytes)
+                assertArrayEquals(bytes, store.decryptPayload(archived))
+                assertFalse(restored.setAsideUnsentPurchase(review))
+                restored.recordStructuredPurchaseBill(supplier,
+                    listOf(PurchaseLineItem(productId = product, quantity = 1, unitCostExact = BigDecimal.TEN)),
+                    BigDecimal.ZERO, testSession, "", next).getOrThrow()
+                assertEquals("purch-$next", posts.single().headers["Idempotency-Key"])
+            } else if (reject) {
+                assertFalse(vm.uiState.value.purchaseRecoveryRequired)
+                assertNotEquals(op, vm.uiState.value.draftPurchaseOperationId)
+                assertEquals(CommandStatus.FAILED, store.findCommand(companyId.value, actorId.value, deviceId.value, key)?.status)
+                assertFalse(restart().needsPurchaseRecovery())
+            } else {
+                assertEquals("B1", vm.uiState.value.recoveredPurchase?.billNumber)
+                assertEquals(key, posts.single().headers["Idempotency-Key"])
+                vm.acknowledgePurchase()
+                assertFalse(restart().needsPurchaseRecovery())
+            }
+            assertEquals(body, posts.single().body)
+        } finally {
+            Dispatchers.resetMain()
+            db.close()
+            android.database.sqlite.SQLiteDatabase.deleteDatabase(file)
+        }
+    }
+
+    @Test
+    fun legacyPurchaseLookupRetainsKeyUntilConfirmedAndAcknowledged(): Unit = runBlocking {
+        for (paid in listOf("0.00", "10.00")) {
+            val context = ApplicationProvider.getApplicationContext<Context>()
+            val file = File(context.filesDir, "legacy_purchase_${UUID.randomUUID()}.db")
+            val crypto = JvmAesGcmCryptoEngine()
+            fun openDb() = OutboxDatabase.buildDatabase(context, file.absolutePath, allowMainThreadQueries = true)
+            var db = openDb()
+            var store = RoomMerchantCommandStore(db, crypto)
+            val key = "purch-${UUID.randomUUID()}"
+            val product = "01JCV8X9M2NQW3TYZ4R5S00014"
+            val supplier = "01JCV8X9M2NQW3TYZ4R5S00015"
+            val lines = """[{"product_id":"$product","quantity":"1.000000","unit_cost_ils":"10.000000"}]"""
+            var response = "timeout"
+            var lookups = 0
+            var denyDetail = true
+            var detailProduct = product
+            var creates = 0
+            val transport = object : ReadClientTransport {
+                override fun execute(request: TransportRequest): TransportResponse {
+                    if (request.path.endsWith("/recovery")) {
+                        lookups++
+                        assertEquals(HttpMethod.POST, request.method)
+                        assertEquals("""{"idempotency_key":"$key","lines":$lines}""", request.body)
+                        if (response == "timeout") throw java.net.SocketTimeoutException()
+                        if (response == "404") return TransportResponse(404, body = "{}")
+                        if (response != "ok") return TransportResponse(200, body = response)
+                    } else if (request.method == HttpMethod.POST) {
+                        assertTrue(request.path.endsWith("/purchases"))
+                        creates++
+                    }
+                    val id = if (creates == 0) "01JCV8X9M2NQW3TYZ4R5S00071" else "01JCV8X9M2NQW3TYZ4R5S00072"
+                    if (request.path.endsWith("/suppliers/$supplier")) return TransportResponse(404, body = "{}")
+                    if (denyDetail && request.method == HttpMethod.GET) return TransportResponse(403, body = "{}")
+                    val detail = if (request.method == HttpMethod.GET) ""","supplier_id":"$supplier","paid_ils":"$paid","lines":[{"id":"01JCV8X9M2NQW3TYZ4R5S00012","product_id":"$detailProduct","quantity":"1","unit_cost_ils":"10.00"}] """ else ""
+                    return TransportResponse(200, body = """{"id":"$id","bill_number":"B-$creates","status":"posted","total_ils":"10.00","posted_at":"2026-01-01T00:00:00Z"$detail}""")
+                }
+            }
+            fun repository() = ProductionTraderRepository.forTesting(
+                apiClient = MobileMerchantApiClient(transport, "https://api.test.example") { "test-token" },
+                companyId = companyId, actorId = actorId, deviceId = deviceId,
+                warehouseId = warehouseId, commandStore = store
+            )
+            fun restart(): ProductionTraderRepository {
+                db.close()
+                db = openDb()
+                store = RoomMerchantCommandStore(db, crypto)
+                return repository()
+            }
+            val op = repository().getDraftOperationId("purchase")
+            val bytes = lines.toByteArray()
+            store.recordPendingCommand(companyId.value, op, actorId.value, deviceId.value, "purchase.bill",
+                key, digestBytes(bytes).value, bytes)
+            val stale = checkNotNull(repository().purchaseReview(op))
+            assertTrue(store.markSubmitted(companyId.value, op))
+            if (paid == "0.00") assertTrue(store.markUnknownAck(companyId.value, op, "lost"))
+            val repo = restart()
+            assertFalse(repo.setAsideUnsentPurchase(stale))
+            assertNull(repo.purchaseReview(op))
+            assertEquals(op, repo.rotateDraftOperationId("purchase"))
+            val expected = if (paid == "0.00") CommandStatus.UNKNOWN_ACK else CommandStatus.SUBMITTED
+            assertEquals(expected, store.findCommand(companyId.value, actorId.value, deviceId.value, key)?.status)
+            assertEquals(op, repo.getDraftOperationId("purchase"))
+            assertTrue(repo.needsPurchaseRecovery())
+            for (failure in listOf("timeout", "404", """{"status":"inconclusive"}""",
+                """{"id":"01JCV8X9M2NQW3TYZ4R5S00071","bill_number":"B-0"}""")) {
+                response = failure
+                assertTrue(repo.recoverPurchase(op).isFailure)
+                assertEquals(op, repo.getDraftOperationId("purchase"))
+                assertTrue(repo.needsPurchaseRecovery())
+                assertEquals(CommandStatus.UNKNOWN_ACK, store.findCommand(companyId.value, actorId.value, deviceId.value, key)?.status)
+            }
+            response = "ok"
+            assertTrue(repo.recoverPurchase(op).isFailure)
+            assertEquals(CommandStatus.COMPLETED, store.findCommand(companyId.value, actorId.value, deviceId.value, key)?.status)
+            denyDetail = false
+            assertEquals(BigDecimal(paid), repo.recoverPurchase(op).getOrThrow().paidExact)
+            val restored = restart()
+            assertEquals(CommandStatus.COMPLETED, store.findCommand(companyId.value, actorId.value, deviceId.value, key)?.status)
+            assertEquals(op, restored.getDraftOperationId("purchase"))
+            assertTrue(restored.needsPurchaseRecovery())
+            detailProduct = supplier
+            assertTrue(restored.recoverPurchase(op).isFailure)
+            assertTrue(restored.getPurchaseBills().isEmpty())
+            assertTrue(restored.needsPurchaseRecovery())
+            detailProduct = product
+            assertEquals("B-0", restored.recoverPurchase(op).getOrThrow().billNumber)
+            assertEquals(5, lookups)
+            assertEquals(0, creates)
+            assertTrue(restored.recordStructuredPurchaseBill(supplier,
+                listOf(PurchaseLineItem(productId = product, quantity = 1, unitCostExact = BigDecimal.TEN)),
+                BigDecimal(paid), testSession, "", UUID.randomUUID().toString()).isFailure)
+            assertEquals(0, creates)
+            val next = restored.rotateDraftOperationId("purchase")
+            assertNotEquals(op, next)
+            val acknowledged = restart()
+            assertEquals(next, acknowledged.getDraftOperationId("purchase"))
+            assertFalse(acknowledged.needsPurchaseRecovery())
+            val newBill = acknowledged.recordStructuredPurchaseBill(supplier,
+                listOf(PurchaseLineItem(productId = product, quantity = 1, unitCostExact = BigDecimal.TEN)),
+                BigDecimal(paid), testSession, "", next).getOrThrow()
+            assertEquals("B-1", newBill.billNumber)
+            assertEquals(1, creates)
+            db.close()
+            android.database.sqlite.SQLiteDatabase.deleteDatabase(file)
+        }
+    }
+
+    @Test
+    fun purchaseRoundsEachLineBeforeSumming() {
+        val line = PurchaseLineItem(productId = "sku", quantity = 1, unitCostExact = BigDecimal("1.005"))
+        val lines = listOf(line, line)
+        assertEquals(BigDecimal("2.010"), lines.structuredTotal(3))
+        assertEquals(BigDecimal("2.02"), lines.structuredTotal(2))
+        assertEquals(BigDecimal("2"), lines.structuredTotal(0))
+        assertEquals(BigDecimal("4"), List(2) { line.copy(unitCostExact = BigDecimal("1.50")) }.structuredTotal(0))
+        assertNull(purchasePayment("1.005", 3))
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun purchaseCorrectionUsesFreshKeyOnlyAfterFirstDefinitiveRejection(): Unit = runBlocking {
+        Dispatchers.setMain(kotlinx.coroutines.test.UnconfinedTestDispatcher())
+        try {
+            for (lost in listOf(false, true)) {
+                val store = InMemoryMerchantCommandStore()
+                val keys = mutableListOf<String>()
+                val transport = object : ReadClientTransport {
+                    override fun execute(request: TransportRequest): TransportResponse {
+                        val bill = """"id":"01JCV8X9M2NQW3TYZ4R5S00071","bill_number":"P1","status":"posted","total_ils":"11.00","posted_at":"2026-01-01T00:00:00Z" """
+                        if (request.method == HttpMethod.GET && request.path.contains("/purchases/")) {
+                            return TransportResponse(200, body = """{$bill,"supplier_id":"01JCV8X9M2NQW3TYZ4R5S00015","paid_exact":"0","lines":[
+                                {"id":"01JCV8X9M2NQW3TYZ4R5S00012","product_id":"01JCV8X9M2NQW3TYZ4R5S00014","quantity":"1","unit_cost_exact":"1"},
+                                {"id":"01JCV8X9M2NQW3TYZ4R5S00013","product_id":"01JCV8X9M2NQW3TYZ4R5S00014","quantity":"1","unit_cost_exact":"10"}
+                            ]}""")
+                        }
+                        if (request.method != HttpMethod.POST) return TransportResponse(404, body = "{}")
+                        keys.add(request.headers.getValue("Idempotency-Key"))
+                        if (keys.size == 2) {
+                            if (lost) throw java.io.IOException("Lost response")
+                            return TransportResponse(201, body = "{$bill}")
+                        }
+                        return TransportResponse(422, headers = mapOf("Content-Type" to "application/json"),
+                            body = """{"error":{"code":"VALIDATION_FAILED","message":"Invalid cost"}}""")
+                    }
+                }
+                val repo = ProductionTraderRepository.forTesting(
+                    apiClient = MobileMerchantApiClient(transport, "https://api.test.example") { "test-token" },
+                    companyId = companyId, actorId = actorId, deviceId = deviceId,
+                    warehouseId = warehouseId, commandStore = store,
+                    permissions = setOf("vendors.view", "purchasing.purchase.view", "purchasing.cost.view",
+                        "purchasing.purchase.create", "purchasing.purchase.post")
+                )
+                val vm = TraderViewModel(repo)
+                vm.openReceivePurchaseDialog(true)
+                suspend fun submit(cost: String, success: Boolean = false) {
+                    val done = kotlinx.coroutines.CompletableDeferred<Result<PurchaseBill>>()
+                    vm.recordStructuredPurchaseBill("01JCV8X9M2NQW3TYZ4R5S00015",
+                        listOf(cost, "1").map { price ->
+                            PurchaseLineItem(productId = "01JCV8X9M2NQW3TYZ4R5S00014",
+                                quantity = 1, unitCostExact = BigDecimal(price))
+                        }, BigDecimal.ZERO) { done.complete(it) }
+                    kotlinx.coroutines.withTimeout(5000) {
+                        assertEquals(success, done.await().isSuccess)
+                        while (vm.uiState.value.isActionBusy) kotlinx.coroutines.delay(1)
+                    }
+                }
+                val first = vm.uiState.value.draftPurchaseOperationId
+                submit("9")
+                assertEquals(CommandStatus.FAILED, store.findCommand(companyId.value, actorId.value, deviceId.value, keys.single())?.status)
+                val next = vm.uiState.value.draftPurchaseOperationId
+                assertTrue(first != next)
+                assertTrue(vm.uiState.value.isReceivePurchaseDialogOpen)
+                submit("10", success = !lost)
+                assertEquals(listOf("purch-$first", "purch-$next"), keys)
+                if (!lost) {
+                    assertEquals("P1", vm.uiState.value.purchaseBills.single().billNumber)
+                    assertFalse(vm.uiState.value.isReceivePurchaseDialogOpen)
+                    continue
+                }
+                assertTrue(repo.recoverPurchase(next, repo.purchaseReview(next)).isFailure)
+                assertEquals(listOf("purch-$first", "purch-$next", "purch-$next"), keys)
+                assertTrue(repo.needsPurchaseRecovery())
+                assertEquals(next, repo.getDraftOperationId("purchase"))
+            }
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    fun exactNameFinancialBillNeverPersistsOrDispatchesAcrossRecreation(): Unit = runBlocking {
+        var writes = 0
+        var requests = 0
+        val store = object : MerchantCommandStore by InMemoryMerchantCommandStore() {
+            override fun recordPendingCommand(
+                companyId: String, commandId: String, actorId: String, deviceId: String,
+                commandType: String, idempotencyKey: String, payloadDigest: String, canonicalPayloadBytes: ByteArray, reviewedReceipts: Set<String>
+            ): MerchantCommandRecord {
+                writes++
+                error("Unexpected durable command")
+            }
+        }
+        val client = MobileMerchantApiClient(object : ReadClientTransport {
+            override fun execute(request: TransportRequest): TransportResponse {
+                requests++
+                error("Unexpected request")
+            }
+        }, "https://api.test.example") { "test-token" }
+        val product = OfflineDemoTraderRepository().getProducts().first { it.isStockTracked }
+            .copy(id = "01JCV8X9M2NQW3TYZ4R5S00014")
+        repeat(2) {
+            val repo = ProductionTraderRepository.forTesting(
+                apiClient = client, companyId = companyId, actorId = actorId, deviceId = deviceId,
+                warehouseId = warehouseId, commandStore = store
+            )
+            repo.seedProduct(product)
+            for (name in listOf(product.nameAr, product.nameEn)) {
+                val result = repo.recordPurchaseBill("01JCV8X9M2NQW3TYZ4R5S00015", name, 20.0, 0.0, repo.getCurrentSession())
+                assertTrue(result.exceptionOrNull() is UnsupportedOperationException)
+            }
+            assertFalse(repo.needsPurchaseRecovery())
+            assertEquals(0, writes)
+            assertEquals(0, requests)
+        }
+    }
+
+    @Test
+    fun purchaseRejectsInvalidLinesBeforePersistence(): Unit = runBlocking {
+        val store = InMemoryMerchantCommandStore()
+        val durableSupplierId = "01JCV8X9M2NQW3TYZ4R5S00015"
+        val client = MobileMerchantApiClient(object : ReadClientTransport {
+            override fun execute(request: TransportRequest): TransportResponse = error("Unexpected POST")
+        }, "https://api.test.example") { "test-token" }
+        suspend fun reject(units: Int, cost: String, paid: String, qty: String = "1", count: Int = 1) {
+            val repo = ProductionTraderRepository.forTesting(
+                apiClient = client, companyId = companyId, actorId = actorId, deviceId = deviceId,
+                warehouseId = warehouseId, commandStore = store, currencyMinorUnits = units
+            )
+            val id = UUID.randomUUID().toString()
+            val line = PurchaseLineItem(productId = "01JCV8X9M2NQW3TYZ4R5S00014",
+                quantityExact = BigDecimal(qty), unitCostExact = BigDecimal(cost))
+            val result = repo.recordStructuredPurchaseBill(durableSupplierId, List(count) { line },
+                BigDecimal(paid), testSession, "", id)
+            assertTrue(result.exceptionOrNull() is IllegalArgumentException)
+            assertNull(store.findCommand(companyId.value, actorId.value, deviceId.value, "purch-$id"))
+        }
+        reject(3, "1.005", "1.01")
+        reject(0, "1.49", "2")
+        reject(2, "1", "0", "1.0000001")
+        reject(2, "0", "0", "100000000000000")
+        reject(2, "100000000000000", "0", "0.1")
+        reject(2, "50000000000000", "0", "2")
+        reject(2, "50000000000000", "0", count = 2)
+        reject(2, "1", "100000000000000")
+    }
+
+    @Test
+    fun restartPurchaseRequiresReviewedReplayThenOnlyReadsDetail(): Unit = runBlocking {
+        for (lost in listOf(true, false)) {
+            val context = ApplicationProvider.getApplicationContext<Context>()
+            val file = File(context.filesDir, "current_purchase_${UUID.randomUUID()}.db")
+            val crypto = JvmAesGcmCryptoEngine()
+            fun openDb() = OutboxDatabase.buildDatabase(context, file.absolutePath, allowMainThreadQueries = true)
+            var db = openDb()
+            var store = RoomMerchantCommandStore(db, crypto)
+            val posts = mutableListOf<TransportRequest>()
+            val supplier = "01JCV8X9M2NQW3TYZ4R5S00015"
+            val product = "01JCV8X9M2NQW3TYZ4R5S00014"
+            val receipt = """"id":"01JCV8X9M2NQW3TYZ4R5S00071","bill_number":"P1","status":"posted","total_ils":"1.01","posted_at":"2026-01-01T00:00:00Z" """
+            var detail = ""
+            val transport = object : ReadClientTransport {
+                override fun execute(request: TransportRequest): TransportResponse {
+                    if (request.method == HttpMethod.POST) {
+                        posts.add(request)
+                        if (lost && posts.size == 1) throw java.io.IOException("Lost response")
+                        return TransportResponse(201, body = "{$receipt}")
+                    }
+                    if (detail.isEmpty() || request.path.contains("/suppliers/")) return TransportResponse(503, body = "{}")
+                    return TransportResponse(200, body = detail)
+                }
+            }
+            fun restart(): ProductionTraderRepository {
+                db.close()
+                db = openDb()
+                store = RoomMerchantCommandStore(db, crypto)
+                return ProductionTraderRepository.forTesting(
+                    apiClient = MobileMerchantApiClient(transport, "https://api.test.example") { "test-token" },
+                    companyId = companyId, actorId = actorId, deviceId = deviceId,
+                    warehouseId = warehouseId, commandStore = store, baseCurrency = "JOD", currencyMinorUnits = 3
+                )
+            }
+            val access = setOf("purchasing.cost.view", "purchasing.purchase.view", "vendors.view",
+                "purchasing.purchase.create", "purchasing.purchase.post")
+            for (missing in access) {
+                val restricted = ProductionTraderRepository.forTesting(
+                    apiClient = MobileMerchantApiClient(transport, "https://api.test.example") { "test-token" },
+                    companyId = companyId, actorId = actorId, deviceId = deviceId,
+                    warehouseId = warehouseId, commandStore = store, permissions = access - missing
+                )
+                val denied = restricted.recordStructuredPurchaseBill(supplier,
+                    listOf(PurchaseLineItem(productId = product, quantity = 1, unitCostExact = BigDecimal("1.00"))),
+                    BigDecimal.ZERO, testSession, "", restricted.getDraftOperationId("purchase"))
+                assertTrue(denied.exceptionOrNull() is SecurityException)
+                assertFalse(restricted.needsPurchaseRecovery())
+                assertTrue(posts.isEmpty())
+            }
+            val repo = restart()
+            val op = repo.getDraftOperationId("purchase")
+            assertTrue(repo.recordStructuredPurchaseBill(supplier,
+                listOf(PurchaseLineItem(productId = product, quantity = 1, unitCostExact = BigDecimal("1.005"))),
+                BigDecimal("0.51"), testSession, "", op).isFailure)
+            assertTrue(repo.getPurchaseBills().isEmpty())
+            val restored = restart()
+            assertTrue(restored.needsPurchaseRecovery())
+            assertEquals(op, restored.getDraftOperationId("purchase"))
+            assertTrue(restored.recoverPurchase(op).isFailure)
+            assertEquals(1, posts.size)
+            if (lost) {
+                val review = checkNotNull(restored.purchaseReview(op))
+                assertEquals("0.510000", review.paid)
+                assertEquals(listOf(PurchaseReviewLine(product, "1.000000", "1.005000")), review.lines)
+                for (missing in access) {
+                    val restricted = ProductionTraderRepository.forTesting(
+                        apiClient = MobileMerchantApiClient(transport, "https://api.test.example") { "test-token" },
+                        companyId = companyId, actorId = actorId, deviceId = deviceId,
+                        warehouseId = warehouseId, commandStore = store, permissions = access - missing
+                    )
+                    assertNull(restricted.purchaseReview(op))
+                    assertTrue(restricted.recoverPurchase(op, review).isFailure)
+                    assertTrue(restricted.needsPurchaseRecovery())
+                }
+                assertTrue(restored.recoverPurchase(op, review.copy(generation = review.generation + 1)).isFailure)
+                assertEquals(1, posts.size)
+                assertTrue(restored.recoverPurchase(op, review).isFailure)
+                assertEquals(posts.first().body, posts.last().body)
+                assertEquals(posts.first().headers["Idempotency-Key"], posts.last().headers["Idempotency-Key"])
+            }
+            val completed = restart()
+            assertNull(completed.purchaseReview(op))
+            val valid = """{$receipt,"total_exact":"1.005","currency_code":"JOD","supplier_id":"$supplier","paid_exact":"0.51","lines":[{"id":"01JCV8X9M2NQW3TYZ4R5S00012","product_id":"$product","quantity":"1","unit_cost_exact":"1.005","unit_cost_ils":"1.01"}]}"""
+            for (bad in listOf("{}", valid.replaceFirst("1.005", "1.009"),
+                valid.replace(product, supplier), valid.replace("JOD", "ILS"),
+                valid.replace("\"quantity\":\"1\"", "\"quantity\":\"2\""),
+                valid.replace("\"unit_cost_exact\":\"1.005\"", "\"unit_cost_exact\":\"1.009\""),
+                valid.replace("1.005", "1.004"), valid.replace("paid_exact","missing"), valid.replace("\"1.005\"", "null"))) {
+                detail = bad
+                assertTrue(completed.recoverPurchase(op).isFailure)
+                assertTrue(completed.getPurchaseBills().isEmpty())
+                assertTrue(completed.needsPurchaseRecovery())
+            }
+            detail = valid.replace("\"unit_cost_exact\":\"1.005\",", "").replace("0.51", "0.99")
+            assertEquals(BigDecimal("0.99"), completed.recoverPurchase(op).getOrThrow().paidExact)
+            detail = valid
+            val bill = completed.recoverPurchase(op).getOrThrow()
+            assertEquals(BigDecimal("1.005"), bill.totalExact)
+            assertEquals(BigDecimal("1.005"), bill.lines.single().unitCostExact)
+            assertEquals(BigDecimal("0.51"), bill.paidExact)
+            assertTrue(completed.needsPurchaseRecovery())
+            assertEquals(if (lost) 2 else 1, posts.size)
+            completed.rotateDraftOperationId("purchase")
+            assertFalse(restart().needsPurchaseRecovery())
+            db.close()
+            android.database.sqlite.SQLiteDatabase.deleteDatabase(file)
+        }
+    }
+
+    @Test
+    fun test7_purchaseRetryBindsSupplierAndPaymentBeforeAndAfterCompletion(): Unit = runBlocking {
         val testOperationId = UUID.randomUUID().toString()
-        val testIdempotencyKey = "bill-$testOperationId"
-        var postCount = 0
+        val posts = mutableListOf<TransportRequest>()
         val durableBillId = "01JCV8X9M2NQW3TYZ4R5S00071"
         val durableSupplierId = "01JCV8X9M2NQW3TYZ4R5S00015"
 
@@ -697,34 +1330,11 @@ class NativeMerchantWritesQualificationTest {
             override fun execute(request: TransportRequest): TransportResponse {
                 return when {
                     request.method == HttpMethod.POST -> {
-                        postCount++
+                        posts.add(request)
+                        if (posts.size == 1) throw java.io.IOException("Response lost")
                         TransportResponse(
                             201,
-                            body = """{"id":"$durableBillId","bill_number":"BILL-DURABLE-01"}"""
-                        )
-                    }
-                    request.method == HttpMethod.GET && request.path.contains("/receipts/$testIdempotencyKey/status") -> {
-                        // Returns 200 with previous snapshot on replay
-                        TransportResponse(
-                            200,
-                            body = """{
-                                "idempotency_key": "$testIdempotencyKey",
-                                "status": "posted",
-                                "response_snapshot": {
-                                    "id": "$durableBillId",
-                                    "bill_number": "BILL-DURABLE-01",
-                                    "supplier_id": "$durableSupplierId",
-                                    "supplier_name": "Durable Supplier",
-                                    "date": "2026-11-19T02:00:00Z",
-                                    "created_at": "2026-11-19T02:00:00Z",
-                                    "total_amount": "50.00",
-                                    "paid_amount": "0.00",
-                                    "remaining_payable": "50.00",
-                                    "is_received": false,
-                                    "received_quantity": "0.000000",
-                                    "lines": []
-                                }
-                            }"""
+                            body = """{"id":"$durableBillId","bill_number":"BILL-DURABLE-01","status":"posted","total_ils":"90071992547409.02","posted_at":"2026-01-01T00:00:00Z"}"""
                         )
                     }
                     request.method == HttpMethod.GET && request.path.contains("/purchases/$durableBillId") -> {
@@ -737,12 +1347,12 @@ class NativeMerchantWritesQualificationTest {
                                 "supplier_name": "Durable Supplier",
                                 "date": "2026-11-19T02:00:00Z",
                                 "created_at": "2026-11-19T02:00:00Z",
-                                "total_amount": "50.00",
-                                "paid_amount": "0.00",
-                                "remaining_payable": "50.00",
+                                "total_amount": "90071992547409.02",
+                                "paid_amount": "90071992547409.01",
+                                "remaining_payable": "0.01",
                                 "is_received": false,
                                 "received_quantity": "0.000000",
-                                "lines": []
+                                "lines": [{"id":"01JCV8X9M2NQW3TYZ4R5S00012","product_id":"01JCV8X9M2NQW3TYZ4R5S00014","quantity":"1","unit_cost_ils":"90071992547409.02"}]
                             }"""
                         )
                     }
@@ -762,42 +1372,44 @@ class NativeMerchantWritesQualificationTest {
             commandStore = sharedStore
         )
 
-        // First attempt (normal execution)
-        val result1 = repo.recordStructuredPurchaseBill(
-            supplierId = "01JCV8X9M2NQW3TYZ4R5S00015",
-            lines = listOf(
-                PurchaseLineItem(
+        suspend fun submit(supplier: String = durableSupplierId, paid: BigDecimal = checkNotNull(purchasePayment("٩٠٠٧١٩٩٢٥٤٧٤٠٩٫٠١", 2))) =
+            repo.recordStructuredPurchaseBill(
+                supplierId = supplier,
+                lines = listOf(PurchaseLineItem(
                     productId = "01JCV8X9M2NQW3TYZ4R5S00014",
                     quantity = 1,
-                    unitCostIls = 50.0
-                )
-            ),
-            paidNowIls = 0.0,
-            operator = testSession,
-            note = "Initial Order",
-            operationId = testOperationId
-        )
-        assertTrue("First purchase attempt must succeed: ${result1.exceptionOrNull()?.message}", result1.isSuccess)
-        assertEquals("Post count must be 1 on first attempt", 1, postCount)
+                    unitCostExact = BigDecimal("90071992547409.02")
+                )),
+                paidNowIls = paid,
+                operator = testSession,
+                note = "Initial Order",
+                operationId = testOperationId
+            )
 
-        // Second attempt with exact same operationId / idempotency key (replay)
-        val result2 = repo.recordStructuredPurchaseBill(
-            supplierId = "01JCV8X9M2NQW3TYZ4R5S00015",
-            lines = listOf(
-                PurchaseLineItem(
-                    productId = "01JCV8X9M2NQW3TYZ4R5S00014",
-                    quantity = 1,
-                    unitCostIls = 50.0
-                )
-            ),
-            paidNowIls = 0.0,
-            operator = testSession,
-            note = "Initial Order",
-            operationId = testOperationId
-        )
-        assertTrue("Replay attempt must succeed: ${result2.exceptionOrNull()?.message}", result2.isSuccess)
-        // Post count MUST NOT increment because GET /receipts/{key}/status confirmed it was posted
-        assertEquals("Post count must remain 1 on durable replay", 1, postCount)
+        for (invalid in listOf("-1", "1.001", "90071992547409.03")) {
+            assertTrue(submit(paid = BigDecimal(invalid)).exceptionOrNull() is IllegalArgumentException)
+        }
+        assertTrue(posts.isEmpty())
+        assertTrue(submit().isFailure)
+        assertTrue(posts.single().body!!.contains(""""paid_now":"90071992547409.010000""""))
+        val key = "purch-$testOperationId"
+        val pending = sharedStore.findCommand(companyId.value, actorId.value, deviceId.value, key)!!
+        assertEquals(posts.single().body, pending.payloadBytes.decodeToString())
+        assertTrue(submit(supplier = "01JCV8X9M2NQW3TYZ4R5S00016").isFailure)
+        assertTrue(submit(paid = BigDecimal("90071992547409.02")).isFailure)
+        assertEquals(1, posts.size)
+
+        assertTrue(submit().isFailure)
+        assertEquals(1, posts.size)
+        assertTrue(repo.recoverPurchase(testOperationId, repo.purchaseReview(testOperationId)).isSuccess)
+        assertEquals(listOf(key, key), posts.map { it.headers["Idempotency-Key"] })
+        assertEquals(posts.first().body, posts.last().body)
+
+        // Completed commands also require an exact match before returning a cached result.
+        assertTrue(submit().isSuccess)
+        assertTrue(submit(supplier = "01JCV8X9M2NQW3TYZ4R5S00016").isFailure)
+        assertTrue(submit(paid = BigDecimal("90071992547409.02")).isFailure)
+        assertEquals(2, posts.size)
     }
 
     // -------------------------------------------------------------------------
@@ -859,6 +1471,25 @@ class NativeMerchantWritesQualificationTest {
     // 9. Real category ULID required for expenses, unknown balances remain null
     // -------------------------------------------------------------------------
     @Test
+    fun priceOnlyEditSendsExactAmountsAndNoStaleCatalogFields() {
+        val transport = object : ReadClientTransport {
+            override fun execute(request: TransportRequest): TransportResponse {
+                assertEquals(HttpMethod.PUT, request.method)
+                assertFalse(request.headers["Idempotency-Key"].isNullOrBlank())
+                val root = StrictJsonParser.parseObject(requireNotNull(request.body))
+                assertEquals(setOf("sale_price_change"), root.properties.keys)
+                val change = root.properties["sale_price_change"] as StrictJsonObject
+                assertEquals(setOf("unit_id", "previous", "price"), change.properties.keys)
+                assertEquals("12.345", change.properties["price"]?.asString())
+                assertEquals("11.123000", change.properties["previous"]?.asString())
+                return TransportResponse(200, body = "{}")
+            }
+        }
+        MobileMerchantApiClient(transport, "https://api.test.example") { "test-token" }
+            .changeSalePrice(companyId, actorId, warehouseId, BigDecimal("11.123000"), BigDecimal("12.345")).getOrThrow()
+    }
+
+    @Test
     fun test9_realCategoryUlidRequiredForExpensesUnknownBalancesRemainNull(): Unit = runBlocking {
         val serverCategoryId = "01JMBCAT000000000000000001"
         var expensePostJson: String? = null
@@ -870,12 +1501,17 @@ class NativeMerchantWritesQualificationTest {
                         TransportResponse(
                             200,
                             body = """{
-                                "categories": [
+                                "company_id": "${companyId.value}", "categories": [
                                     {"id":"$serverCategoryId","code":"TRANSPORT","name_ar":"نقل","name_en":"Transportation","is_active":true}
                                 ]
                             }"""
                         )
                     }
+                    request.method == HttpMethod.GET && request.path.contains("/expenses") -> TransportResponse(
+                        200, body = """{"company_id":"${companyId.value}","expenses":[{"id":"01JMBEXP000000000000000001",
+                            "title":"Delivery Taxi","date":"2026-11-19","amount_ils":"45.25","amount":"45.251000","status":"reversed","currency":"ILS",
+                            "paid_from":"Till","category_name":"Transportation"}]}"""
+                    )
                     request.method == HttpMethod.POST && request.path.contains("/expenses") -> {
                         expensePostJson = request.body ?: ""
                         TransportResponse(
@@ -884,7 +1520,7 @@ class NativeMerchantWritesQualificationTest {
                                 "id": "01JMBEXP000000000000000001",
                                 "expense_category_id": "$serverCategoryId",
                                 "category_id": "$serverCategoryId",
-                                "amount": "45.000000",
+                                "amount": "45.250000",
                                 "description": "Delivery Taxi",
                                 "posted_at": "2026-11-19T03:00:00Z"
                             }"""
@@ -916,11 +1552,18 @@ class NativeMerchantWritesQualificationTest {
             warehouseId = warehouseId
         )
 
+        assertEquals(serverCategoryId, repo.loadExpenseCategories().getOrThrow().single().id)
+        repo.refreshExpenses().getOrThrow()
+        assertEquals("Transportation", repo.getExpenses().single().categoryLabel(com.example.model.AppLanguage.EN))
+        assertEquals("Transportation", repo.getExpenses().single().categoryLabel(com.example.model.AppLanguage.AR))
+        assertEquals("45.251000", repo.getExpenses().single().amountExact.toPlainString())
+        assertTrue(repo.getExpenses().single().reversed)
         // 9A: Record expense matches server category ULID
         val expResult = repo.recordExpense(
             title = "Delivery Taxi",
             category = ExpenseCategory.TRANSPORT,
-            amountIls = 45.0,
+            amountIls = java.math.BigDecimal("45.25"),
+            operationId = "expense-receipt-test",
             operator = testSession,
             categoryId = serverCategoryId
         )
@@ -929,6 +1572,9 @@ class NativeMerchantWritesQualificationTest {
         val expParsed = StrictJsonParser.parseObject(expensePostJson!!)
         val postedCatId = expParsed.properties["expense_category_id"]?.asString() ?: expParsed.properties["category_id"]?.asString()
         assertEquals(serverCategoryId, postedCatId)
+        assertEquals("45.250000", expParsed.properties["amount"]?.asString())
+        assertEquals(1, repo.getExpenses().size)
+        assertTrue("Replay must not undo a later reversal", repo.getExpenses().single().reversed)
 
         // 9B: Customer payment with unknown balance must have runningBalanceIls == null (NEVER 0.0)
         val payResult = repo.recordCustomerPayment(
@@ -1323,6 +1969,7 @@ class NativeMerchantWritesQualificationTest {
         val testDispatcher = kotlinx.coroutines.test.UnconfinedTestDispatcher()
         Dispatchers.setMain(testDispatcher)
         try {
+            var historyReads = 0
             var failNextCall = true
             val commandStore = InMemoryMerchantCommandStore()
             val transport = object : ReadClientTransport {
@@ -1337,10 +1984,20 @@ class NativeMerchantWritesQualificationTest {
                         }
                         request.method == HttpMethod.GET && request.path.contains("/receipts/") -> {
                             // Status check after 500: receipt not found yet on server, allowing retry to submit
-                            TransportResponse(404, body = """{"error":"Receipt not found"}""")
+                            TransportResponse(
+                                statusCode = 404,
+                                headers = mapOf("Content-Type" to "application/json"),
+                                body = """{"error":{"code":"NOT_FOUND","message":"Receipt not found"}}"""
+                            )
                         }
                         request.method == HttpMethod.GET && request.path.contains("/expenses/categories") -> {
-                            TransportResponse(200, body = """{"items":[{"id":"01JMBCAT000000000000000001","code":"TRANSPORT","name_ar":"نقل","name_en":"Transport"}]}""")
+                            TransportResponse(200, body = """{"company_id":"${companyId.value}","categories":[{"id":"01JMBCAT000000000000000001","code":"TRANSPORT","name_ar":"نقل","name_en":"Transport"}]}""")
+                        }
+                        request.method == HttpMethod.GET && request.path.endsWith("/expenses") -> {
+                            val status = if (++historyReads == 1) "posted" else "reversed"
+                            TransportResponse(200, body = """{"company_id":"${companyId.value}","expenses":[{
+                                "id":"01JMBEXP000000000000000001","date":"2026-11-19","title":"Water","currency":"ILS",
+                                "amount":"4.250000","paid_from":"Till","category_name":"مياه","category_name_en":"Water","status":"$status"}]}""")
                         }
                         else -> TransportResponse(200, body = "{}")
                     }
@@ -1358,6 +2015,20 @@ class NativeMerchantWritesQualificationTest {
             )
 
             val vm = TraderViewModel(repo)
+            repeat(2) { visit ->
+                vm.loadScreen(TraderScreen.EXPENSES)
+                kotlinx.coroutines.withTimeout(5000) {
+                    while (vm.uiState.value.readStatus[TraderScreen.EXPENSES] == com.example.viewmodel.ReadStatus.LOADING) kotlinx.coroutines.delay(1)
+                }
+                assertEquals(visit + 1, historyReads)
+                assertEquals(visit == 1, vm.uiState.value.expenses.single().reversed)
+            }
+            vm.openAddExpenseDialog(true)
+            kotlinx.coroutines.withTimeout(5000) {
+                while (vm.uiState.value.expenseCategoryStatus == com.example.viewmodel.ReadStatus.LOADING) kotlinx.coroutines.delay(1)
+            }
+            assertTrue(vm.uiState.value.isAddExpenseDialogOpen)
+            assertEquals("01JMBCAT000000000000000001", vm.uiState.value.serverExpenseCategories.single().id)
             val initialOpId = vm.uiState.value.draftExpenseOperationId
             assertNotNull("Initial draftExpenseOperationId must be generated", initialOpId)
 
@@ -1736,6 +2407,36 @@ class NativeMerchantWritesQualificationTest {
     // -------------------------------------------------------------------------
     // 24. Nullable cost remains null when redacted
     // -------------------------------------------------------------------------
+    @Test
+    fun grnDetailHonoursCompletionAndLegacyQuantities() {
+        val repo = ProductionTraderRepository.forTesting(
+            apiClient = MobileMerchantApiClient(object : ReadClientTransport {
+                override fun execute(request: TransportRequest) = TransportResponse(200, body = "{}")
+            }, "https://api.test.example") { "tok" },
+            companyId = companyId,
+            actorId = actorId,
+            deviceId = deviceId,
+            warehouseId = warehouseId
+        )
+
+        fun detail(extra: String, status: String = "partial") = repo.parseAuthoritativePurchaseBill(
+            StrictJsonParser.parseObject("""{
+                "id":"01JCV8X9M2NQW3TYZ4R5S00004","bill_number":"BILL","date":"2026-11-19",
+                "supplier_id":"01JCV8X9M2NQW3TYZ4R5S00015","total":"50","receiving_status":"$status",
+                "lines":[{"id":"01JCV8X9M2NQW3TYZ4R5S00012","product_id":"01JCV8X9M2NQW3TYZ4R5S00014",
+                    "quantity":"10","received_quantity":"2.25"$extra}]
+            }""")
+        )
+        assertEquals(BigDecimal("7.75"), detail("").pendingQuantityExact)
+        assertEquals(BigDecimal("0.125"), detail(""","remaining_quantity":"0.125" """).pendingQuantityExact)
+        for (closed in listOf(detail(""","remaining_quantity":"0" """), detail(""","is_received":true"""), detail("", "received"))) {
+            assertTrue(closed.isReceived)
+            assertTrue(closed.lines.single().isReceived)
+            assertEquals(0, closed.pendingQuantityExact.signum())
+            assertEquals(BigDecimal("2.25"), closed.lines.single().receivedQuantityExact)
+        }
+    }
+
     @Test
     fun test24_nullableCostRemainsNullWhenRedacted() {
         val repo = ProductionTraderRepository.forTesting(

@@ -6,6 +6,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.mobile.client.MobileMerchantApiClient
 import com.example.data.mobile.contract.ClientUuid
@@ -1190,8 +1191,8 @@ class SettlementTargetsAndPaymentAllocationTest {
             }
         }
 
-        composeTestRule.onNodeWithTag("catalog_limited_banner").assertIsDisplayed()
         composeTestRule.onNodeWithText("30+ registered (partial catalog)", substring = true).assertIsDisplayed()
+        composeTestRule.onNodeWithTag("catalog_limited_banner").performScrollTo().assertIsDisplayed()
     }
 
     @Test

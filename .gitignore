@@ -18,3 +18,12 @@ local.properties
 debug.keystore
 /round2/
 *.apk
+
+# Local verification output. Keep contract fixtures and Room schemas trackable.
+/app/round2/
+/screenshots/
+/.agent-tmp/
+*.aab
+*.log
+**/TEST-*.xml
+**/lint-results-*.xml

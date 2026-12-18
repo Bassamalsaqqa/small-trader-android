@@ -17,6 +17,21 @@ import com.example.model.BasketItem
 import com.example.model.InvoiceRecord
 import com.example.model.Product
 import com.example.model.ProductCategory
+import com.example.model.CatalogDraft
+import com.example.data.mobile.contract.StrictJsonParser
+import com.example.data.mobile.contract.StrictJsonNull
+import androidx.lifecycle.viewModelScope
+import com.example.model.TraderScreen
+import com.example.viewmodel.MissingProductEditStatus
+import com.example.viewmodel.ReadStatus
+import com.example.viewmodel.TraderViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -48,19 +63,26 @@ class ProductionTraderRepositoryReadWireTest {
     private val validToken = "bearer_sample_token_length_min_20_chars_xyz"
 
     class QueueMockTransport : ReadClientTransport {
+        var dropNextWrite = false
         val requests = mutableListOf<TransportRequest>()
         val responseQueue = mutableListOf<TransportResponse>()
         var defaultResponse = TransportResponse(200, emptyMap(), "{}")
 
         override fun execute(request: TransportRequest): TransportResponse {
             requests.add(request)
+            if (dropNextWrite && request.method == HttpMethod.PUT) {
+                dropNextWrite = false
+                throw java.io.IOException("Dropped before delivery")
+            }
             return if (responseQueue.isNotEmpty()) responseQueue.removeAt(0) else defaultResponse
         }
     }
 
     private fun createRepository(
         transport: ReadClientTransport,
-        generation: Long = 1L
+        generation: Long = 1L,
+        editPermissions: Set<String>? = null,
+        dispatcher: kotlinx.coroutines.CoroutineDispatcher = Dispatchers.IO
     ): Pair<ProductionTraderRepository, MerchantReadClient> {
         val tokenProvider = MerchantReadTokenProvider { reqComp, reqGen ->
             if (reqComp == companyId && (reqGen == null || reqGen == generation)) validToken else null
@@ -92,6 +114,9 @@ class ProductionTraderRepositoryReadWireTest {
                     generation = generation
                 )
             },
+            ioDispatcher = dispatcher,
+            permissions = editPermissions ?: setOf("pos.sale", "purchases.manage", "purchasing.purchase.create",
+                "purchasing.purchase.post", "purchasing.purchase.view", "purchasing.cost.view", "money.expense.view", "money.expense.manage", "reports.financial.view"),
             merchantReadClient = readClient
         )
 
@@ -99,6 +124,274 @@ class ProductionTraderRepositoryReadWireTest {
     }
 
     // ------------------------------------------------------------------------
+    @Test
+    fun confirmedPriceRejectsCacheDriftAndPreservesExactWireValues() = runBlocking {
+        val transport = QueueMockTransport()
+        val (repo, _) = createRepository(transport, editPermissions = setOf("inventory.product.manage"))
+        val confirmed = Product(
+            id = productId.value, nameAr = "سكر", nameEn = "Sugar", category = ProductCategory.PANTRY,
+            barcode = "7290001234567", priceExact = BigDecimal("10.123400"), productUnitId = actorId.value,
+            unitAr = "كغم", unitEn = "kg", stockCount = 100, accentHex = 0xFF2E7D32
+        )
+        @Suppress("UNCHECKED_CAST")
+        val cache = ProductionTraderRepository::class.java.getDeclaredField("_productsFlow")
+            .apply { isAccessible = true }.get(repo) as kotlinx.coroutines.flow.MutableStateFlow<List<Product>>
+        suspend fun submit() = repo.updateProductPrice(confirmed, BigDecimal("12.00"), repo.getCurrentSession())
+        for (changed in listOf(
+            confirmed.copy(priceExact = BigDecimal("10.123401")),
+            confirmed.copy(priceExact = null),
+            confirmed.copy(productUnitId = customerId.value)
+        )) {
+            cache.value = listOf(changed)
+            assertTrue(submit().isFailure)
+            assertEquals(changed, repo.findProductById(productId.value))
+        }
+        assertTrue(transport.requests.isEmpty())
+        cache.value = listOf(confirmed.copy(priceExact = BigDecimal("10.1234")))
+        val detail = """{"id":"${productId.value}","base_unit":{"id":"${actorId.value}"},"barcode":null,"sale_unit_id":"${actorId.value}","can_edit_sale_price":true}"""
+        transport.responseQueue += TransportResponse(200, body = detail.replace("true", "false"))
+        assertTrue(submit().isFailure)
+        assertTrue(transport.requests.none { it.method == HttpMethod.PUT })
+        transport.responseQueue += TransportResponse(200, body = detail)
+        assertTrue(submit().isFailure)
+        val firstKey = transport.requests.single { it.method == HttpMethod.PUT }.headers.getValue("Idempotency-Key")
+        cache.value = emptyList()
+        transport.responseQueue += TransportResponse(200, body = detail)
+        transport.defaultResponse = TransportResponse(200, body = """{"id":"${productId.value}","sale_price":"12.00"}""")
+        submit().getOrThrow()
+        val request = transport.requests.last { it.method == HttpMethod.PUT }
+        assertEquals(firstKey, request.headers.getValue("Idempotency-Key"))
+        assertEquals(HttpMethod.PUT, request.method)
+        assertEquals("""{"sale_price_change":{"previous":"10.123400","price":"12.00","unit_id":"${actorId.value}"}}""", request.body)
+    }
+
+    @Test
+    fun catalogRetryUsesDetailAndRequiresAcknowledgmentWithoutCachedProduct() = runBlocking {
+        val transport = QueueMockTransport()
+        val (repo, _) = createRepository(transport, editPermissions = setOf("inventory.product.manage", "inventory.cost.view"))
+        transport.defaultResponse = TransportResponse(200, body = """
+            {"id":"${productId.value}","base_unit":{"id":"${actorId.value}"},"name_ar":null,"name_en":"Sugar",
+             "barcode":"00123","cost_ils":"30.123456","can_edit_names":true,"can_edit_cost":true,"can_edit_barcode":true}
+        """.trimIndent())
+        val original = repo.loadProductEdit(productId.value)
+        val detail = transport.defaultResponse
+        assertNull(original.nameAr)
+        assertEquals("Sugar", original.nameEn)
+        assertEquals(HttpMethod.GET, transport.requests.single().method)
+        val draft = CatalogDraft("سكر", "Sugar", "00.4,56", BigDecimal.ZERO)
+        transport.defaultResponse = TransportResponse(200, body = """{"id":"${productId.value}"}""")
+        assertTrue(runCatching { repo.saveProductEdit(original, draft) }.isFailure)
+        val first = transport.requests.last { it.method == HttpMethod.PUT }
+        assertEquals(HttpMethod.PUT, first.method)
+        assertEquals(transport.requests.first().path, first.path)
+        val key = first.headers.getValue("Idempotency-Key")
+        java.util.UUID.fromString(key)
+        val root = StrictJsonParser.parseObject(requireNotNull(first.body)).properties
+        assertEquals(setOf("catalog_edit"), root.keys)
+        val edit = root.getValue("catalog_edit").asObject().properties
+        assertEquals(setOf("unit_id", "name_ar", "barcode", "cost"), edit.keys)
+        assertEquals(actorId.value, edit.getValue("unit_id").asString())
+        fun change(field: String) = edit.getValue(field).asObject().properties
+        assertEquals(StrictJsonNull, change("name_ar").getValue("previous"))
+        assertEquals("سكر", change("name_ar").getValue("value").asString())
+        assertEquals("30.123456", change("cost").getValue("previous").asString())
+        assertEquals("0.00", change("cost").getValue("value").asString())
+        assertEquals("00123", change("barcode").getValue("previous").asString())
+        assertEquals("00.4,56", change("barcode").getValue("value").asString())
+        transport.defaultResponse = TransportResponse(200, body = """{"id":"${productId.value}","catalog_saved":true}""")
+        transport.responseQueue += detail
+        assertTrue(runCatching { repo.saveProductEdit(original, draft) }.isFailure)
+        assertTrue(runCatching { repo.saveProductEdit(original, draft.copy(barcode = "00123")) }.isFailure)
+        transport.defaultResponse = TransportResponse(200, body = """{"id":"${productId.value}","catalog_saved":true,"barcode":"00.4,56"}""")
+        transport.responseQueue += detail
+        repo.saveProductEdit(original, draft)
+        val writes = transport.requests.filter { it.method == HttpMethod.PUT }
+        assertEquals(3, writes.size)
+        assertTrue(writes.all { it.headers["Idempotency-Key"] == key && it.body == first.body })
+        assertNull(repo.findProductById(productId.value))
+    }
+
+    private fun editable(cost: Boolean = true) = TransportResponse(200, body = """
+        {"id":"${productId.value}","base_unit":{"id":"${actorId.value}"},"barcode":null,
+         "name_ar":null,"name_en":"Old","can_edit_names":true,"cost_ils":"3.00","can_edit_cost":$cost}
+    """.trimIndent())
+
+    @Test
+    fun acknowledgedEditWithFailedLookupReloadsWithoutReplay() = verifyFailedLookup(true)
+
+    @Test
+    fun ambiguousEditWithFailedLookupRecoversOriginalAfterReload() = verifyFailedLookup(false)
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    private fun verifyFailedLookup(confirmed: Boolean) = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val wire = QueueMockTransport()
+        val (repo, _) = createRepository(wire, editPermissions = setOf("inventory.product.manage", "pos.sale"),
+            dispatcher = dispatcher)
+        fun page(name: String) = TransportResponse(200, body = """
+            {"company_id":"${companyId.value}","catalog_snapshot_version":"1","generated_at":"2026-11-25T08:00:00Z",
+             "has_more":false,"next_cursor":null,"products":[{
+               "id":"${productId.value}","sku":"A","barcode":null,"name":"$name","unit_price":"1.00",
+               "tax_rate_id":null,"tax_rate":null,"is_tracked":true,"available_quantity":"100.000000",
+               "base_unit":{"id":"${actorId.value}","code":"kg","name":"kg"},
+               "default_unit":{"product_unit_id":"${customerId.value}","unit_id":"${actorId.value}",
+                               "conversion_to_base":"1.000000","sale_price":"1.00"},"units":[]}]}
+        """.trimIndent())
+        val ack = TransportResponse(200, body = """{"id":"${productId.value}","catalog_saved":true}""")
+        Dispatchers.setMain(dispatcher)
+        try {
+            val vm = TraderViewModel(repo)
+            try {
+                val catalog = TraderScreen.PRODUCTS_CATALOG
+                wire.defaultResponse = page("Old")
+                vm.navigateTo(catalog)
+                vm.loadScreen(catalog)
+                advanceUntilIdle()
+                assertEquals(ReadStatus.READY, vm.uiState.value.readStatus[catalog])
+                vm.selectProductForDetail(vm.uiState.value.products.single())
+                advanceUntilIdle()
+                wire.defaultResponse = editable()
+                val original = vm.loadProductEdit(productId.value)
+                wire.dropNextWrite = !confirmed
+                if (confirmed) wire.responseQueue += ack
+                wire.defaultResponse = TransportResponse(503, body = "{}")
+                val result = runCatching { vm.saveProductEdit(original, CatalogDraft("", "First", "", null)) }
+                advanceUntilIdle()
+                assertEquals(confirmed, result.isSuccess)
+                val first = wire.requests.single { it.method == HttpMethod.PUT }
+                assertEquals(HttpMethod.GET, wire.requests.last().method)
+                assertEquals(productId.value, wire.requests.last().queryParams["ids"])
+                val state = vm.uiState.value
+                assertEquals(TraderScreen.PRODUCT_DETAIL, state.currentScreen)
+                assertNull(state.selectedProductForDetail)
+                assertTrue(state.products.isEmpty())
+                assertNull(state.readStatus[catalog])
+                assertEquals(if (confirmed) MissingProductEditStatus.CONFIRMED else MissingProductEditStatus.UNCONFIRMED,
+                    state.missingProductEditStatus)
+                assertTrue(vm.navigateBack())
+                assertEquals(catalog, vm.uiState.value.currentScreen)
+                wire.defaultResponse = page("Reloaded")
+                vm.loadScreen(catalog)
+                advanceUntilIdle()
+                vm.selectProductForDetail(vm.uiState.value.products.single())
+                advanceUntilIdle()
+                assertNull(vm.uiState.value.missingProductEditStatus)
+                wire.defaultResponse = editable()
+                val review = vm.reviewProductEdit(productId.value)
+                assertEquals(1, wire.requests.count { it.method == HttpMethod.PUT })
+                if (confirmed) {
+                    assertNull(review)
+                } else {
+                    requireNotNull(review)
+                    assertEquals("First", review.changes["name_en"]?.second)
+                    wire.responseQueue += editable()
+                    wire.responseQueue += ack
+                    vm.retryProductEdit(review)
+                    val writes = wire.requests.filter { it.method == HttpMethod.PUT }
+                    assertEquals(2, writes.size)
+                    assertEquals(first.body, writes.last().body)
+                    assertEquals(first.headers.getValue("Idempotency-Key"), writes.last().headers.getValue("Idempotency-Key"))
+                }
+            } finally {
+                vm.viewModelScope.cancel()
+                repo.close()
+            }
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    fun droppedBeforeDeliveryRequiresExplicitReviewAndFreshCostPermission() = runBlocking {
+        val wire = QueueMockTransport()
+        val (repo, _) = createRepository(wire, editPermissions = setOf("inventory.product.manage", "inventory.cost.view"))
+        wire.defaultResponse = editable()
+        val original = repo.loadProductEdit(productId.value)
+        val draft = CatalogDraft("", "First", "", BigDecimal.ONE)
+        wire.dropNextWrite = true
+        assertTrue(runCatching { repo.saveProductEdit(original, draft) }.isFailure)
+        val first = wire.requests.single { it.method == HttpMethod.PUT }
+        assertTrue(runCatching { repo.saveProductEdit(original, draft.copy(nameEn = "Other", cost = null)) }.isFailure)
+        val review = requireNotNull(repo.reviewProductEdit(productId.value))
+        assertEquals("First", review.changes["name_en"]?.second)
+        assertEquals("1.00", review.changes["cost"]?.second)
+        wire.defaultResponse = editable(false)
+        assertTrue(runCatching { repo.reviewProductEdit(productId.value) }.isFailure)
+        assertTrue(runCatching { repo.retryProductEdit(review) }.isFailure)
+        assertTrue(runCatching { repo.saveProductEdit(original, draft) }.isFailure)
+        assertEquals(1, wire.requests.count { it.method == HttpMethod.PUT })
+        wire.responseQueue += editable()
+        wire.defaultResponse = TransportResponse(200, body = """{"id":"${productId.value}","catalog_saved":true}""")
+        repo.retryProductEdit(review)
+        assertTrue(runCatching { repo.retryProductEdit(review) }.isFailure)
+        val writes = wire.requests.filter { it.method == HttpMethod.PUT }
+        assertEquals(2, writes.size)
+        assertEquals(first.body, writes.last().body)
+        assertEquals(first.headers["Idempotency-Key"], writes.last().headers["Idempotency-Key"])
+    }
+
+    @Test
+    fun onlyVerifiedFirstCatalogChangedReleasesTheDraft() = runBlocking {
+        val json = mapOf("Content-Type" to "application/json")
+        fun conflict(code: String = "CATALOG_CHANGED", headers: Map<String, String> = json) =
+            TransportResponse(409, headers, """{"error":{"code":"$code","message":"Refresh the product or edit it on the web."}}""")
+        val verified = conflict()
+        for (response in listOf(verified, conflict(headers = mapOf("Content-Type" to "text/html")), conflict("CONFLICT"),
+            conflict(headers = json + ("X-Company-Id" to actorId.value)),
+            conflict(headers = json + ("Idempotency-Key" to "wrong")))) {
+            val wire = QueueMockTransport()
+            val (repo, _) = createRepository(wire, editPermissions = setOf("inventory.product.manage"))
+            wire.defaultResponse = editable()
+            val original = repo.loadProductEdit(productId.value)
+            val draft = CatalogDraft("", "First", "", null)
+            wire.responseQueue += response
+            assertTrue(runCatching { repo.saveProductEdit(original, draft) }.isFailure)
+            val key = wire.requests.single { it.method == HttpMethod.PUT }.headers.getValue("Idempotency-Key")
+            fun status() = repo.commandStore.findCommand(companyId.value, actorId.value, deviceId.value, key)?.status?.name
+            if (response === verified) {
+                assertEquals("FAILED", status())
+                wire.responseQueue += TransportResponse(200, body = """{"id":"${productId.value}","catalog_saved":true}""")
+                repo.saveProductEdit(original, draft.copy(nameEn = "Corrected"))
+                assertFalse(key == wire.requests.last { it.method == HttpMethod.PUT }.headers["Idempotency-Key"])
+            } else {
+                assertEquals("UNKNOWN_ACK", status())
+                wire.responseQueue.addAll(listOf(editable(), verified))
+                assertTrue(runCatching { repo.saveProductEdit(original, draft) }.isFailure)
+                assertEquals("UNKNOWN_ACK", status())
+                assertEquals(key, wire.requests.last { it.method == HttpMethod.PUT }.headers["Idempotency-Key"])
+            }
+        }
+    }
+
+    @Test
+    fun missingCapabilitiesAndOtherSessionCannotWrite() = runBlocking {
+        val transport = QueueMockTransport()
+        val grants = setOf("inventory.product.manage")
+        val (repo, _) = createRepository(transport, editPermissions = grants)
+        transport.defaultResponse = TransportResponse(200, body = """
+            {"id":"${productId.value}","base_unit":{"id":"${actorId.value}"},"barcode":null,
+             "can_edit_cost":true,"cost_ils":"200.00","can_edit_barcode":true}
+        """.trimIndent())
+        val original = repo.loadProductEdit(productId.value)
+        assertFalse(original.canEditNames)
+        assertFalse(original.canEditCost)
+        assertNull(original.cost)
+        val draft = CatalogDraft("", "", "00-A", null)
+        val (other, _) = createRepository(transport, generation = 2L, editPermissions = grants)
+        assertTrue(runCatching { other.saveProductEdit(original, draft) }.isFailure)
+        assertTrue(runCatching { repo.saveProductEdit(original, draft.copy(nameEn = "New")) }.isFailure)
+        assertTrue(runCatching { repo.saveProductEdit(original, draft.copy(cost = BigDecimal.ONE)) }.isFailure)
+        assertTrue(runCatching { repo.saveProductEdit(original, draft.copy(barcode = "")) }.isFailure)
+        assertEquals(1, transport.requests.size)
+    }
+
+    @Test
+    fun clearingCostRequiresExistingCostAndBlankInput() {
+        assertTrue(com.example.model.clearingCost(BigDecimal.ZERO, ""))
+        assertFalse(com.example.model.clearingCost(null, ""))
+        assertFalse(com.example.model.clearingCost(BigDecimal.ONE, "0"))
+    }
+
     // 1. Invoices Refresh & Outbox Merge Test
     // ------------------------------------------------------------------------
     @Test
@@ -1043,5 +1336,323 @@ class ProductionTraderRepositoryReadWireTest {
         assertTrue(repo.refreshProducts().isSuccess)
         assertTrue(repo.productsFlow.value.isEmpty())
         assertEquals(List(2) { "/api/mobile/v1/companies/${companyId.value}/products" }, transport.requests.map { it.path })
+    }
+
+    @Test
+    fun refreshInvoices_acceptsBackendExactAndReturnedFields_andRejectsDriftWithoutWipingState() = runBlocking {
+        val transport = QueueMockTransport()
+        val (repo, _) = createRepository(transport)
+
+        // Response 1: Real e087b2d6 payload shape + exact 6dp fractional invoice + legacy invoice without new fields
+        transport.responseQueue += TransportResponse(
+            statusCode = 200,
+            headers = mapOf("Content-Type" to "application/json"),
+            body = """
+                {
+                    "company_id": "${companyId.value}",
+                    "count": 3,
+                    "has_more": false,
+                    "next_cursor": null,
+                    "invoices": [
+                        {
+                            "id": "01M8W8H38K63S888KG0KZAYRP1",
+                            "invoice_number": "INV-2026-0001",
+                            "status": "posted",
+                            "customer_id": "01JCV8X9M2NQW3TYZ4R5S6789C",
+                            "customer_name": "Paired Real Customer",
+                            "date": "2026-12-02",
+                            "subtotal": "20.00",
+                            "discount": "0.00",
+                            "tax": "3.20",
+                            "total": "23.20",
+                            "paid": "23.20",
+                            "returned": "0.00",
+                            "total_exact": "23.200000",
+                            "paid_exact": "23.200000",
+                            "returned_exact": "0",
+                            "remaining_exact": "0",
+                            "remaining": "0.00",
+                            "currency": "ILS",
+                            "currency_minor_units": 2,
+                            "payment_status": "PAID_CASH",
+                            "created_at": "2026-12-02T12:00:00Z"
+                        },
+                        {
+                            "id": "01M8W8H38K63S888KG0KZAYRP2",
+                            "invoice_number": "INV-2026-0002",
+                            "status": "posted",
+                            "customer_id": "01JCV8X9M2NQW3TYZ4R5S6789C",
+                            "customer_name": "Exact Six-Dp Customer",
+                            "date": "2026-12-02",
+                            "subtotal": "23.20",
+                            "discount": "0.00",
+                            "tax": "0.00",
+                            "total": "23.20",
+                            "paid": "10.00",
+                            "returned": "0.00",
+                            "total_exact": "23.204000",
+                            "paid_exact": "10.002000",
+                            "returned_exact": "0",
+                            "remaining_exact": "13.202000",
+                            "remaining": "13.20",
+                            "currency": "ILS",
+                            "currency_minor_units": 2,
+                            "payment_status": "PARTIAL",
+                            "created_at": "2026-12-02T12:05:00Z"
+                        },
+                        {
+                            "id": "01M8W8H38K63S888KG0KZAYRP3",
+                            "invoice_number": "INV-LEGACY-0003",
+                            "status": "posted",
+                            "customer_id": "01JCV8X9M2NQW3TYZ4R5S6789C",
+                            "customer_name": "Legacy Customer",
+                            "date": "2026-11-19",
+                            "subtotal": "50.00",
+                            "discount": "0.00",
+                            "tax": "0.00",
+                            "total": "50.00",
+                            "paid": "50.00",
+                            "remaining": "0.00",
+                            "currency": "ILS",
+                            "currency_minor_units": 2,
+                            "payment_status": "PAID_CASH",
+                            "created_at": "2026-11-19T10:00:00Z"
+                        }
+                    ]
+                }
+            """.trimIndent()
+        )
+
+        val refreshOk = repo.refreshInvoices(SalesInvoicesQuery(limit = 50))
+        assertTrue("Expected refreshInvoices success, got $refreshOk", refreshOk.isSuccess)
+        assertEquals(3, repo.serverInvoicesFlow.value.size)
+        assertEquals(3, repo.invoicesFlow.value.size)
+
+        val sixDpDomain = repo.invoicesFlow.value[1]
+        assertEquals(BigDecimal("23.204000"), sixDpDomain.netTotalExact)
+        assertEquals(BigDecimal("10.002000"), sixDpDomain.cashReceivedExact)
+        assertEquals(BigDecimal("13.202000"), sixDpDomain.remainingDebitExact)
+
+        val sixDpLive = com.example.data.mobile.merchantread.MerchantReadAdapter.toLiveInvoiceRecord(repo.serverInvoicesFlow.value[1])
+        assertEquals(BigDecimal("0"), sixDpLive.returnedExact)
+        val legacyLive = com.example.data.mobile.merchantread.MerchantReadAdapter.toLiveInvoiceRecord(repo.serverInvoicesFlow.value[2])
+        assertNull(legacyLive.returnedExact)
+        assertEquals(BigDecimal("50.00"), legacyLive.totalExact)
+
+        // Response 2: Unknown drift field must still fail closed and keep previously loaded invoices intact
+        transport.responseQueue += TransportResponse(
+            statusCode = 200,
+            headers = mapOf("Content-Type" to "application/json"),
+            body = """
+                {
+                    "company_id": "${companyId.value}",
+                    "count": 1,
+                    "has_more": false,
+                    "next_cursor": null,
+                    "invoices": [
+                        {
+                            "id": "01M8W8H38K63S888KG0KZAYRP4",
+                            "invoice_number": "INV-DRIFT-0004",
+                            "status": "posted",
+                            "customer_id": "01JCV8X9M2NQW3TYZ4R5S6789C",
+                            "customer_name": "Drifted",
+                            "date": "2026-12-02",
+                            "subtotal": "10.00",
+                            "discount": "0.00",
+                            "tax": "0.00",
+                            "total": "10.00",
+                            "paid": "10.00",
+                            "remaining": "0.00",
+                            "unexpected_drift": "disallowed",
+                            "currency": "ILS",
+                            "currency_minor_units": 2,
+                            "payment_status": "PAID_CASH",
+                            "created_at": null
+                        }
+                    ]
+                }
+            """.trimIndent()
+        )
+
+        val refreshFail = repo.refreshInvoices(SalesInvoicesQuery(limit = 50))
+        assertTrue(refreshFail.isFailure)
+        assertTrue(refreshFail.exceptionOrNull()?.message?.contains("Schema validation error") == true)
+        assertEquals(3, repo.invoicesFlow.value.size)
+    }
+
+    @Test
+    fun testRefreshInvoices_PreservesServerPaidReturnedPaymentStatusAndLegacyFallback() = runBlocking {
+        val transport = QueueMockTransport()
+        val (repo, _) = createRepository(transport)
+
+        transport.responseQueue += TransportResponse(
+            statusCode = 200,
+            headers = mapOf("Content-Type" to "application/json"),
+            body = """
+                {
+                    "company_id": "${companyId.value}",
+                    "count": 4,
+                    "has_more": false,
+                    "next_cursor": null,
+                    "invoices": [
+                        {
+                            "id": "01M8W8H38K63S888KG0KZAYRP5",
+                            "invoice_number": "INV-2026-0005",
+                            "status": "posted",
+                            "customer_id": "${customerId.value}",
+                            "customer_name": "Partial Return Customer",
+                            "date": "2026-12-02",
+                            "subtotal": "100.01",
+                            "discount": "0.00",
+                            "tax": "0.00",
+                            "total": "100.01",
+                            "paid": "40.00",
+                            "returned": "10.00",
+                            "total_exact": "100.006000",
+                            "paid_exact": "40.004000",
+                            "returned_exact": "10.002000",
+                            "remaining_exact": "50.000000",
+                            "remaining": "50.00",
+                            "currency": "ILS",
+                            "currency_minor_units": 2,
+                            "payment_status": "PARTIAL",
+                            "created_at": "2026-12-02T12:10:00Z"
+                        },
+                        {
+                            "id": "01M8W8H38K63S888KG0KZAYRP6",
+                            "invoice_number": "INV-2026-0006",
+                            "status": "posted",
+                            "customer_id": "${customerId.value}",
+                            "customer_name": "Fully Returned Unpaid",
+                            "date": "2026-12-02",
+                            "subtotal": "100.00",
+                            "discount": "0.00",
+                            "tax": "0.00",
+                            "total": "100.00",
+                            "paid": "0.00",
+                            "returned": "100.00",
+                            "total_exact": "100.000000",
+                            "paid_exact": "0",
+                            "returned_exact": "100.000000",
+                            "remaining_exact": "0",
+                            "remaining": "0.00",
+                            "currency": "ILS",
+                            "currency_minor_units": 2,
+                            "payment_status": "PAID",
+                            "created_at": "2026-12-02T12:15:00Z"
+                        },
+                        {
+                            "id": "01M8W8H38K63S888KG0KZAYRP7",
+                            "invoice_number": "INV-2026-0007",
+                            "status": "posted",
+                            "customer_id": "${customerId.value}",
+                            "customer_name": "Paid Non Cash",
+                            "date": "2026-12-02",
+                            "subtotal": "80.00",
+                            "discount": "0.00",
+                            "tax": "0.00",
+                            "total": "80.00",
+                            "paid": "80.00",
+                            "returned": "0.00",
+                            "total_exact": "80.000000",
+                            "paid_exact": "80.000000",
+                            "returned_exact": "0",
+                            "remaining_exact": "0",
+                            "remaining": "0.00",
+                            "currency": "ILS",
+                            "currency_minor_units": 2,
+                            "payment_status": "PAID",
+                            "created_at": "2026-12-02T12:20:00Z"
+                        },
+                        {
+                            "id": "01M8W8H38K63S888KG0KZAYRP8",
+                            "invoice_number": "INV-2026-0008",
+                            "status": "posted",
+                            "customer_id": "${customerId.value}",
+                            "customer_name": "Legacy Intermediate",
+                            "date": "2026-11-19",
+                            "subtotal": "100.00",
+                            "discount": "0.00",
+                            "tax": "0.00",
+                            "total": "100.00",
+                            "paid": "20.00",
+                            "total_exact": "100.000000",
+                            "paid_exact": "20.000000",
+                            "remaining_exact": "50.000000",
+                            "remaining": "50.00",
+                            "currency": "ILS",
+                            "currency_minor_units": 2,
+                            "payment_status": "PARTIAL",
+                            "created_at": null
+                        }
+                    ]
+                }
+            """.trimIndent()
+        )
+
+        val refreshRes = repo.refreshInvoices(SalesInvoicesQuery(limit = 50))
+        assertTrue("Expected refreshInvoices success, got $refreshRes", refreshRes.isSuccess)
+        val invoices = repo.invoicesFlow.value
+        assertEquals(4, invoices.size)
+
+        val partialRet = invoices[0]
+        assertEquals(BigDecimal("40.004000"), partialRet.settledPaidExact)
+        assertEquals(BigDecimal("10.002000"), partialRet.serverReturnedExact)
+        assertEquals(BigDecimal("50.000000"), partialRet.remainingDebitExact)
+        assertEquals(com.example.model.InvoicePaymentStatus.PARTIAL, partialRet.paymentStatus)
+
+        val fullReturnUnpaid = invoices[1]
+        assertEquals(BigDecimal("0"), fullReturnUnpaid.settledPaidExact)
+        assertEquals(BigDecimal("100.000000"), fullReturnUnpaid.serverReturnedExact)
+        assertEquals(com.example.model.InvoicePaymentStatus.SETTLED, fullReturnUnpaid.paymentStatus)
+
+        val paidNonCash = invoices[2]
+        assertEquals(BigDecimal("80.000000"), paidNonCash.settledPaidExact)
+        assertEquals(com.example.model.InvoicePaymentStatus.PAID, paidNonCash.paymentStatus)
+
+        val intermediate = invoices[3]
+        assertEquals(BigDecimal("20.000000"), intermediate.settledPaidExact)
+        assertNull(intermediate.serverReturnedExact)
+        assertEquals(com.example.model.InvoicePaymentStatus.PARTIAL, intermediate.paymentStatus)
+    }
+
+    @Test
+    fun expenseHistoryPreservesServerVoucherAndExactReversalAmount() = runBlocking {
+        val transport = QueueMockTransport()
+        val (repo, _) = createRepository(transport)
+        transport.defaultResponse = TransportResponse(200, body = """
+            {"company_id":"${companyId.value}","expenses":[{
+                "id":"${actorId.value}","currency":"ILS","title":"Delivery","date":"2026-12-01",
+                "amount":"90071992547409.010000","paid_from":"cash","category_name":"Transport",
+                "expense_number":"EXP-000017","status":"reversed"
+            }]}
+        """.trimIndent())
+        repo.refreshExpenses().getOrThrow()
+        val entry = repo.getExpenses().single()
+        assertEquals("EXP-000017", entry.voucherNumber)
+        assertEquals(BigDecimal("90071992547409.010000"), entry.amountExact)
+        assertTrue(entry.reversed)
+    }
+
+    @Test
+    fun legacyMetadataCannotAcknowledgeChangedBarcode() = runBlocking {
+        val transport = QueueMockTransport()
+        val (repo, _) = createRepository(transport)
+        val product = Product(
+            id = productId.value, nameAr = "سكر", nameEn = "Sugar", category = ProductCategory.PANTRY,
+            barcode = "123", priceExact = BigDecimal.TEN, unitAr = "كغم", unitEn = "kg",
+            stockCount = 1, accentHex = 0xFF2E7D32
+        )
+        @Suppress("UNCHECKED_CAST")
+        val cache = ProductionTraderRepository::class.java.getDeclaredField("_productsFlow")
+            .apply { isAccessible = true }.get(repo) as kotlinx.coroutines.flow.MutableStateFlow<List<Product>>
+        cache.value = listOf(product)
+        val result = repo.saveProduct(
+            product.id, product.nameAr, product.nameEn, product.category, product.unitAr, product.unitEn,
+            "456", BigDecimal.TEN, null, 0, 0, "", "", null, false, repo.getCurrentSession()
+        )
+        assertTrue(result.isFailure)
+        assertTrue(transport.requests.isEmpty())
+        assertEquals(product, repo.findProductById(product.id))
     }
 }

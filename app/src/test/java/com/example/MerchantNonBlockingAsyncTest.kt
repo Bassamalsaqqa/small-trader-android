@@ -56,8 +56,8 @@ class MerchantNonBlockingAsyncTest {
         var failureMessage: String = "Server 503: Service Unavailable"
 
         override suspend fun updateProductPrice(
-            productId: String,
-            newPriceIls: Double,
+            expected: Product,
+            newPriceIls: java.math.BigDecimal,
             operator: UserSession
         ): Result<Unit> {
             executedCount.incrementAndGet()
@@ -66,7 +66,7 @@ class MerchantNonBlockingAsyncTest {
             if (simulateFailure) {
                 return Result.failure(IllegalStateException(failureMessage))
             }
-            return delegate.updateProductPrice(productId, newPriceIls, operator)
+            return delegate.updateProductPrice(expected, newPriceIls, operator)
         }
 
         override suspend fun recordSupplierPayment(
@@ -145,8 +145,8 @@ class MerchantNonBlockingAsyncTest {
 
         val startTime = System.currentTimeMillis()
         val syncResult = viewModel.updateProductPrice(
-            productId = targetProduct.id,
-            newPriceIls = 99.99
+            expected = targetProduct,
+            newPriceIls = java.math.BigDecimal("99.99")
         )
         val elapsed = System.currentTimeMillis() - startTime
 

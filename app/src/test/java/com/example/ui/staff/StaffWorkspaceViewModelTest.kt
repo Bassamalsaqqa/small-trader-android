@@ -398,6 +398,37 @@ class StaffWorkspaceViewModelTest {
     }
 
     @Test
+    fun merchantDenialRejectsStaleNotificationThenClearsWorkspace() = runTest(testDispatcher) {
+        fakeCoordinator.authState = fakeCoordinator.createReadReadyState(testCompanyId1, "Al-Zaytouna")
+        fakeCoordinator.restoreResult = CoordinatorResult.Success(fakeCoordinator.authState, generation = 1L, companyId = testCompanyId1)
+
+        val vm = StaffWorkspaceViewModel(
+            coordinator = fakeCoordinator,
+            configuredOrigin = "https://small-trader.example.com",
+            ioDispatcher = testDispatcher
+        )
+        advanceUntilIdle()
+
+        assertEquals(1, vm.uiState.value.products.size)
+
+        vm.merchantRequestDenied(fakeCoordinator, 1L, testCompanyId1.value)
+        advanceUntilIdle()
+        assertEquals(StaffWorkspacePhase.READ_READY, vm.uiState.value.phase)
+
+        fakeCoordinator.authState = StaffAuthState.Locked(com.example.data.mobile.session.LockReason.AuthDenied())
+        vm.merchantRequestDenied(fakeCoordinator, 0L, testCompanyId1.value)
+        advanceUntilIdle()
+        assertEquals(StaffWorkspacePhase.READ_READY, vm.uiState.value.phase)
+        assertEquals(1, vm.uiState.value.products.size)
+
+        vm.merchantRequestDenied(fakeCoordinator, 1L, testCompanyId1.value)
+        advanceUntilIdle()
+        assertEquals(StaffWorkspacePhase.LOCKED, vm.uiState.value.phase)
+        assertTrue(vm.uiState.value.products.isEmpty())
+        assertTrue(vm.uiState.value.customers.isEmpty())
+    }
+
+    @Test
     fun authDenial401_clearsDataImmediately_andLocksSession() = runTest(testDispatcher) {
         fakeCoordinator.authState = fakeCoordinator.createReadReadyState(testCompanyId1, "Al-Zaytouna")
         fakeCoordinator.restoreResult = CoordinatorResult.Success(fakeCoordinator.authState, generation = 1L, companyId = testCompanyId1)
@@ -608,6 +639,8 @@ class StaffWorkspaceViewModelTest {
             // Verify sequential requests over wire
             assertTrue("Expected at least 5 requests on wire", env.transport.requestsReceived.size >= 5)
             assertEquals("/api/mobile/v1/auth/challenge", env.transport.requestsReceived[0].path)
+            assertTrue(env.transport.requestsReceived[0].body?.contains(
+                "\"app_version\":\"${com.example.BuildConfig.VERSION_NAME}\"") == true)
             assertEquals("/api/mobile/v1/auth/login", env.transport.requestsReceived[1].path)
             assertTrue(
                 "Login request body must contain challenge nonce",
@@ -1443,6 +1476,62 @@ class StaffWorkspaceViewModelTest {
         assertTrue(vm.productSelectorState.candidates.isEmpty())
     }
 
+    @Test
+    fun deniedLoginSurvivesLanguageChangesUntilReset() = runTest(testDispatcher) {
+        var requests = 0
+        fakeCoordinator.loginResultProvider = { _, _, _, _ ->
+            requests++
+            CoordinatorResult.AuthDenied()
+        }
+        val vm = StaffWorkspaceViewModel(fakeCoordinator, "https://small-trader.example.com", ioDispatcher = testDispatcher)
+        advanceUntilIdle()
+        vm.signIn("staff@example.com", passwordOverride = "password")
+        advanceUntilIdle()
+        repeat(2) {
+            assertEquals(StaffWorkspacePhase.SIGN_IN, vm.uiState.value.phase)
+            assertEquals(SignInFailure.DENIED, vm.uiState.value.signInFailure)
+            assertNull(vm.uiState.value.errorMessage)
+            vm.toggleLanguage()
+            advanceUntilIdle()
+        }
+        assertEquals(1, requests)
+        vm.signIn("", passwordOverride = "")
+        assertNull(vm.uiState.value.signInFailure)
+        assertNotNull(vm.uiState.value.errorMessage)
+        assertEquals(1, requests)
+        vm.restoreSession()
+        advanceUntilIdle()
+        assertNull(vm.uiState.value.signInFailure)
+        assertNull(vm.uiState.value.errorMessage)
+    }
+
+    @Test
+    fun signInShowsBilingualInitializationCategoriesWithoutLeakingServerDetails() = runTest(testDispatcher) {
+        val cases = listOf(
+            Triple(com.example.data.mobile.session.AuthenticationFailure.CONTRACT, "complete setup", "إعداد التطبيق"),
+            Triple(com.example.data.mobile.session.AuthenticationFailure.COMPANY_CONFIGURATION, "mobile setup", "منشأتك"),
+            Triple(com.example.data.mobile.session.AuthenticationFailure.NETWORK, "connection", "اتصالك"),
+            Triple(com.example.data.mobile.session.AuthenticationFailure.SERVICE_DISABLED, "not enabled", "غير مفعّل")
+        )
+        for ((category, english, arabic) in cases) {
+            for (language in listOf(com.example.model.AppLanguage.EN, com.example.model.AppLanguage.AR)) {
+                fakeCoordinator.loginResultProvider = { _, _, _, _ ->
+                    CoordinatorResult.Error("private-password-token-nonce-details", category)
+                }
+                val vm = StaffWorkspaceViewModel(fakeCoordinator, "https://small-trader.example.com", ioDispatcher = testDispatcher)
+                advanceUntilIdle()
+                if (vm.uiState.value.language != language) vm.toggleLanguage()
+                vm.signIn("staff@example.com", passwordOverride = "password")
+                advanceUntilIdle()
+                val message = vm.uiState.value.errorMessage.orEmpty()
+                assertTrue(message.contains(if (language == com.example.model.AppLanguage.EN) english else arabic))
+                assertFalse(message.contains("private-password"))
+                assertFalse(vm.uiState.value.isSubmitting)
+                assertEquals(StaffWorkspacePhase.SIGN_IN, vm.uiState.value.phase)
+            }
+        }
+    }
+
 }
 
 private class RoutingMockTransport : ReadClientTransport {
@@ -1463,6 +1552,7 @@ private class TestCoordinatorClock(
 ) : CoordinatorClock {
     override fun nowEpochMs(): Long = epochMs
     override fun nowIsoUtc(): String = isoUtc
+
 }
 
 /**
@@ -1473,6 +1563,8 @@ class FakeStaffSessionCoordinator(
     private val initialActorId: ServerUlid,
     private val installId: ClientUuid
 ) : StaffSessionCoordinator {
+
+    override fun denyMerchantRequest(generation: Long, ready: StaffAuthState.ReadReady): CoordinatorResult<Nothing> = CoordinatorResult.StaleOperation()
 
     override var authState: StaffAuthState = StaffAuthState.LoggedOut
     override val installationId: ClientUuid = installId
@@ -1603,7 +1695,7 @@ class FakeStaffSessionCoordinator(
         return CoordinatorResult.Success(response, generation = currentGeneration, companyId = companyId, actorId = initialActorId)
     }
 
-    fun createReadReadyState(companyId: ServerUlid, companyName: String): StaffAuthState.ReadReady {
+    fun createReadReadyState(companyId: ServerUlid, companyName: String, currencyMinorUnits: Int? = null): StaffAuthState.ReadReady {
         val record = StaffSessionRecord(
             token = "valid_test_token_string_over_20_chars",
             actorUlid = initialActorId,
@@ -1628,7 +1720,8 @@ class FakeStaffSessionCoordinator(
             units = emptyList(),
             taxes = emptyList(),
             offlinePolicy = OfflinePolicyDisabled(),
-            catalogSnapshotVersion = "snap_1"
+            catalogSnapshotVersion = "snap_1",
+            currencyMinorUnits = currencyMinorUnits
         )
         return StaffAuthState.ReadReady(record, bootstrap)
     }

@@ -68,27 +68,31 @@ internal fun RestrictedOfflineScreen(baseOrigin: String, onRetry: () -> Unit, on
                         basket = if (existing == null) basket + BasketItem(product = product, quantity = BigDecimal.ONE,
                             unitPriceExact = requireNotNull(product.priceExact), taxRateId = lease.taxRateId?.value,
                             taxRateExact = lease.taxRate?.value ?: BigDecimal.ZERO, isTaxInclusive = lease.taxCalculation == "inclusive")
-                        else basket.map { if (it === existing) it.copy(quantity = it.quantity.add(BigDecimal.ONE)) else it }
+                        else basket.map { if (it.lineId == existing.lineId) it.copy(quantity = it.quantity.add(BigDecimal.ONE)) else it }
                         val added = basket.first { it.product.id == product.id }
-                        quantities[product.id] = added.quantity.toPlainString()
-                        prices[product.id] = added.unitPriceExact.toPlainString()
+                        quantities[added.lineId] = added.quantity.toPlainString()
+                        prices[added.lineId] = added.unitPriceExact.toPlainString()
                     }) { Text(product.nameAr + " / " + product.nameEn) }
                 }
-                items(basket, key = { "basket:${it.product.id}" }) { line ->
+                items(basket, key = { "basket:${it.lineId}" }) { line ->
                     Text(line.product.nameAr + " / " + line.product.nameEn)
                     SelectAllNumericOutlinedTextField(
-                        value = quantities[line.product.id].orEmpty(),
+                        value = quantities[line.lineId].orEmpty(),
                         enabled = !busy,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         onValueChange = { text ->
-                            if (text.length <= 32) { quantities[line.product.id] = text; text.takeIf { it.matches(Regex("[0-9]+(\\.[0-9]+)?")) }?.toBigDecimalOrNull()?.takeIf { it > BigDecimal.ZERO }?.let { amount ->
-                                basket = basket.map { if (it.product.id == line.product.id) it.copy(quantity = amount) else it }
+                            if (text.length <= 32) { quantities[line.lineId] = text; text.takeIf { it.matches(Regex("[0-9]+(\\.[0-9]+)?")) }?.toBigDecimalOrNull()?.takeIf { it > BigDecimal.ZERO }?.let { amount ->
+                                basket = basket.map { if (it.lineId == line.lineId) it.copy(quantity = amount) else it }
                             } }
                         },
                         label = { Text("Quantity / الكمية") }
                     )
                     Text("Unit price / سعر الوحدة: \u2066${line.unitPriceExact.toPlainString()}\u2069")
-                    TextButton(enabled = !busy, onClick = { basket = basket.filter { it.product.id != line.product.id } }) { Text("Remove / حذف") }
+                    TextButton(enabled = !busy, onClick = {
+                        quantities.remove(line.lineId)
+                        prices.remove(line.lineId)
+                        basket = basket.filter { it.lineId != line.lineId }
+                    }) { Text("Remove / حذف") }
                 }
             }
             val total = runCatching { basket.fold(BigDecimal.ZERO) { sum, line -> sum.add(line.calculateLine(lease.currencyMinorUnits).lineTotal.value) } }.getOrNull()
@@ -102,10 +106,10 @@ internal fun RestrictedOfflineScreen(baseOrigin: String, onRetry: () -> Unit, on
             )
             val cash = tender.takeIf { it.matches(Regex("[0-9]{1,14}(\\.[0-9]{1,2})?")) }?.toBigDecimalOrNull()
             val entriesValid = basket.all { line ->
-                quantities[line.product.id]?.matches(Regex("[0-9]+(\\.[0-9]+)?")) == true &&
-                    prices[line.product.id]?.matches(Regex("[0-9]+(\\.[0-9]+)?")) == true &&
-                    quantities[line.product.id]?.toBigDecimalOrNull()?.compareTo(line.quantity) == 0 &&
-                    prices[line.product.id]?.toBigDecimalOrNull()?.compareTo(line.unitPriceExact) == 0
+                quantities[line.lineId]?.matches(Regex("[0-9]+(\\.[0-9]+)?")) == true &&
+                    prices[line.lineId]?.matches(Regex("[0-9]+(\\.[0-9]+)?")) == true &&
+                    quantities[line.lineId]?.toBigDecimalOrNull()?.compareTo(line.quantity) == 0 &&
+                    prices[line.lineId]?.toBigDecimalOrNull()?.compareTo(line.unitPriceExact) == 0
             }
             Button(enabled = !busy && entriesValid && basket.isNotEmpty() && total != null && cash != null && cash >= total, onClick = {
                 if (busy) return@Button

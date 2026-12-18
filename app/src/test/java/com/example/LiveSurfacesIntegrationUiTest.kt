@@ -1,6 +1,7 @@
 package com.example
 
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasScrollAction
@@ -10,22 +11,30 @@ import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import com.example.data.OfflineDemoTraderRepository
+import com.example.data.SampleCatalog
+import com.example.ui.screens.ProductsCatalogScreen
+import androidx.compose.ui.test.assertHasNoClickAction
 import com.example.data.mobile.contract.ServerUlid
 import com.example.data.mobile.merchantread.CustomerStatementAging
 import com.example.data.mobile.merchantread.CustomerStatementCurrencySummary
 import com.example.data.mobile.merchantread.CustomerStatementEntry
 import com.example.data.mobile.merchantread.HomeBusinessInfo
+import com.example.data.mobile.merchantread.HomeRecentInvoice
 import com.example.data.mobile.merchantread.LiveCustomerStatement
 import com.example.data.mobile.merchantread.LiveHomeMetrics
 import com.example.data.mobile.merchantread.LiveInvoiceRecord
 import com.example.data.mobile.merchantread.LiveShiftSummary
 import com.example.data.mobile.merchantread.LiveStockMovementHistory
 import com.example.data.mobile.merchantread.LiveTreasurySummary
+import com.example.data.mobile.merchantread.MerchantReadAdapter
 import com.example.data.mobile.merchantread.SalesInvoiceDetailLine
 import com.example.data.mobile.merchantread.StockMovementItem
 import com.example.data.mobile.merchantread.TreasuryAccountItem
@@ -33,6 +42,7 @@ import com.example.model.AppLanguage
 import com.example.model.BasketItem
 import com.example.model.BusinessInfo
 import com.example.model.Customer
+import com.example.model.InvoicePaymentStatus
 import com.example.model.InvoiceRecord
 import com.example.model.Product
 import com.example.model.ProductCategory
@@ -44,6 +54,7 @@ import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.InvoicesHistoryScreen
 import com.example.ui.screens.ProductDetailScreen
 import com.example.ui.screens.ReceiptScreen
+import com.example.ui.screens.computeInvoiceSettledPaidPortion
 import com.example.ui.theme.SmallTraderTheme
 import com.example.viewmodel.TraderUiState
 import com.example.viewmodel.TraderViewModel
@@ -79,6 +90,68 @@ class LiveSurfacesIntegrationUiTest {
 
     @get:Rule
     val composeTestRule = createComposeRule()
+
+    @Test
+    @Config(qualifiers = "w393dp-h852dp-xxhdpi")
+    fun newSaleEmptyCatalogRefreshesOnceRetriesInPlaceAndDoesNotDuplicateOnStockVisit() = verifyCatalogRetry()
+
+    @Test
+    fun newSaleEmptyCatalogRetryFitsSmallScreen() = verifyCatalogRetry()
+
+    private fun verifyCatalogRetry() {
+        val demo = OfflineDemoTraderRepository(initialProducts = emptyList())
+        val productsState = kotlinx.coroutines.flow.MutableStateFlow<List<Product>>(emptyList())
+        val loadedProduct = com.example.data.SampleCatalog.initialProducts.first()
+        var reads = 0
+        val repository = object : com.example.data.TraderRepository by demo {
+            override fun getCurrentSession() = demo.getCurrentSession().copy(isDemoSession = false)
+            override fun getProducts() = productsState.value
+            override val productsFlow = productsState
+            override suspend fun refreshProducts(): Result<Unit> {
+                reads++
+                return if (reads == 1) {
+                    Result.failure(IllegalStateException("private diagnostic"))
+                } else {
+                    productsState.value = listOf(loadedProduct)
+                    Result.success(Unit)
+                }
+            }
+        }
+        val vm = TraderViewModel(repository)
+        composeTestRule.setContent { SmallTraderApp(vm) }
+        composeTestRule.waitForIdle()
+        assertEquals(0, reads)
+
+        composeTestRule.onNodeWithText("EN").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Start New Sale").performClick()
+        composeTestRule.waitForIdle()
+
+        assertEquals(com.example.model.TraderScreen.NEW_SALE, vm.uiState.value.currentScreen)
+        assertEquals(1, reads)
+        composeTestRule.onNodeWithText("Retry").assertIsDisplayed()
+        composeTestRule.onNodeWithText("private diagnostic").assertDoesNotExist()
+        composeTestRule.onNodeWithText("No products in this category").assertDoesNotExist()
+        composeTestRule.onNodeWithText(loadedProduct.nameEn).assertDoesNotExist()
+
+        composeTestRule.onNodeWithText("Retry").performClick()
+        composeTestRule.waitForIdle()
+
+        assertEquals(com.example.model.TraderScreen.NEW_SALE, vm.uiState.value.currentScreen)
+        assertEquals(2, reads)
+        composeTestRule.onNodeWithText("Retry").assertDoesNotExist()
+        composeTestRule.onNodeWithText(loadedProduct.nameEn).assertIsDisplayed()
+
+        composeTestRule.onNodeWithContentDescription("Back").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Stock").performClick()
+        composeTestRule.waitForIdle()
+
+        assertEquals(com.example.model.TraderScreen.PRODUCTS_CATALOG, vm.uiState.value.currentScreen)
+        assertEquals(2, reads)
+        composeTestRule.onNodeWithText("Retry").assertDoesNotExist()
+        composeTestRule.onNodeWithText(loadedProduct.nameEn).assertIsDisplayed()
+    }
 
     @Test
     fun customerReadFailureOffersRealRetryBeforeShowingEmptyDirectory() {
@@ -155,13 +228,19 @@ class LiveSurfacesIntegrationUiTest {
         val state = TraderUiState(
             currentSession = session,
             liveHomeMetrics = liveMetrics,
+            productsHasMore = true,
+            products = listOf(SampleCatalog.initialProducts.first().copy(
+                nameEn = "Page one only", stockCount = 0, stockCountExact = BigDecimal.ZERO,
+                isStockTracked = true, minStockThresholdExact = BigDecimal.ONE
+            )),
             language = AppLanguage.EN
         )
 
+        val displayed = mutableStateOf(state)
         composeTestRule.setContent {
-            SmallTraderTheme(darkTheme = false, isRtl = false) {
+            SmallTraderTheme(darkTheme = false, isRtl = displayed.value.language == AppLanguage.AR) {
                 HomeScreen(
-                    state = state,
+                    state = displayed.value,
                     onStartNewSale = {},
                     onOpenScanner = {},
                     onOpenPrinter = {},
@@ -196,6 +275,26 @@ class LiveSurfacesIntegrationUiTest {
         composeTestRule.onNodeWithText("999.00 ₪").assertDoesNotExist()
         composeTestRule.onNodeWithText("99 invoices").assertDoesNotExist()
         composeTestRule.onNodeWithText("888.00 ₪").assertDoesNotExist()
+
+        assertEquals(1, state.lowStockProducts.size)
+        composeTestRule.onNodeWithTag("home_screen_list")
+            .performScrollToNode(hasTestTag("home_live_low_stock"))
+        composeTestRule.onNodeWithText("Low stock items: 3").assertIsDisplayed().assertHasNoClickAction()
+        composeTestRule.onNodeWithText("Page one only", substring = true).assertDoesNotExist()
+        composeTestRule.onNodeWithTag("home_catalog_button").assertDoesNotExist()
+        composeTestRule.runOnIdle { displayed.value = state.copy(language = AppLanguage.AR) }
+        composeTestRule.onNodeWithTag("home_screen_list")
+            .performScrollToNode(hasTestTag("home_live_low_stock"))
+        composeTestRule.onNodeWithText("عدد الأصناف منخفضة المخزون: 3").assertIsDisplayed().assertHasNoClickAction()
+        for (metrics in listOf(liveMetrics.copy(lowStockCount = 0), liveMetrics.copy(lowStockCount = null), null)) {
+            composeTestRule.runOnIdle { displayed.value = displayed.value.copy(liveHomeMetrics = metrics) }
+            composeTestRule.onNodeWithTag("home_screen_list")
+                .performScrollToNode(hasTestTag("view_all_invoices_button"))
+            composeTestRule.onNodeWithTag("home_live_low_stock").assertDoesNotExist()
+            composeTestRule.onNodeWithTag("home_catalog_button").assertDoesNotExist()
+        }
+        assertEquals(null, state.copy(isScopeInvalidated = true).liveLowStockCount)
+        assertEquals(null, state.copy(liveHomeMetrics = null).liveLowStockCount)
     }
 
     // -------------------------------------------------------------------------
@@ -239,6 +338,11 @@ class LiveSurfacesIntegrationUiTest {
         val state = TraderUiState(
             currentSession = session,
             liveHomeMetrics = unauthorizedMetrics,
+            productsHasMore = true,
+            products = listOf(SampleCatalog.initialProducts.first().copy(
+                nameEn = "Page one only", stockCount = 0, stockCountExact = BigDecimal.ZERO,
+                isStockTracked = true, minStockThresholdExact = BigDecimal.ONE
+            )),
             language = AppLanguage.EN
         )
 
@@ -276,6 +380,81 @@ class LiveSurfacesIntegrationUiTest {
 
         // Both cash and sales cards must render dashes
         composeTestRule.onNodeWithText("—").assertIsDisplayed()
+        assertEquals(1, state.lowStockProducts.size)
+        assertEquals(null, state.liveLowStockCount)
+        composeTestRule.onNodeWithTag("home_screen_list")
+            .performScrollToNode(hasTestTag("view_all_invoices_button"))
+        composeTestRule.onNodeWithTag("home_live_low_stock").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("home_catalog_button").assertDoesNotExist()
+    }
+
+    @Test
+    @Config(qualifiers = "w393dp-h852dp-xxhdpi")
+    fun liveCatalog_fractionalStockIsAvailableAndOnlyZeroMatchesOutFilter() {
+        val fraction = SampleCatalog.initialProducts.first().copy(
+            id = "fraction", isStockTracked = true, stockCount = 0,
+            stockCountExact = BigDecimal("0.375"), minStockThreshold = null, minStockThresholdExact = null
+        )
+        val empty = fraction.copy(id = "empty", stockCountExact = BigDecimal.ZERO)
+        val state = TraderUiState(
+            currentSession = SampleCatalog.demoStaff.first().copy(isDemoSession = false),
+            language = AppLanguage.EN,
+            products = listOf(fraction, empty)
+        )
+        var consumed = 0
+        composeTestRule.setContent {
+            SmallTraderTheme(darkTheme = false, isRtl = false) {
+                ProductsCatalogScreen(state, {}, {}, {}, launchLowStock = true, onLowStockConsumed = { consumed++ })
+            }
+        }
+        composeTestRule.runOnIdle { assertEquals(1, consumed) }
+        composeTestRule.onNodeWithText("In stock: 0.375").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("catalog_stock_filter_LOW").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("catalog_stock_filter_OUT").performClick()
+        composeTestRule.onNodeWithText("In stock: 0.375").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Out (0)").assertIsDisplayed()
+    }
+
+    @Test
+    @Config(qualifiers = "w393dp-h852dp-xxhdpi")
+    fun restoredDemoRestockFilterCannotHideLiveCatalogRows() {
+        val restoration = StateRestorationTester(composeTestRule)
+        val session = SampleCatalog.demoStaff.first()
+        val row = SampleCatalog.initialProducts.first().copy(
+            isStockTracked = true, stockCount = 1, stockCountExact = BigDecimal.ONE,
+            minStockThresholdExact = BigDecimal.TEN
+        )
+        var demo = true
+        restoration.setContent {
+            SmallTraderTheme(darkTheme = false, isRtl = false) {
+                ProductsCatalogScreen(
+                    TraderUiState(currentSession = session.copy(isDemoSession = demo),
+                        language = AppLanguage.EN, products = listOf(row)),
+                    {}, {}, {}
+                )
+            }
+        }
+        composeTestRule.onNodeWithTag("catalog_stock_filter_LOW").performClick().assertIsSelected()
+        demo = false
+        restoration.emulateSavedInstanceStateRestore()
+        composeTestRule.onNodeWithTag("catalog_stock_filter_ALL").assertIsSelected()
+        composeTestRule.onNodeWithTag("catalog_stock_filter_LOW").assertDoesNotExist()
+        composeTestRule.onNodeWithText("need reorder", substring = true).assertDoesNotExist()
+    }
+
+    @Test
+    fun unknownMinimumDoesNotImplyEightAndKnownMinimumUsesExactComparison() {
+        val six = SampleCatalog.initialProducts.first().copy(
+            isStockTracked = true, stockCount = 6, stockCountExact = BigDecimal("6"),
+            minStockThreshold = null, minStockThresholdExact = null
+        )
+        assertTrue(!six.isLowStock && !six.isOutOfStock)
+        assertTrue(six.copy(minStockThresholdExact = BigDecimal("6.00")).isLowStock)
+        assertTrue(!six.copy(minStockThresholdExact = BigDecimal("5.999")).isLowStock)
+        assertTrue(six.copy(minStockThresholdExact = BigDecimal("6.001")).isLowStock)
+        val zero = six.copy(stockCount = 0, stockCountExact = BigDecimal.ZERO)
+        assertTrue(zero.isOutOfStock && !zero.isLowStock)
+        assertTrue(!zero.copy(isStockTracked = false).isOutOfStock)
     }
 
     // -------------------------------------------------------------------------
@@ -290,6 +469,7 @@ class LiveSurfacesIntegrationUiTest {
 
         // Historical local record with empty basket
         val invoice = InvoiceRecord(
+            serverLifecycleStatus = "posted",
             id = invoiceUlid,
             invoiceNumber = 99,
             timestamp = "2026-11-19 10:30",
@@ -324,7 +504,7 @@ class LiveSurfacesIntegrationUiTest {
         val liveDetail = LiveInvoiceRecord(
             id = invoiceUlid,
             invoiceNumber = "INV-2026-0099",
-            status = "ISSUED",
+            status = "posted",
             paymentStatus = "PAID_CASH",
             customerId = customerUlid,
             customerName = "Al-Quds Mart",
@@ -397,6 +577,7 @@ class LiveSurfacesIntegrationUiTest {
         val customerUlid = "01ARZ3NDEKTSV4RRFFQ69G5FC1"
 
         val invoice = InvoiceRecord(
+            serverLifecycleStatus = "posted",
             id = invoiceUlid,
             invoiceNumber = 100,
             timestamp = "2026-11-19 11:00",
@@ -431,7 +612,7 @@ class LiveSurfacesIntegrationUiTest {
         val liveDetail = LiveInvoiceRecord(
             id = invoiceUlid,
             invoiceNumber = "INV-2026-0100",
-            status = "ISSUED",
+            status = "posted",
             paymentStatus = "ON_CREDIT",
             customerId = customerUlid,
             customerName = "Al-Quds Mart",
@@ -821,7 +1002,7 @@ class LiveSurfacesIntegrationUiTest {
                 ProductDetailScreen(
                     state = state,
                     onBack = {},
-                    onUpdatePrice = { _, _ -> },
+                    onUpdatePrice = { _, _, _ -> },
                     onAdjustStock = { _, _, _ -> }
                 )
             }
@@ -904,7 +1085,7 @@ class LiveSurfacesIntegrationUiTest {
                 ProductDetailScreen(
                     state = state,
                     onBack = {},
-                    onUpdatePrice = { _, _ -> },
+                    onUpdatePrice = { _, _, _ -> },
                     onAdjustStock = { _, _, _ -> }
                 )
             }
@@ -1107,6 +1288,7 @@ class LiveSurfacesIntegrationUiTest {
     @Test
     fun receiptScreen_confirmedJodWithTaxDiscountAndSmallPositiveChange_rendersExact2dpAcrossScreenPrintAndShare() {
         val invoice = InvoiceRecord(
+            serverLifecycleStatus = "posted",
             id = "01JCV8X9M2NQW3TYZ4R5S6789J",
             invoiceNumber = 204,
             timestamp = "2026-11-25 12:00",
@@ -1230,6 +1412,7 @@ class LiveSurfacesIntegrationUiTest {
     @Test
     fun receiptScreen_confirmedJodWithoutLocalTenderDetails_showsPaidInJod_andMarksTenderChangeUnavailable() {
         val invoice = InvoiceRecord(
+            serverLifecycleStatus = "posted",
             id = "01JCV8X9M2NQW3TYZ4R5S6789K",
             invoiceNumber = 305,
             timestamp = "2026-11-25 13:15",
@@ -1514,6 +1697,7 @@ class LiveSurfacesIntegrationUiTest {
     @Test
     fun receiptScreen_settledNonCashCreditOrigin_rendersPaidInFullAcrossBannerCompactThermalCopyAndShare() {
         val settledCreditOrigin = InvoiceRecord(
+            serverLifecycleStatus = "posted",
             id = "inv-credit-settled-1",
             invoiceNumber = 601,
             timestamp = "2026-11-25 14:15",
@@ -1643,6 +1827,7 @@ class LiveSurfacesIntegrationUiTest {
     @Test
     fun receiptScreen_partialPayment_and_unpaidStates_renderCoherentlyAcrossCardsAndShare() {
         val partial = InvoiceRecord(
+            serverLifecycleStatus = "posted",
             id = "inv-partial-602",
             invoiceNumber = 602,
             timestamp = "2026-11-25 14:30",
@@ -1765,6 +1950,7 @@ class LiveSurfacesIntegrationUiTest {
             saleCurrencyMinorUnits = null
         )
         val recovered = InvoiceRecord(
+            serverLifecycleStatus = "posted",
             id = "inv-recovered-3dp",
             invoiceNumber = 604,
             timestamp = "2026-11-25 15:00",
@@ -1833,5 +2019,411 @@ class LiveSurfacesIntegrationUiTest {
         assertTrue(composeTestRule.onAllNodesWithText("Credit Sales Invoice — On Account", substring = true).fetchSemanticsNodes().isNotEmpty())
         assertTrue(composeTestRule.onAllNodesWithText("9.83 JOD", substring = true).fetchSemanticsNodes().isNotEmpty())
         assertTrue(composeTestRule.onAllNodesWithText("0.00 JOD", substring = true).fetchSemanticsNodes().isNotEmpty())
+    }
+
+    @Test
+    fun zeroTotalDraftFallback_requiresExplicitVoidLifecycle() {
+        val draft = InvoiceRecord(
+            id = "draft-zero", invoiceNumber = 1, timestamp = "2026-12-03",
+            items = emptyList(), subtotalExact = BigDecimal.ZERO,
+            discountExact = BigDecimal.ZERO, netTotalExact = BigDecimal.ZERO,
+            cashReceivedExact = BigDecimal.ZERO, changeReturnedExact = BigDecimal.ZERO,
+            customerNote = "", cashierNameAr = "", cashierNameEn = "",
+            serverPaidExact = BigDecimal.ZERO, serverReturnedExact = BigDecimal.ZERO,
+            serverPaymentStatus = "ON_CREDIT", serverLifecycleStatus = "draft"
+        )
+        assertEquals(false, com.example.ui.screens.resolveReceiptAmounts(draft, null).isVoid)
+        assertEquals(false, com.example.ui.screens.resolveReceiptAmounts(draft.copy(serverLifecycleStatus = null), null).isVoid)
+        assertEquals(true, com.example.ui.screens.resolveReceiptAmounts(draft.copy(serverLifecycleStatus = "void"), null).isVoid)
+    }
+
+    @Test
+    fun receiptAndHistory_partiallyPaidAndPartiallyReturned_detailUnavailableFallback_rendersAndSharesTruthfully() {
+        val partialReturned = InvoiceRecord(
+            serverLifecycleStatus = "posted",
+            id = "01JCV8X9M2NQW3TYZ4R5S67801",
+            invoiceNumber = 701,
+            timestamp = "2026-12-02 10:00",
+            items = emptyList(),
+            subtotalExact = BigDecimal("100.006000"),
+            discountExact = BigDecimal.ZERO,
+            netTotalExact = BigDecimal("100.006000"),
+            cashReceivedExact = BigDecimal("40.004000"),
+            changeReturnedExact = BigDecimal.ZERO,
+            customerNote = "Partial Return Client",
+            cashierNameAr = "أحمد",
+            cashierNameEn = "Ahmad",
+            isPaidInFull = false,
+            remainingDebitExact = BigDecimal("50.000000"),
+            hasLocalTenderDetails = false,
+            serverInvoiceUlid = "01JCV8X9M2NQW3TYZ4R5S67801",
+            serverInvoiceNumber = "INV-701",
+            currency = "JOD",
+            currencyMinorUnits = 3,
+            serverPaidExact = BigDecimal("40.004000"),
+            serverReturnedExact = BigDecimal("10.002000"),
+            serverPaymentStatus = "PARTIAL"
+        )
+        assertEquals(BigDecimal("40.004000"), partialReturned.settledPaidExact)
+        assertEquals(40.00, computeInvoiceSettledPaidPortion(partialReturned), 0.001)
+
+        val ownerSession = UserSession(
+            id = "usr_owner_ret1",
+            name = "Ahmad",
+            username = "owner",
+            role = UserRole.OWNER,
+            branchNameAr = "الفرع",
+            branchNameEn = "Main",
+            isDemoSession = false
+        )
+        val stateEn = TraderUiState(
+            currentSession = ownerSession,
+            businessInfo = BusinessInfo(defaultCurrency = "JOD", defaultCurrencyMinorUnits = 3),
+            activeReceipt = partialReturned,
+            invoices = listOf(partialReturned),
+            selectedInvoiceDetail = null,
+            isNewlyCompletedSale = false,
+            language = AppLanguage.EN
+        )
+
+        val ctx = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val clipboard = ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+
+        composeTestRule.setContent {
+            SmallTraderTheme(darkTheme = false, isRtl = false) {
+                ReceiptScreen(
+                    state = stateEn,
+                    onPrintReceipt = {},
+                    onStartNewSale = {},
+                    onBackToHome = {}
+                )
+            }
+        }
+
+        // Fallback (liveDetail == null) must show Paid 40.00, Returned 10.00, Remaining 50.00 — NEVER conflated 50.01 paid!
+        assertTrue(composeTestRule.onAllNodesWithText("40.00 JOD", substring = true).fetchSemanticsNodes().isNotEmpty())
+        assertTrue(composeTestRule.onAllNodesWithText("10.00 JOD", substring = true).fetchSemanticsNodes().isNotEmpty())
+        assertTrue(composeTestRule.onAllNodesWithText("50.00 JOD", substring = true).fetchSemanticsNodes().isNotEmpty())
+        assertTrue(composeTestRule.onAllNodesWithText("50.01 JOD", substring = true).fetchSemanticsNodes().isEmpty())
+
+        composeTestRule.onNodeWithTag("toggle_invoice_details_button").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        assertTrue(composeTestRule.onAllNodesWithText("Returned:", substring = true).fetchSemanticsNodes().isNotEmpty())
+
+        composeTestRule.onNodeWithTag("copy_receipt_text_button").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        val copied = clipboard.primaryClip?.getItemAt(0)?.text?.toString().orEmpty()
+        assertTrue(copied.contains("Paid: 40.00 JOD"))
+        assertTrue(copied.contains("Returned: 10.00 JOD"))
+        assertTrue(copied.contains("Balance Due on Account: 50.00 JOD"))
+        assertFalse(copied.contains("Paid: 50.01 JOD"))
+
+        val vm = TraderViewModel(OfflineDemoTraderRepository())
+        vm.toggleLanguage() // EN
+        val shareEn = vm.formatReceiptShareText(partialReturned)
+        assertTrue(shareEn.contains("Paid: 40.00 JOD"))
+        assertTrue(shareEn.contains("Returned: 10.00 JOD"))
+        assertTrue(shareEn.contains("Balance Due on Account: 50.00 JOD"))
+        assertFalse(shareEn.contains("Paid: 50.01 JOD"))
+
+        vm.toggleLanguage() // AR
+        val shareAr = vm.formatReceiptShareText(partialReturned)
+        assertTrue(shareAr.contains("المدفوع: 40.00 JOD"))
+        assertTrue(shareAr.contains("المرتجع: 10.00 JOD"))
+        assertTrue(shareAr.contains("المتبقي بالذمة: 50.00 JOD"))
+    }
+
+    @Test
+    fun receiptAndHistory_fullyReturnedUnpaidSettled_detailUnavailableAndLive_neverInfersPaidOrCash() {
+        val fullyReturnedUnpaid = InvoiceRecord(
+            serverLifecycleStatus = "posted",
+            id = "01JCV8X9M2NQW3TYZ4R5S67802",
+            invoiceNumber = 702,
+            timestamp = "2026-12-02 10:30",
+            items = emptyList(),
+            subtotalExact = BigDecimal("100.00"),
+            discountExact = BigDecimal.ZERO,
+            netTotalExact = BigDecimal("100.00"),
+            cashReceivedExact = BigDecimal.ZERO,
+            changeReturnedExact = BigDecimal.ZERO,
+            customerNote = "Full Return Client",
+            cashierNameAr = "أحمد",
+            cashierNameEn = "Ahmad",
+            isPaidInFull = true,
+            remainingDebitExact = BigDecimal.ZERO,
+            hasLocalTenderDetails = false,
+            serverInvoiceUlid = "01JCV8X9M2NQW3TYZ4R5S67802",
+            serverInvoiceNumber = "INV-702",
+            currency = "JOD",
+            currencyMinorUnits = 3,
+            serverPaidExact = BigDecimal.ZERO,
+            serverReturnedExact = BigDecimal("100.00"),
+            serverPaymentStatus = "PAID"
+        )
+        assertEquals(BigDecimal.ZERO, fullyReturnedUnpaid.settledPaidExact)
+        assertEquals(InvoicePaymentStatus.SETTLED, fullyReturnedUnpaid.paymentStatus)
+        assertEquals(0.0, computeInvoiceSettledPaidPortion(fullyReturnedUnpaid), 0.001)
+
+        val liveReturnedDetail = LiveInvoiceRecord(
+            id = "01JCV8X9M2NQW3TYZ4R5S67802",
+            invoiceNumber = "INV-702",
+            status = "posted",
+            paymentStatus = "PAID",
+            customerId = "01JCV8X9M2NQW3TYZ4R5S6789C",
+            customerName = "Full Return Client",
+            date = "2026-12-02",
+            createdAt = "2026-12-02T10:30:00Z",
+            subtotalExact = BigDecimal("100.00"),
+            discountExact = BigDecimal.ZERO,
+            taxExact = BigDecimal.ZERO,
+            totalExact = BigDecimal("100.00"),
+            paidExact = BigDecimal.ZERO,
+            remainingDebitExact = BigDecimal.ZERO,
+            currency = "JOD",
+            currencyMinorUnits = 3,
+            serverInvoiceUlid = "01JCV8X9M2NQW3TYZ4R5S67802",
+            outboxStatus = "CONFIRMED",
+            returnedExact = BigDecimal("100.00")
+        )
+
+        val sessionCashier = UserSession(
+            id = "usr_cashier_ret2",
+            name = "Ahmad",
+            username = "ahmad",
+            role = UserRole.CASHIER,
+            branchNameAr = "الفرع",
+            branchNameEn = "Main",
+            isDemoSession = false
+        )
+        // 1) Detail unavailable fallback (selectedInvoiceDetail = null)
+        val fallbackState = TraderUiState(
+            currentSession = sessionCashier,
+            businessInfo = BusinessInfo(defaultCurrency = "JOD", defaultCurrencyMinorUnits = 3),
+            activeReceipt = fullyReturnedUnpaid,
+            invoices = listOf(fullyReturnedUnpaid),
+            selectedInvoiceDetail = null,
+            isNewlyCompletedSale = false,
+            language = AppLanguage.EN
+        )
+
+        composeTestRule.setContent {
+            SmallTraderTheme(darkTheme = false, isRtl = false) {
+                ReceiptScreen(
+                    state = fallbackState,
+                    onPrintReceipt = {},
+                    onStartNewSale = {},
+                    onBackToHome = {}
+                )
+            }
+        }
+
+        assertTrue(composeTestRule.onAllNodesWithText("Returned in Full", substring = true).fetchSemanticsNodes().isNotEmpty())
+        assertTrue(composeTestRule.onAllNodesWithText("0.00 JOD", substring = true).fetchSemanticsNodes().isNotEmpty())
+        assertTrue(composeTestRule.onAllNodesWithText("100.00 JOD", substring = true).fetchSemanticsNodes().isNotEmpty())
+        assertTrue(composeTestRule.onAllNodesWithText("Paid Cash", substring = true).fetchSemanticsNodes().isEmpty())
+        assertTrue(composeTestRule.onAllNodesWithText("Paid in Full", substring = true).fetchSemanticsNodes().isEmpty())
+        assertTrue(composeTestRule.onAllNodesWithText("Total Net Paid", substring = true).fetchSemanticsNodes().isEmpty())
+
+        composeTestRule.onNodeWithTag("toggle_invoice_details_button").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        assertTrue(composeTestRule.onAllNodesWithText("Returned in Full (Unpaid)", substring = true).fetchSemanticsNodes().isNotEmpty())
+        assertTrue(composeTestRule.onAllNodesWithText("Cash Sales Invoice", substring = true).fetchSemanticsNodes().isEmpty())
+
+        val vm = TraderViewModel(OfflineDemoTraderRepository())
+        vm.toggleLanguage() // EN
+        val shareFallback = vm.formatReceiptShareText(fullyReturnedUnpaid)
+        assertTrue(shareFallback.contains("Returned in Full (Unpaid)"))
+        assertTrue(shareFallback.contains("Paid: 0.00 JOD"))
+        assertTrue(shareFallback.contains("Returned: 100.00 JOD"))
+        assertFalse(shareFallback.contains("Paid: 100.00 JOD"))
+        assertFalse(shareFallback.contains("Paid in Full"))
+
+        val shareLive = vm.formatReceiptShareText(fullyReturnedUnpaid, overrideDetail = liveReturnedDetail)
+        assertTrue(shareLive.contains("Returned in Full (Unpaid)"))
+        assertTrue(shareLive.contains("Paid: 0.00 JOD"))
+        assertTrue(shareLive.contains("Returned: 100.00 JOD"))
+        assertFalse(shareLive.contains("Paid: 100.00 JOD"))
+
+        vm.toggleLanguage() // AR
+        val shareAr = vm.formatReceiptShareText(fullyReturnedUnpaid)
+        assertTrue(shareAr.contains("مرتجع بالكامل"))
+        assertTrue(shareAr.contains("المدفوع: 0.00 JOD"))
+        assertTrue(shareAr.contains("المرتجع: 100.00 JOD"))
+    }
+
+    @Test
+    fun historyAndHome_paidNonCashVsPaidCash_intermediateNullReturned_andLocalOverTender() {
+        val paidNonCash = InvoiceRecord(
+            serverLifecycleStatus = "posted",
+            id = "01JCV8X9M2NQW3TYZ4R5S67803",
+            invoiceNumber = 703,
+            timestamp = "2026-12-02 11:00",
+            items = emptyList(),
+            subtotalExact = BigDecimal("80.00"),
+            discountExact = BigDecimal.ZERO,
+            netTotalExact = BigDecimal("80.00"),
+            cashReceivedExact = BigDecimal("80.00"),
+            changeReturnedExact = BigDecimal.ZERO,
+            customerNote = "Bank Settled",
+            cashierNameAr = "أحمد",
+            cashierNameEn = "Ahmad",
+            isPaidInFull = true,
+            remainingDebitExact = BigDecimal.ZERO,
+            hasLocalTenderDetails = false,
+            serverInvoiceUlid = "01JCV8X9M2NQW3TYZ4R5S67803",
+            serverInvoiceNumber = "INV-703",
+            currency = "JOD",
+            currencyMinorUnits = 3,
+            serverPaidExact = BigDecimal("80.00"),
+            serverReturnedExact = BigDecimal.ZERO,
+            serverPaymentStatus = "PAID"
+        )
+        val localOverTenderMerged = InvoiceRecord(
+            serverLifecycleStatus = "posted",
+            id = "01JCV8X9M2NQW3TYZ4R5S67804",
+            invoiceNumber = 704,
+            timestamp = "2026-12-02 11:15",
+            items = emptyList(),
+            subtotalExact = BigDecimal("50.00"),
+            discountExact = BigDecimal.ZERO,
+            netTotalExact = BigDecimal("50.00"),
+            cashReceivedExact = BigDecimal("100.00"),
+            changeReturnedExact = BigDecimal("50.00"),
+            customerNote = "Cash Over Tender",
+            cashierNameAr = "أحمد",
+            cashierNameEn = "Ahmad",
+            isPaidInFull = true,
+            remainingDebitExact = BigDecimal.ZERO,
+            hasLocalTenderDetails = true,
+            serverInvoiceUlid = "01JCV8X9M2NQW3TYZ4R5S67804",
+            serverInvoiceNumber = "INV-704",
+            currency = "JOD",
+            currencyMinorUnits = 3,
+            serverPaidExact = BigDecimal("50.000000"),
+            serverReturnedExact = BigDecimal.ZERO,
+            serverPaymentStatus = "PAID_CASH"
+        )
+        val intermediatePartialNoReturn = InvoiceRecord(
+            serverLifecycleStatus = "posted",
+            id = "01JCV8X9M2NQW3TYZ4R5S67805",
+            invoiceNumber = 705,
+            timestamp = "2026-12-02 11:30",
+            items = emptyList(),
+            subtotalExact = BigDecimal("100.00"),
+            discountExact = BigDecimal.ZERO,
+            netTotalExact = BigDecimal("100.00"),
+            cashReceivedExact = BigDecimal("20.00"),
+            changeReturnedExact = BigDecimal.ZERO,
+            customerNote = "Intermediate Server",
+            cashierNameAr = "أحمد",
+            cashierNameEn = "Ahmad",
+            isPaidInFull = false,
+            remainingDebitExact = BigDecimal("50.00"),
+            hasLocalTenderDetails = false,
+            serverInvoiceUlid = "01JCV8X9M2NQW3TYZ4R5S67805",
+            serverInvoiceNumber = "INV-705",
+            currency = "JOD",
+            currencyMinorUnits = 3,
+            serverPaidExact = BigDecimal("20.00"),
+            serverReturnedExact = null,
+            serverPaymentStatus = "PARTIAL"
+        )
+        val fullyReturned = InvoiceRecord(
+            serverLifecycleStatus = "posted",
+            id = "01JCV8X9M2NQW3TYZ4R5S67806",
+            invoiceNumber = 706,
+            timestamp = "2026-12-02 11:45",
+            items = emptyList(),
+            subtotalExact = BigDecimal("100.00"),
+            discountExact = BigDecimal.ZERO,
+            netTotalExact = BigDecimal("100.00"),
+            cashReceivedExact = BigDecimal.ZERO,
+            changeReturnedExact = BigDecimal.ZERO,
+            customerNote = "Full Return",
+            cashierNameAr = "أحمد",
+            cashierNameEn = "Ahmad",
+            isPaidInFull = true,
+            remainingDebitExact = BigDecimal.ZERO,
+            hasLocalTenderDetails = false,
+            serverInvoiceUlid = "01JCV8X9M2NQW3TYZ4R5S67806",
+            serverInvoiceNumber = "INV-706",
+            currency = "JOD",
+            currencyMinorUnits = 3,
+            serverPaidExact = BigDecimal.ZERO,
+            serverReturnedExact = BigDecimal("100.00"),
+            serverPaymentStatus = "PAID"
+        )
+
+        val vm = TraderViewModel(OfflineDemoTraderRepository())
+        vm.toggleLanguage() // EN
+        // Fallback share for PAID (non-cash) must NOT claim Paid Cash / Cash Tendered
+        val paidNonCashShare = vm.formatReceiptShareText(paidNonCash)
+        assertTrue(paidNonCashShare.contains("Paid Sales Invoice"))
+        assertTrue(paidNonCashShare.contains("Paid in Full"))
+        assertFalse(paidNonCashShare.contains("Paid in Full (Cash)"))
+        assertFalse(paidNonCashShare.contains("Cash Sales Invoice"))
+
+        // Local over-tender share preserves Cash Tendered: 100.00 and Change Returned: 50.00 while settled portion is 50.00
+        val overTenderShare = vm.formatReceiptShareText(localOverTenderMerged)
+        assertTrue(overTenderShare.contains("Cash Tendered: 100.00 JOD"))
+        assertTrue(overTenderShare.contains("Change Returned: 50.00 JOD"))
+        assertEquals(50.00, computeInvoiceSettledPaidPortion(localOverTenderMerged), 0.001)
+
+        // Intermediate server with returned == null preserves Paid: 20.00 and Remaining: 50.00 without inventing 30.00 or 0.00 return
+        val intermediateShare = vm.formatReceiptShareText(intermediatePartialNoReturn)
+        assertTrue(intermediateShare.contains("Paid: 20.00 JOD"))
+        assertTrue(intermediateShare.contains("Balance Due on Account: 50.00 JOD"))
+        assertFalse(intermediateShare.contains("Returned:"))
+
+        // Home summaries preserve money but cannot establish invoice lifecycle or issue evidence.
+        val homeSettledNoPay = HomeRecentInvoice(
+            id = ServerUlid.parse("01JCV8X9M2NQW3TYZ4R5S67807"),
+            invoiceNumber = "INV-707",
+            customerName = "Home Settled",
+            date = "2026-12-02",
+            total = BigDecimal("100.00"),
+            paid = BigDecimal("0.00"),
+            remaining = BigDecimal("0.00"),
+            currency = "JOD",
+            paymentStatus = "PAID"
+        )
+        val homeDomain = MerchantReadAdapter.toDomainInvoiceRecord(homeSettledNoPay)
+        val homeShare = vm.formatReceiptShareText(homeDomain)
+        assertEquals("", homeShare)
+        assertFalse(com.example.ui.screens.resolveReceiptAmounts(homeDomain, null).isVoid)
+
+        // InvoicesHistoryScreen totals & filters
+        val historyState = TraderUiState(
+            currentSession = UserSession(
+                id = "usr_cashier_hist",
+                name = "Ahmad",
+                username = "ahmad",
+                role = UserRole.CASHIER,
+                branchNameAr = "الفرع",
+                branchNameEn = "Main",
+                isDemoSession = false
+            ),
+            businessInfo = BusinessInfo(defaultCurrency = "JOD", defaultCurrencyMinorUnits = 3),
+            invoices = listOf(paidNonCash, localOverTenderMerged, intermediatePartialNoReturn, fullyReturned),
+            language = AppLanguage.EN
+        )
+        composeTestRule.setContent {
+            SmallTraderTheme(darkTheme = false, isRtl = false) {
+                InvoicesHistoryScreen(
+                    state = historyState,
+                    onOpenInvoice = {},
+                    onStartNewSale = {}
+                )
+            }
+        }
+        // Paid in View = 80 + 50 + 20 + 0 = 150.00 JOD (NOT 80 + 100 + 50 + 100 = 330.00!)
+        assertTrue(composeTestRule.onAllNodesWithText("Paid in View:", substring = true).fetchSemanticsNodes().isNotEmpty())
+        assertTrue(composeTestRule.onAllNodesWithText("150.00 JOD", substring = true).fetchSemanticsNodes().isNotEmpty())
+        assertTrue(composeTestRule.onAllNodesWithText("Unpaid in View:", substring = true).fetchSemanticsNodes().isNotEmpty())
+        assertTrue(composeTestRule.onAllNodesWithText("50.00 JOD", substring = true).fetchSemanticsNodes().isNotEmpty())
+        // Because intermediatePartialNoReturn has serverReturnedExact == null, Returned in View MUST NOT fabricate 0 for unknown
+        assertTrue(composeTestRule.onAllNodesWithText("Returned in View:", substring = true).fetchSemanticsNodes().isEmpty())
+        composeTestRule.onNodeWithTag("invoice_filter_PAID").assertExists()
+        composeTestRule.onNodeWithTag("invoice_filter_SETTLED").assertExists()
     }
 }

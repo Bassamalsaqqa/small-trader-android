@@ -21,8 +21,6 @@ import com.example.R
  *    and balances vertically in Western European digits (0–9).
  * 4. Technical Identifiers: MonoFontFamily (JetBrains Mono) is strictly reserved for technical
  *    barcodes (EAN-13), voucher codes, and thermal column receipts.
- * 5. Caller Compatibility: CairoFontFamily and MonoFontFamily are preserved as public symbols
- *    so existing callers and tests remain fully compatible.
  */
 
 const val TabularNumsFeature = "tnum"
@@ -34,17 +32,7 @@ val IbmPlexSansArabicFontFamily = FontFamily(
     Font(R.font.ibm_plex_sans_arabic_bold, FontWeight.Bold)
 )
 
-// Compatibility for the initial prototype spelling.
-val IbmpPlexSansArabicFontFamily = IbmPlexSansArabicFontFamily
 val DefaultAppFontFamily = IbmPlexSansArabicFontFamily
-
-// Public compatibility aliases for legacy callers and tests
-val CairoFontFamily = FontFamily(
-    Font(R.font.cairo, FontWeight.Normal),
-    Font(R.font.cairo, FontWeight.Medium),
-    Font(R.font.cairo, FontWeight.SemiBold),
-    Font(R.font.cairo, FontWeight.Bold)
-)
 
 val MonoFontFamily = FontFamily(
     Font(R.font.jetbrains_mono, FontWeight.Normal),

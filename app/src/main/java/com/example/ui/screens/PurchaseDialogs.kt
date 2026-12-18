@@ -53,6 +53,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -72,10 +73,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import com.example.model.AppLanguage
 import com.example.model.Product
 import com.example.model.PurchaseBill
 import com.example.model.PurchaseLineItem
+import com.example.model.structuredTotal
+import com.example.model.purchaseMoneyMax
 import com.example.model.StockMovement
 import com.example.model.Supplier
 import com.example.model.SupplierPayment
@@ -114,21 +118,61 @@ fun PaySupplierDialog(
     onLoadMoreTargets: (() -> Unit)? = null,
     onRetryTargets: (() -> Unit)? = null,
     currency: String = "ILS",
-    minorUnits: Int = 2
+    minorUnits: Int = 2,
+    operationId: String? = null,
+    initialDraft: com.example.data.mobile.contract.StrictJsonObject? = null,
+    isRecovering: Boolean = false,
+    isSubmitting: Boolean = false,
+    inlineError: String? = null
 ) {
-    var submissionId by rememberSaveable(supplier.id) { mutableStateOf(UUID.randomUUID().toString()) }
+    val localSubmissionId by rememberSaveable(supplier.id) { mutableStateOf(UUID.randomUUID().toString()) }
+    val submissionId = if (!operationId.isNullOrBlank()) operationId else localSubmissionId
     val initialPayStr = if ((supplier.balanceOwedExact ?: BigDecimal.ZERO) > BigDecimal.ZERO) {
         PaymentDecimalConsistency.cashEntryText(supplier.balanceOwedExact!!, minorUnits).orEmpty()
     } else {
         ""
     }
-    var payAmountText by rememberSaveable(supplier.id) { mutableStateOf(initialPayStr) }
-    var payNoteText by rememberSaveable(supplier.id) { mutableStateOf("") }
+    val draftSupplierId = initialDraft?.properties?.get("supplier_id").toNullableString()
+    val isBlockedByOtherDraft = isRecovering && !draftSupplierId.isNullOrBlank() && draftSupplierId != supplier.id
+    val isRecoveringCurrentSupplier = isRecovering && (draftSupplierId.isNullOrBlank() || draftSupplierId == supplier.id)
+    val restoredDraft = remember(initialDraft, isRecoveringCurrentSupplier, minorUnits) {
+        if (isRecoveringCurrentSupplier) extractDraftPaymentValues(initialDraft, minorUnits) else null
+    }
+
+    var payAmountText by rememberSaveable(supplier.id) { mutableStateOf(restoredDraft?.first ?: initialPayStr) }
+    var payNoteText by rememberSaveable(supplier.id) { mutableStateOf(restoredDraft?.second ?: "") }
     var isSubmittingPay by rememberSaveable(supplier.id) { mutableStateOf(false) }
     var payInlineError by rememberSaveable(supplier.id) { mutableStateOf<String?>(null) }
+    val effectiveSubmitting = isSubmitting || isSubmittingPay
+
+    LaunchedEffect(Unit) {
+        if (inlineError == null) {
+            payInlineError = null
+        }
+    }
+
+    LaunchedEffect(inlineError) {
+        if (inlineError != null) {
+            payInlineError = inlineError
+        }
+    }
+    val displayedInlineError = payInlineError ?: inlineError
 
     // Map of targetKey ("${targetType}:${targetId}") -> allocation amount text
-    val selectedAllocations = remember { mutableStateMapOf<String, String>() }
+    val selectedAllocations = remember {
+        mutableStateMapOf<String, String>().apply {
+            restoredDraft?.third?.let { putAll(it) }
+        }
+    }
+
+    LaunchedEffect(isRecoveringCurrentSupplier, restoredDraft) {
+        if (isRecoveringCurrentSupplier && restoredDraft != null) {
+            payAmountText = restoredDraft.first
+            payNoteText = restoredDraft.second
+            selectedAllocations.clear()
+            selectedAllocations.putAll(restoredDraft.third)
+        }
+    }
 
     val totalAllocatedExact = remember(selectedAllocations.toMap()) {
         selectedAllocations.values.fold(BigDecimal.ZERO) { acc, s ->
@@ -169,7 +213,7 @@ fun PaySupplierDialog(
 
     AlertDialog(
         onDismissRequest = {
-            if (!isSubmittingPay) {
+            if (!effectiveSubmitting) {
                 onDismiss()
             }
         },
@@ -189,6 +233,43 @@ fun PaySupplierDialog(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                if (isRecoveringCurrentSupplier) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.tertiaryContainer,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("supplier_pay_recovery_banner")
+                    ) {
+                        Text(
+                            text = lang.tr(
+                                "توجد عملية صرف غير مؤكدة بنفس المعرّف. تم استعادة البيانات الأصلية للتحقق من حالة الخادم دون تكرار القيد.",
+                                "Recovering unverified supplier payment with same operation key. Confirm to verify receipt status without duplicate posting."
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer,
+                            modifier = Modifier.padding(8.dp)
+                        )
+                    }
+                } else if (isBlockedByOtherDraft) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("supplier_pay_blocked_banner")
+                    ) {
+                        Text(
+                            text = lang.tr(
+                                "توجد عملية صرف غير محسومة لمورد آخر. يجب إتمامها أو التحقق من حالتها أولاً قبل بدء دفعة جديدة.",
+                                "Another supplier payment has an unresolved status. Resolve or verify that payment before starting a new one."
+                            ),
+                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.padding(8.dp)
+                        )
+                    }
+                }
                 if (!hasAllocations) {
                     Surface(
                         shape = RoundedCornerShape(8.dp),
@@ -231,8 +312,8 @@ fun PaySupplierDialog(
                                 )
                                 Text(
                                     text = lang.tr(
-                                        "إجمالي المخصص للفواتير والذمم: ${StitchBidiUtils.formatCurrency(totalAllocatedExact, currency)}",
-                                        "Total allocated to targets: ${StitchBidiUtils.formatCurrency(totalAllocatedExact, currency)}"
+                                        "إجمالي المخصص للفواتير والذمم: ${StitchBidiUtils.formatHumanMoney2dp(totalAllocatedExact, currency, lang)}",
+                                        "Total allocated to targets: ${StitchBidiUtils.formatHumanMoney2dp(totalAllocatedExact, currency, lang)}"
                                     ),
                                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                                     color = if (isOverAllocated) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onPrimaryContainer
@@ -241,8 +322,8 @@ fun PaySupplierDialog(
                             if (unallocatedSurplus > BigDecimal.ZERO) {
                                 Text(
                                     text = lang.tr(
-                                        "المتبقي كدفعة مقدمة غير مخصصة: ${StitchBidiUtils.formatCurrency(unallocatedSurplus, currency)}",
-                                        "Unallocated advance remainder: ${StitchBidiUtils.formatCurrency(unallocatedSurplus, currency)}"
+                                        "المتبقي كدفعة مقدمة غير مخصصة: ${StitchBidiUtils.formatHumanMoney2dp(unallocatedSurplus, currency, lang)}",
+                                        "Unallocated advance remainder: ${StitchBidiUtils.formatHumanMoney2dp(unallocatedSurplus, currency, lang)}"
                                     ),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onPrimaryContainer
@@ -262,7 +343,7 @@ fun PaySupplierDialog(
                     }
                 }
 
-                if (payInlineError != null) {
+                if (displayedInlineError != null) {
                     Surface(
                         shape = RoundedCornerShape(8.dp),
                         color = MaterialTheme.colorScheme.errorContainer,
@@ -283,7 +364,7 @@ fun PaySupplierDialog(
                                 modifier = Modifier.size(16.dp)
                             )
                             Text(
-                                text = payInlineError!!,
+                                text = displayedInlineError,
                                 style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
                                 color = MaterialTheme.colorScheme.onErrorContainer
                             )
@@ -307,21 +388,26 @@ fun PaySupplierDialog(
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                             color = MaterialTheme.colorScheme.onSurface
                         )
+                        val supAdvExact = when {
+                            supplier.advancesExact != null && supplier.advancesExact > BigDecimal.ZERO -> supplier.advancesExact
+                            supplier.balanceOwedExact != null && supplier.balanceOwedExact < BigDecimal.ZERO -> supplier.balanceOwedExact.abs()
+                            else -> null
+                        }
                         Text(
                             text = when {
+                                supAdvExact != null -> "${lang.tr("له رصيد مقدم حالياً:", "Advance credit balance:")} ${StitchBidiUtils.formatHumanMoney2dp(supAdvExact, currency, lang)}"
                                 supplier.balanceOwedExact == null -> lang.tr("الرصيد غير متاح", "Balance unavailable")
-                                supplier.balanceOwedExact > BigDecimal.ZERO -> "${lang.tr("الرصيد المستحق:", "Balance Due:")} ${StitchBidiUtils.formatCurrency(supplier.balanceOwedExact, currency)}"
-                                supplier.balanceOwedExact < BigDecimal.ZERO -> "${lang.tr("له رصيد مقدم حالياً:", "Advance credit balance:")} ${StitchBidiUtils.formatCurrency(supplier.balanceOwedExact.negate(), currency)}"
+                                supplier.balanceOwedExact > BigDecimal.ZERO -> "${lang.tr("الرصيد المستحق:", "Balance Due:")} ${StitchBidiUtils.formatHumanMoney2dp(supplier.balanceOwedExact, currency, lang)}"
                                 else -> {
-                                    val zeroStr = StitchBidiUtils.formatCurrency(BigDecimal.ZERO, currency)
+                                    val zeroStr = StitchBidiUtils.formatHumanMoney2dp(BigDecimal.ZERO, currency, lang)
                                     lang.tr("الرصيد المستحق: خالص ($zeroStr)", "Balance Due: Settled ($zeroStr)")
                                 }
                             },
                             style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
                             color = when {
+                                supAdvExact != null -> TraderTheme.financial.income
                                 supplier.balanceOwedExact == null -> MaterialTheme.colorScheme.onSurfaceVariant
                                 supplier.balanceOwedExact > BigDecimal.ZERO -> TraderTheme.financial.debit
-                                supplier.balanceOwedExact < BigDecimal.ZERO -> TraderTheme.financial.income
                                 else -> MaterialTheme.colorScheme.onSurfaceVariant
                             }
                         )
@@ -353,6 +439,7 @@ fun PaySupplierDialog(
                                 if (hasAllocations) {
                                     TextButton(
                                         onClick = { selectedAllocations.clear() },
+                                        enabled = !effectiveSubmitting && !isRecovering,
                                         modifier = Modifier.heightIn(min = 32.dp).testTag("clear_supplier_allocations_button")
                                     ) {
                                         Text(
@@ -464,7 +551,9 @@ fun PaySupplierDialog(
                                             ) {
                                                 Checkbox(
                                                     checked = isChecked,
+                                                    enabled = !effectiveSubmitting && !isRecovering,
                                                     onCheckedChange = { checked ->
+                                                        payInlineError = null
                                                         if (checked) {
                                                             val targetStr = PaymentDecimalConsistency.cashEntryText(target.remainingAmountExact, minorUnits)
                                                             selectedAllocations[key] = targetStr.orEmpty()
@@ -506,8 +595,8 @@ fun PaySupplierDialog(
                                                     }
                                                     Text(
                                                         text = lang.tr(
-                                                            "المتبقي: ${StitchBidiUtils.formatCurrency(target.remainingAmountExact, currency)}",
-                                                            "Remaining: ${StitchBidiUtils.formatCurrency(target.remainingAmountExact, currency)}"
+                                                            "المتبقي: ${StitchBidiUtils.formatHumanMoney2dp(target.remainingAmountExact, target.currency, lang)}",
+                                                            "Remaining: ${StitchBidiUtils.formatHumanMoney2dp(target.remainingAmountExact, target.currency, lang)}"
                                                         ),
                                                         style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold)
                                                     )
@@ -515,18 +604,43 @@ fun PaySupplierDialog(
                                             }
 
                                             if (isChecked) {
+                                                val targetCurrencyTag = WesternFormatters.formatReceiptCurrencyTag(target.currency, lang)
                                                 SelectAllNumericOutlinedTextField(
                                                     value = selectedAllocations[key] ?: "",
                                                     onValueChange = { newVal ->
+                                                        payInlineError = null
                                                         val sanitized = WesternFormatters.sanitizeWesternDigits(newVal)
                                                         selectedAllocations[key] = sanitized
                                                     },
-                                                    label = { Text(lang.tr("المخصص $currencySymbolOrCode", "Alloc $currencySymbolOrCode"), style = MaterialTheme.typography.labelSmall) },
+                                                    enabled = !effectiveSubmitting && !isRecovering,
+                                                    label = { Text(lang.tr("المخصص $targetCurrencyTag", "Alloc $targetCurrencyTag"), style = MaterialTheme.typography.labelSmall) },
                                                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                                     singleLine = true,
                                                     shape = RoundedCornerShape(8.dp),
                                                     textStyle = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold, textDirection = TextDirection.Ltr),
                                                     modifier = Modifier.width(115.dp).testTag("target_allocation_input_${target.targetType}_${target.targetId}")
+                                                )
+                                            }
+                                        }
+                                        if (isChecked) {
+                                            val allocText = selectedAllocations[key].orEmpty()
+                                            val requiresManual2dp = PaymentDecimalConsistency.cashEntryText(target.remainingAmountExact, minorUnits) == null
+                                            val parsedAlloc = allocText.toBigDecimalOrNull()
+                                            val isAllocValid = parsedAlloc != null &&
+                                                parsedAlloc > BigDecimal.ZERO &&
+                                                PaymentDecimalConsistency.fitsCashEntry(parsedAlloc, minorUnits)
+                                            if (requiresManual2dp && !isAllocValid) {
+                                                Text(
+                                                    text = lang.tr(
+                                                        "أدخل مبلغ التخصيص بخانتين عشريتين (المتبقي الدقيق لا يُعبَّأ تلقائياً)",
+                                                        "Enter allocation at 2 decimals (exact remaining cannot auto-fill)"
+                                                    ),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = TraderTheme.financial.warning,
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(start = 12.dp)
+                                                        .testTag("target_2dp_hint_${target.targetType}_${target.targetId}")
                                                 )
                                             }
                                         }
@@ -555,6 +669,7 @@ fun PaySupplierDialog(
                         payAmountText = WesternFormatters.sanitizeWesternDigits(it)
                         payInlineError = null
                     },
+                    enabled = !effectiveSubmitting && !isRecovering,
                     label = { Text(lang.tr("المبلغ المصروف نقداً ($currencySymbolOrCode) *", "Cash Amount ($currencySymbolOrCode) *")) },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
@@ -588,13 +703,16 @@ fun PaySupplierDialog(
                             Box(contentAlignment = Alignment.Center, modifier = Modifier.heightIn(min = 48.dp)) {
                                 FilterChip(
                                     selected = payAmountText == totalAllocatedStr,
-                                    enabled = totalAllocatedStr != null,
-                                    onClick = { totalAllocatedStr?.let { payAmountText = it } },
+                                    enabled = !effectiveSubmitting && !isRecovering && totalAllocatedStr != null,
+                                    onClick = {
+                                        payInlineError = null
+                                        totalAllocatedStr?.let { payAmountText = it }
+                                    },
                                     label = {
                                         Text(
                                             text = lang.tr(
-                                                "مجموع المخصص (${StitchBidiUtils.formatCurrency(totalAllocatedExact, currency)})",
-                                                "Total Alloc (${StitchBidiUtils.formatCurrency(totalAllocatedExact, currency)})"
+                                                "مجموع المخصص (${StitchBidiUtils.formatHumanMoney2dp(totalAllocatedExact, currency, lang)})",
+                                                "Total Alloc (${StitchBidiUtils.formatHumanMoney2dp(totalAllocatedExact, currency, lang)})"
                                             ),
                                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
                                         )
@@ -614,14 +732,17 @@ fun PaySupplierDialog(
                         item {
                             Box(contentAlignment = Alignment.Center, modifier = Modifier.heightIn(min = 48.dp)) {
                                 FilterChip(
-                                    selected = payAmountText == fullStr,
-                                    enabled = fullStr != null,
-                                    onClick = { fullStr?.let { payAmountText = it } },
+                                    selected = fullStr != null && payAmountText == fullStr,
+                                    enabled = !effectiveSubmitting && !isRecovering && fullStr != null,
+                                    onClick = {
+                                        payInlineError = null
+                                        fullStr?.let { payAmountText = it }
+                                    },
                                     label = {
                                         Text(
                                             text = lang.tr(
-                                                "كامل الدين (${StitchBidiUtils.formatCurrency(supplier.balanceOwedExact!!, currency)})",
-                                                "Full Debt (${StitchBidiUtils.formatCurrency(supplier.balanceOwedExact!!, currency)})"
+                                                "كامل الدين (${StitchBidiUtils.formatHumanMoney2dp(supplier.balanceOwedExact!!, currency, lang)})",
+                                                "Full Debt (${StitchBidiUtils.formatHumanMoney2dp(supplier.balanceOwedExact!!, currency, lang)})"
                                             ),
                                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
                                         )
@@ -640,7 +761,11 @@ fun PaySupplierDialog(
                         Box(contentAlignment = Alignment.Center, modifier = Modifier.heightIn(min = 48.dp)) {
                             FilterChip(
                                 selected = payAmountText == preset.toString(),
-                                onClick = { payAmountText = preset.toString() },
+                                enabled = !effectiveSubmitting && !isRecovering,
+                                onClick = {
+                                    payInlineError = null
+                                    payAmountText = preset.toString()
+                                },
                                 label = { Text("$preset $currencySymbolOrCode") },
                                 shape = RoundedCornerShape(10.dp),
                                 colors = FilterChipDefaults.filterChipColors(
@@ -650,6 +775,23 @@ fun PaySupplierDialog(
                             )
                         }
                     }
+                }
+
+                val supplierDebtExact = supplier.balanceOwedExact
+                if (supplierDebtExact != null && supplierDebtExact > BigDecimal.ZERO &&
+                    PaymentDecimalConsistency.cashEntryText(supplierDebtExact, minorUnits) == null
+                ) {
+                    Text(
+                        text = lang.tr(
+                            "خيار «كامل الدين» غير متاح لأن المستحق الدقيق (${StitchBidiUtils.formatHumanMoney2dp(supplierDebtExact, currency, lang)}) لا يُمثَّل بخانتين عشريتين للإدخال النقدي.",
+                            "Full Debt shortcut is unavailable because exact payable (${StitchBidiUtils.formatHumanMoney2dp(supplierDebtExact, currency, lang)}) cannot be entered at 2 decimals."
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("supplier_full_debt_unrepresentable_note")
+                    )
                 }
 
                 // Live Settlement Projection Card
@@ -669,21 +811,21 @@ fun PaySupplierDialog(
                                     supplier.balanceOwedExact == null || projectedOwed == null -> lang.tr("الرصيد غير متاح", "Balance unavailable")
                                     projectedOwed > BigDecimal.ZERO -> if (hasAllocations) {
                                         lang.tr(
-                                            "الرصيد الدفتري المتبقي: ${StitchBidiUtils.formatCurrency(projectedOwed, currency)}",
-                                            "Remaining book balance: ${StitchBidiUtils.formatCurrency(projectedOwed, currency)}"
+                                            "الرصيد الدفتري المتبقي: ${StitchBidiUtils.formatHumanMoney2dp(projectedOwed, currency, lang)}",
+                                            "Remaining book balance: ${StitchBidiUtils.formatHumanMoney2dp(projectedOwed, currency, lang)}"
                                         )
                                     } else {
                                         lang.tr(
-                                            "الرصيد الدفتري المتبقي: ${StitchBidiUtils.formatCurrency(projectedOwed, currency)} (دفعة غير مخصصة)",
-                                            "Remaining book balance: ${StitchBidiUtils.formatCurrency(projectedOwed, currency)} (Unapplied advance)"
+                                            "الرصيد الدفتري المتبقي: ${StitchBidiUtils.formatHumanMoney2dp(projectedOwed, currency, lang)} (دفعة غير مخصصة)",
+                                            "Remaining book balance: ${StitchBidiUtils.formatHumanMoney2dp(projectedOwed, currency, lang)} (Unapplied advance)"
                                         )
                                     }
                                     projectedOwed < BigDecimal.ZERO -> lang.tr(
-                                        "دفعة مقدمة للمتجر (أمانة): ${StitchBidiUtils.formatCurrency(projectedOwed.negate(), currency)}",
-                                        "Store unapplied advance credit: ${StitchBidiUtils.formatCurrency(projectedOwed.negate(), currency)}"
+                                        "دفعة مقدمة للمتجر (أمانة): ${StitchBidiUtils.formatHumanMoney2dp(projectedOwed.negate(), currency, lang)}",
+                                        "Store unapplied advance credit: ${StitchBidiUtils.formatHumanMoney2dp(projectedOwed.negate(), currency, lang)}"
                                     )
                                     else -> {
-                                        val zeroStr = StitchBidiUtils.formatCurrency(BigDecimal.ZERO, currency)
+                                        val zeroStr = StitchBidiUtils.formatHumanMoney2dp(BigDecimal.ZERO, currency, lang)
                                         if (hasAllocations) {
                                             lang.tr(
                                                 "الرصيد بعد الصرف: رصيد خالص ($zeroStr)",
@@ -712,6 +854,7 @@ fun PaySupplierDialog(
                 OutlinedTextField(
                     value = payNoteText,
                     onValueChange = { payNoteText = it },
+                    enabled = !effectiveSubmitting && !isRecovering,
                     label = { Text(lang.tr("البيان / ملاحظة السند (اختياري)", "Note (Optional)")) },
                     placeholder = { Text(lang.tr("مثال: صرف دفعة نقدية على الحساب", "e.g. Cash payment on account")) },
                     singleLine = true,
@@ -725,7 +868,7 @@ fun PaySupplierDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    if (!isSubmittingPay && validEnteredAmountExact > BigDecimal.ZERO && !isOverAllocated && isAmountPrecisionValid && areAllocationsValid) {
+                    if (!effectiveSubmitting && !isBlockedByOtherDraft && validEnteredAmountExact > BigDecimal.ZERO && !isOverAllocated && isAmountPrecisionValid && areAllocationsValid) {
                         isSubmittingPay = true
                         payInlineError = null
 
@@ -804,7 +947,7 @@ fun PaySupplierDialog(
                         }
                     }
                 },
-                enabled = !isSubmittingPay && validEnteredAmountExact > BigDecimal.ZERO && !isOverAllocated && isAmountPrecisionValid && areAllocationsValid,
+                enabled = !effectiveSubmitting && !isBlockedByOtherDraft && validEnteredAmountExact > BigDecimal.ZERO && !isOverAllocated && isAmountPrecisionValid && areAllocationsValid,
                 shape = RoundedCornerShape(10.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = MaterialTheme.colorScheme.primary,
@@ -815,20 +958,20 @@ fun PaySupplierDialog(
                     .testTag("confirm_supplier_payment_button")
             ) {
                 Text(
-                    text = if (validEnteredAmountExact > BigDecimal.ZERO) {
-                        if (hasAllocations) {
+                    text = when {
+                        isRecoveringCurrentSupplier -> lang.tr("التحقق من حالة السند", "Verify Status & Retry")
+                        validEnteredAmountExact > BigDecimal.ZERO -> if (hasAllocations) {
                             lang.tr(
-                                "تأكيد صرف ${StitchBidiUtils.formatCurrency(validEnteredAmountExact, currency)} (مخصص ${StitchBidiUtils.formatCurrency(totalAllocatedExact, currency)})",
-                                "Confirm ${StitchBidiUtils.formatCurrency(validEnteredAmountExact, currency)} (${StitchBidiUtils.formatCurrency(totalAllocatedExact, currency)} allocated)"
+                                "تأكيد صرف ${StitchBidiUtils.formatHumanMoney2dp(validEnteredAmountExact, currency, lang)} (مخصص ${StitchBidiUtils.formatHumanMoney2dp(totalAllocatedExact, currency, lang)})",
+                                "Confirm ${StitchBidiUtils.formatHumanMoney2dp(validEnteredAmountExact, currency, lang)} (${StitchBidiUtils.formatHumanMoney2dp(totalAllocatedExact, currency, lang)} allocated)"
                             )
                         } else {
                             lang.tr(
-                                "تأكيد صرف ${StitchBidiUtils.formatCurrency(validEnteredAmountExact, currency)} للمورد",
-                                "Confirm ${StitchBidiUtils.formatCurrency(validEnteredAmountExact, currency)} Payment"
+                                "تأكيد صرف ${StitchBidiUtils.formatHumanMoney2dp(validEnteredAmountExact, currency, lang)} للمورد",
+                                "Confirm ${StitchBidiUtils.formatHumanMoney2dp(validEnteredAmountExact, currency, lang)} Payment"
                             )
                         }
-                    } else {
-                        lang.tr("تأكيد الصرف", "Confirm Payment")
+                        else -> lang.tr("تأكيد الصرف", "Confirm Payment")
                     },
                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
                 )
@@ -837,11 +980,11 @@ fun PaySupplierDialog(
         dismissButton = {
             TextButton(
                 onClick = {
-                    if (!isSubmittingPay) {
+                    if (!effectiveSubmitting) {
                         onDismiss()
                     }
                 },
-                enabled = !isSubmittingPay,
+                enabled = !effectiveSubmitting,
                 modifier = Modifier.heightIn(min = 48.dp)
             ) {
                 Text(lang.tr("إلغاء", "Cancel"))
@@ -849,6 +992,8 @@ fun PaySupplierDialog(
         }
     )
 }
+
+internal val LocalReceiptSession = androidx.compose.runtime.staticCompositionLocalOf<com.example.viewmodel.ReceiptSession?> { null }
 
 @Composable
 fun PhysicalGoodsReceiptDialog(
@@ -860,43 +1005,90 @@ fun PhysicalGoodsReceiptDialog(
     errorMessage: String? = null,
     onConfirmGrnWithResult: ((operationId: String, productId: String, receivedQty: Int, batchNote: String, lineId: String?, onComplete: (Result<StockMovement>) -> Unit) -> Unit)? = null,
     onConfirmGrnExactResult: ((operationId: String, productId: String, receivedQty: BigDecimal, batchNote: String, lineId: String?) -> Result<StockMovement>)? = null,
+    reviewLineId: String? = null,
     onConfirmGrnExactWithResult: ((operationId: String, productId: String, receivedQty: BigDecimal, batchNote: String, lineId: String?, onComplete: (Result<StockMovement>) -> Unit) -> Unit)? = null
 ) {
-    var submissionId by rememberSaveable(bill.id) { mutableStateOf(UUID.randomUUID().toString()) }
+    val session = LocalReceiptSession.current
+    val observed = androidx.compose.runtime.key(session) { session?.state?.collectAsState()?.value }
 
     // Multi-line support: select active line
-    val lines = bill.effectiveLines
-    var selectedLineId by rememberSaveable(bill.id) {
-        mutableStateOf(lines.firstOrNull { (it.quantityExact - it.receivedQuantityExact) > BigDecimal.ZERO }?.id ?: lines.firstOrNull()?.id ?: "")
+    val lines = if (reviewLineId != null) {
+        listOf(bill.lines.singleOrNull { it.id == reviewLineId && (bill.isReceived || it.isReceived) } ?: return)
+    } else bill.effectiveLines
+    if (lines.isEmpty()) return
+    var selectedLineId by rememberSaveable(bill.id, reviewLineId) {
+        mutableStateOf(lines.firstOrNull { it.pendingQuantityExact > BigDecimal.ZERO }?.id ?: lines.firstOrNull()?.id ?: "")
     }
 
     val selectedLine = remember(lines, selectedLineId) {
         lines.firstOrNull { it.id == selectedLineId } ?: lines.firstOrNull()
     }
 
-    val expectedProduct = remember(products, selectedLine) {
-        products.firstOrNull { it.id == selectedLine?.productId && it.isStockTracked }
+    val lineKey = selectedLine?.id.orEmpty()
+    val attempt = observed?.takeIf { it.bill == bill.id && it.line == lineKey }
+    LaunchedEffect(session, bill.id, lineKey, observed?.busy) {
+        if (attempt == null) session?.open(bill.id, lineKey)
     }
+    fun closeReceipt() {
+        session?.dismiss(attempt)
+        onDismiss()
+    }
+    LaunchedEffect(attempt?.confirmed) {
+        if (attempt?.confirmed == true) closeReceipt()
+    }
+    val pending = attempt?.pending
+    val ready = session == null || (attempt != null && !attempt.loading && !attempt.blocked && !attempt.confirmed && attempt.completed.isEmpty())
+    val submissionId = attempt?.operation ?: if (session == null) {
+        rememberSaveable(bill.id, lineKey) { UUID.randomUUID().toString() }
+    } else ""
+
+    val listedProduct = remember(products, selectedLine) {
+        products.firstOrNull { it.id == selectedLine?.productId }
+    }
+    // Resolve only a fresh attempt. Replays use the saved terms even without catalog access.
+    val lookupId = selectedLine?.productId?.takeIf {
+        session != null && ready && pending == null && listedProduct == null && reviewLineId == null &&
+            !bill.isReceived && !selectedLine.isReceived && selectedLine.pendingQuantityExact.signum() > 0
+    }
+    var resolvedProduct by remember(session, submissionId, lineKey, lookupId) { mutableStateOf<Product?>(null) }
+    var checkingProduct by remember(session, submissionId, lineKey, lookupId) { mutableStateOf(lookupId != null) }
+    LaunchedEffect(session, submissionId, lineKey, lookupId) {
+        if (session != null && lookupId != null) {
+            resolvedProduct = session.resolveProduct(lookupId)
+            checkingProduct = false
+        }
+    }
+    val expectedProduct = listedProduct?.takeIf { it.isStockTracked } ?: resolvedProduct
 
     val maxReceivableQtyExact = if (selectedLine != null) {
-        (selectedLine.quantityExact - selectedLine.receivedQuantityExact).coerceAtLeast(BigDecimal.ZERO)
+        selectedLine.pendingQuantityExact
     } else {
         bill.pendingQuantityExact.coerceAtLeast(BigDecimal.ZERO)
     }
     val maxReceivableQty = maxReceivableQtyExact.toInt().coerceAtLeast(0)
-    var receivingQtyText by rememberSaveable(bill.id, selectedLineId) {
+    var editableQty by rememberSaveable(bill.id, selectedLineId) {
         mutableStateOf(maxReceivableQtyExact.stripTrailingZeros().toPlainString())
     }
+    val receivingQtyText = pending?.quantity?.stripTrailingZeros()?.toPlainString() ?: editableQty
     val receivingQtyExact = receivingQtyText.toBigDecimalOrNull()
-    val isQtyValid = receivingQtyExact != null && receivingQtyExact > BigDecimal.ZERO && receivingQtyExact <= maxReceivableQtyExact
+    val isQtyValid = receivingQtyExact != null && receivingQtyExact > BigDecimal.ZERO && (pending != null || receivingQtyExact <= maxReceivableQtyExact) &&
+        receivingQtyExact.stripTrailingZeros().scale() <= 6 &&
+        (onConfirmGrnExactWithResult != null || onConfirmGrnExactResult != null ||
+            runCatching { receivingQtyExact.intValueExact() }.isSuccess)
     val receivingQty = receivingQtyExact?.toInt() ?: 0
 
-    var batchNote by rememberSaveable(bill.id) {
+    var editableNote by rememberSaveable(bill.id) {
         mutableStateOf("استلام مخزني مطابق للفاتورة ${WesternFormatters.formatBillCode(bill.billNumber)}")
     }
-    var isSubmittingGrn by rememberSaveable(bill.id) { mutableStateOf(false) }
+    val batchNote = pending?.note ?: editableNote
+    var localBusy by remember(bill.id) { mutableStateOf(false) }
+    val isSubmittingGrn = observed?.busy == true || localBusy
     var grnInlineError by rememberSaveable(bill.id) { mutableStateOf(errorMessage) }
-    val canConfirm = !bill.isReceived && expectedProduct != null && maxReceivableQtyExact > BigDecimal.ZERO
+    val originalOnly = reviewLineId != null || bill.isReceived || selectedLine?.isReceived == true ||
+        (pending != null && expectedProduct == null)
+    val canConfirm = ready && if (originalOnly) {
+        pending != null && onConfirmGrnExactWithResult != null && selectedLine != null
+    } else expectedProduct != null && (pending != null || maxReceivableQtyExact > BigDecimal.ZERO)
 
     val previouslyReceivedExact = selectedLine?.receivedQuantityExact ?: bill.receivedQuantityExact
     val previouslyReceived = previouslyReceivedExact.toInt()
@@ -904,9 +1096,13 @@ fun PhysicalGoodsReceiptDialog(
     val remainingAfterThis = remainingAfterThisExact.toInt()
 
     AlertDialog(
+        // Measure against the display like BillDialog so the editable form can resize
+        // without cycling through platform wrap-content window constraints.
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+        modifier = Modifier.padding(horizontal = 16.dp),
         onDismissRequest = {
             if (!isSubmittingGrn) {
-                onDismiss()
+                closeReceipt()
             }
         },
         shape = RoundedCornerShape(12.dp),
@@ -924,7 +1120,50 @@ fun PhysicalGoodsReceiptDialog(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                val currentError = grnInlineError ?: errorMessage
+                if (attempt != null && attempt.completed.isNotEmpty()) {
+                    Text(lang.tr(
+                        "تم تأكيد الاستلام. قد تكون الكمية المتبقية غير محدثة. راجع السندات ولا تسجل البضاعة نفسها مرة أخرى.",
+                        "Receipt confirmed. The remaining quantity may be out of date. Review these receipts and do not receive the same goods twice."
+                    ))
+                    attempt.completed.forEach { (id, receipt) ->
+                        val quantity = receipt.quantity.stripTrailingZeros().toPlainString()
+                        Text(lang.tr(
+                            "سند $id • ${receipt.date} • الكمية $quantity • المستودع ${receipt.warehouse}",
+                            "Receipt $id • ${receipt.date} • Quantity $quantity • Warehouse ${receipt.warehouse}"
+                        ))
+                        if (receipt.note.isNotBlank()) Text(receipt.note)
+                    }
+                    if (!originalOnly && maxReceivableQtyExact.signum() > 0) {
+                        TextButton(
+                            onClick = {
+                                editableQty = ""
+                                editableNote = ""
+                                session?.acknowledge(attempt)
+                            },
+                            modifier = Modifier.testTag("grn_review_confirmed")
+                        ) {
+                            Text(lang.tr("راجعت السندات وأريد تسجيل استلام جديد", "I reviewed these receipts. Start a new receipt"))
+                        }
+                    }
+                }
+                val currentError = when {
+                    attempt?.completed?.isNotEmpty() == true -> null
+                    attempt?.blocked == true -> lang.tr(
+                        "تعذر التحقق من الاستلام السابق. راجع سجل الاستلام مع المسؤول قبل المتابعة.",
+                        "Cannot verify the previous receipt. Check receipt history with a manager before continuing."
+                    )
+                    pending != null -> lang.tr(
+                        "الاستلام غير مؤكد. أعد المحاولة بنفس البيانات فقط. التاريخ ${pending.date}، المستودع ${pending.warehouse}",
+                        "Receipt unconfirmed. Retry only the original receipt dated ${pending.date} for warehouse ${pending.warehouse}."
+                    )
+                    reviewLineId != null && ready -> lang.tr(
+                        "لا يوجد استلام سابق بانتظار التأكيد لهذا السطر.", "No unconfirmed receipt for this line."
+                    )
+                    attempt?.failed == true -> lang.tr("لم يتم الاستلام. راجع البيانات وصححها ثم أعد المحاولة.",
+                        "Receipt unsuccessful. Check and correct the details before trying again.")
+                    session != null -> null
+                    else -> grnInlineError ?: errorMessage
+                }
                 if (!currentError.isNullOrBlank()) {
                     Surface(
                         shape = RoundedCornerShape(8.dp),
@@ -957,12 +1196,13 @@ fun PhysicalGoodsReceiptDialog(
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         items(lines, key = { it.id }) { line ->
-                            val linePendingExact = (line.quantityExact - line.receivedQuantityExact).coerceAtLeast(BigDecimal.ZERO)
+                            val linePendingExact = line.pendingQuantityExact
                             FilterChip(
                                 selected = line.id == selectedLineId,
+                                enabled = !isSubmittingGrn,
                                 onClick = {
                                     selectedLineId = line.id
-                                    receivingQtyText = linePendingExact.stripTrailingZeros().toPlainString()
+                                    editableQty = linePendingExact.stripTrailingZeros().toPlainString()
                                 },
                                 label = {
                                     Text("${line.name(lang)} (${linePendingExact.stripTrailingZeros().toPlainString()})")
@@ -974,8 +1214,18 @@ fun PhysicalGoodsReceiptDialog(
                     }
                 }
 
-                if (expectedProduct != null) {
-                    val unitStr = expectedProduct.unit(lang)
+                if (originalOnly && selectedLine != null && (reviewLineId != null || pending != null)) {
+                    Text(selectedLine.name(lang))
+                    if (pending != null) {
+                        Text(lang.tr("الكمية الأصلية", "Original quantity") +
+                            " • " + receivingQtyText + " " + selectedLine.documentUnitName.orEmpty(),
+                            modifier = Modifier.testTag("grn_original_quantity"))
+                        if (pending.note.isNotBlank()) Text(pending.note, modifier = Modifier.testTag("grn_original_note"))
+                    } else if (attempt == null || attempt.loading) {
+                        Text(lang.tr("جارٍ التحقق من الاستلام…", "Checking receipt…"))
+                    }
+                } else if (expectedProduct != null) {
+                    val unitStr = selectedLine?.documentUnitName ?: expectedProduct.unit(lang)
                     Surface(
                         shape = RoundedCornerShape(10.dp),
                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
@@ -1047,11 +1297,12 @@ fun PhysicalGoodsReceiptDialog(
                         }
                     }
 
-                    if (maxReceivableQtyExact > BigDecimal.ZERO) {
+                    if (pending != null || maxReceivableQtyExact > BigDecimal.ZERO) {
                         SelectAllNumericOutlinedTextField(
                             value = receivingQtyText,
+                            enabled = ready && pending == null && !isSubmittingGrn,
                             onValueChange = {
-                                receivingQtyText = WesternFormatters.sanitizeWesternDigits(it)
+                                editableQty = WesternFormatters.sanitizeWesternDigits(it)
                                 grnInlineError = null
                             },
                             label = { Text(lang.tr("الكمية المستلمة الآن", "Quantity Received Now")) },
@@ -1066,7 +1317,8 @@ fun PhysicalGoodsReceiptDialog(
 
                         OutlinedTextField(
                             value = batchNote,
-                            onValueChange = { batchNote = it },
+                            enabled = ready && pending == null && !isSubmittingGrn,
+                            onValueChange = { editableNote = it },
                             label = { Text(lang.tr("ملاحظة الاستلام المخزني", "Receipt Note")) },
                             singleLine = true,
                             shape = RoundedCornerShape(10.dp),
@@ -1087,8 +1339,8 @@ fun PhysicalGoodsReceiptDialog(
                             val orderedDisplay = (selectedLine?.quantityExact ?: bill.expectedQuantityExact).stripTrailingZeros().toPlainString()
                             Text(
                                 text = lang.tr(
-                                    "تم استلام هذا البند بالكامل مخزنياً ($prevDisplay من $orderedDisplay).",
-                                    "This line has been fully received ($prevDisplay of $orderedDisplay)."
+                                    "لا توجد كمية متبقية للاستلام (المستلم $prevDisplay من $orderedDisplay).",
+                                    "Nothing left to receive ($prevDisplay of $orderedDisplay received)."
                                 ),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1096,7 +1348,12 @@ fun PhysicalGoodsReceiptDialog(
                             )
                         }
                     }
-                } else {
+                } else if (checkingProduct || (session != null && (attempt == null || attempt.loading))) {
+                    Text(lang.tr("جارٍ التحقق من الاستلام…", "Checking receipt…"))
+                } else if (lookupId != null) {
+                    Text(lang.tr("تعذر التحقق من تتبع مخزون الصنف. أغلق السند وأعد المحاولة.",
+                        "Cannot verify stock tracking. Close and reopen the receipt to retry."))
+                } else if (session == null || ready) {
                     Text(
                         text = lang.tr(
                             "هذه الفاتورة لا تحتوي على صنف محدد قابل للتتبع المخزني.",
@@ -1112,16 +1369,25 @@ fun PhysicalGoodsReceiptDialog(
             Button(
                 onClick = {
                     val prod = expectedProduct
-                    if (!isSubmittingGrn && canConfirm && prod != null) {
-                        isSubmittingGrn = true
+                    if (!isSubmittingGrn && canConfirm) {
+                        if (session != null && attempt != null && onConfirmGrnExactWithResult != null) {
+                            val productId = selectedLine?.productId ?: return@Button
+                            session.submit(attempt) { complete ->
+                                onConfirmGrnExactWithResult(submissionId, productId, checkNotNull(receivingQtyExact),
+                                    batchNote, lineKey) { complete(it.isSuccess) }
+                            }
+                            return@Button
+                        }
+                        if (originalOnly || prod == null) return@Button
+                        localBusy = true
                         grnInlineError = null
                         val lineIdToConfirm = selectedLine?.id?.takeIf { it.isNotBlank() } ?: bill.lines.firstOrNull()?.id
                         val finalQtyExact = receivingQtyExact ?: BigDecimal.valueOf(receivingQty.toLong())
                         if (onConfirmGrnExactWithResult != null) {
                             onConfirmGrnExactWithResult(submissionId, prod.id, finalQtyExact, batchNote, lineIdToConfirm) { result ->
-                                isSubmittingGrn = false
+                                localBusy = false
                                 if (result.isSuccess) {
-                                    onDismiss()
+                                    closeReceipt()
                                 } else {
                                     val rawErr = result.exceptionOrNull()?.message ?: lang.tr(
                                         "فشل تأكيد الاستلام المخزني، يُرجى التحقق وإعادة المحاولة",
@@ -1137,9 +1403,9 @@ fun PhysicalGoodsReceiptDialog(
                             }
                         } else if (onConfirmGrnExactResult != null) {
                             val result = onConfirmGrnExactResult(submissionId, prod.id, finalQtyExact, batchNote, lineIdToConfirm)
-                            isSubmittingGrn = false
+                            localBusy = false
                             if (result.isSuccess) {
-                                onDismiss()
+                                closeReceipt()
                             } else {
                                 val rawErr = result.exceptionOrNull()?.message ?: lang.tr(
                                     "فشل تأكيد الاستلام المخزني، يُرجى التحقق وإعادة المحاولة",
@@ -1154,9 +1420,9 @@ fun PhysicalGoodsReceiptDialog(
                             }
                         } else if (onConfirmGrnWithResult != null) {
                             onConfirmGrnWithResult(submissionId, prod.id, receivingQty, batchNote, lineIdToConfirm) { result ->
-                                isSubmittingGrn = false
+                                localBusy = false
                                 if (result.isSuccess) {
-                                    onDismiss()
+                                    closeReceipt()
                                 } else {
                                     val rawErr = result.exceptionOrNull()?.message ?: lang.tr(
                                         "فشل تأكيد الاستلام المخزني، يُرجى التحقق وإعادة المحاولة",
@@ -1172,9 +1438,9 @@ fun PhysicalGoodsReceiptDialog(
                             }
                         } else if (onConfirmGrnResult != null) {
                             val result = onConfirmGrnResult(submissionId, prod.id, receivingQty, batchNote, lineIdToConfirm)
-                            isSubmittingGrn = false
+                            localBusy = false
                             if (result.isSuccess) {
-                                onDismiss()
+                                closeReceipt()
                             } else {
                                 val rawErr = result.exceptionOrNull()?.message ?: lang.tr(
                                     "فشل تأكيد الاستلام المخزني، يُرجى التحقق وإعادة المحاولة",
@@ -1201,7 +1467,12 @@ fun PhysicalGoodsReceiptDialog(
                     .testTag("confirm_grn_submit_button")
             ) {
                 Text(
-                    text = lang.tr("تأكيد الاستلام المخزني", "Confirm Goods Receipt"),
+                    text = when {
+                        isSubmittingGrn -> lang.tr("جارٍ الإرسال…", "Submitting…")
+                        reviewLineId != null && pending == null -> lang.tr("مراجعة الاستلام", "Review receipt")
+                        pending != null -> lang.tr("إعادة محاولة الاستلام السابق", "Retry original receipt")
+                        else -> lang.tr("تأكيد الاستلام المخزني", "Confirm Goods Receipt")
+                    },
                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
                 )
             }
@@ -1210,7 +1481,7 @@ fun PhysicalGoodsReceiptDialog(
             TextButton(
                 onClick = {
                     if (!isSubmittingGrn) {
-                        onDismiss()
+                        closeReceipt()
                     }
                 },
                 enabled = !isSubmittingGrn,
@@ -1279,20 +1550,27 @@ fun PhysicalGoodsReceiptDialog(
     )
 }
 
-/**
- * Data class representing a temporary line entered in the purchase dialog.
- */
-data class EnteredPurchaseLine(
-    val product: Product,
-    var quantityText: String = "1",
-    var unitCostText: String = ""
-) {
-    val quantity: Int get() = quantityText.toIntOrNull() ?: 0
-    val unitCost: Double get() = unitCostText.toDoubleOrNull() ?: 0.0
-    val lineTotal: BigDecimal get() = if (quantity > 0 && unitCost >= 0.0) {
-        BigDecimal(unitCost.toString()).multiply(BigDecimal(quantity)).setScale(2, RoundingMode.HALF_UP)
-    } else BigDecimal.ZERO
+// Validate grouping before the shared formatter removes separators.
+private val purchaseNumber = Regex(
+    """[0-9٠-٩۰-۹]+(?:[.٫][0-9٠-٩۰-۹]+|,[0-9٠-٩۰-۹]{1,2})?|[.٫][0-9٠-٩۰-۹]+""" +
+        """|[0-9٠-٩۰-۹]{1,3}(?:,[0-9٠-٩۰-۹]{3})+(?:[.][0-9٠-٩۰-۹]+)?""" +
+        """|[0-9٠-٩۰-۹]{1,3}(?:٬[0-9٠-٩۰-۹]{3})+(?:٫[0-9٠-٩۰-۹]+)?""" +
+        """|[0-9٠-٩۰-۹]{1,3}(?:[.][0-9٠-٩۰-۹]{3})+,[0-9٠-٩۰-۹]+"""
+)
+
+internal fun purchaseDecimal(input: String, scale: Int): BigDecimal? {
+    val text = input.trim()
+    if (!purchaseNumber.matches(text)) return null
+    if (text.count { it == ',' } == 1 && '.' !in text && text.substringAfter(',').length == 3) return null
+    return WesternFormatters.sanitizeWesternDigits(text).toBigDecimalOrNull()?.takeIf {
+        it <= purchaseMoneyMax && it.stripTrailingZeros().scale() <= scale
+    }
 }
+
+internal fun purchasePayment(input: String, minorUnits: Int): BigDecimal? =
+    purchaseDecimal(input.ifBlank { "0" }, 2)?.takeIf {
+        PaymentDecimalConsistency.fitsCashEntry(it, minorUnits)
+    }
 
 enum class PurchaseBillMode {
     STRUCTURED,
@@ -1307,7 +1585,7 @@ val PurchaseLineListSaver: Saver<SnapshotStateList<PurchaseLineItem>, Any> = lis
                 line.productNameAr,
                 line.productNameEn,
                 line.quantity,
-                line.unitCostIls,
+                requireNotNull(line.unitCostExact).toPlainString(),
                 line.receivedQuantity,
                 line.id
             )
@@ -1323,7 +1601,7 @@ val PurchaseLineListSaver: Saver<SnapshotStateList<PurchaseLineItem>, Any> = lis
                     productNameAr = items[1] as String,
                     productNameEn = items[2] as String,
                     quantity = (items[3] as Number).toInt(),
-                    unitCostIls = (items[4] as Number).toDouble(),
+                    unitCostExact = items[4].toString().toBigDecimal(),
                     receivedQuantity = (items[5] as Number).toInt(),
                     id = items[6] as String
                 )
@@ -1340,17 +1618,18 @@ fun ReceivePurchaseBillDialog(
     onConfirmBill: ((supplierId: String, itemsSummary: String, totalIls: Double, paidNowIls: Double, expectedProductId: String?, expectedQuantity: Int) -> Boolean)? = null,
     onConfirmStructuredBill: ((supplierId: String, lines: List<PurchaseLineItem>, paidNowIls: Double, note: String) -> Result<PurchaseBill>)? = null,
     onConfirmBillWithResult: ((supplierId: String, itemsSummary: String, totalIls: Double, paidNowIls: Double, expectedProductId: String?, expectedQuantity: Int, onComplete: (Boolean) -> Unit) -> Unit)? = null,
-    onConfirmStructuredBillWithResult: ((supplierId: String, lines: List<PurchaseLineItem>, paidNowIls: Double, note: String, onComplete: (Result<PurchaseBill>) -> Unit) -> Unit)? = null,
+    onConfirmStructuredBillWithResult: ((supplierId: String, lines: List<PurchaseLineItem>, paidNowIls: BigDecimal, note: String, onComplete: (Result<PurchaseBill>) -> Unit) -> Unit)? = null,
     onSearchSuppliers: ((String) -> Unit)? = null,
     onSearchProducts: ((String) -> Unit)? = null
 ) {
+    if (!state.currentSession.canRecordPurchase()) return
     val lang = state.language
     val suppliers = state.suppliers
 
+    val supportsFinancialOnly = state.currentSession.isDemoSession
     var billMode by rememberSaveable { mutableStateOf(PurchaseBillMode.STRUCTURED) }
-    var submissionId by rememberSaveable { mutableStateOf(UUID.randomUUID().toString()) }
-    var selectedSupplierId by rememberSaveable(state.selectedSupplierForDetail?.id) {
-        mutableStateOf(state.selectedSupplierForDetail?.id ?: suppliers.firstOrNull()?.id ?: state.supplierSearchResults?.firstOrNull()?.id ?: "")
+    var selectedSupplierId by rememberSaveable {
+        mutableStateOf(state.purchaseFormSupplierId ?: suppliers.firstOrNull()?.id ?: state.supplierSearchResults?.firstOrNull()?.id ?: "")
     }
     var purchaseDesc by rememberSaveable { mutableStateOf("") }
     var freeformTotal by rememberSaveable { mutableStateOf("") }
@@ -1358,7 +1637,8 @@ fun ReceivePurchaseBillDialog(
     var linkedProductId by rememberSaveable { mutableStateOf<String?>(null) }
     var linkedQuantityText by rememberSaveable { mutableStateOf("") }
     var unitCostText by rememberSaveable { mutableStateOf("") }
-    var isSubmitting by rememberSaveable { mutableStateOf(false) }
+    var localSubmitting by remember { mutableStateOf(false) }
+    val isSubmitting = localSubmitting || state.submittingPurchaseFormId != null
     var inlineError by rememberSaveable { mutableStateOf<String?>(null) }
 
     val isServerSearchEnabled = onSearchProducts != null && !state.currentSession.isDemoSession
@@ -1384,18 +1664,15 @@ fun ReceivePurchaseBillDialog(
 
     val structuredLines = rememberSaveable(saver = PurchaseLineListSaver) { mutableStateListOf<PurchaseLineItem>() }
 
-    val derivedTotal: BigDecimal = structuredLines.fold(BigDecimal.ZERO) { acc, l ->
-        acc.add(BigDecimal(l.unitCostIls.toString()).multiply(BigDecimal(l.quantity.toString())))
-    }.setScale(2, RoundingMode.HALF_UP)
-
-    val totalVal: Double = if (billMode == PurchaseBillMode.STRUCTURED) {
-        derivedTotal.toDouble()
-    } else {
-        freeformTotal.toDoubleOrNull() ?: 0.0
-    }
-
-    val paidVal = if (purchasePaid.isBlank()) 0.0 else (purchasePaid.toDoubleOrNull() ?: -1.0)
-    val isPaidValid = paidVal >= 0.0 && (totalVal == 0.0 || paidVal <= totalVal + 0.001)
+    val minorUnits = state.businessInfo.defaultCurrencyMinorUnits
+    val currencyLabel = state.businessInfo.defaultCurrency.let { if (it == "ILS") "₪" else it }
+    val derivedTotal = structuredLines.structuredTotal(minorUnits)
+    val totalVal = if (billMode == PurchaseBillMode.STRUCTURED) derivedTotal ?: BigDecimal.ZERO
+        else purchaseDecimal(freeformTotal, minOf(2, minorUnits)) ?: BigDecimal.ZERO
+    val numberHint = lang.tr("اكتب 1000 للألف أو 1.25 للكسر", "Use 1000 for one thousand or 1.25 for a decimal")
+    val payment = purchasePayment(purchasePaid, minorUnits)
+    val paidVal = payment ?: BigDecimal.ZERO
+    val isPaidValid = payment != null && paidVal <= totalVal
 
     val effectiveDesc = if (billMode == PurchaseBillMode.STRUCTURED) {
         purchaseDesc.ifBlank {
@@ -1405,19 +1682,17 @@ fun ReceivePurchaseBillDialog(
         purchaseDesc.trim()
     }
 
-    val isFormValid = selectedSupplierId.isNotBlank() && (if (billMode == PurchaseBillMode.STRUCTURED) {
-        structuredLines.isNotEmpty() && totalVal > 0.0 && isPaidValid && effectiveDesc.isNotBlank()
+    val selectedSupplier = suppliers.firstOrNull { it.id == selectedSupplierId }
+        ?: state.supplierSearchResults?.firstOrNull { it.id == selectedSupplierId }
+    val isFormValid = selectedSupplier != null && selectedSupplier.id.isNotBlank() && (if (billMode == PurchaseBillMode.STRUCTURED) {
+        structuredLines.isNotEmpty() && totalVal > BigDecimal.ZERO && isPaidValid && effectiveDesc.isNotBlank()
     } else {
-        effectiveDesc.isNotBlank() && totalVal > 0.0 && isPaidValid
+        supportsFinancialOnly && effectiveDesc.isNotBlank() && totalVal > BigDecimal.ZERO && isPaidValid
     })
 
-    val payableAdded = if (totalVal > 0.0 && isPaidValid) {
-        BigDecimal(totalVal.toString())
-            .subtract(BigDecimal(paidVal.toString()))
-            .setScale(2, RoundingMode.HALF_UP)
-            .toDouble()
-            .coerceAtLeast(0.0)
-    } else 0.0
+    val payableAdded = totalVal.subtract(paidVal)
+    val payableText = "\u2066${payableAdded.setScale(minorUnits).toPlainString()} $currencyLabel\u2069"
+    val paidText = "\u2066${paidVal.setScale(2).toPlainString()} $currencyLabel\u2069"
 
     AlertDialog(
         onDismissRequest = {
@@ -1470,7 +1745,7 @@ fun ReceivePurchaseBillDialog(
                     )
                     FilterChip(
                         selected = billMode == PurchaseBillMode.FINANCIAL_ONLY,
-                        enabled = !isSubmitting,
+                        enabled = supportsFinancialOnly && !isSubmitting,
                         onClick = {
                             billMode = PurchaseBillMode.FINANCIAL_ONLY
                             inlineError = null
@@ -1478,6 +1753,17 @@ fun ReceivePurchaseBillDialog(
                         label = { Text(lang.tr("قيد مالي فقط", "Financial-Only Bill"), style = MaterialTheme.typography.labelSmall) },
                         shape = RoundedCornerShape(8.dp),
                         modifier = Modifier.testTag("purchase_bill_mode_financial")
+                    )
+                }
+
+                if (!supportsFinancialOnly) {
+                    Text(
+                        lang.tr(
+                            "القيد المالي فقط غير متاح. اختر فاتورة أصناف مخزنية وأضف الأصناف.",
+                            "Financial-only bills are unavailable. Select Itemized Stock Bill and add products."
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
 
@@ -1503,17 +1789,9 @@ fun ReceivePurchaseBillDialog(
                     } else suppliers
                 }
 
-                val allKnownSuppliers = remember(suppliers, state.supplierSearchResults) {
-                    (suppliers + (state.supplierSearchResults ?: emptyList())).distinctBy { it.id }
-                }
-                val finalChips = remember(displayedSuppliers, selectedSupplierId, allKnownSuppliers) {
-                    if (selectedSupplierId.isNotBlank() && displayedSuppliers.none { it.id == selectedSupplierId }) {
-                        val selectedSup = allKnownSuppliers.find { it.id == selectedSupplierId }
-                        if (selectedSup != null) listOf(selectedSup) + displayedSuppliers else displayedSuppliers
-                    } else {
-                        displayedSuppliers
-                    }
-                }
+                val finalChips = if (selectedSupplier != null && displayedSuppliers.none { it.id == selectedSupplier.id }) {
+                    listOf(selectedSupplier) + displayedSuppliers
+                } else displayedSuppliers
 
                 if (onSearchSuppliers != null) {
                     Column(
@@ -1527,6 +1805,7 @@ fun ReceivePurchaseBillDialog(
                         )
                         OutlinedTextField(
                             value = supplierPickerSearch,
+                            enabled = !isSubmitting,
                             onValueChange = {
                                 supplierPickerSearch = it
                                 onSearchSuppliers.invoke(it)
@@ -1569,6 +1848,7 @@ fun ReceivePurchaseBillDialog(
                                 )
                                 TextButton(
                                     onClick = { onSearchSuppliers.invoke(supplierPickerSearch) },
+                                    enabled = !isSubmitting,
                                     modifier = Modifier.heightIn(min = 28.dp)
                                 ) {
                                     Text(lang.tr("إعادة المحاولة", "Retry"), style = MaterialTheme.typography.labelSmall)
@@ -1782,6 +2062,7 @@ fun ReceivePurchaseBillDialog(
                             )
                             TextButton(
                                 onClick = { onSearchProducts?.invoke(productSearchQuery) },
+                                enabled = !isSubmitting,
                                 modifier = Modifier.testTag("purchase_product_search_retry_button")
                             ) {
                                 Text(lang.tr("إعادة المحاولة", "Retry"), style = MaterialTheme.typography.labelSmall)
@@ -1826,7 +2107,7 @@ fun ReceivePurchaseBillDialog(
                                             purchaseDesc = "توريد ${p.name(lang)}"
                                         }
                                         if (unitCostText.isBlank()) {
-                                            unitCostText = WesternFormatters.formatNumber(p.costIls).removeSuffix(".00")
+                                            unitCostText = p.costExact?.stripTrailingZeros()?.toPlainString().orEmpty()
                                         }
                                         if (linkedQuantityText.isBlank()) {
                                             linkedQuantityText = "1"
@@ -1841,14 +2122,21 @@ fun ReceivePurchaseBillDialog(
                     }
 
                     if (linkedProductId != null) {
+                        val candidateQty = purchaseDecimal(linkedQuantityText, 0)?.stripTrailingZeros()
+                            ?.toPlainString()?.toIntOrNull() ?: 0
+                        val invalidQty = linkedQuantityText.isNotBlank() && candidateQty <= 0
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             SelectAllNumericOutlinedTextField(
                                 value = linkedQuantityText,
+                                isError = invalidQty,
+                                supportingText = if (invalidQty) {
+                                    { Text(lang.tr("أدخل عددًا صحيحًا موجبًا مثل 1000", "Enter a positive whole number like 1000")) }
+                                } else null,
                                 onValueChange = {
-                                    linkedQuantityText = WesternFormatters.sanitizeWesternDigits(it)
+                                    linkedQuantityText = it
                                     inlineError = null
                                 },
                                 enabled = !isSubmitting,
@@ -1862,12 +2150,16 @@ fun ReceivePurchaseBillDialog(
                             )
                             SelectAllNumericOutlinedTextField(
                                 value = unitCostText,
+                                isError = unitCostText.isNotBlank() && purchaseDecimal(unitCostText, 6) == null,
+                                supportingText = if (unitCostText.isNotBlank() && purchaseDecimal(unitCostText, 6) == null) {
+                                    { Text(numberHint) }
+                                } else null,
                                 onValueChange = {
-                                    unitCostText = WesternFormatters.sanitizeWesternDigits(it)
+                                    unitCostText = it
                                     inlineError = null
                                 },
                                 enabled = !isSubmitting,
-                                label = { Text(lang.tr("تكلفة الوحدة (₪)", "Unit Cost (₪)")) },
+                                label = { Text(lang.tr("تكلفة الوحدة ($currencyLabel)", "Unit Cost ($currencyLabel)")) },
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                 singleLine = true,
                                 shape = RoundedCornerShape(10.dp),
@@ -1878,17 +2170,16 @@ fun ReceivePurchaseBillDialog(
                         }
 
                         val candidateProd = trackedProducts.firstOrNull { it.id == linkedProductId }
-                        val candidateQty = linkedQuantityText.toIntOrNull() ?: 0
-                        val candidateCostDouble = unitCostText.toDoubleOrNull()
-                        val isCostEntered = unitCostText.isNotBlank() && candidateCostDouble != null && candidateCostDouble >= 0.0 && !candidateCostDouble.isNaN() && !candidateCostDouble.isInfinite()
+                        val candidateCost = purchaseDecimal(unitCostText, 6)
+                        val isCostEntered = candidateCost != null
                         val canAddCandidate = candidateProd != null && candidateQty > 0 && isCostEntered
 
                         OutlinedButton(
                             onClick = {
                                 val p = candidateProd ?: return@OutlinedButton
                                 val q = candidateQty
-                                val c = candidateCostDouble ?: return@OutlinedButton
-                                if (q > 0 && c >= 0.0) {
+                                val c = candidateCost ?: return@OutlinedButton
+                                if (q > 0) {
                                     // Preserve exact priced lines with unique line identity
                                     structuredLines.add(
                                         PurchaseLineItem(
@@ -1896,7 +2187,7 @@ fun ReceivePurchaseBillDialog(
                                             productNameAr = p.nameAr,
                                             productNameEn = p.nameEn,
                                             quantity = q,
-                                            unitCostIls = c,
+                                            unitCostExact = c,
                                             receivedQuantity = 0,
                                             id = UUID.randomUUID().toString()
                                         )
@@ -1947,7 +2238,7 @@ fun ReceivePurchaseBillDialog(
                                                 style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold)
                                             )
                                             Text(
-                                                "${line.quantity} × ${(line.unitCostExact?.toPlainString() ?: "—")} = ${(line.totalCostExact?.toPlainString() ?: "—")}",
+                                                "${line.quantity} × ${(line.unitCostExact?.toPlainString() ?: "—")} = ${(line.totalAt(minorUnits)?.toPlainString() ?: "—")}",
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
@@ -1978,13 +2269,13 @@ fun ReceivePurchaseBillDialog(
                 // Authoritative Total Field
                 SelectAllNumericOutlinedTextField(
                     value = if (billMode == PurchaseBillMode.STRUCTURED) {
-                        if (structuredLines.isNotEmpty()) derivedTotal.toPlainString() else ""
+                        if (structuredLines.isNotEmpty()) derivedTotal?.toPlainString() ?: "—" else ""
                     } else {
                         freeformTotal
                     },
                     onValueChange = {
                         if (billMode == PurchaseBillMode.FINANCIAL_ONLY) {
-                            freeformTotal = WesternFormatters.sanitizeWesternDigits(it)
+                            freeformTotal = it
                             inlineError = null
                         }
                     },
@@ -1993,22 +2284,25 @@ fun ReceivePurchaseBillDialog(
                     label = {
                         Text(
                             if (billMode == PurchaseBillMode.STRUCTURED) {
-                                lang.tr("إجمالي الفاتورة (₪) [محسوب تلقائياً من الأصناف]", "Bill Total (₪) [Calculated from Lines]")
+                                lang.tr("إجمالي الفاتورة ($currencyLabel) [محسوب تلقائياً من الأصناف]", "Bill Total ($currencyLabel) [Calculated from Lines]")
                             } else {
-                                lang.tr("إجمالي الفاتورة (₪) *", "Bill Total (₪) *")
+                                lang.tr("إجمالي الفاتورة ($currencyLabel) *", "Bill Total ($currencyLabel) *")
                             }
                         )
                     },
                     supportingText = if (billMode == PurchaseBillMode.STRUCTURED) {
                         {
                             Text(
-                                lang.tr(
+                                if (derivedTotal == null) lang.tr("راجع كميات الأصناف وتكاليفها", "Check line quantities and costs")
+                                else lang.tr(
                                     "القيمة محسوبة ومطابقة لبنود الأصناف لمنع أي تباين مالي",
                                     "Authoritative total derived strictly from line items"
                                 ),
                                 style = MaterialTheme.typography.labelSmall
                             )
                         }
+                    } else if (freeformTotal.isNotBlank() && purchaseDecimal(freeformTotal, minOf(2, minorUnits)) == null) {
+                        { Text(numberHint) }
                     } else null,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
@@ -2024,12 +2318,19 @@ fun ReceivePurchaseBillDialog(
 
                 SelectAllNumericOutlinedTextField(
                     value = purchasePaid,
+                    isError = !isPaidValid,
+                    supportingText = if (isPaidValid) null else ({
+                        Text(if (payment == null && ',' in purchasePaid) numberHint else if (payment == null) lang.tr(
+                            "أدخل مبلغاً غير سالب بدقة العملة المسموحة",
+                            "Enter a non-negative amount with up to ${minOf(2, minorUnits)} decimal places"
+                        ) else lang.tr("المدفوع يتجاوز إجمالي الفاتورة", "Payment exceeds bill total"))
+                    }),
                     onValueChange = {
-                        purchasePaid = WesternFormatters.sanitizeWesternDigits(it)
+                        purchasePaid = it
                         inlineError = null
                     },
                     enabled = !isSubmitting,
-                    label = { Text(lang.tr("المدفوع نقداً الآن من الصندوق (₪)", "Paid Cash Now (₪)")) },
+                    label = { Text(lang.tr("المدفوع نقداً الآن من الصندوق ($currencyLabel)", "Paid Cash Now ($currencyLabel)")) },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
                     shape = RoundedCornerShape(10.dp),
@@ -2042,7 +2343,7 @@ fun ReceivePurchaseBillDialog(
                         .testTag("purchase_bill_paid_input")
                 )
 
-                if (totalVal > 0.0 && isPaidValid) {
+                if (totalVal > BigDecimal.ZERO && isPaidValid) {
                     Surface(
                         shape = RoundedCornerShape(8.dp),
                         color = MaterialTheme.colorScheme.surfaceVariant,
@@ -2050,11 +2351,11 @@ fun ReceivePurchaseBillDialog(
                     ) {
                         Text(
                             text = lang.tr(
-                                "ذمة المورد: ${StitchBidiUtils.formatIls(payableAdded)} • مدفوع: ${StitchBidiUtils.formatIls(paidVal)}",
-                                "Payable: ${StitchBidiUtils.formatIls(payableAdded)} • Paid: ${StitchBidiUtils.formatIls(paidVal)}"
+                                "ذمة المورد: $payableText • مدفوع: $paidText",
+                                "Payable: $payableText • Paid: $paidText"
                             ),
                             style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = if (payableAdded > 0.005) TraderTheme.financial.debit else TraderTheme.financial.income,
+                            color = if (payableAdded > BigDecimal.ZERO) TraderTheme.financial.debit else TraderTheme.financial.income,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
                         )
                     }
@@ -2088,19 +2389,19 @@ fun ReceivePurchaseBillDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    if (!isSubmitting && isFormValid) {
-                        isSubmitting = true
+                    if (!isSubmitting && isFormValid && selectedSupplier != null) {
+                        // The structured callback acquires its ViewModel lock synchronously.
+                        localSubmitting = billMode != PurchaseBillMode.STRUCTURED || onConfirmStructuredBillWithResult == null
                         inlineError = null
 
                         if (billMode == PurchaseBillMode.STRUCTURED) {
                             if (structuredLines.isEmpty()) {
-                                isSubmitting = false
+                                localSubmitting = false
                                 inlineError = lang.tr("يُرجى إضافة صنف واحد على الأقل", "Please add at least one line item")
                                 return@Button
                             }
                             if (onConfirmStructuredBillWithResult != null) {
-                                onConfirmStructuredBillWithResult(selectedSupplierId, structuredLines.toList(), paidVal, effectiveDesc) { res ->
-                                    isSubmitting = false
+                                onConfirmStructuredBillWithResult(selectedSupplier.id, structuredLines.toList(), paidVal, effectiveDesc) { res ->
                                     if (res.isSuccess) {
                                         onDismiss()
                                     } else {
@@ -2108,28 +2409,28 @@ fun ReceivePurchaseBillDialog(
                                     }
                                 }
                             } else if (onConfirmStructuredBill != null) {
-                                val res = onConfirmStructuredBill(selectedSupplierId, structuredLines.toList(), paidVal, effectiveDesc)
-                                isSubmitting = false
+                                val res = onConfirmStructuredBill(selectedSupplier.id, structuredLines.toList(), paidVal.toDouble(), effectiveDesc)
+                                localSubmitting = false
                                 if (res.isSuccess) {
                                     onDismiss()
                                 } else {
                                     inlineError = res.exceptionOrNull()?.message ?: lang.tr("فشل قيد الفاتورة", "Failed to record bill")
                                 }
                             } else {
-                                isSubmitting = false
+                                localSubmitting = false
                                 inlineError = "Structured bill handler not provided"
                             }
                         } else {
                             if (onConfirmBillWithResult != null) {
                                 onConfirmBillWithResult(
-                                    selectedSupplierId,
+                                    selectedSupplier.id,
                                     effectiveDesc,
-                                    totalVal,
-                                    paidVal,
+                                    totalVal.toDouble(),
+                                    paidVal.toDouble(),
                                     null,
                                     0
                                 ) { success ->
-                                    isSubmitting = false
+                                    localSubmitting = false
                                     if (success) {
                                         onDismiss()
                                     } else {
@@ -2140,14 +2441,14 @@ fun ReceivePurchaseBillDialog(
                                 }
                             } else if (onConfirmBill != null) {
                                 val success = onConfirmBill(
-                                    selectedSupplierId,
+                                    selectedSupplier.id,
                                     effectiveDesc,
-                                    totalVal,
-                                    paidVal,
+                                    totalVal.toDouble(),
+                                    paidVal.toDouble(),
                                     null,
                                     0
                                 )
-                                isSubmitting = false
+                                localSubmitting = false
                                 if (success) {
                                     onDismiss()
                                 } else {
@@ -2156,7 +2457,7 @@ fun ReceivePurchaseBillDialog(
                                     }
                                 }
                             } else {
-                                isSubmitting = false
+                                localSubmitting = false
                                 inlineError = "Financial bill handler not provided"
                             }
                         }
@@ -2210,10 +2511,11 @@ fun SupplierEditorDialog(
     var phone by rememberSaveable(initialSupplier?.id) {
         mutableStateOf(initialSupplier?.phone ?: initialDraft?.properties?.get("phone").toNullableString() ?: "")
     }
+    var isSubmitting by rememberSaveable(initialSupplier?.id) { mutableStateOf(false) }
     val isValid = name.isNotBlank() || isRecovering
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!isSubmitting) onDismiss() },
         shape = RoundedCornerShape(12.dp),
         title = {
             Text(
@@ -2240,7 +2542,7 @@ fun SupplierEditorDialog(
                 OutlinedTextField(
                     value = name,
                     onValueChange = { name = it },
-                    enabled = !isRecovering,
+                    enabled = !isRecovering && !isSubmitting,
                     label = { Text(lang.tr("اسم المورد *", "Supplier Name *")) },
                     singleLine = true,
                     shape = RoundedCornerShape(10.dp),
@@ -2249,7 +2551,7 @@ fun SupplierEditorDialog(
                         .testTag("supplier_name_input")
                 )
                 OutlinedTextField(
-                    enabled = companyEditable && !isRecovering,
+                    enabled = companyEditable && !isRecovering && !isSubmitting,
                     supportingText = { if (!companyEditable) Text(lang.tr("غير متاح (لا يُحفظ على الخادم)", "Unavailable (not saved on server)")) },
                     value = company,
                     onValueChange = { company = it },
@@ -2263,7 +2565,7 @@ fun SupplierEditorDialog(
                 OutlinedTextField(
                     value = phone,
                     onValueChange = { phone = WesternFormatters.sanitizeWesternDigits(it) },
-                    enabled = !isRecovering,
+                    enabled = !isRecovering && !isSubmitting,
                     label = { Text(lang.tr("رقم الهاتف", "Phone Number")) },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
                     singleLine = true,
@@ -2277,12 +2579,14 @@ fun SupplierEditorDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    if (isValid) {
+                    if (!isSubmitting && isValid) {
                         val trimmedName = name.trim()
                         val trimmedCompany = if (companyEditable) company.trim() else ""
                         val trimmedPhone = phone.trim()
                         if (onSaveWithResult != null) {
+                            isSubmitting = true
                             onSaveWithResult(trimmedName, trimmedCompany, trimmedPhone) { success ->
+                                isSubmitting = false
                                 if (success) {
                                     onDismiss()
                                 }
@@ -2292,7 +2596,7 @@ fun SupplierEditorDialog(
                         }
                     }
                 },
-                enabled = isValid,
+                enabled = !isSubmitting && isValid,
                 shape = RoundedCornerShape(10.dp),
                 modifier = Modifier
                     .heightIn(min = 48.dp)
@@ -2303,7 +2607,8 @@ fun SupplierEditorDialog(
         },
         dismissButton = {
             TextButton(
-                onClick = onDismiss,
+                onClick = { if (!isSubmitting) onDismiss() },
+                enabled = !isSubmitting,
                 modifier = Modifier.heightIn(min = 48.dp)
             ) {
                 Text(lang.tr("إلغاء", "Cancel"))
@@ -2370,8 +2675,7 @@ fun PurchaseReturnPreviewDialog(
 fun PurchaseBillRow(
     bill: PurchaseBill,
     lang: AppLanguage,
-    canReceiveStock: Boolean = false,
-    onOpenReceiveGoodsDialog: (() -> Unit)? = null
+    onOpenBill: () -> Unit
 ) {
     Card(
         shape = RoundedCornerShape(12.dp),
@@ -2402,25 +2706,28 @@ fun PurchaseBillRow(
                         ),
                         color = MaterialTheme.colorScheme.primary
                     )
-                    val hasExpectedSku = (!bill.expectedProductId.isNullOrBlank() && bill.expectedQuantity > 0) ||
-                        bill.lines.any { it.quantity > 0 }
-                    val totalExpected = if (bill.lines.isNotEmpty()) bill.lines.sumOf { l -> l.quantity } else bill.expectedQuantity
-                    val totalReceived = if (bill.lines.isNotEmpty()) bill.lines.sumOf { l -> l.receivedQuantity } else bill.receivedQuantity
+                    val hasExpectedSku = bill.effectiveLines.isNotEmpty()
+                    val pending = bill.effectiveLines.joinToString(" • ") {
+                        "${it.pendingQuantityExact.stripTrailingZeros().toPlainString()} ${it.documentUnitName.orEmpty()}".trim()
+                    }
 
                     StitchBadge(
                         text = when {
+                            !bill.isPosted -> lang.billStatus(bill.status)
                             bill.isReceived -> lang.tr("تم استلام البضاعة (GRN)", "Goods Received (GRN)")
                             bill.isPartiallyReceived -> lang.tr(
-                                "استلام جزئي (${WesternFormatters.formatInt(totalReceived)}/${WesternFormatters.formatInt(totalExpected)})",
-                                "Partial GRN (${WesternFormatters.formatInt(totalReceived)}/${WesternFormatters.formatInt(totalExpected)})"
+                                "استلام جزئي (المتبقي $pending)",
+                                "Partial GRN ($pending pending)"
                             )
+                            bill.summaryOnly -> lang.tr("افتح الفاتورة لتفاصيل الاستلام", "Open bill for receipt details")
                             hasExpectedSku -> lang.tr(
-                                "بانتظار استلام (${WesternFormatters.formatInt(totalExpected - totalReceived)} وحدة)",
-                                "Pending GRN (${WesternFormatters.formatInt(totalExpected - totalReceived)} units)"
+                                "بانتظار استلام ($pending)",
+                                "Pending GRN ($pending)"
                             )
                             else -> lang.tr("قيد مالي فقط", "Financial only")
                         },
                         tone = when {
+                            !bill.isPosted -> StitchBadgeTone.NEUTRAL
                             bill.isReceived -> StitchBadgeTone.SUCCESS
                             bill.isPartiallyReceived -> StitchBadgeTone.WARNING
                             hasExpectedSku -> StitchBadgeTone.WARNING
@@ -2443,6 +2750,7 @@ fun PurchaseBillRow(
                 color = MaterialTheme.colorScheme.onSurface
             )
 
+            if (!bill.isPosted) return@Column
             if (bill.lines.isNotEmpty()) {
                 Column(
                     modifier = Modifier
@@ -2456,12 +2764,12 @@ fun PurchaseBillRow(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text(
-                                text = "• ${line.name(lang)} (×${line.quantity})",
+                                text = "• ${line.name(lang)} (×${line.quantityExact.stripTrailingZeros().toPlainString()})",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Text(
-                                text = "${(line.unitCostExact?.toPlainString() ?: "—")}/${lang.tr("وحدة", "unit")}",
+                                text = "${(line.unitCostExact?.toPlainString() ?: "—")}/${line.documentUnitName ?: lang.tr("وحدة", "unit")}",
                                 style = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoFontFamily),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -2478,17 +2786,17 @@ fun PurchaseBillRow(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "${lang.tr("القيمة:", "Total:")} ${StitchBidiUtils.formatCurrency(bill.totalExact, bill.currency, bill.currencyMinorUnits)}",
+                    text = "${lang.tr("القيمة:", "Total:")} ${StitchBidiUtils.formatHumanMoney2dp(bill.totalExact, bill.currency, lang)}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Text(
-                    text = "${lang.tr("دُفع نقداً:", "Paid Cash:")} ${StitchBidiUtils.formatCurrency(bill.paidExact, bill.currency, bill.currencyMinorUnits)}",
+                    text = "${lang.tr("دُفع نقداً:", "Paid Cash:")} ${StitchBidiUtils.formatHumanMoney2dp(bill.paidExact, bill.currency, lang)}",
                     style = MaterialTheme.typography.bodySmall,
                     color = if (bill.paidExact > BigDecimal.ZERO) TraderTheme.financial.income else MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Text(
-                    text = "${lang.tr("ذمة للمورد:", "Payable:")} ${StitchBidiUtils.formatCurrency(bill.remainingPayableExact, bill.currency, bill.currencyMinorUnits)}",
+                    text = "${lang.tr("ذمة للمورد:", "Payable:")} ${StitchBidiUtils.formatHumanMoney2dp(bill.remainingPayableExact, bill.currency, lang)}",
                     style = MaterialTheme.typography.bodySmall.copy(
                         fontWeight = FontWeight.Bold
                     ),
@@ -2496,30 +2804,12 @@ fun PurchaseBillRow(
                 )
             }
 
-            val canConfirmExpectedSku = !bill.isReceived &&
-                ((!bill.expectedProductId.isNullOrBlank() && bill.expectedQuantity > 0) || bill.lines.any { it.quantity > it.receivedQuantity }) &&
-                canReceiveStock &&
-                onOpenReceiveGoodsDialog != null
-
-            if (canConfirmExpectedSku) {
-                OutlinedButton(
-                    onClick = onOpenReceiveGoodsDialog!!,
-                    shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .testTag("open_grn_dialog_button_${bill.billNumber}")
-                ) {
-                    Text(
-                        text = lang.tr(
-                            "استلام بضاعة للمستودع (GRN)",
-                            "Receive Goods to Stock (GRN)"
-                        ),
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
+            OutlinedButton(
+                onClick = onOpenBill,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                    .testTag("open_bill_${bill.id}")
+            ) {
+                Text(lang.tr("عرض تفاصيل الفاتورة", "View bill details"))
             }
         }
     }
@@ -2586,7 +2876,7 @@ fun SupplierPaymentRow(
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 Text(
-                    text = WesternFormatters.formatIls(payment.amountIls),
+                    text = StitchBidiUtils.formatHumanMoney2dp(payment.amountExact, payment.currency, lang),
                     style = MaterialTheme.typography.titleMedium.copy(
                         fontWeight = FontWeight.Bold
                     ),
@@ -2600,4 +2890,77 @@ fun SupplierPaymentRow(
             }
         }
     }
+}
+
+@Composable
+internal fun PurchaseRecoveryDialog(
+    state: TraderUiState,
+    check: () -> Unit,
+    acknowledge: () -> Unit,
+    dismiss: () -> Unit
+) {
+    val lang = state.language
+    if (!state.currentSession.canRecordPurchase()) {
+        AlertDialog(
+            onDismissRequest = dismiss,
+            title = { Text(lang.tr("الشراء السابق", "Previous purchase")) },
+            text = {
+                Text(lang.tr(
+                    "حُفظ طلب الشراء على هذا الجهاز. اطلب من المسؤول استعادة صلاحيات الشراء وعرض التكلفة قبل المتابعة. لا تُدخل الشراء مرة أخرى.",
+                    "The purchase request is saved on this device. Ask an administrator to restore purchase and cost access before continuing. Do not enter it again."
+                ))
+            },
+            confirmButton = { TextButton(onClick = dismiss) { Text(lang.tr("إغلاق", "Close")) } }
+        )
+        return
+    }
+    val bill = state.recoveredPurchase
+    val review = state.purchaseReview
+    AlertDialog(
+        onDismissRequest = { if (!state.checkingPurchase) dismiss() },
+        title = { Text(lang.tr("الشراء السابق", "Previous purchase")) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                if (review != null) {
+                    if (review.requiresReentry) {
+                        Text(lang.tr("لم يُرسل هذا الشراء. لم تُحفظ بيانات المورد والدفع. سنحتفظ بالبنود مشفّرة عند بدء إدخال جديد.",
+                            "This purchase was never sent. Supplier and payment details weren’t saved. Starting over keeps the saved lines encrypted."))
+                    } else {
+                        Text(lang.tr("أعد إرسال نفس الطلب فقط إذا كانت التفاصيل صحيحة.", "Retry this same purchase only if these terms are correct."))
+                    }
+                    Text(lang.tr("الشركة", "Company") + " · " + review.company)
+                    review.supplier?.let { supplier ->
+                        Text(lang.tr("المورد", "Supplier") + " · " + supplier)
+                        state.suppliers.find { it.id == supplier }?.let { Text(lang.tr(it.nameAr, it.nameEn)) }
+                    }
+                    Text(lang.tr("الصنف · الكمية × تكلفة الوحدة", "Product · quantity × unit cost"))
+                    val products = state.products.associateBy { it.id }
+                    review.lines.forEach { line ->
+                        products[line.product]?.let { Text(lang.tr(it.nameAr, it.nameEn)) }
+                        Text("\u2066${line.product} · ${line.quantity} × ${line.unitCost}\u2069")
+                    }
+                    review.paid?.let { Text(lang.tr("المدفوع", "Paid now") + " · " + it) }
+                    review.account?.let { Text(lang.tr("الحساب", "Account") + " · " + it) }
+                }
+                Text(when {
+                    bill != null -> lang.tr("تم تسجيل الفاتورة رقم ${bill.billNumber}", "Bill ${bill.billNumber} was recorded.")
+                    state.checkingPurchase -> lang.tr("جارٍ التحقق…", "Checking…")
+                    state.purchaseCheckFailed -> lang.tr("تعذّر تأكيد التفاصيل. حاول لاحقًا.", "Couldn’t confirm details. Try later.")
+                    review != null -> ""
+                    else -> lang.tr("تحقق من الفاتورة السابقة قبل بدء شراء جديد.", "Check the previous bill before starting another purchase.")
+                })
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = if (bill == null) check else acknowledge, enabled = !state.checkingPurchase) {
+                Text(when {
+                    review?.requiresReentry == true -> lang.tr("بدء إدخال جديد", "Start over")
+                    review != null -> lang.tr("تأكيد وإعادة المحاولة", "Confirm and retry")
+                    bill == null -> lang.tr("تحقق", "Check")
+                    else -> lang.tr("فهمت", "Understood")
+                })
+            }
+        },
+        dismissButton = { TextButton(enabled = !state.checkingPurchase, onClick = dismiss) { Text(lang.tr("لاحقًا", "Later")) } }
+    )
 }

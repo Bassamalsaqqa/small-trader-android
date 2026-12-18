@@ -1,5 +1,7 @@
 package com.example.ui.staff
 
+import com.example.BuildConfig
+
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.Checkbox
 import androidx.compose.ui.semantics.Role
@@ -82,6 +84,13 @@ fun StaffSignInScreen(
     initialRememberSession: Boolean = false
 ) {
     val lang = uiState.language
+    val signInError = when (uiState.signInFailure) {
+        SignInFailure.DENIED -> lang.tr(
+            "تعذر تسجيل الدخول. تحقق من بياناتك واستخدم الحساب المخصص لهذا الجهاز، أو تواصل مع المدير.",
+            "Sign-in failed. Check your details and use the account assigned to this device, or contact your manager."
+        )
+        null -> uiState.errorMessage
+    }
     val passwordFocus = remember { FocusRequester() }
     val focusManager = LocalFocusManager.current
 
@@ -166,7 +175,7 @@ fun StaffSignInScreen(
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = lang.tr("مساحة استعلام الموظفين", "Staff Read Workspace"),
+                        text = lang.tr("تسجيل الدخول إلى حسابك", "Sign in to your account"),
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Medium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -175,7 +184,7 @@ fun StaffSignInScreen(
                     Spacer(modifier = Modifier.height(24.dp))
 
                     // Inline Error Banner
-                    if (uiState.errorMessage != null) {
+                    if (signInError != null) {
                         Card(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -186,7 +195,7 @@ fun StaffSignInScreen(
                             )
                         ) {
                             Text(
-                                text = uiState.errorMessage,
+                                text = signInError,
                                 color = MaterialTheme.colorScheme.onErrorContainer,
                                 fontSize = 13.sp,
                                 modifier = Modifier.padding(12.dp)
@@ -321,6 +330,14 @@ fun StaffSignInScreen(
                             )
                         }
                     }
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Text(
+                        text = lang.tr("الإصدار", "Version") +
+                            " \u2066${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})\u2069",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.testTag("staff_signin_version")
+                    )
                 }
             }
         }

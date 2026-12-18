@@ -1,5 +1,8 @@
 package com.example
 
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performScrollTo
@@ -28,6 +31,144 @@ import org.robolectric.RobolectricTestRunner
 
 @RunWith(RobolectricTestRunner::class)
 class MerchantRound3ComposeUiTest {
+    @Test
+    fun physicalGoodsReceiptDialog_restoredWhileBusyHandlesRejectionLossDismissalAndSuccess() {
+        val repo = OfflineDemoTraderRepository()
+        val bill = repo.getPurchaseBills().first { it.expectedProductId != null && it.pendingQuantity > 2 }
+        val visible = androidx.compose.runtime.mutableStateOf(true)
+        var pending: com.example.data.ProductionTraderRepository.ReceiptDraft? = null
+        var completed = emptyMap<String, com.example.data.ProductionTraderRepository.ReceiptDraft>()
+        val session = com.example.viewmodel.ReceiptSession(
+            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined)
+        ) { _, _ -> com.example.data.ProductionTraderRepository.ReceiptHistory(pending, completed) }
+        val keys = mutableListOf<String>()
+        lateinit var complete: (Result<StockMovement>) -> Unit
+        val restoration = androidx.compose.ui.test.junit4.StateRestorationTester(composeTestRule)
+        restoration.setContent {
+            SmallTraderTheme(darkTheme = false, isRtl = false) {
+                androidx.compose.runtime.CompositionLocalProvider(com.example.ui.screens.LocalReceiptSession provides session) {
+                    if (visible.value) PhysicalGoodsReceiptDialog(
+                        bill = bill, products = repo.getProducts(), lang = AppLanguage.EN,
+                        onDismiss = { visible.value = false },
+                        onConfirmGrnExactWithResult = { key, _, _, _, _, callback ->
+                            keys.add(key)
+                            complete = callback
+                        }
+                    )
+                }
+            }
+        }
+        val submit = composeTestRule.onNodeWithTag("confirm_grn_submit_button")
+        val qty = composeTestRule.onNodeWithTag("grn_qty_input")
+        submit.performClick()
+        restoration.emulateSavedInstanceStateRestore()
+        submit.assertIsNotEnabled()
+        submit.performClick()
+        composeTestRule.runOnIdle {
+            assertEquals(1, keys.size)
+            complete(Result.failure(IllegalArgumentException("Rejected")))
+        }
+        submit.assertIsEnabled()
+        qty.performTextClearance()
+        qty.performTextInput("1")
+        submit.performClick()
+        composeTestRule.runOnIdle {
+            assertTrue(keys.first() != keys.last())
+            pending = com.example.data.ProductionTraderRepository.ReceiptDraft(
+                keys.last(), java.math.BigDecimal.ONE, "Lot A", "2026-01-01", "W1"
+            )
+            complete(Result.failure(IllegalStateException("Lost ACK")))
+        }
+        composeTestRule.onNodeWithText("Cancel").performClick()
+        composeTestRule.runOnIdle { visible.value = true }
+        qty.assertIsNotEnabled().assertTextContains("1")
+        composeTestRule.onNodeWithTag("grn_note_input").assertTextContains("Lot A")
+        submit.performClick()
+        restoration.emulateSavedInstanceStateRestore()
+        submit.assertIsNotEnabled()
+        composeTestRule.runOnIdle {
+            assertEquals(3, keys.size)
+            assertEquals(keys[1], keys[2])
+            completed = mapOf("GRN-1" to checkNotNull(pending))
+            pending = null
+            complete(Result.success(StockMovement("ok", "p", "2026-01-01", 1, "", "", 1)))
+        }
+        composeTestRule.runOnIdle { assertFalse(visible.value) }
+        composeTestRule.runOnIdle { visible.value = true }
+        submit.assertIsNotEnabled()
+        qty.assertIsNotEnabled()
+        composeTestRule.onNodeWithText("Receipt GRN-1", substring = true).assertExists()
+        val review = composeTestRule.onNodeWithTag("grn_review_confirmed")
+        review.performScrollTo().performClick()
+        submit.assertIsNotEnabled()
+        qty.performTextInput("1")
+        composeTestRule.onNodeWithText("Cancel").performClick()
+        composeTestRule.runOnIdle { visible.value = true }
+        submit.assertIsNotEnabled()
+        review.performScrollTo().performClick()
+        qty.performTextInput("1")
+        submit.assertIsEnabled()
+        submit.performClick()
+        composeTestRule.runOnIdle { assertTrue(keys[3] != keys[2]) }
+    }
+
+
+    @Test
+    fun physicalGoodsReceipt_purchasesRequiresReview() = reviewRoute(false)
+
+    @Test
+    fun physicalGoodsReceipt_supplierRequiresReviewInArabic() = reviewRoute(true)
+
+    private fun reviewRoute(supplierRoute: Boolean) {
+        val repo = OfflineDemoTraderRepository()
+        val bill = repo.getPurchaseBills().first { it.expectedProductId != null && it.pendingQuantity > 2 }
+        val supplier = repo.getSuppliers().first { it.id == bill.supplierId }
+        val state = TraderUiState(
+            language = if (supplierRoute) AppLanguage.AR else AppLanguage.EN,
+            currentSession = repo.getCurrentSession(), suppliers = listOf(supplier),
+            selectedSupplierForDetail = supplier, purchaseBills = listOf(bill), products = repo.getProducts()
+        )
+        val prior = com.example.data.ProductionTraderRepository.ReceiptDraft(
+            "previous", java.math.BigDecimal.ONE, "Lot A", "2026-01-01", "W1"
+        )
+        val session = com.example.viewmodel.ReceiptSession(
+            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined)
+        ) { _, _ -> com.example.data.ProductionTraderRepository.ReceiptHistory(completed = mapOf("R1" to prior)) }
+        val keys = mutableListOf<String>()
+        val send: (String, String, java.math.BigDecimal, String, String, String?, (Result<StockMovement>) -> Unit) -> Unit =
+            { _, _, _, _, key, _, _ -> keys.add(key) }
+        composeTestRule.setContent {
+            SmallTraderTheme(darkTheme = false, isRtl = supplierRoute) {
+                androidx.compose.runtime.CompositionLocalProvider(com.example.ui.screens.LocalReceiptSession provides session) {
+                    if (supplierRoute) com.example.ui.screens.SupplierDetailScreen(
+                        state, onBack = {}, onOpenReceivePurchaseDialog = {},
+                        onConfirmGoodsReceiptResult = { _, _, _, _, _, _ -> error("Unexpected integer fallback") },
+                        onConfirmGoodsReceiptWithResult = send
+                    ) else com.example.ui.screens.PurchasesScreen(
+                        state, onNewPurchase = {}, onSupplier = {}, onConfirmPhysicalGoodsReceiptWithResult = send
+                    )
+                }
+            }
+        }
+        if (supplierRoute) {
+            composeTestRule.onNodeWithTag("open_bill_${bill.id}").performScrollTo().performClick()
+            composeTestRule.onNodeWithTag("receive_goods_button").performClick()
+        } else {
+            composeTestRule.onNodeWithTag("purchase_bill_${bill.id}").performClick()
+            composeTestRule.onNodeWithTag("receive_goods_button").performClick()
+        }
+        val submit = composeTestRule.onNodeWithTag("confirm_grn_submit_button")
+        submit.assertIsNotEnabled()
+        composeTestRule.onNodeWithText(if (supplierRoute) "سند R1" else "Receipt R1", substring = true).assertExists()
+        composeTestRule.onNodeWithTag("grn_review_confirmed").performScrollTo().performClick()
+        submit.assertIsNotEnabled()
+        composeTestRule.onNodeWithTag("grn_qty_input").performTextInput("1")
+        submit.performClick()
+        composeTestRule.runOnIdle {
+            assertTrue(keys.single() != prior.operation)
+            assertEquals(setOf(prior.operation), session.state.value?.reviewedReceipts)
+        }
+    }
 
     @get:Rule
     val composeTestRule = createComposeRule()

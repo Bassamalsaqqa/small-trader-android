@@ -55,7 +55,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.data.mobile.merchantread.MerchantReadAdapter
 import com.example.model.AppLanguage
+import com.example.model.InvoicePaymentStatus
 import com.example.model.InvoiceRecord
 import com.example.model.Product
 import com.example.model.UserRole
@@ -64,6 +66,8 @@ import com.example.ui.components.StitchBadge
 import com.example.ui.components.StitchBadgeTone
 import com.example.ui.components.StitchBidiUtils
 import com.example.ui.components.StitchCard
+import com.example.ui.components.basketPreview
+import com.example.ui.components.pendingAmount
 import com.example.ui.theme.MonoFontFamily
 import com.example.ui.theme.TraderTheme
 import com.example.viewmodel.TraderUiState
@@ -117,8 +121,8 @@ fun HomeScreen(
     val readStatus = state.readStatusFor(TraderScreen.HOME)
     val lang = state.language
     val canViewReports = state.currentSession.canViewReports()
-    val canManageSuppliers = state.currentSession.canManageSuppliers()
-    val hasActiveBasket = state.basketItemCount > 0
+    val canRecordPurchase = state.currentSession.canRecordPurchase()
+    val hasActiveBasket = state.basketItemCountExact > BigDecimal.ZERO
     val isDark = state.isDarkTheme
     var isSummaryExpanded by rememberSaveable { mutableStateOf(false) }
 
@@ -322,8 +326,8 @@ fun HomeScreen(
                             Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
                                 Text(
                                     text = lang.tr(
-                                        "متابعة البيع (${state.basketItemCount})",
-                                        "Resume Sale (${state.basketItemCount})"
+                                        "متابعة البيع (${WesternFormatters.formatQuantity(state.basketItemCountExact)})",
+                                        "Resume Sale (${WesternFormatters.formatQuantity(state.basketItemCountExact)})"
                                     ),
                                     style = MaterialTheme.typography.titleSmall.copy(fontSize = 15.sp),
                                     fontWeight = FontWeight.Bold
@@ -337,7 +341,7 @@ fun HomeScreen(
                         }
 
                         Text(
-                            text = WesternFormatters.formatIls(state.basketNetTotalIls),
+                            text = state.basketPreview(state.basketNetTotalExact, state.basket.pendingAmount()),
                             style = MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp),
                             fontWeight = FontWeight.Bold
                         )
@@ -769,7 +773,7 @@ fun HomeScreen(
         }
 
         // 5. AUTHORIZED PURCHASE AFFORDANCE (OWNER / MANAGER ONLY)
-        if (canManageSuppliers) {
+        if (canRecordPurchase) {
             item {
                 Surface(
                     onClick = onOpenPurchase,
@@ -827,7 +831,26 @@ fun HomeScreen(
         }
 
         // 6. LOW STOCK ATTENTION CARD (CARD-CONTAINED, STRICTLY NO RESTOCK MUTATION)
-        if (state.lowStockProducts.isNotEmpty()) {
+        // The server authorizes an aggregate only. A catalog page cannot identify its members.
+        val liveCount = state.liveLowStockCount
+        if (liveCount != null && liveCount > 0) {
+            item {
+                val count = WesternFormatters.formatInt(liveCount)
+                Surface(
+                    modifier = Modifier.fillMaxWidth().testTag("home_live_low_stock"),
+                    shape = RoundedCornerShape(12.dp),
+                    color = TraderTheme.financial.warningContainer,
+                    contentColor = TraderTheme.financial.onWarningContainer
+                ) {
+                    Text(
+                        text = lang.tr("عدد الأصناف منخفضة المخزون: $count", "Low stock items: $count"),
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        } else if (!isLiveSession && state.lowStockProducts.isNotEmpty()) {
             item {
                 val warnBg = if (isDark) TraderTheme.financial.warningContainer else Color(0xFFFFF7ED)
                 val warnBorder = if (isDark) TraderTheme.financial.warning.copy(alpha = 0.35f) else Color(0xFFFED7AA)
@@ -979,31 +1002,7 @@ fun HomeScreen(
                     if (isLiveSession && liveMetrics?.recentInvoices != null && liveMetrics.recentInvoices.isNotEmpty()) {
                         Column(modifier = Modifier.fillMaxWidth()) {
                             liveMetrics.recentInvoices.take(2).forEachIndexed { index, rec ->
-                                val invRecord = InvoiceRecord(
-                                    id = rec.id.value,
-                                    invoiceNumber = rec.invoiceNumber.filter { it.isDigit() }.toIntOrNull() ?: 0,
-                                    timestamp = rec.date,
-                                    items = emptyList(),
-                                    subtotalExact = rec.total,
-                                    discountExact = java.math.BigDecimal.ZERO,
-                                    netTotalExact = rec.total,
-                                    cashReceivedExact = rec.paid,
-                                    changeReturnedExact = java.math.BigDecimal.ZERO,
-                                    customerId = "",
-                                    customerNote = rec.customerName,
-                                    cashierNameAr = "",
-                                    cashierNameEn = "",
-                                    isPaidInFull = rec.isPaidInFull,
-                                    remainingDebitExact = rec.remaining,
-                                    serverInvoiceUlid = rec.id.value,
-                                    serverInvoiceNumber = rec.invoiceNumber,
-                                    serverPaymentUlid = null,
-                                    serverPaymentReceiptNumber = null,
-                                    serverPostedAt = rec.date,
-                                    outboxStatus = "CONFIRMED",
-                                    hasLocalTenderDetails = false,
-                                    currency = rec.currency
-                                )
+                                val invRecord = MerchantReadAdapter.toDomainInvoiceRecord(rec)
                                 RecentLiveInvoiceRow(
                                     invoice = rec,
                                     lang = lang,
@@ -1081,33 +1080,75 @@ fun RecentInvoiceRow(
     onClick: () -> Unit
 ) {
     val txCurrency = invoice.normalizedCurrency
-    val paidAmount = if (invoice.hasLocalTenderDetails) invoice.cashReceivedExact else invoice.settledPaidExact
-    val isPartial = paidAmount.signum() > 0 && !invoice.isPaidInFull
-    val statusTone = when {
-        invoice.isPaidInFull -> StitchBadgeTone.SUCCESS
-        isPartial -> StitchBadgeTone.WARNING
-        else -> StitchBadgeTone.DANGER
+    val paidAmount = if (invoice.serverPaidExact != null || !invoice.hasLocalTenderDetails) {
+        invoice.settledPaidExact
+    } else {
+        invoice.cashReceivedExact
     }
-    val statusLabel = when {
-        invoice.isPaidInFull -> lang.tr("مدفوع", "Paid")
-        isPartial -> lang.tr("سداد جزئي", "Partial")
-        else -> lang.tr("ذمة", "Credit")
+    val returnedAmount = invoice.serverReturnedExact
+    val hasReturns = returnedAmount != null && returnedAmount.signum() > 0
+    val status = invoice.paymentStatus
+    val isVoidRecord = invoice.serverLifecycleStatus == "void"
+    val unissuedLabel = resolveReceiptAmounts(invoice, null).unissuedLabel(lang)
+    val statusTone = if (unissuedLabel != null) StitchBadgeTone.NEUTRAL else when (status) {
+        InvoicePaymentStatus.PAID_CASH, InvoicePaymentStatus.PAID -> StitchBadgeTone.SUCCESS
+        InvoicePaymentStatus.PARTIAL -> StitchBadgeTone.WARNING
+        InvoicePaymentStatus.SETTLED -> StitchBadgeTone.NEUTRAL
+        InvoicePaymentStatus.ON_CREDIT -> if (isVoidRecord) StitchBadgeTone.NEUTRAL else StitchBadgeTone.DANGER
+    }
+    val statusLabel = unissuedLabel ?: when (status) {
+        InvoicePaymentStatus.PAID_CASH -> lang.tr("مدفوع نقداً", "Paid Cash")
+        InvoicePaymentStatus.PAID -> lang.tr("مدفوع", "Paid")
+        InvoicePaymentStatus.PARTIAL -> lang.tr("سداد جزئي", "Partial")
+        InvoicePaymentStatus.SETTLED -> if (hasReturns) {
+            lang.tr("مرتجع بالكامل", "Returned")
+        } else {
+            lang.tr("مسواة", "Settled")
+        }
+        InvoicePaymentStatus.ON_CREDIT -> if (isVoidRecord) {
+            lang.tr("ملغاة", "Void")
+        } else {
+            lang.tr("ذمة", "Credit")
+        }
     }
 
     val customerTitle = invoice.customerNote.ifBlank {
         lang.tr("زبون نقدي", "Walk-in")
     }
 
-    val subtitle = if (isPartial) {
-        val paidStr = WesternFormatters.formatReceiptMoneyBidi(paidAmount, txCurrency, lang)
-        val remStr = WesternFormatters.formatReceiptMoneyBidi(invoice.remainingDebitExact, txCurrency, lang)
-        if (lang == AppLanguage.AR) {
-            "مسدد $paidStr • متبقي $remStr"
+    val paidStr = WesternFormatters.formatReceiptMoneyBidi(paidAmount, txCurrency, lang)
+    val remStr = WesternFormatters.formatReceiptMoneyBidi(invoice.remainingDebitExact, txCurrency, lang)
+    val retStr = returnedAmount?.takeIf { it.signum() > 0 }?.let {
+        WesternFormatters.formatReceiptMoneyBidi(it, txCurrency, lang)
+    }
+    val subtitle = if (unissuedLabel != null) customerTitle else when (status) {
+        InvoicePaymentStatus.PARTIAL -> if (retStr != null) {
+            lang.tr("مسدد $paidStr • مرتجع $retStr • متبقي $remStr", "Paid $paidStr • Ret $retStr • Due $remStr")
         } else {
-            "Paid $paidStr • Due $remStr"
+            lang.tr("مسدد $paidStr • متبقي $remStr", "Paid $paidStr • Due $remStr")
         }
-    } else {
-        "$customerTitle • ${if (invoice.isPaidInFull) lang.tr("نقداً", "Cash") else lang.tr("ذمة", "Credit")}"
+        InvoicePaymentStatus.PAID_CASH -> if (retStr != null) {
+            "$customerTitle • ${lang.tr("مسدد $paidStr • مرتجع $retStr", "Paid $paidStr • Ret $retStr")}"
+        } else {
+            "$customerTitle • ${lang.tr("نقداً", "Cash")}"
+        }
+        InvoicePaymentStatus.PAID -> if (retStr != null) {
+            "$customerTitle • ${lang.tr("مسدد $paidStr • مرتجع $retStr", "Paid $paidStr • Ret $retStr")}"
+        } else {
+            "$customerTitle • ${lang.tr("مسددة", "Paid")}"
+        }
+        InvoicePaymentStatus.SETTLED -> if (retStr != null) {
+            "$customerTitle • ${lang.tr("مرتجع $retStr • مدفوع $paidStr", "Ret $retStr • Paid $paidStr")}"
+        } else {
+            "$customerTitle • ${lang.tr("مسواة دون سداد", "Settled without payment")}"
+        }
+        InvoicePaymentStatus.ON_CREDIT -> if (retStr != null) {
+            "$customerTitle • ${lang.tr("مرتجع $retStr • متبقي $remStr", "Ret $retStr • Due $remStr")}"
+        } else if (isVoidRecord) {
+            "$customerTitle • ${lang.tr("ملغاة", "Void")}"
+        } else {
+            "$customerTitle • ${lang.tr("ذمة", "Credit")}"
+        }
     }
 
     Surface(
@@ -1193,17 +1234,9 @@ fun RecentLiveInvoiceRow(
     lang: AppLanguage,
     onClick: () -> Unit
 ) {
-    val isPartial = invoice.paid > java.math.BigDecimal.ZERO && !invoice.isPaidInFull
-    val statusTone = when {
-        invoice.isPaidInFull -> StitchBadgeTone.SUCCESS
-        isPartial -> StitchBadgeTone.WARNING
-        else -> StitchBadgeTone.DANGER
-    }
-    val statusLabel = when {
-        invoice.isPaidInFull -> lang.tr("نقداً", "Cash")
-        isPartial -> lang.tr("سداد جزئي", "Partial")
-        else -> lang.tr("ذمة", "Credit")
-    }
+    // The Home summary contract has payment amounts but no document lifecycle.
+    val statusTone = StitchBadgeTone.NEUTRAL
+    val statusLabel = lang.tr("حالة الفاتورة غير متاحة", "Invoice status unavailable")
 
     Surface(
         onClick = onClick,

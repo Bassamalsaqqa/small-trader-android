@@ -79,7 +79,7 @@ import java.util.concurrent.atomic.AtomicInteger
  *    - Strict UTF-8 decoder rejects malformed or unmappable byte sequences without replacement characters.
  * 9. Resource Management & Error Handling:
  *    - Response body streams and underlying calls are deterministically closed/canceled on all failure paths.
- *    - 401 responses with empty bodies return authoritative status code without swallowing stream errors.
+ *    - A received 401 remains authoritative even if its bounded body cannot be read or decoded.
  * 10. Cancellation & Safe Exceptions:
  *    - [CancellationException] and [VirtualMachineError] are never swallowed.
  *    - Exceptions are mapped to safe [HttpTransportException] with fixed typed categories and zero credential/token leakage.
@@ -248,6 +248,12 @@ class OkHttpTransport(
 
         // 4. Query Parameter Validation & Bounding
         val basePath = if (request.path.contains('?')) request.path.substringBefore('?') else request.path
+        if (request.path.contains('?') && request.queryParams.isNotEmpty()) {
+            throw HttpTransportException(
+                HttpTransportException.CATEGORY_SECURITY_VIOLATION,
+                "Request must not mix inline path query parameters with queryParams"
+            )
+        }
         try {
             EndpointSecurity.validateEndpointQueryParams(basePath, request.queryParams)
         } catch (e: Exception) {
@@ -353,6 +359,19 @@ class OkHttpTransport(
         }
 
         val targetUrl = buildTargetUrl(this.validatedOrigin, request.path, request.queryParams)
+        if (request.queryParams.containsKey("ids") || request.queryParams.containsKey("warehouse_id")) {
+            val rawWireQuery = targetUrl.query ?: ""
+            try {
+                EndpointSecurity.validateRawQueryString(basePath, rawWireQuery)
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                if (e is VirtualMachineError) throw e
+                throw HttpTransportException(
+                    HttpTransportException.CATEGORY_SECURITY_VIOLATION,
+                    e.message ?: "Encoded lookup query string exceeds endpoint bounds"
+                )
+            }
+        }
 
         // 6. Build OkHttp Request
         val requestBuilder = Request.Builder()
@@ -410,22 +429,24 @@ class OkHttpTransport(
                 }
             }
 
-            // Pre-check Content-Length header against 1 MiB bound
-            val contentLengthHeader = response.header("Content-Length")
-            val reportedContentLength = contentLengthHeader?.toLongOrNull() ?: response.body?.contentLength() ?: -1L
-            if (reportedContentLength > MAX_PAYLOAD_BYTES) {
-                throw HttpTransportException(
-                    HttpTransportException.CATEGORY_PAYLOAD_TOO_LARGE,
-                    "Response Content-Length ($reportedContentLength bytes) exceeds maximum limit of $MAX_PAYLOAD_BYTES bytes"
-                )
-            }
-
-            // Read Bounded UTF-8 Response Body
-            val responseBodyStream = response.body?.byteStream()
-            val responseBody = if (responseBodyStream != null) {
-                readBoundedUtf8Stream(responseBodyStream)
-            } else {
-                ""
+            val responseBody = try {
+                readResponseBody(response)
+            } catch (failure: Exception) {
+                // Keep malformed responses as failures, but never lose a known permission denial.
+                if (statusCode == 403 && (failure is IOException || failure is HttpTransportException)) {
+                    val category = when (failure) {
+                        is HttpTransportException -> failure.category
+                        is InterruptedIOException -> HttpTransportException.CATEGORY_TIMEOUT
+                        else -> HttpTransportException.CATEGORY_NETWORK_IO
+                    }
+                    throw HttpTransportException(category, "Forbidden response body unreadable", httpStatusCode = statusCode)
+                }
+                // A broken error payload cannot undo an authentication denial already on the wire.
+                // Leave isSuccess false so the failed stream is closed and the call canceled.
+                if (statusCode != 401 || (failure !is IOException && failure !is HttpTransportException)) {
+                    throw failure
+                }
+                return TransportResponse(statusCode, responseHeaders, body = "")
             }
 
             isSuccess = true
@@ -516,6 +537,18 @@ class OkHttpTransport(
         }
 
         return url
+    }
+
+    private fun readResponseBody(response: Response): String {
+        val reportedContentLength = response.header("Content-Length")?.toLongOrNull()
+            ?: response.body?.contentLength() ?: -1L
+        if (reportedContentLength > MAX_PAYLOAD_BYTES) {
+            throw HttpTransportException(
+                HttpTransportException.CATEGORY_PAYLOAD_TOO_LARGE,
+                "Response Content-Length ($reportedContentLength bytes) exceeds maximum limit of $MAX_PAYLOAD_BYTES bytes"
+            )
+        }
+        return response.body?.byteStream()?.let(::readBoundedUtf8Stream) ?: ""
     }
 
     private fun readBoundedUtf8Stream(stream: InputStream): String {

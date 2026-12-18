@@ -1,12 +1,9 @@
-import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
 import java.net.URI
 
 plugins {
   alias(libs.plugins.android.application)
   alias(libs.plugins.kotlin.compose)
   alias(libs.plugins.google.devtools.ksp)
-  alias(libs.plugins.secrets)
-  alias(libs.plugins.google.services)
 }
 
 fun escapeJavaStringLiteral(value: String): String {
@@ -45,8 +42,8 @@ android {
     applicationId = "com.aistudio.smalltrader.psdukx"
     minSdk = 24
     targetSdk = 36
-    versionCode = 7
-    versionName = "1.4.1"
+    versionCode = 16
+    versionName = "1.4.10"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -115,34 +112,40 @@ android {
     compose = true
     buildConfig = true
   }
-  testOptions { unitTests { isIncludeAndroidResources = true } }
+  testOptions {
+    unitTests {
+      isIncludeAndroidResources = true
+      all { test ->
+        val testForkEvery = project.findProperty("smalltrader.testForkEvery")?.toString()?.toLongOrNull() ?: 20L
+        test.forkEvery = testForkEvery
+        val ioParallelism = project.findProperty("smalltrader.testIoParallelism")?.toString()?.takeIf { it.isNotBlank() } ?: "8"
+        test.systemProperty("kotlinx.coroutines.io.parallelism", ioParallelism)
+        if (project.findProperty("smalltrader.lowThreadTests")?.toString()?.toBoolean() == true) {
+          test.maxParallelForks = 1
+          test.maxHeapSize = "768m"
+          test.jvmArgs(
+            "-XX:ActiveProcessorCount=1",
+            "-XX:+UseSerialGC",
+            "-XX:-TieredCompilation",
+            "-XX:CICompilerCount=1",
+            "-Xss512k",
+            "-XX:ReservedCodeCacheSize=256m"
+          )
+        }
+      }
+    }
+  }
   dependenciesInfo {
     includeInApk = false
     includeInBundle = true
   }
 }
 
-// Configure the Secrets Gradle Plugin to use .env and .env.example files
-// to match the convention used in Web projects.
-secrets {
-  propertiesFileName = ".env"
-  defaultPropertiesFileName = ".env.example"
-  ignoreList.add("FIREBASE_APPCHECK_DEBUG_TOKEN")
-}
-
-googleServices { missingGoogleServicesStrategy = MissingGoogleServicesStrategy.WARN }
-
-// Some unused dependencies are commented out below instead of being removed.
-// This makes it easy to add them back in the future if needed.
 dependencies {
   implementation(platform(libs.androidx.compose.bom))
-  // implementation(platform(libs.firebase.bom))
-  // implementation(libs.accompanist.permissions)
+  // Preserve the animation/runtime versions previously selected by Navigation.
+  implementation("androidx.compose.animation:animation:1.7.2")
   implementation(libs.androidx.activity.compose)
-  // implementation(libs.androidx.camera.camera2)
-  // implementation(libs.androidx.camera.core)
-  // implementation(libs.androidx.camera.lifecycle)
-  // implementation(libs.androidx.camera.view)
   implementation(libs.androidx.compose.material.icons.core)
   implementation(libs.androidx.compose.material.icons.extended)
   implementation(libs.androidx.compose.material3)
@@ -150,34 +153,15 @@ dependencies {
   implementation(libs.androidx.compose.ui.graphics)
   implementation(libs.androidx.compose.ui.tooling.preview)
   implementation(libs.androidx.core.ktx)
-  // implementation(libs.androidx.datastore.preferences)
   implementation(libs.androidx.lifecycle.runtime.compose)
   implementation(libs.androidx.lifecycle.runtime.ktx)
   implementation(libs.androidx.lifecycle.viewmodel.compose)
-  implementation(libs.androidx.navigation.compose)
   implementation(libs.androidx.room.ktx)
   implementation(libs.androidx.room.runtime)
-  // implementation(libs.coil.compose)
-  // implementation(libs.converter.moshi)
-  // implementation(libs.firebase.ai)
-  // Uncomment to use Firestore:
-  // implementation(libs.firebase.firestore)
 
-  // Uncomment ALL FOUR of the following dependencies together to use Firebase Auth and Google
-  // Sign-In via Credential Manager:
-  // implementation(libs.firebase.auth)
-  // implementation(libs.androidx.credentials)
-  // implementation(libs.androidx.credentials.play.services)
-  // implementation(libs.googleid)
-  // implementation(libs.firebase.appcheck.recaptcha)
-  // implementation(libs.firebase.appcheck.debug)
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.kotlinx.coroutines.core)
-  // implementation(libs.logging.interceptor)
-  // implementation(libs.moshi.kotlin)
   implementation(libs.okhttp)
-  // implementation(libs.play.services.location)
-  // implementation(libs.retrofit)
   testImplementation(libs.androidx.compose.ui.test.junit4)
   testImplementation(libs.androidx.core)
   testImplementation(libs.androidx.junit)
@@ -193,7 +177,6 @@ dependencies {
   debugImplementation(libs.androidx.compose.ui.test.manifest)
   debugImplementation(libs.androidx.compose.ui.tooling)
   ksp(libs.androidx.room.compiler)
-  // "ksp"(libs.moshi.kotlin.codegen)
 }
 
 ksp {
@@ -270,9 +253,14 @@ val requireReleaseSigning = tasks.register<RequireReleaseSigningTask>("requireRe
 }
 
 tasks.matching {
-  it.name.startsWith("packageRelease") ||
+  // AGP uses MergeResources here for compilation, lint and R8. Keep all other packaging guarded.
+  (it.name.startsWith("packageRelease") && it.name != "packageReleaseResources") ||
   it.name.startsWith("assembleRelease") ||
   it.name.startsWith("bundleRelease") ||
+  it.name.startsWith("installRelease") ||
+  it.name == "buildReleasePreBundle" ||
+  it.name == "signingConfigWriterRelease" ||
+  it.name == "writeReleaseSigningConfigVersions" ||
   it.name == "signReleaseBundle"
 }.configureEach {
   dependsOn(requireReleaseSigning)

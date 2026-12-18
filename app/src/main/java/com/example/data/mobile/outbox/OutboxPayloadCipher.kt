@@ -73,6 +73,73 @@ class OutboxPayloadCipher internal constructor(private val engine: SessionCrypto
         return event.withPayload(plain)
     }
 
+    private fun scopedMetadataAad(
+        companyId: String,
+        actorId: String,
+        deviceId: String,
+        clientEventId: String,
+        payloadDigest: String
+    ): ByteArray {
+        val output = ByteArrayOutputStream()
+        DataOutputStream(output).use { stream ->
+            listOf(
+                "small_trader:display_metadata:1",
+                companyId,
+                actorId,
+                deviceId,
+                clientEventId,
+                payloadDigest
+            ).forEach {
+                val bytes = it.toByteArray(Charsets.UTF_8)
+                if (bytes.size > 4096) throw OutboxStorageException(OutboxStorageError.OVERSIZED)
+                stream.writeInt(bytes.size)
+                stream.write(bytes)
+            }
+        }
+        return output.toByteArray()
+    }
+
+    internal fun encryptScopedMetadata(
+        companyId: String,
+        actorId: String,
+        deviceId: String,
+        clientEventId: String,
+        payloadDigest: String,
+        plaintext: ByteArray
+    ): ByteArray {
+        if (plaintext.size > max) throw OutboxStorageException(OutboxStorageError.OVERSIZED)
+        prepare(false)
+        val aad = scopedMetadataAad(companyId, actorId, deviceId, clientEventId, payloadDigest)
+        val (nonce, encrypted) = safe { engine.encrypt(plaintext, aad) }
+        if (nonce.size != 12 || encrypted.size != plaintext.size + 16) {
+            throw OutboxStorageException(OutboxStorageError.CORRUPT)
+        }
+        return magic + nonce + encrypted
+    }
+
+    internal fun decryptScopedMetadata(
+        companyId: String,
+        actorId: String,
+        deviceId: String,
+        clientEventId: String,
+        payloadDigest: String,
+        encryptedPayload: ByteArray
+    ): ByteArray {
+        if (encryptedPayload.size < 32 || !isEncrypted(encryptedPayload)) {
+            throw OutboxStorageException(OutboxStorageError.CORRUPT)
+        }
+        if (encryptedPayload.size > max + 32) throw OutboxStorageException(OutboxStorageError.OVERSIZED)
+        prepare(true)
+        val aad = scopedMetadataAad(companyId, actorId, deviceId, clientEventId, payloadDigest)
+        return safe {
+            engine.decrypt(
+                encryptedPayload.copyOfRange(4, 16),
+                encryptedPayload.copyOfRange(16, encryptedPayload.size),
+                aad
+            )
+        }
+    }
+
     internal fun verifyLegacy(event: OutboxEventEntity) {
         val bytes = event.payloadBytes
         if (bytes.isEmpty() || bytes.size > max) {
