@@ -1166,7 +1166,7 @@ class InMemoryMerchantCommandStore : MerchantCommandStore {
         records.values.filter {
             it.companyId == companyId && it.actorId == actorId && it.deviceId == deviceId &&
                 it.commandType in candidateCommandTypes("purchase.grn") && it.status != CommandStatus.FAILED
-        }
+        }.distinctBy { it.commandId }
     }
 
     override fun recordPendingCommand(
