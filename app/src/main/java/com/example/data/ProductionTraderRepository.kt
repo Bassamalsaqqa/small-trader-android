@@ -1391,7 +1391,7 @@ class ProductionTraderRepository(
             unitEn = resolvedUnitEn,
             stockCount = stockCountExact.toInt(),
             stockCountExact = stockCountExact,
-            minStockThresholdExact = BigDecimal.valueOf(8),
+            minStockThreshold = null, // Catalog rows do not include a reorder threshold.
             accentHex = 0xFF2E7D32,
             isStockTracked = item.isTracked,
             warehouseName = defaultWarehouse.name,
@@ -1869,7 +1869,7 @@ class ProductionTraderRepository(
                     unitAr = unitAr,
                     unitEn = unitEn,
                     stockCount = initialStock,
-                    minStockThreshold = minStockThreshold,
+                    minStockThreshold = null,
                     accentHex = 0xFF2E7D32,
                     isStockTracked = true,
                     warehouseName = warehouseAr,
@@ -2014,6 +2014,7 @@ class ProductionTraderRepository(
             unitEn = resolvedUnitEn,
             stockCount = cachedItem?.availableQuantity?.value?.toInt() ?: 0,
             stockCountExact = cachedItem?.availableQuantity?.value ?: BigDecimal.ZERO,
+            minStockThreshold = null,
             isStockTracked = cachedItem?.isTracked ?: false,
             accentHex = 0xFF2E7D32,
             sku = cachedItem?.sku ?: ""

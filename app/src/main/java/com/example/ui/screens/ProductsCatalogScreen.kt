@@ -125,7 +125,8 @@ fun ProductsCatalogScreen(
     val lang = state.language
     val canEditProducts = state.currentSession.canEditProducts()
     val canViewCost = state.currentSession.canViewCost()
-    var stockFilter by rememberSaveable { mutableStateOf(CatalogStockFilter.ALL) }
+    val isDemo = state.currentSession.isDemoSession
+    var stockFilter by rememberSaveable(isDemo) { mutableStateOf(CatalogStockFilter.ALL) }
     var isCreateProductOpen by rememberSaveable { mutableStateOf(false) }
     var isStockTransferPreviewOpen by rememberSaveable { mutableStateOf(false) }
 
@@ -140,7 +141,7 @@ fun ProductsCatalogScreen(
     }
     LaunchedEffect(launchLowStock) {
         if (launchLowStock) {
-            stockFilter = CatalogStockFilter.LOW_OR_OUT
+            stockFilter = if (isDemo) CatalogStockFilter.LOW_OR_OUT else CatalogStockFilter.ALL
             onLowStockConsumed()
         }
     }
@@ -153,7 +154,7 @@ fun ProductsCatalogScreen(
         for (product in activeProducts) {
             if (product.isStockTracked) {
                 if (product.isLowStock) lowOrOut++
-                if (product.stockCount <= 0) outOfStock++
+                if (product.isOutOfStock) outOfStock++
             } else {
                 nonStock++
             }
@@ -168,7 +169,7 @@ fun ProductsCatalogScreen(
             when (stockFilter) {
                 CatalogStockFilter.ALL -> true
                 CatalogStockFilter.LOW_OR_OUT -> product.isStockTracked && product.isLowStock
-                CatalogStockFilter.OUT_OF_STOCK -> product.isStockTracked && product.stockCount <= 0
+                CatalogStockFilter.OUT_OF_STOCK -> product.isOutOfStock
                 CatalogStockFilter.NON_STOCK -> !product.isStockTracked
             }
         }
@@ -227,6 +228,9 @@ fun ProductsCatalogScreen(
                                         "${WesternFormatters.formatInt(activeProducts.size)} صنفاً مسجلاً — ${WesternFormatters.formatInt(lowOrOutCount)} بحاجة لإعادة طلب",
                                         "${WesternFormatters.formatInt(activeProducts.size)} registered — ${WesternFormatters.formatInt(lowOrOutCount)} need reorder"
                                     )
+                                } else if (!isDemo) {
+                                    val count = WesternFormatters.formatInt(activeProducts.size)
+                                    lang.tr("$count صنفاً مسجلاً", "$count registered")
                                 } else {
                                     lang.tr(
                                         "${WesternFormatters.formatInt(activeProducts.size)} صنفاً مسجلاً — المخزون مكتمل",
@@ -465,22 +469,24 @@ fun ProductsCatalogScreen(
                             modifier = Modifier.testTag("catalog_stock_filter_ALL")
                         )
                     }
-                    item {
-                        FilterChip(
-                            selected = stockFilter == CatalogStockFilter.LOW_OR_OUT,
-                            onClick = { stockFilter = CatalogStockFilter.LOW_OR_OUT },
-                            label = {
-                                Text(
-                                    lang.tr(
-                                        "نواقص (${WesternFormatters.formatInt(lowOrOutCount)})",
-                                        "Needs Restock (${WesternFormatters.formatInt(lowOrOutCount)})"
+                    if (isDemo) {
+                        item {
+                            FilterChip(
+                                selected = stockFilter == CatalogStockFilter.LOW_OR_OUT,
+                                onClick = { stockFilter = CatalogStockFilter.LOW_OR_OUT },
+                                label = {
+                                    Text(
+                                        lang.tr(
+                                            "نواقص (${WesternFormatters.formatInt(lowOrOutCount)})",
+                                            "Needs Restock (${WesternFormatters.formatInt(lowOrOutCount)})"
+                                        )
                                     )
-                                )
-                            },
-                            modifier = Modifier.testTag("catalog_stock_filter_LOW")
-                        )
+                                },
+                                modifier = Modifier.testTag("catalog_stock_filter_LOW")
+                            )
+                        }
                     }
-                    if (outOfStockCount > 0) {
+                    if (outOfStockCount > 0 || stockFilter == CatalogStockFilter.OUT_OF_STOCK) {
                         item {
                             FilterChip(
                                 selected = stockFilter == CatalogStockFilter.OUT_OF_STOCK,
@@ -677,19 +683,19 @@ private fun CatalogDirectoryRow(
     currency: String,
     onClick: () -> Unit
 ) {
-    val isOutOfStock = product.isStockTracked && product.stockCount <= 0
-    val isLowStock = product.isStockTracked && product.stockCount > 0 && product.isLowStock
+    val isOutOfStock = product.isOutOfStock
+    val isLowStock = !isOutOfStock && product.isLowStock
 
     val stockBadgeText = when {
         !product.isStockTracked -> lang.tr("بدون جرد", "Non-stock")
         isOutOfStock -> lang.tr("نفد (0)", "Out (0)")
         isLowStock -> lang.tr(
-            "منخفض: ${WesternFormatters.formatInt(product.stockCount)}",
-            "Low: ${WesternFormatters.formatInt(product.stockCount)}"
+            "منخفض: ${WesternFormatters.formatQuantity(product.stockCountExact)}",
+            "Low: ${WesternFormatters.formatQuantity(product.stockCountExact)}"
         )
         else -> lang.tr(
-            "متوفر: ${WesternFormatters.formatInt(product.stockCount)}",
-            "In stock: ${WesternFormatters.formatInt(product.stockCount)}"
+            "متوفر: ${WesternFormatters.formatQuantity(product.stockCountExact)}",
+            "In stock: ${WesternFormatters.formatQuantity(product.stockCountExact)}"
         )
     }
 
@@ -897,8 +903,8 @@ fun ProductDetailScreen(
         state.lastInventoryActionMessageEn ?: ""
     ).takeIf { it.isNotBlank() }
 
-    val isOutOfStock = product.isStockTracked && product.stockCount <= 0
-    val isLowStock = product.isStockTracked && product.stockCount > 0 && product.isLowStock
+    val isOutOfStock = product.isOutOfStock
+    val isLowStock = !isOutOfStock && product.isLowStock
 
     Column(
         modifier = Modifier
@@ -1296,7 +1302,7 @@ fun ProductDetailScreen(
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                     Text(
-                                        text = "${WesternFormatters.formatInt(product.stockCount)} ${product.unit(lang)}",
+                                        text = "${WesternFormatters.formatQuantity(product.stockCountExact)} ${product.unit(lang)}",
                                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                                         color = when {
                                             isOutOfStock -> TraderTheme.financial.debit
@@ -1314,7 +1320,9 @@ fun ProductDetailScreen(
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                     Text(
-                                        text = "${product.minStockThreshold?.let { WesternFormatters.formatInt(it) } ?: "—"} ${product.unit(lang)}",
+                                        text = product.minStockThresholdExact?.let {
+                                            "${WesternFormatters.formatQuantity(it)} ${product.unit(lang)}"
+                                        } ?: "—",
                                         style = MaterialTheme.typography.titleSmall.copy(
                                             fontFamily = MonoFontFamily,
                                             fontWeight = FontWeight.SemiBold
@@ -1840,8 +1848,8 @@ fun ProductDetailScreen(
 
         val rawQty = abs(qtyInputText.toIntOrNull() ?: 0)
         val signedDelta = if (isAddingStock) rawQty else -rawQty
-        val resultingStock = product.stockCount + signedDelta
-        val isResultValid = rawQty > 0 && resultingStock >= 0 && stockReasonText.trim().isNotEmpty()
+        val resultingStock = product.stockCountExact + signedDelta.toBigDecimal()
+        val isResultValid = rawQty > 0 && resultingStock >= BigDecimal.ZERO && stockReasonText.trim().isNotEmpty()
 
         val reasonPresets = if (isAddingStock) {
             listOf(
@@ -1872,7 +1880,7 @@ fun ProductDetailScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        text = "${product.name(lang)} • ${lang.tr("المخزون الحالي:", "Current Stock:")} ${WesternFormatters.formatInt(product.stockCount)}",
+                        text = "${product.name(lang)} • ${lang.tr("المخزون الحالي:", "Current Stock:")} ${WesternFormatters.formatQuantity(product.stockCountExact)}",
                         style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -1957,7 +1965,7 @@ fun ProductDetailScreen(
                     // Safe Outcome Preview Banner
                     Surface(
                         shape = RoundedCornerShape(8.dp),
-                        color = if (resultingStock < 0) {
+                        color = if (resultingStock < BigDecimal.ZERO) {
                             MaterialTheme.colorScheme.errorContainer
                         } else {
                             MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
@@ -1965,19 +1973,19 @@ fun ProductDetailScreen(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = if (resultingStock < 0) {
+                            text = if (resultingStock < BigDecimal.ZERO) {
                                 lang.tr(
-                                    "غير مسموح: لا يمكن خصم ${WesternFormatters.formatInt(rawQty)} والمخزون المتوفر ${WesternFormatters.formatInt(product.stockCount)} فقط.",
-                                    "Invalid: Cannot deduct ${WesternFormatters.formatInt(rawQty)} when current stock is ${WesternFormatters.formatInt(product.stockCount)}."
+                                    "غير مسموح: لا يمكن خصم ${WesternFormatters.formatInt(rawQty)} والمخزون المتوفر ${WesternFormatters.formatQuantity(product.stockCountExact)} فقط.",
+                                    "Invalid: Cannot deduct ${WesternFormatters.formatInt(rawQty)} when current stock is ${WesternFormatters.formatQuantity(product.stockCountExact)}."
                                 )
                             } else {
                                 lang.tr(
-                                    "الرصيد الناتج بعد التعديل: ${WesternFormatters.formatInt(resultingStock)} ${product.unit(lang)}",
-                                    "Resulting stock after adjustment: ${WesternFormatters.formatInt(resultingStock)} ${product.unit(lang)}"
+                                    "الرصيد الناتج بعد التعديل: ${WesternFormatters.formatQuantity(resultingStock)} ${product.unit(lang)}",
+                                    "Resulting stock after adjustment: ${WesternFormatters.formatQuantity(resultingStock)} ${product.unit(lang)}"
                                 )
                             },
                             style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = if (resultingStock < 0) {
+                            color = if (resultingStock < BigDecimal.ZERO) {
                                 MaterialTheme.colorScheme.onErrorContainer
                             } else {
                                 MaterialTheme.colorScheme.onSurface

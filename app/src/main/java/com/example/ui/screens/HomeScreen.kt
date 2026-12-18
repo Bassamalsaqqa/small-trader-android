@@ -831,7 +831,26 @@ fun HomeScreen(
         }
 
         // 6. LOW STOCK ATTENTION CARD (CARD-CONTAINED, STRICTLY NO RESTOCK MUTATION)
-        if (state.lowStockProducts.isNotEmpty()) {
+        // The server authorizes an aggregate only. A catalog page cannot identify its members.
+        val liveCount = state.liveLowStockCount
+        if (liveCount != null && liveCount > 0) {
+            item {
+                val count = WesternFormatters.formatInt(liveCount)
+                Surface(
+                    modifier = Modifier.fillMaxWidth().testTag("home_live_low_stock"),
+                    shape = RoundedCornerShape(12.dp),
+                    color = TraderTheme.financial.warningContainer,
+                    contentColor = TraderTheme.financial.onWarningContainer
+                ) {
+                    Text(
+                        text = lang.tr("عدد الأصناف منخفضة المخزون: $count", "Low stock items: $count"),
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        } else if (!isLiveSession && state.lowStockProducts.isNotEmpty()) {
             item {
                 val warnBg = if (isDark) TraderTheme.financial.warningContainer else Color(0xFFFFF7ED)
                 val warnBorder = if (isDark) TraderTheme.financial.warning.copy(alpha = 0.35f) else Color(0xFFFED7AA)

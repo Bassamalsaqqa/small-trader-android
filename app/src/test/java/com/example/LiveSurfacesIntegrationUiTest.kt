@@ -16,6 +16,9 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import com.example.data.OfflineDemoTraderRepository
+import com.example.data.SampleCatalog
+import com.example.ui.screens.ProductsCatalogScreen
+import androidx.compose.ui.test.assertHasNoClickAction
 import com.example.data.mobile.contract.ServerUlid
 import com.example.data.mobile.merchantread.CustomerStatementAging
 import com.example.data.mobile.merchantread.CustomerStatementCurrencySummary
@@ -222,6 +225,11 @@ class LiveSurfacesIntegrationUiTest {
         val state = TraderUiState(
             currentSession = session,
             liveHomeMetrics = liveMetrics,
+            productsHasMore = true,
+            products = listOf(SampleCatalog.initialProducts.first().copy(
+                nameEn = "Page one only", stockCount = 0, stockCountExact = BigDecimal.ZERO,
+                isStockTracked = true, minStockThresholdExact = BigDecimal.ONE
+            )),
             language = AppLanguage.EN
         )
 
@@ -263,6 +271,15 @@ class LiveSurfacesIntegrationUiTest {
         composeTestRule.onNodeWithText("999.00 ₪").assertDoesNotExist()
         composeTestRule.onNodeWithText("99 invoices").assertDoesNotExist()
         composeTestRule.onNodeWithText("888.00 ₪").assertDoesNotExist()
+
+        assertEquals(1, state.lowStockProducts.size)
+        composeTestRule.onNodeWithTag("home_screen_list")
+            .performScrollToNode(hasTestTag("home_live_low_stock"))
+        composeTestRule.onNodeWithText("Low stock items: 3").assertIsDisplayed().assertHasNoClickAction()
+        composeTestRule.onNodeWithText("Page one only", substring = true).assertDoesNotExist()
+        composeTestRule.onNodeWithTag("home_catalog_button").assertDoesNotExist()
+        assertEquals(null, state.copy(isScopeInvalidated = true).liveLowStockCount)
+        assertEquals(null, state.copy(liveHomeMetrics = null).liveLowStockCount)
     }
 
     // -------------------------------------------------------------------------
@@ -306,6 +323,11 @@ class LiveSurfacesIntegrationUiTest {
         val state = TraderUiState(
             currentSession = session,
             liveHomeMetrics = unauthorizedMetrics,
+            productsHasMore = true,
+            products = listOf(SampleCatalog.initialProducts.first().copy(
+                nameEn = "Page one only", stockCount = 0, stockCountExact = BigDecimal.ZERO,
+                isStockTracked = true, minStockThresholdExact = BigDecimal.ONE
+            )),
             language = AppLanguage.EN
         )
 
@@ -343,6 +365,52 @@ class LiveSurfacesIntegrationUiTest {
 
         // Both cash and sales cards must render dashes
         composeTestRule.onNodeWithText("—").assertIsDisplayed()
+        assertEquals(1, state.lowStockProducts.size)
+        assertEquals(null, state.liveLowStockCount)
+        composeTestRule.onNodeWithTag("home_screen_list")
+            .performScrollToNode(hasTestTag("view_all_invoices_button"))
+        composeTestRule.onNodeWithTag("home_live_low_stock").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("home_catalog_button").assertDoesNotExist()
+    }
+
+    @Test
+    @Config(qualifiers = "w393dp-h852dp-xxhdpi")
+    fun liveCatalog_fractionalStockIsAvailableAndOnlyZeroMatchesOutFilter() {
+        val fraction = SampleCatalog.initialProducts.first().copy(
+            id = "fraction", isStockTracked = true, stockCount = 0,
+            stockCountExact = BigDecimal("0.375"), minStockThreshold = null, minStockThresholdExact = null
+        )
+        val empty = fraction.copy(id = "empty", stockCountExact = BigDecimal.ZERO)
+        val state = TraderUiState(
+            currentSession = SampleCatalog.demoStaff.first().copy(isDemoSession = false),
+            language = AppLanguage.EN,
+            products = listOf(fraction, empty)
+        )
+        composeTestRule.setContent {
+            SmallTraderTheme(darkTheme = false, isRtl = false) {
+                ProductsCatalogScreen(state, {}, {}, {})
+            }
+        }
+        composeTestRule.onNodeWithText("In stock: 0.375").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("catalog_stock_filter_LOW").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("catalog_stock_filter_OUT").performClick()
+        composeTestRule.onNodeWithText("In stock: 0.375").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Out (0)").assertIsDisplayed()
+    }
+
+    @Test
+    fun unknownMinimumDoesNotImplyEightAndKnownMinimumUsesExactComparison() {
+        val six = SampleCatalog.initialProducts.first().copy(
+            isStockTracked = true, stockCount = 6, stockCountExact = BigDecimal("6"),
+            minStockThreshold = null, minStockThresholdExact = null
+        )
+        assertTrue(!six.isLowStock && !six.isOutOfStock)
+        assertTrue(six.copy(minStockThresholdExact = BigDecimal("6.00")).isLowStock)
+        assertTrue(!six.copy(minStockThresholdExact = BigDecimal("5.999")).isLowStock)
+        assertTrue(six.copy(minStockThresholdExact = BigDecimal("6.001")).isLowStock)
+        val zero = six.copy(stockCount = 0, stockCountExact = BigDecimal.ZERO)
+        assertTrue(zero.isOutOfStock && !zero.isLowStock)
+        assertTrue(!zero.copy(isStockTracked = false).isOutOfStock)
     }
 
     // -------------------------------------------------------------------------

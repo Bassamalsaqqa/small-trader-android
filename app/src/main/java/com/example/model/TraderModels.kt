@@ -147,7 +147,7 @@ data class Product(
     val unitAr: String,
     val unitEn: String,
     val stockCount: Int,
-    val minStockThreshold: Int = 8,
+    val minStockThreshold: Int? = 8,
     val accentHex: Long,
     val isStockTracked: Boolean = true,
     val warehouseName: String? = null,
@@ -159,7 +159,7 @@ data class Product(
     val taxRateExact: BigDecimal? = null,
     val isTaxInclusive: Boolean = false,
     val stockCountExact: BigDecimal = BigDecimal.valueOf(stockCount.toLong()),
-    val minStockThresholdExact: BigDecimal? = BigDecimal.valueOf(minStockThreshold.toLong()),
+    val minStockThresholdExact: BigDecimal? = minStockThreshold?.toBigDecimal(),
     val conversionToBaseExact: BigDecimal = BigDecimal.ONE,
     val sku: String? = null,
     val saleCurrencyMinorUnits: Int? = null,
@@ -249,7 +249,7 @@ data class Product(
         unitAr = unitAr,
         unitEn = unitEn,
         stockCount = stockCountExact.toInt(),
-        minStockThreshold = minStockThresholdExact?.toInt() ?: 8,
+        minStockThreshold = minStockThresholdExact?.toInt(),
         accentHex = accentHex,
         isStockTracked = isStockTracked,
         warehouseName = warehouseName,
@@ -271,7 +271,7 @@ data class Product(
     val priceString: String get() = priceExact?.toPlainString() ?: ""
     val costString: String? get() = costExact?.toPlainString()
     val stockCountInt: Int get() = stockCount
-    val minStockThresholdInt: Int get() = minStockThreshold
+    val minStockThresholdInt: Int? get() = minStockThreshold
     val warehouseAr: String? get() = warehouseName
     val warehouseEn: String? get() = warehouseName
     val hasExplicitPrice: Boolean get() = priceExact != null
@@ -279,8 +279,10 @@ data class Product(
     fun name(lang: AppLanguage): String = lang.tr(nameAr, nameEn)
     fun unit(lang: AppLanguage): String = lang.tr(unitAr, unitEn)
     fun warehouse(lang: AppLanguage): String = warehouseName ?: lang.tr("المستودع الرئيسي", "Main Warehouse")
+    val isOutOfStock: Boolean
+        get() = isStockTracked && stockCountExact.signum() <= 0
     val isLowStock: Boolean
-        get() = isStockTracked && stockCountExact <= (minStockThresholdExact ?: BigDecimal.valueOf(8))
+        get() = isStockTracked && minStockThresholdExact != null && stockCountExact <= minStockThresholdExact
 
     // Local discovery only. Scans must resolve the raw code against the sale unit.
     private val searchBarcode get() = barcode.ifEmpty { catalogBarcodeHint.orEmpty() }

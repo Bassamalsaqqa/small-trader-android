@@ -804,8 +804,11 @@ data class TraderUiState(
             return directoryTotal(effectiveAdvances, 1)
         }
 
+    val liveLowStockCount: Int?
+        get() = if (currentSession.isDemoSession || isScopeInvalidated) null else liveHomeMetrics?.lowStockCount
+
     val lowStockProducts: List<Product>
-        get() = products.filter { it.isLowStock }.sortedBy { it.stockCount }
+        get() = products.filter { it.isLowStock }.sortedBy { it.stockCountExact }
 
     val isRootDestination: Boolean
         get() = currentScreen in ROOT_DESTINATIONS

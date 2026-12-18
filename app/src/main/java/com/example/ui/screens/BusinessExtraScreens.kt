@@ -2420,7 +2420,7 @@ fun FinancialReportsScreen(
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
 
                     // 4. Critical Inventory Alerts
-                    val lowStock = state.lowStockProducts
+                    val lowStock = if (isDemo) state.lowStockProducts.size else state.liveLowStockCount
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -2432,12 +2432,16 @@ fun FinancialReportsScreen(
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         StitchBadge(
-                            text = if (lowStock.isEmpty()) {
-                                lang.tr("المخزون كافٍ", "Stock OK")
-                            } else {
-                                "${lowStock.size} " + lang.tr("أصناف حرجة", "critical")
+                            text = when (lowStock) {
+                                null -> "—"
+                                0 -> if (isDemo) lang.tr("المخزون كافٍ", "Stock OK") else "0"
+                                else -> "$lowStock " + lang.tr("أصناف حرجة", "critical")
                             },
-                            tone = if (lowStock.isEmpty()) StitchBadgeTone.SUCCESS else StitchBadgeTone.WARNING
+                            tone = when (lowStock) {
+                                null -> StitchBadgeTone.NEUTRAL
+                                0 -> StitchBadgeTone.SUCCESS
+                                else -> StitchBadgeTone.WARNING
+                            }
                         )
                     }
                 }

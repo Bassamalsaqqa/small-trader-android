@@ -341,6 +341,27 @@ class ProductionTraderRepositoryProductLookupTest {
     }
 
     @Test
+    fun catalogWithoutMinimumDoesNotInventReorderWarnings() = runBlocking {
+        val product = productJson(validUlidList(1).single(), "SIX").replace("25.000000", "6.000000")
+        val page = """
+            {"company_id":"${companyId.value}","catalog_snapshot_version":"snap-1",
+            "generated_at":"2026-12-01T10:00:00Z","next_cursor":null,"has_more":false,
+            "products":[$product]}
+        """.trimIndent()
+        val s = server!!
+        s.enqueue(MockResponse().setBody(page))
+        val repo = createRepo()
+        repo.refreshProducts().getOrThrow()
+        val row = repo.getProducts().single()
+        assertEquals(0, row.stockCountExact.compareTo(BigDecimal("6")))
+        assertNull(row.minStockThreshold)
+        assertNull(row.minStockThresholdExact)
+        assertFalse(row.isLowStock)
+        assertFalse(row.isOutOfStock)
+        assertEquals(1, s.requestCount)
+    }
+
+    @Test
     fun restoredSingleUnitNeedsProofAndRejectsOldDetailOrNullAssociation() = runBlocking {
         val id = validUlidList(1).single()
         val unit = "01JCV8X9MBV4W5X6Y7Z8012345"
