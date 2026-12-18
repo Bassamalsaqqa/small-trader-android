@@ -270,6 +270,7 @@ foreach ($specs as $spec) {
         ? app(CustomerCatalogService::class)->save($company, $owner, [
             'name_ar' => 'عميل مسجل',
             'name_en' => 'Synthetic registered customer',
+            'credit_limit' => '8.134567',
             'default_currency_code' => $currency,
             'preferred_locale' => 'en',
             'status' => 'active',

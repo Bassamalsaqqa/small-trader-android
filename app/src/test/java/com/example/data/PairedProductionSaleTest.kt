@@ -135,6 +135,10 @@ class PairedProductionSaleTest {
         val start = exchanges.size
         val event = requireNotNull(sale.clientEventId)
         val customer = requireNotNull(sale.customerId)
+        val firstSale = repo.loadCustomerDetail(customer).getOrThrow()
+        assertTrue(firstSale.isDetailLoaded)
+        assertEquals(0, BigDecimal.ZERO.compareTo(requireNotNull(firstSale.balanceExact)))
+        assertEquals(0, BigDecimal("8.134567").compareTo(requireNotNull(firstSale.creditLimitExact)))
         fun checkAmounts(receipt: InvoiceRecord) {
             assertEquals(event, receipt.clientEventId)
             assertEquals(customer, receipt.customerId)
@@ -215,6 +219,9 @@ class PairedProductionSaleTest {
         assertEquals(0, detail.total.compareTo(confirmed.netTotalExact))
         assertEquals(0, detail.paid.compareTo(confirmed.cashReceivedExact))
         assertEquals(0, detail.remaining.compareTo(confirmed.remainingDebitExact))
+        val updated = restarted.loadCustomerDetail(customer).getOrThrow()
+        assertEquals(0, BigDecimal("8.13").compareTo(requireNotNull(updated.balanceExact)))
+        assertEquals(0, BigDecimal("8.134567").compareTo(requireNotNull(updated.creditLimitExact)))
     }
 
     private suspend fun qualifyPartialReceipt(
