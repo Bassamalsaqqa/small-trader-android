@@ -52,6 +52,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.resetMain
@@ -278,6 +279,8 @@ class PaymentOperationDurabilityAndRecoveryTest {
             ) { attempt1Done.complete(it) }
 
             assertFalse("Attempt 1 must fail cleanly on lost ACK + 503 status lookup", withTimeout(5_000) { attempt1Done.await() })
+            // Completion runs before the ViewModel releases its action lock in finally.
+            withTimeout(5_000) { vm1.uiState.first { !it.isActionBusy } }
             assertEquals(1, postCalls.get())
             assertEquals(1, statusCalls.get())
             assertEquals(op1, vm1.uiState.value.draftCustomerPaymentOperationId)
@@ -331,6 +334,7 @@ class PaymentOperationDurabilityAndRecoveryTest {
                     allocations = allocs
                 ) { lookupErrDone.complete(it) }
                 assertFalse(withTimeout(5_000) { lookupErrDone.await() })
+                withTimeout(5_000) { vm2.uiState.first { !it.isActionBusy } }
                 assertEquals("Lookup error must NEVER issue another POST", 1, postCalls.get())
                 assertEquals(2, statusCalls.get())
                 assertEquals(op1, vm2.uiState.value.draftCustomerPaymentOperationId)
@@ -347,6 +351,7 @@ class PaymentOperationDurabilityAndRecoveryTest {
                     allocations = allocs
                 ) { recoverDone.complete(it) }
                 assertTrue("Recovery via /receipts/status must succeed", withTimeout(5_000) { recoverDone.await() })
+                withTimeout(5_000) { vm2.uiState.first { !it.isActionBusy } }
 
                 assertEquals("Still only ONE mutating POST total across entire lifecycle", 1, postCalls.get())
                 assertEquals(3, statusCalls.get())
