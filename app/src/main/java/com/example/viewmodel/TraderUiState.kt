@@ -559,10 +559,13 @@ data class TraderUiState(
         get() = customers.firstOrNull { it.id == selectedCustomerId }
 
     val stockUnitsToDeduct: Int
-        get() = basket.filter { it.product.isStockTracked }.fold(BigDecimal.ZERO) { acc, item -> acc + item.quantity }.toInt()
+        get() = stockUnitsToDeductExact.toInt()
 
     val stockUnitsToDeductExact: BigDecimal
-        get() = basket.filter { it.product.isStockTracked }.fold(BigDecimal.ZERO) { acc, item -> acc + item.quantity }
+        get() = basket.fold(BigDecimal.ZERO) { total, item ->
+            if (item.product.isStockTracked) total + item.quantity.multiply(item.product.normalizedConversionToBase())
+            else total
+        }
 
     val customLinesCount: Int
         get() = basket.count { !it.product.isStockTracked }
