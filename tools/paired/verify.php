@@ -329,10 +329,10 @@ $fixtureSpecs = [
     'ils_notax' => [
         'currency' => 'ILS',
         'minor_units' => 2,
-        'expected_sales' => 2,
+        'expected_sales' => 3,
         'expected_rejected_online_receipts' => 0,
         'main_opening_stock' => '100.000000',
-        'main_remaining_stock' => '96.000000',
+        'main_remaining_stock' => '94.750000',
         'low_opening_stock' => null,
         'low_remaining_stock' => null,
         'online_reject_opening_stock' => null,
@@ -340,6 +340,21 @@ $fixtureSpecs = [
         'online_reject_adjustment_decrease_stock' => null,
         'online_reject_remaining_stock' => null,
         'vectors' => [
+            [
+                'name' => 'notax_registered_partial',
+                'representation' => 'v2_online_sale_intent',
+                'quantity' => '1.250000',
+                'unit_price' => '10.000000',
+                'tax_mode' => 'notax',
+                'tax_rate' => null,
+                'tax_inclusive' => false,
+                'subtotal' => '12.500000',
+                'discount' => '0.000000',
+                'tax' => '0.000000',
+                'grand_total' => '12.500000',
+                'payment' => '4.370000',
+                'remaining' => '8.130000',
+            ],
             [
                 'name' => 'notax_offline_1_5',
                 'representation' => 'offline_sale_intake',
@@ -391,6 +406,9 @@ foreach ($fixtureSpecs as $specKey => $spec) {
             $mainSoldQty = $mainSoldQty->plus($vector['quantity']);
         }
         $derived = $computeExpectedLine($vector['quantity'], $vector['unit_price'], $vector['tax_mode'], $vector['tax_rate'], $spec['minor_units']);
+        if (isset($vector['remaining'])) {
+            $derived['payment'] = (string) BigDecimal::of($derived['grand_total'])->minus($vector['remaining']);
+        }
         foreach ($derived as $field => $val) {
             if ($val !== $vector[$field]) {
                 throw new RuntimeException("Fixture spec [{$specKey}][{$vector['name']}] {$field} derivation mismatch.");
@@ -762,8 +780,11 @@ $assertFixtureExactStockAndSnapshots = static function (Company $company, array 
             || !BigDecimal::of((string) $invoice->exchange_rate)->isEqualTo('1')) {
             throw new RuntimeException("Invoice currency/minor-units/FX mismatch for {$vLabel}.");
         }
-        if (!is_array($invoice->customer_snapshot) || ($invoice->customer_snapshot['name_ar'] ?? null) !== 'نقدي'
-            || ($invoice->customer_snapshot['name_en'] ?? null) !== 'Synthetic walk in') {
+        $partial = isset($vector['remaining']);
+        $customerEn = $partial ? 'Synthetic registered customer' : 'Synthetic walk in';
+        $customerAr = $partial ? 'عميل مسجل' : 'نقدي';
+        if (!is_array($invoice->customer_snapshot) || ($invoice->customer_snapshot['name_ar'] ?? null) !== $customerAr
+            || ($invoice->customer_snapshot['name_en'] ?? null) !== $customerEn) {
             throw new RuntimeException("Invalid invoice customer_snapshot for {$vLabel}.");
         }
         if (!is_array($invoice->company_snapshot) || ($invoice->company_snapshot['name_ar'] ?? null) !== 'اختبار'
@@ -827,7 +848,7 @@ $assertFixtureExactStockAndSnapshots = static function (Company $company, array 
             throw new RuntimeException("Invalid posted payment metadata for {$vLabel}.");
         }
         if (!is_array($payment->company_snapshot) || ($payment->company_snapshot['name_en'] ?? null) !== 'Synthetic paired fixture '.$key
-            || !is_array($payment->customer_snapshot) || ($payment->customer_snapshot['name_en'] ?? null) !== 'Synthetic walk in'
+            || !is_array($payment->customer_snapshot) || ($payment->customer_snapshot['name_en'] ?? null) !== $customerEn
             || !is_array($payment->money_account_snapshot) || ($payment->money_account_snapshot === [])) {
             throw new RuntimeException("Invalid payment stored snapshots for {$vLabel}.");
         }
@@ -843,6 +864,42 @@ $assertFixtureExactStockAndSnapshots = static function (Company $company, array 
         $assertExactDecimal($vector['payment'], (string) $allocation->allocated_amount, "{$vLabel}.allocation.allocated_amount");
         $assertExactDecimal($vector['payment'], (string) $allocation->payment_currency_amount, "{$vLabel}.allocation.payment_currency_amount");
         $assertBalancedPostingBatch($company, $payment->posting_batch_id, 'customer_payment', (int) $payment->id, "{$vLabel}.payment");
+        if ($partial) {
+            $customer = App\Models\Customer::where('company_id', $company->id)
+                ->where('public_id', $fixture['registered_customer'])->where('status', 'active')->sole();
+            $cash = App\Models\MoneyAccount::where('company_id', $company->id)
+                ->where('account_type', App\Models\MoneyAccount::TYPE_CASH)
+                ->where('id', $setting->approved_cash_account_id)->sole();
+            if ((int) $customer->id === (int) $setting->walk_in_customer_id
+                || (int) $invoice->customer_id !== (int) $customer->id
+                || (int) $payment->customer_id !== (int) $customer->id
+                || (int) $payment->money_account_id !== (int) $cash->id
+                || $payment->payment_method !== 'cash'
+                || ($submitted['client_event_id'] ?? null) !== $receipt->client_event_id
+                || ($submitted['customer_id'] ?? null) !== $customer->public_id
+                || ($submitted['payment']['settlement_mode'] ?? null) !== 'partial'
+                || ($submitted['payment']['payment_method'] ?? null) !== 'cash'
+                || ($submitted['payment']['cash_account_id'] ?? null) !== $cash->public_id) {
+                throw new RuntimeException("Invalid registered partial cash identity or terms for {$vLabel}.");
+            }
+            $assertExactDecimal($vector['payment'], $allocation->base_amount_applied_to_receivable, "{$vLabel}.relief");
+            $balance = app(App\Domain\Sales\Queries\CustomerBalanceQuery::class)
+                ->execute([$customer->id])[$customer->id][$spec['currency']];
+            $assertExactDecimal($vector['grand_total'], $balance['invoiced'], "{$vLabel}.invoiced");
+            $assertExactDecimal($vector['remaining'], $balance['outstanding'], "{$vLabel}.outstanding");
+            $ar = App\Models\LedgerAccount::where('company_id', $company->id)
+                ->where('system_key', 'accounts_receivable')->sole();
+            foreach ([
+                [$invoice->posting_batch_id, $ar->id, $vector['grand_total'], '0.000000'],
+                [$payment->posting_batch_id, $ar->id, '0.000000', $vector['payment']],
+                [$payment->posting_batch_id, $cash->ledger_account_id, $vector['payment'], '0.000000'],
+            ] as [$batchId, $accountId, $debit, $credit]) {
+                $leg = App\Models\PostingLine::where('company_id', $company->id)
+                    ->where('posting_batch_id', $batchId)->where('ledger_account_id', $accountId)->sole();
+                $assertExactDecimal($debit, $leg->debit_base, "{$vLabel}.{$accountId}.debit");
+                $assertExactDecimal($credit, $leg->credit_base, "{$vLabel}.{$accountId}.credit");
+            }
+        }
     }
 
     if (count(array_unique($matchedReceiptIds)) !== $spec['expected_sales']
@@ -966,6 +1023,11 @@ CompanyScope::executeWithoutScope(function () use ($handoff, $fixtureSpecs, $ass
         }
         $company = $assertCompanyCountsAndRecon((string) $fixture['company'], $spec['expected_sales'], $spec['expected_rejected_online_receipts']);
         $assertFixtureExactStockAndSnapshots($company, $fixture, $spec);
+        if ($key === 'ils_notax') {
+            $summary['registered_partial_cash'] = [
+                'currency' => 'ILS', 'total' => '12.500000', 'paid' => '4.370000', 'remaining' => '8.130000',
+            ];
+        }
         if (isset($fixture['purchase_product'])) {
             $vendor = $db::table('vendors')->where('company_id', $company->id)->where('public_id', $fixture['purchase_vendor'])->sole();
             $cash = CompanyMobileSetting::where('company_id', $company->id)->sole()->approved_cash_account_id;

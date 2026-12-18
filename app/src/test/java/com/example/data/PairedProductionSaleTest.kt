@@ -127,6 +127,96 @@ class PairedProductionSaleTest {
         read(original)
     }
 
+    private suspend fun qualifyPartialCash(
+        repo: ProductionTraderRepository, sale: InvoiceRecord, company: ServerUlid, cash: ServerUlid,
+        exchanges: List<RecordedHttpExchange>, upstream: ReadClientTransport,
+        retainedRequest: () -> TransportRequest, reopen: suspend () -> ProductionTraderRepository
+    ) {
+        val start = exchanges.size
+        val event = requireNotNull(sale.clientEventId)
+        val customer = requireNotNull(sale.customerId)
+        fun checkAmounts(receipt: InvoiceRecord) {
+            assertEquals(event, receipt.clientEventId)
+            assertEquals(customer, receipt.customerId)
+            assertFalse(receipt.isPaidInFull)
+            assertEquals(0, BigDecimal("12.50").compareTo(receipt.netTotalExact))
+            assertEquals(0, BigDecimal("4.37").compareTo(receipt.cashReceivedExact))
+            assertEquals(0, BigDecimal("8.13").compareTo(receipt.remainingDebitExact))
+            assertEquals(0, receipt.changeReturnedExact.signum())
+        }
+        val held = repo.recordSale(sale).getOrThrow()
+        checkAmounts(held)
+        assertEquals("unknown_ack", held.outboxStatus)
+        assertNull(held.serverInvoiceUlid)
+        assertNull(held.serverPaymentUlid)
+        val sent = retainedRequest()
+        val path = "/api/mobile/v2/companies/${company.value}"
+        assertEquals("$path/sales/online-cash", sent.path)
+        val body = StrictJsonParser.parseObject(requireNotNull(sent.body))
+        assertEquals(event, body.require("client_event_id").asString())
+        assertEquals(customer, body.require("customer_id").asString())
+        val payment = body.require("payment").asObject()
+        assertEquals("partial", payment.require("settlement_mode").asString())
+        assertEquals("cash", payment.require("payment_method").asString())
+        assertEquals(cash.value, payment.require("cash_account_id").asString())
+        assertEquals("4.370000", payment.require("amount").asString())
+
+        val restarted = reopen()
+        val restored = requireNotNull(restarted.restoreHeldSale().getOrThrow())
+        checkAmounts(restored)
+        val digest = requireNotNull(held.salePayloadDigest)
+        assertEquals(digest, restored.salePayloadDigest)
+        assertEquals("unknown_ack", restored.outboxStatus)
+        val recoveryStart = exchanges.size
+        val confirmed = restarted.checkHeldSaleStatus(event).getOrThrow()
+        checkAmounts(confirmed)
+        assertEquals(digest, confirmed.salePayloadDigest)
+        assertEquals("CONFIRMED", confirmed.outboxStatus)
+        val invoiceId = requireNotNull(confirmed.serverInvoiceUlid)
+        val paymentId = requireNotNull(confirmed.serverPaymentUlid)
+        assertNotEquals(invoiceId, paymentId)
+        assertNull(restarted.restoreHeldSale().getOrThrow())
+        val calls = exchanges.drop(start)
+        val committed = calls.single { it.method == HttpMethod.POST && it.path == sent.path }
+        assertEquals(201, committed.statusCode)
+        // The initial send probes for an existing event before posting. Recovery must only query it.
+        val statusPath = "$path/offline-events/$event/status"
+        val initial = exchanges.subList(start, recoveryStart)
+        val probe = initial.single { it.method == HttpMethod.GET && it.path == statusPath }
+        assertEquals(200, probe.statusCode)
+        assertTrue(initial.indexOf(probe) < initial.indexOf(committed))
+        val recovery = exchanges.drop(recoveryStart)
+        assertTrue(recovery.none { it.method == HttpMethod.POST })
+        assertEquals(200, recovery.single { it.method == HttpMethod.GET && it.path == statusPath }.statusCode)
+        val ack = StrictJsonParser.parseObject(committed.body)
+        assertEquals(event, ack.require("client_event_id").asString())
+        assertEquals("posted", ack.require("status").asString())
+        assertEquals(invoiceId, ack.require("invoice_id").asString())
+        assertEquals(paymentId, ack.require("payment_id").asString())
+        assertEquals(0, BigDecimal("12.50").compareTo(BigDecimal(ack.require("grand_total").asString())))
+        assertEquals(0, BigDecimal("4.37").compareTo(BigDecimal(ack.require("amount_paid").asString())))
+        val replay = upstream.execute(sent)
+        assertEquals(200, replay.statusCode)
+        assertEquals(ack, StrictJsonParser.parseObject(replay.body))
+
+        val history = restarted.refreshInvoices().getOrThrow()
+        assertEquals(3, history.size)
+        val receipt = history.single { it.serverInvoiceUlid == invoiceId }
+        checkAmounts(receipt)
+        assertEquals(paymentId, receipt.serverPaymentUlid)
+        assertEquals("PARTIAL", receipt.serverPaymentStatus)
+        assertEquals(0, BigDecimal("4.37").compareTo(requireNotNull(receipt.serverPaidExact)))
+        assertEquals(0, BigDecimal("4.37").compareTo(receipt.settledPaidExact))
+        val detail = restarted.getSalesInvoiceDetail(invoiceId).getOrThrow()
+        assertEquals(invoiceId, detail.id.value)
+        assertEquals(customer, detail.customerId.value)
+        assertEquals("posted", detail.status)
+        assertEquals("PARTIAL", detail.paymentStatus)
+        assertEquals(0, detail.total.compareTo(confirmed.netTotalExact))
+        assertEquals(0, detail.paid.compareTo(confirmed.cashReceivedExact))
+        assertEquals(0, detail.remaining.compareTo(confirmed.remainingDebitExact))
+    }
+
     private suspend fun qualifyPartialReceipt(
         repo: ProductionTraderRepository, product: String, company: ServerUlid, foreign: ServerUlid,
         upstream: ReadClientTransport, posts: List<Pair<TransportRequest, TransportResponse>>, evidence: File
@@ -1644,6 +1734,21 @@ class PairedProductionSaleTest {
                                 assertEquals(0, repo.getPendingOfflineSalesCount())
                                 assertOfflineWireTotal(noTaxIds[0], "15.000000")
                                 assertOfflineWireTotal(noTaxIds[1], "25.000000")
+
+                                val customer = fixture.require("registered_customer").asString()
+                                assertNotEquals(bootstrap.walkInCustomerId.value, customer)
+                                val sale = invoiceFor(
+                                    listOf(BasketItem(product, BigDecimal("1.25"), BigDecimal("10.00"), null, BigDecimal.ZERO, false)),
+                                    cmu, cashReceivedExact = BigDecimal("4.37")
+                                ).copy(customerId = customer, isPaidInFull = false, remainingDebitExact = BigDecimal("8.13"))
+                                dropOnlineCommitReply = true
+                                qualifyPartialCash(repo, sale, company, bootstrap.approvedCashAccount.id,
+                                    allExchanges, upstream, { requireNotNull(retainedOnlineCommit) }) {
+                                    repo.close(); db.close()
+                                    db = open(); repo = buildRepository()
+                                    repo
+                                }
+                                assertFalse(dropOnlineCommitReply)
                             }
 
                             else -> error("Unexpected fixture key: $key")

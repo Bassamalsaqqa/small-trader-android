@@ -120,7 +120,7 @@ $specs = [
         'with_low_stock' => false,
         'with_online_reject_stock' => false,
         'with_extra_members' => false,
-        'expected_sales' => 2,
+        'expected_sales' => 3,
         'expected_rejected_online_receipts' => 0,
     ],
 ];
@@ -266,7 +266,17 @@ foreach ($specs as $spec) {
             'purchase_product' => (string) $createStockProduct('PAIR-PURCH', 'Purchase only', '1.000000')->public_id,
         ];
     }
+    $registered = $spec['key'] === 'ils_notax'
+        ? app(CustomerCatalogService::class)->save($company, $owner, [
+            'name_ar' => 'عميل مسجل',
+            'name_en' => 'Synthetic registered customer',
+            'default_currency_code' => $currency,
+            'preferred_locale' => 'en',
+            'status' => 'active',
+        ])
+        : null;
     $fixtures[] = [
+        'registered_customer' => $registered?->public_id,
         ...$purchase,
         'key' => $spec['key'],
         'company' => (string) $company->public_id,
