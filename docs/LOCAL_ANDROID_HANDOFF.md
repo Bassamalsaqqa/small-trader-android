@@ -6,7 +6,7 @@ Developer guide for Android Studio setup, launch modes, security/outbox architec
 
 Verified against `app/build.gradle.kts`, `gradle/libs.versions.toml`, and `gradle/wrapper/gradle-wrapper.properties`:
 - **Toolchain:** Gradle `9.3.1`, AGP `9.1.1`, Kotlin `2.2.10`, Compose BOM `2024.09.00`, Room `2.7.0`, OkHttp `4.10.0`, Java 11 target (runs under JDK 17/21).
-- **Android App Config:** `namespace = "com.example"`, `applicationId = "com.aistudio.smalltrader.psdukx"`, `compileSdk 36.1`, `minSdk 24`, `targetSdk 36`, `versionCode = 7`, `versionName = "1.4.1"` (superseding `v1.4` / `versionCode = 6` signed APK).
+- **Android App Config:** `namespace = "com.example"`, `applicationId = "com.aistudio.smalltrader.psdukx"`, `compileSdk 36.1`, `minSdk 24`, `targetSdk 36`. See the [release record](../README.md#current-release--verification-reality) for current and previous signed versions.
 - **Gradle Opt-In Flags (`gradle.properties`):**
   - `smalltrader.staffWorkspaceOrigin` (default `https://account.palsync.net`)
   - `smalltrader.staffReadWorkspace` (`false` by default)
@@ -31,10 +31,10 @@ Backend mobile routes exist in `routes/mobile-v1.php` and `routes/mobile-v2.php`
 | **Auth & Sessions** | `SmallTraderReadClient`, `StaffSessionCoordinator` | `/api/mobile/v1/auth/{challenge,login,logout}`, `/devices/{id}/revoke`, `/sessions` |
 | **Bootstrap & Settings** | `SmallTraderReadClient`, `ProductionTraderRepository` | `/companies/{id}/bootstrap`, `/settings/business` (minor units & company identity) |
 | **Catalog, Customers, Suppliers** | `MerchantReadClient`, `MobileMerchantApiClient` | V1 bounded cursor reads & CRUD (`/products`, `/customers`, `/suppliers`) |
-| **AR/AP Settlement & Payments** | `MobileMerchantApiClient`, `SettlementTargets` | V1 `/customers|suppliers/{id}/settlement-targets` & `/payments` (exact decimals, explicit allocations) |
+| **AR/AP Settlement & Payments** | `MobileMerchantApiClient`, `SettlementTargets` | V1 `/customers\|suppliers/{id}/settlement-targets` & `/payments` (exact decimals, explicit allocations) |
 | **Online Invoices & V2 Cash** | `MobileMerchantApiClient`, `HttpSaleSyncGateway` | V1 `/sales/invoices*`, V2 `/sales/online-cash` (nonzero discounts **rejected** in production; document discount extension is a **future proposal**) |
 | **Offline Lease & Sync** | `OfflineLeaseStore`, `SaleSyncCoordinator` | V2 `/offline-sale-lease`, `/offline-events`, `/offline-events/{id}/status` (**OFF** by default) |
-| **Blocked / Demo-Only / Hardware** | `ShiftCloseDialog`, `PurchasesScreen`, scanner/printer sheets | Shift close **blocked** ([Shift Count Blocker](SHIFT_COUNT_CONTRACT_BLOCKER.md)); local demo purchasing/GRN (`ADR-0013` atomic backend); CameraX & Bluetooth ESC/POS **simulated** |
+| **Purchases, cash counts and hardware** | `PurchasesScreen`, `ShiftCloseDialog`, scanner/printer sheets | Production supports itemized purchases, partial goods receipts and cash-count observations. Exclusive shift close remains blocked. Scanner and printer simulations do not qualify hardware. See [surface coverage](SURFACE_COVERAGE.md). |
 
 ## 4. Local Build, Test & Paired Verification
 

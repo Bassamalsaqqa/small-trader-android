@@ -628,7 +628,7 @@ fun AccountBottomSheet(
                             iconContainerColor = TraderTheme.financial.incomeContainer.copy(alpha = 0.5f),
                             iconTint = TraderTheme.financial.income,
                             title = lang.tr("التقارير المالية وحركة الصندوق", "Financial Reports & Cash Drawer"),
-                            subtitle = lang.tr("ملخص اليوم، جرد النقد، وإغلاق الوردية", "Daily summary, cash count & shift close"),
+                            subtitle = lang.tr("ملخص اليوم وجرد النقد", "Daily summary and cash count"),
                             testTag = "account_sheet_reports_row",
                             onClick = { onNavigateTo(TraderScreen.FINANCIAL_REPORTS) }
                         )

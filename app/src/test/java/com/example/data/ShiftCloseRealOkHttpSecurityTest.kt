@@ -829,7 +829,7 @@ class ShiftCloseRealOkHttpSecurityTest {
         assertEquals("850.00", dialogConfirmedCount)
         assertEquals("مطابقة تامة للجرد", dialogConfirmedNotes)
 
-        // Now verify read-only closed state when authoritative snapshot is set
+        // Show the authoritative count acknowledgement.
         val closedSnapshot = ShiftCloseResponse(
             id = ServerUlid.parse("01JCV8X9M2NQW3TYZ4R5S6789X"),
             shiftClosureId = ServerUlid.parse("01JCV8X9M2NQW3TYZ4R5S6789X"),
@@ -854,11 +854,19 @@ class ShiftCloseRealOkHttpSecurityTest {
         testUiState.value = closedState
         composeTestRule.waitForIdle()
 
-        // Verify closed state is rendered with exact authoritative ACK snapshot
+        // The server acknowledged a count and left the shift open.
         composeTestRule.onNodeWithTag("financial_reports_screen").performScrollToNode(hasTestTag("shift_close_status_text"))
         composeTestRule.onNodeWithTag("shift_close_status_text").assertIsDisplayed()
         composeTestRule.onAllNodesWithText("EXACT", substring = true)[0].assertIsDisplayed()
         composeTestRule.onNodeWithTag("shift_cash_variance_text").assertIsDisplayed()
+
+        composeTestRule.onNodeWithText("تم تسجيل جرد النقد").assertExists()
+        composeTestRule.onNodeWithText("حالة الوردية: مفتوحة", substring = true).assertExists()
+        testUiState.value = closedState.copy(language = AppLanguage.EN)
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Cash count recorded").assertExists()
+        composeTestRule.onNodeWithText("Shift Status: Open", substring = true).assertExists()
+        composeTestRule.onNodeWithText("shift close recorded", substring = true).assertDoesNotExist()
 
         // Local fake toggle button must NOT exist in live mode
         composeTestRule.onNodeWithTag("toggle_shift_close_button").assertDoesNotExist()
