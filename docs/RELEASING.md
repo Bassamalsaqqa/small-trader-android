@@ -45,3 +45,12 @@ Approval & Distribution: <Owner decision and private channel>
 - The latest controlled Account release verified a fresh complete encrypted off-host recovery point and separate key custody. Restoration of that latest point has not been rehearsed; earlier recovery evidence does not establish it.
 - Template defaults remain conservative. The last verified deployed backend `8e02621` enables authorized Mobile V1/merchant/V2 online-core globally; offline capture/company policies remain **OFF**; **mobile document discounts are NOT implemented** (future proposal only; nonzero discounts rejected in production); shift-close submission remains **blocked**; physical device/KVM acceptance remains **unverified**.
 - References: [Android versioning](https://developer.android.com/studio/publish/versioning), [App signing](https://developer.android.com/studio/publish/app-signing), [apksigner](https://developer.android.com/tools/apksigner).
+
+## 5. Code 16 online partial-payment acceptance
+
+Use a registered customer in a disposable test company. Repeat in Arabic and English.
+
+1. At cash checkout, enter 4.37 ILS against a 12.50 ILS sale. Full cash confirmation stays disabled. Choose the customer and review the partial payment. Check the customer name, 4.37 received and 8.13 due. Cancel and verify the basket and cash entry remain intact.
+2. Confirm once. Match the receipt to one posted invoice, one cash payment and one inventory issue for the single stock line. Check that receivables increase by 8.13 and that the next sale uses refreshed credit capacity.
+3. Exercise a lost reply with the paired test harness. Check the original event after restart. Replaying that event must return the existing invoice and payment without further stock or ledger changes. Keep an uncertain sale on hold until its status is verified.
+4. Verify that walk-ins, a disconnected device, an unknown balance with a configured limit, and a remainder over that limit cannot use partial settlement. Test exact payment, change and full credit separately. Offline capture still requires full cash.

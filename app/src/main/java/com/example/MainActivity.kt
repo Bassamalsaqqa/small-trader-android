@@ -315,6 +315,8 @@ private fun TraderContent(traderViewModel: TraderViewModel) {
                         }
 
                         TraderScreen.CASH_PAYMENT -> {
+                            val onlinePartial = !state.currentSession.isDemoSession &&
+                                (if (BuildConfig.OFFLINE_OWNER_PILOT) !state.isNetworkOffline else com.example.ui.hasValidatedConnection())
                             CashPaymentScreen(
                                 state = state,
                                 onSetExactAmount = traderViewModel::setCashExactAmount,
@@ -326,6 +328,7 @@ private fun TraderContent(traderViewModel: TraderViewModel) {
                                 onDismissCheckoutError = traderViewModel::dismissCheckoutError,
                                 onEditInvoice = { traderViewModel.navigateTo(TraderScreen.INVOICE_REVIEW) },
                                 onCompleteSale = { traderViewModel.completeCashSale(asCreditDebt = false) },
+                                onCompletePartialSale = if (onlinePartial) traderViewModel::completePartialSale else null,
                                 onCompleteCreditSale = { traderViewModel.completeCashSale(asCreditDebt = true) },
                                 onSearchCustomers = traderViewModel::searchCustomers,
                                 onCheckHeldStatus = traderViewModel::checkHeldSaleStatus,

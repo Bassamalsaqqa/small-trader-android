@@ -2530,13 +2530,14 @@ internal fun CustomerPickerModalSheet(
     onDismiss: () -> Unit,
     onSelectCustomer: (Customer?) -> Unit,
     state: TraderUiState? = null,
-    onSearchCustomers: ((String) -> Unit)? = null
+    onSearchCustomers: ((String) -> Unit)? = null,
+    partialDue: BigDecimal? = null
 ) {
     val financial = TraderTheme.financial
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     var searchQuery by rememberSaveable { mutableStateOf("") }
     val currency = state?.businessInfo?.defaultCurrency ?: "ILS"
-    val netTotalExact = state?.basketNetTotalExact ?: BigDecimal(basketNetTotalIls.toString())
+    val netTotalExact = partialDue ?: state?.basketNetTotalExact ?: BigDecimal(basketNetTotalIls.toString())
 
     val normalizedQuery = TraderUiState.normalizeForSearch(
         WesternFormatters.sanitizeWesternDigits(searchQuery.trim())
@@ -2550,10 +2551,11 @@ internal fun CustomerPickerModalSheet(
     } else {
         customers
     }
+    val eligible = if (partialDue == null) sourceList else sourceList.filterNot { it.isWalkIn }
     val filteredCustomers = if (normalizedQuery.isEmpty()) {
-        sourceList
+        eligible
     } else {
-        sourceList.filter { cust ->
+        eligible.filter { cust ->
             TraderUiState.normalizeForSearch(cust.nameAr).contains(normalizedQuery) ||
                 TraderUiState.normalizeForSearch(cust.nameEn).contains(normalizedQuery) ||
                 (cust.phone?.contains(normalizedQuery) ?: false) ||
@@ -2658,8 +2660,8 @@ internal fun CustomerPickerModalSheet(
                     .testTag("customer_picker_search_input")
             )
 
-            // Direct Walk-In Option
-            Surface(
+            // Walk-ins cannot carry the unpaid portion.
+            if (partialDue == null) Surface(
                 onClick = { onSelectCustomer(null) },
                 shape = RoundedCornerShape(10.dp),
                 color = if (selectedCustomerId == null) {

@@ -24,6 +24,7 @@ import com.example.model.BasketItem
 import com.example.model.InvoiceRecord
 import com.example.model.TraderScreen
 import com.example.viewmodel.TraderUiState
+import com.example.viewmodel.partialSaleReview
 import com.example.viewmodel.TraderViewModel
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
@@ -60,6 +61,70 @@ class ProductionSaleRecoveryTest {
     private val auth = CurrentAuthScope(company, actor, device, token, 1L)
     private val context = ApplicationProvider.getApplicationContext<Context>()
     private val crypto = JvmAesGcmCryptoEngine()
+
+    @Test
+    fun partialRequiresConnectivityAndRefreshesCreditAfterLostReply() = withFixture { server, file ->
+        withDatabase(file) { db ->
+            val outbox = outbox(db)
+            var online = false
+            val repo = repository(server, outbox, online = { online })
+            val vm = TraderViewModel(repo)
+            val customerId = id('C').value
+            fun detail(balance: String, exactLimit: String) = json("""
+                {"id":"$customerId","name":"Layla","balance":"$balance",
+                 "credit_limit":"70.00","credit_limit_exact":"$exactLimit","status":"active"}
+            """.trimIndent())
+            try {
+                await(vm) { !it.isPaymentUnverifiedHold }
+                server.enqueue(json(catalog(null, "10.00")))
+                runBlocking { repo.refreshProducts().getOrThrow() }
+                take(server)
+                val product = repo.getProducts().single()
+                vm.addProductToBasket(product, 1)
+                vm.selectSaleLineTax(product.id, null)
+                vm.updateCashInputText("4.00")
+                server.enqueue(detail("64.00", "69.995000"))
+                val customer = runBlocking { repo.getCustomerDetail(customerId).getOrThrow() }
+                take(server)
+                vm.assignCustomerToSale(customer)
+                assertEquals(BigDecimal("69.995000"), customer.creditLimitExact)
+                assertNull(vm.uiState.value.partialSaleReview())
+                server.enqueue(detail("64.00", "70.000000"))
+                runBlocking { repo.getCustomerDetail(customerId).getOrThrow() }
+                take(server)
+                val review = requireNotNull(await(vm) { it.partialSaleReview() != null }.partialSaleReview())
+                vm.completePartialSale(review)
+                await(vm) { !it.isSubmittingSale && it.checkoutErrorMessage != null }
+                assertEquals(3, server.requestCount)
+                assertNull(runBlocking { repo.restoreHeldSale().getOrThrow() })
+                online = true
+                server.enqueue(json(status(review.eventId)))
+                server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST))
+                vm.completePartialSale(review)
+                val held = await(vm) { it.activeReceipt?.outboxStatus == "unknown_ack" && !it.isSubmittingSale }
+                assertEquals("GET", take(server).method)
+                assertEquals("POST", take(server).method)
+                server.enqueue(json(status(review.eventId, requireNotNull(held.activeReceipt?.salePayloadDigest))))
+                vm.checkHeldSaleStatus()
+                await(vm) { it.currentScreen == TraderScreen.RECEIPT }
+                assertEquals("GET", take(server).method)
+                val stale = repo.getCustomers().single { it.id == customerId }
+                assertFalse(stale.isDetailLoaded)
+                assertNull(stale.balanceExact)
+                server.enqueue(detail("70.00", "70.000000"))
+                vm.assignCustomerToSale(customer)
+                await(vm) { it.selectedCustomer?.balanceExact == BigDecimal("70.00") }
+                assertEquals("GET", take(server).method)
+                vm.addProductToBasket(product, 1)
+                vm.selectSaleLineTax(product.id, null)
+                vm.updateCashInputText("4.00")
+                assertNull(vm.uiState.value.partialSaleReview())
+            } finally {
+                vm.viewModelScope.cancel()
+                repo.close()
+            }
+        }
+    }
 
     @Test
     fun terminalRejectionReopensWithCashHoldAndRequiresDurableAcknowledgementBeforeNewEvent() = withFixture { server, file ->
@@ -578,7 +643,8 @@ class ProductionSaleRecoveryTest {
         scope: CurrentAuthScope = auth,
         baseCurrency: String = "JOD",
         scopeProvider: () -> CurrentAuthScope? = { scope },
-        dispatcher: kotlinx.coroutines.CoroutineDispatcher = kotlinx.coroutines.Dispatchers.IO
+        dispatcher: kotlinx.coroutines.CoroutineDispatcher = kotlinx.coroutines.Dispatchers.IO,
+        online: () -> Boolean = { true }
     ): ProductionTraderRepository {
         val origin = "http://127.0.0.1:${server.port}"
         val transport = OkHttpTransport(origin, allowHttpLoopback = true, readTimeoutMs = 1500, callTimeoutMs = 3000)
@@ -591,7 +657,7 @@ class ProductionSaleRecoveryTest {
                 tokenProvider = MerchantReadTokenProvider { _, _ -> scope.token }),
             baseCurrency = baseCurrency, currencyMinorUnits = precision, outboxRepository = outbox,
             saleSyncGateway = HttpSaleSyncGateway(transport, origin) { scope.token },
-            bootstrapTaxes = listOf(inclusive, exclusive)
+            bootstrapTaxes = listOf(inclusive, exclusive), partialPaymentOnline = online
         )
     }
 

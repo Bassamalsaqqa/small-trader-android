@@ -2173,7 +2173,7 @@ class TraderViewModel(
                 customerNote = updatedNote
             )
         }
-        if (customer != null && !customer.isDetailLoaded && repository !is OfflineDemoTraderRepository) {
+        if (customer != null && _uiState.value.selectedCustomer?.isDetailLoaded != true && repository !is OfflineDemoTraderRepository) {
             viewModelScope.launch {
                 try {
                     repository.loadCustomerDetail(customer.id)
@@ -2317,7 +2317,11 @@ class TraderViewModel(
     }
 
     // Final Sale Posting via Repository
-    fun completeCashSale(asCreditDebt: Boolean = false) {
+    fun completeCashSale(asCreditDebt: Boolean = false) = submitSale(asCreditDebt, null)
+
+    fun completePartialSale(review: PartialSaleReview) = submitSale(false, review)
+
+    private fun submitSale(asCreditDebt: Boolean, partial: PartialSaleReview?) {
         if (!ensureActiveScope()) return
         val state = _uiState.value
         if (state.basket.isEmpty() || state.isSubmittingSale || state.isActionBusy || state.isResumingDraft) return
@@ -2357,8 +2361,16 @@ class TraderViewModel(
             return
         }
 
-        // Safeguard 1: Cash sale requires sufficient cash tendered (no partial cash accepted)
-        if (!asCreditDebt && !state.isCashSufficient) {
+        if (partial != null && state.partialSaleReview() != partial) {
+            failCheckoutValidation(
+                ar = "تغيّرت بيانات البيع أو تعذّر السداد الجزئي. تحقق من الاتصال والزبون والمبلغ ثم راجع البيع.",
+                en = "Partial payment unavailable. Check your connection, customer and amount, then review again."
+            )
+            return
+        }
+
+        // A short cash tender never implicitly creates customer debt.
+        if (partial == null && !asCreditDebt && !state.isCashSufficient) {
             val shortfall = StitchBidiUtils.formatHumanMoney2dp(state.remainingUnpaidExact, currency, state.language)
             val totalFormatted = StitchBidiUtils.formatHumanMoney2dp(state.basketNetTotalExact, currency, state.language)
             failCheckoutValidation(
@@ -2401,7 +2413,12 @@ class TraderViewModel(
         val remainingDebtExact: BigDecimal
         val isPaidInFull: Boolean
 
-        if (asCreditDebt) {
+        if (partial != null) {
+            tenderedExact = partial.cash
+            changeExact = BigDecimal.ZERO
+            remainingDebtExact = partial.due
+            isPaidInFull = false
+        } else if (asCreditDebt) {
             // Truthful full-credit sale: 0.00 cash into drawer, 100% of netTotal recorded as customer debt
             tenderedExact = BigDecimal.ZERO
             changeExact = BigDecimal.ZERO

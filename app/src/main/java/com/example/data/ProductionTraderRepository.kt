@@ -174,7 +174,8 @@ class ProductionTraderRepository(
     private val merchantReadClient: MerchantReadClient? = null,
     private val autoRefresh: Boolean = true,
     val offlineLeaseStore: OfflineLeaseStore,
-    private val offlineScopeValidator: (() -> Unit)? = null
+    private val offlineScopeValidator: (() -> Unit)? = null,
+    private val partialPaymentOnline: () -> Boolean = { true }
 ) : TraderRepository {
 
     private val repositoryJob = SupervisorJob()
@@ -2268,6 +2269,17 @@ class ProductionTraderRepository(
 
     private fun publishSale(invoice: InvoiceRecord, offline: Boolean = false): InvoiceRecord {
         if (offline) requireOfflineScope() else requireActiveScope()
+        // A confirmed sale changes credit capacity, including confirmation after a lost response.
+        // Invalidate prior reads rather than estimating a new balance on the device.
+        val debtor = invoice.customerId
+        if (debtor != null && invoice.outboxStatus == "CONFIRMED" && invoice.remainingDebitExact.signum() > 0) {
+            synchronized(getCustomerLock(debtor)) {
+                incrementCustomerRevision(debtor)
+                _customersFlow.update { customers ->
+                    customers.map { if (it.id == debtor) it.copy(balanceExact = null, isDetailLoaded = false) else it }
+                }
+            }
+        }
         _invoicesFlow.update { invoices ->
             listOf(invoice) + invoices.filterNot {
                 it.clientEventId == invoice.clientEventId || it.id == invoice.id
@@ -2813,6 +2825,11 @@ class ProductionTraderRepository(
         ) return@withContext Result.failure(IllegalArgumentException("Sale amounts do not match the calculated total or cash precision"))
 
         val settlementMode = if (invoice.isPaidInFull) "full" else if (tenderedExact > BigDecimal.ZERO) "partial" else "unpaid"
+        if (settlementMode == "partial" && (isNetworkOffline || targetCustomerId == walkInCustomerId || !partialPaymentOnline())) {
+            return@withContext Result.failure(IllegalArgumentException(
+                "يتطلب السداد الجزئي اتصالاً بالإنترنت وزبوناً مسجلاً | Partial payment requires an online connection and a registered customer."
+            ))
+        }
         val paymentAmountExact = settled.setScale(6, RoundingMode.UNNECESSARY).toPlainString()
         val payment = OnlineSaleIntentPayment(
             settlementMode = settlementMode,
@@ -3630,15 +3647,10 @@ class ProductionTraderRepository(
             val phone = obj.properties["phone"].toNullableString()
             val code = obj.properties["code"].toNullableString()
             val address = obj.properties["address"].toNullableString() ?: obj.properties["address_ar"].toNullableString()
-            val hasCreditLimitKey = obj.properties.containsKey("credit_limit") ||
-                obj.properties.containsKey("credit_limit_exact") ||
-                obj.properties.containsKey("credit_limit_ils")
-            val explicitCreditLimit = when {
-                obj.properties.containsKey("credit_limit") -> obj.properties["credit_limit"].toNullableBigDecimal()
-                obj.properties.containsKey("credit_limit_exact") -> obj.properties["credit_limit_exact"].toNullableBigDecimal()
-                obj.properties.containsKey("credit_limit_ils") -> obj.properties["credit_limit_ils"].toNullableBigDecimal()
-                else -> null
-            }
+            val limitKey = listOf("credit_limit_exact", "credit_limit_exact6", "credit_limit", "credit_limit_ils")
+                .firstOrNull { it in obj.properties }
+            val hasCreditLimitKey = limitKey != null
+            val explicitCreditLimit = limitKey?.let { obj.properties[it].toNullableBigDecimal() }
             val serverBalance = when {
                 obj.properties.containsKey("balance") -> obj.properties["balance"].toNullableBigDecimal()
                 obj.properties.containsKey("balance_ils") -> obj.properties["balance_ils"].toNullableBigDecimal()
@@ -3671,7 +3683,7 @@ class ProductionTraderRepository(
                     creditLimitExact = resolvedCreditLimit,
                     balanceExact = resolvedBalance,
                     isWalkIn = currentCust?.isWalkIn ?: false,
-                    isDetailLoaded = true
+                    isDetailLoaded = canPublishBalance || currentCust?.isDetailLoaded == true
                 )
                 _customersFlow.update { list ->
                     if (list.none { it.id == id }) list + built
@@ -3686,7 +3698,7 @@ class ProductionTraderRepository(
                                 addressEn = address ?: c.addressEn,
                                 creditLimitExact = resolvedCreditLimit,
                                 balanceExact = resolvedBalance,
-                                isDetailLoaded = true
+                                isDetailLoaded = canPublishBalance || currentCust?.isDetailLoaded == true
                             )
                         } else c
                     }
@@ -5652,7 +5664,8 @@ class ProductionTraderRepository(
             offlineLeaseStore: OfflineLeaseStore,
             allowHttpLoopback: Boolean = false,
             // SaleSyncCoordinator owns its own denial and queue transitions.
-            syncTransport: ReadClientTransport = transport
+            syncTransport: ReadClientTransport = transport,
+            partialPaymentOnline: () -> Boolean = { true }
         ): ProductionTraderRepository {
             val bootstrap = readReady.bootstrap
             val session = readReady.session
@@ -5765,7 +5778,8 @@ class ProductionTraderRepository(
                 commandStore = commandStore,
                 merchantReadClient = effectiveReadClient,
                 autoRefresh = false,
-                offlineLeaseStore = offlineLeaseStore
+                offlineLeaseStore = offlineLeaseStore,
+                partialPaymentOnline = partialPaymentOnline
             )
         }
 
@@ -5787,7 +5801,8 @@ class ProductionTraderRepository(
             saleSyncGateway: SaleSyncGateway? = null,
             bootstrapTaxes: List<BootstrapTax> = emptyList(),
             bootstrapUnits: List<BootstrapUnit> = emptyList(),
-            offlineLeaseStore: OfflineLeaseStore = InMemoryOfflineLeaseStore()
+            offlineLeaseStore: OfflineLeaseStore = InMemoryOfflineLeaseStore(),
+            partialPaymentOnline: () -> Boolean = { true }
         ): ProductionTraderRepository {
             val readTokenProvider = MerchantReadTokenProvider { reqCompanyId, retainedGen ->
                 val current = (authScopeProvider ?: { CurrentAuthScope(companyId = companyId, actorId = actorId, deviceId = deviceId, token = "test-token", generation = 1L) }).invoke()
@@ -5834,7 +5849,8 @@ class ProductionTraderRepository(
                 commandStore = commandStore,
                 merchantReadClient = effectiveReadClient,
                 autoRefresh = false,
-                offlineLeaseStore = offlineLeaseStore
+                offlineLeaseStore = offlineLeaseStore,
+                partialPaymentOnline = partialPaymentOnline
             )
         }
     }

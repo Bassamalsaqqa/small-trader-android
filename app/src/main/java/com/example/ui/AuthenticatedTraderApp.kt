@@ -422,6 +422,11 @@ internal suspend fun openWorkspaceRepository(
                     commandStore = commandStore,
                     offlineLeaseStore = leaseStore,
                     authScopeProvider = authScopeProvider,
+                    partialPaymentOnline = {
+                        val manager = context.applicationContext.getSystemService(android.net.ConnectivityManager::class.java)
+                        manager?.getNetworkCapabilities(manager.activeNetwork)
+                            ?.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
+                    },
                     onClose = { db.close() }
                 ).also { created = it }
             } catch (error: Exception) {

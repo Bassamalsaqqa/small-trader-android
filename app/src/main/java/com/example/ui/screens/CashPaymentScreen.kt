@@ -48,6 +48,7 @@ import androidx.compose.material.icons.filled.PriceCheck
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.WarningAmber
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
@@ -66,6 +67,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -99,6 +101,10 @@ import com.example.ui.components.StitchPrimaryButton
 import com.example.ui.components.StitchTonalButton
 import com.example.ui.theme.MonoFontFamily
 import com.example.ui.theme.TraderTheme
+import com.example.viewmodel.PartialSaleReview
+import com.example.viewmodel.hasPartialTender
+import com.example.viewmodel.partialExceedsLimit
+import com.example.viewmodel.partialSaleReview
 import com.example.viewmodel.TraderUiState
 import java.math.BigDecimal
 import java.math.RoundingMode
@@ -145,7 +151,8 @@ fun CashPaymentScreen(
     onCompleteCreditSale: () -> Unit = {},
     onSearchCustomers: ((String) -> Unit)? = null,
     onCheckHeldStatus: () -> Unit = {},
-    onAcknowledgeRejectedSale: () -> Unit = {}
+    onAcknowledgeRejectedSale: () -> Unit = {},
+    onCompletePartialSale: ((PartialSaleReview) -> Unit)? = null
 ) {
     val lang = state.language
     val financial = TraderTheme.financial
@@ -927,6 +934,10 @@ fun CashPaymentScreen(
                     )
                 }
 
+                if (onCompletePartialSale != null && state.hasPartialTender) {
+                    PartialPaymentAction(state, { isCustomerPickerOpen = true }, onCompletePartialSale)
+                }
+
                 // Quick secondary option: Convert to Credit Sale (ST-10 Section 4)
                 val convertToCreditLabel = lang.tr("تحويل إلى بيع آجل (على الحساب)", "Convert to Credit Sale")
                 Surface(
@@ -1625,7 +1636,8 @@ fun CashPaymentScreen(
                 isCustomerPickerOpen = false
             },
             state = state,
-            onSearchCustomers = onSearchCustomers
+            onSearchCustomers = onSearchCustomers,
+            partialDue = if (paymentMode == PaymentMode.CASH && state.hasPartialTender) state.remainingUnpaidExact else null
         )
     }
 }
@@ -1698,5 +1710,65 @@ private fun CashierNumpadGrid(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun PartialPaymentAction(
+    state: TraderUiState,
+    chooseCustomer: () -> Unit,
+    confirm: (PartialSaleReview) -> Unit
+) {
+    val lang = state.language
+    val customer = state.selectedCustomer?.takeUnless { it.isWalkIn }
+    val review = state.partialSaleReview()
+    var reviewing by remember(review) { mutableStateOf(false) }
+    val action = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+    TextButton(
+        onClick = chooseCustomer,
+        enabled = !state.isSubmittingSale && !state.isActionBusy,
+        modifier = action.testTag("partial_payment_customer")
+    ) {
+        Text(if (customer == null) lang.tr("اختر زبوناً للسداد الجزئي", "Choose customer for partial payment")
+             else lang.tr("تغيير الزبون: ${customer.name(lang)}", "Change customer: ${customer.name(lang)}"))
+    }
+    if (customer == null) return
+    FilledTonalButton(
+        onClick = { reviewing = true },
+        enabled = review != null,
+        modifier = action.testTag("review_partial_payment")
+    ) {
+        Text(when {
+            !customer.isDetailLoaded -> lang.tr("تحقق من بيانات الزبون", "Check customer details")
+            state.isCreditSaleBlockedByUnknownBalance -> lang.tr("رصيد الزبون غير معروف", "Customer balance unknown")
+            state.partialExceedsLimit -> lang.tr("المتبقي يتجاوز سقف الدين", "Remainder exceeds credit limit")
+            else -> lang.tr("مراجعة السداد الجزئي", "Review partial payment")
+        })
+    }
+    if (reviewing && review != null) {
+        val paid = StitchBidiUtils.formatHumanMoney2dp(review.cash, review.currency, lang)
+        val due = StitchBidiUtils.formatHumanMoney2dp(review.due, review.currency, lang)
+        AlertDialog(
+            onDismissRequest = { reviewing = false },
+            title = { Text(lang.tr("سداد جزئي", "Partial payment")) },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(review.customer.name(lang))
+                    Text(lang.tr("المقبوض نقداً: $paid", "Cash received: $paid"))
+                    Text(lang.tr("المتبقي على حساب الزبون: $due", "Balance due on account: $due"))
+                }
+            },
+            confirmButton = {
+                Button(onClick = { reviewing = false; confirm(review) },
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("confirm_partial_payment")) {
+                    Text(lang.tr("تأكيد البيع", "Confirm sale"))
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { reviewing = false }, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text(lang.tr("إلغاء", "Cancel"))
+                }
+            }
+        )
     }
 }
