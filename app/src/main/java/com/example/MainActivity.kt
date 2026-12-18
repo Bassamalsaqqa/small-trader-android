@@ -207,21 +207,24 @@ private fun TraderContent(traderViewModel: TraderViewModel) {
                                     onPrepareSupplierCreateDraft = traderViewModel::prepareSupplierCreateDraft,
                                     onRetryRefresh = { traderViewModel.loadScreen(TraderScreen.SUPPLIERS, retry = true) }
                                 ) })
-                        TraderScreen.PURCHASES -> PurchasesScreen(
-                            state = state,
-                            onRetryPurchaseHistory = traderViewModel::retryPurchaseHistory,
-                            onNewPurchase = { traderViewModel.openReceivePurchaseDialog(true) },
-                            onSupplier = traderViewModel::selectSupplierForDetail,
-                            onConfirmPhysicalGoodsReceipt = { billId, productId, qty, note ->
-                                traderViewModel.confirmPhysicalGoodsReceipt(billId, productId, qty, note)
-                            },
-                            onConfirmPhysicalGoodsReceiptResult = { billId, productId, qty, note, operationId, lineId ->
-                                traderViewModel.confirmPhysicalGoodsReceiptResult(billId, productId, qty, note, operationId, lineId)
-                            },
-                            onConfirmPhysicalGoodsReceiptWithResult = { billId, productId, qty, note, operationId, lineId, onComplete ->
-                                traderViewModel.confirmPhysicalGoodsReceiptResult(billId, productId, qty, note, operationId, lineId, onComplete = onComplete)
-                            }
-                        )
+                        TraderScreen.PURCHASES -> {
+                            androidx.compose.runtime.LaunchedEffect(traderViewModel) { traderViewModel.loadScreen(screen) }
+                            PurchasesScreen(
+                                state = state,
+                                onRetryPurchaseHistory = traderViewModel::retryPurchaseHistory,
+                                onNewPurchase = { traderViewModel.openReceivePurchaseDialog(true) },
+                                onSupplier = traderViewModel::selectSupplierForDetail,
+                                onConfirmPhysicalGoodsReceipt = { billId, productId, qty, note ->
+                                    traderViewModel.confirmPhysicalGoodsReceipt(billId, productId, qty, note)
+                                },
+                                onConfirmPhysicalGoodsReceiptResult = { billId, productId, qty, note, operationId, lineId ->
+                                    traderViewModel.confirmPhysicalGoodsReceiptResult(billId, productId, qty, note, operationId, lineId)
+                                },
+                                onConfirmPhysicalGoodsReceiptWithResult = { billId, productId, qty, note, operationId, lineId, onComplete ->
+                                    traderViewModel.confirmPhysicalGoodsReceiptResult(billId, productId, qty, note, operationId, lineId, onComplete = onComplete)
+                                }
+                            )
+                        }
                         TraderScreen.HOME -> {
                             androidx.compose.runtime.LaunchedEffect(traderViewModel) { traderViewModel.loadScreen(TraderScreen.HOME) }
                             HomeScreen(
@@ -523,6 +526,7 @@ private fun TraderContent(traderViewModel: TraderViewModel) {
                         }
 
                         TraderScreen.SUPPLIER_DETAIL -> {
+                            androidx.compose.runtime.LaunchedEffect(traderViewModel) { traderViewModel.loadScreen(screen) }
                             SupplierDetailScreen(
                                 state = state,
                                 onRetryPurchaseHistory = traderViewModel::retryPurchaseHistory,

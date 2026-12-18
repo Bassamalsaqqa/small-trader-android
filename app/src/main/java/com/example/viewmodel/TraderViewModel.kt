@@ -284,12 +284,18 @@ class TraderViewModel(
 
     private var purchaseRefreshJob: Job? = null
 
-    fun retryPurchaseHistory() {
+    fun retryPurchaseHistory() = loadPurchaseHistory(retry = true)
+
+    private fun loadPurchaseHistory(retry: Boolean) {
         val live = productionRepository ?: return
-        if (!ensureActiveScope() || !_uiState.value.canRetryPurchaseHistory || purchaseRefreshJob?.isActive == true) return
+        if (!ensureActiveScope() || purchaseRefreshJob?.isActive == true) return
+        val state = _uiState.value
+        if (!state.canViewPurchaseHistory) return
+        if (retry && !state.canRetryPurchaseHistory) return
+        if (!retry && live.purchaseHistoryStatus.value != PurchaseHistoryStatus.LOADING) return
         purchaseRefreshJob = viewModelScope.launch {
             try {
-                withContext(Dispatchers.IO) { live.refreshPurchases() }
+                live.refreshPurchases()
                 syncPurchaseHistory()
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -1359,6 +1365,10 @@ class TraderViewModel(
         if (!ensureActiveScope()) return
         val state = _uiState.value
         if (state.currentSession.isDemoSession) return
+        if (screen == TraderScreen.PURCHASES || screen == TraderScreen.SUPPLIER_DETAIL) {
+            loadPurchaseHistory(retry)
+            return
+        }
         val previous = state.readStatus[screen]
         // A new visit may follow a post or reversal from another client. Keep cached rows visible.
         if (previous == ReadStatus.LOADING) return

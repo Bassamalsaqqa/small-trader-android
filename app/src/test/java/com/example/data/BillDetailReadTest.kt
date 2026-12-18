@@ -7,6 +7,11 @@ import com.example.data.mobile.contract.StrictJsonParser
 import com.example.data.mobile.readclient.*
 import com.example.data.mobile.readclient.http.HttpTransportException
 import com.example.ui.screens.PurchasesFilter
+import androidx.lifecycle.viewModelScope
+import com.example.model.TraderScreen
+import com.example.viewmodel.TraderViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.test.*
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.cancel
@@ -38,7 +43,7 @@ class BillDetailReadTest {
     private var generation = 1L
     private val requests = mutableListOf<TransportRequest>()
     private var respond = { TransportResponse(200, body = detail) }
-    private fun repository(grants: Set<String> = access) = ProductionTraderRepository.forTesting(
+    private fun repository(grants: Set<String> = access, io: kotlinx.coroutines.CoroutineDispatcher = Dispatchers.IO) = ProductionTraderRepository.forTesting(
         MobileMerchantApiClient(object : ReadClientTransport {
             override fun execute(request: TransportRequest): TransportResponse {
                 requests.add(request)
@@ -46,7 +51,7 @@ class BillDetailReadTest {
             }
         }, "https://api.test.example") { "test-token" }, company, actor, device,
         authScopeProvider = { CurrentAuthScope(company, actor, device, "test-token", generation) },
-        permissions = grants
+        permissions = grants, ioDispatcher = io
     )
     private val summary = repository().parseAuthoritativePurchaseBill(StrictJsonParser.parseObject("{$header}"))
 
@@ -187,6 +192,72 @@ class BillDetailReadTest {
         val cursor = next?.let { "\"$it\"" } ?: "null"
         return """{"company_id":"${company.value}","count":${rows.size},"purchases":$rows,
             "data":$rows,"has_more":${next != null},"next_before_id":$cursor}"""
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test fun signedInEntryLoadsExistingBillOnceFromEitherRoute() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        try {
+            for (screen in listOf(TraderScreen.PURCHASES, TraderScreen.SUPPLIER_DETAIL)) {
+                requests.clear()
+                val repo = repository(io = dispatcher)
+                val vm = TraderViewModel(repo)
+                try {
+                    respond = { TransportResponse(200, body = page(4..4)) }
+                    advanceUntilIdle()
+                    assertTrue(requests.isEmpty())
+                    vm.loadScreen(screen)
+                    vm.loadScreen(screen)
+                    advanceUntilIdle()
+                    vm.loadScreen(TraderScreen.PURCHASES)
+                    advanceUntilIdle()
+                    assertEquals(1, requests.size)
+                    assertTrue(vm.uiState.value.hasCompletePurchaseHistory)
+                    val existing = vm.uiState.value.purchaseBills.single()
+                    respond = { TransportResponse(200, body = detail) }
+                    assertEquals(id, requireNotNull(vm.billReader)(existing).id)
+                    assertEquals(2, requests.size)
+                } finally {
+                    vm.viewModelScope.cancel()
+                    repo.close()
+                }
+            }
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test fun entryHonorsPermissionsAndLeavesFailedHistoryForExplicitRetry() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        try {
+            for (grants in listOf(access - "purchasing.cost.view", access)) {
+                val repo = repository(grants, dispatcher)
+                val vm = TraderViewModel(repo)
+                try {
+                    respond = { TransportResponse(503, body = "{}") }
+                    vm.loadScreen(TraderScreen.SUPPLIER_DETAIL)
+                    advanceUntilIdle()
+                    vm.loadScreen(TraderScreen.PURCHASES)
+                    advanceUntilIdle()
+                    val allowed = grants == access
+                    assertEquals(if (allowed) 1 else 0, requests.size)
+                    assertEquals(allowed, vm.uiState.value.canRetryPurchaseHistory)
+                    respond = { TransportResponse(200, body = page(4..4)) }
+                    vm.retryPurchaseHistory()
+                    advanceUntilIdle()
+                    assertEquals(if (allowed) 2 else 0, requests.size)
+                    assertEquals(allowed, vm.uiState.value.hasCompletePurchaseHistory)
+                } finally {
+                    vm.viewModelScope.cancel()
+                    repo.close()
+                }
+            }
+        } finally {
+            Dispatchers.resetMain()
+        }
     }
 
     @Test fun restartFindsOldestPartialBillInPurchasesAndSupplierHistory() = runBlocking {
