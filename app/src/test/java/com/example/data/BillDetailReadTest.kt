@@ -205,9 +205,54 @@ class BillDetailReadTest {
             }
             repo.refreshPurchases()
             assertEquals(2, requests.size)
-            assertEquals(listOf(summary), repo.getPurchaseBills())
+            assertEquals(listOf(billId(9), billId(8), id), repo.getPurchaseBills().map { it.id })
+            assertEquals(summary, repo.getPurchaseBills().last())
+            assertEquals(PurchaseHistoryStatus.INCOMPLETE, repo.purchaseHistoryStatus.value)
             assertNotNull(repo.lastRefreshError.value)
         }
+    }
+
+    @Test fun laterFailureKeepsVerifiedPageAndRetryCompletesHistory() = runBlocking {
+        val repo = repository()
+        respond = {
+            assertEquals(PurchaseHistoryStatus.LOADING, repo.purchaseHistoryStatus.value)
+            when (requests.size) {
+                1 -> TransportResponse(503, body = "{}")
+                2, 4 -> TransportResponse(200, body = page(34 downTo 5, billId(5)))
+                3 -> TransportResponse(503, body = "{}")
+                else -> TransportResponse(200, body = page(4..4))
+            }
+        }
+        repo.refreshPurchases()
+        assertEquals(PurchaseHistoryStatus.FAILED, repo.purchaseHistoryStatus.value)
+        repo.refreshPurchases()
+        assertEquals(PurchaseHistoryStatus.INCOMPLETE, repo.purchaseHistoryStatus.value)
+        assertEquals((34 downTo 5).map(::billId), repo.getPurchaseBills().map { it.id })
+        repo.refreshPurchases()
+        assertEquals(PurchaseHistoryStatus.COMPLETE, repo.purchaseHistoryStatus.value)
+        assertEquals((34 downTo 4).map(::billId), repo.getPurchaseBills().map { it.id })
+    }
+
+    @Test fun concurrentBillAndReceiptSurviveSuccessfulContinuation() = runBlocking {
+        val repo = repository()
+        val newest = summary.copy(id = billId(35))
+        val received = summary.copy(isReceived = true)
+        repo.seedPurchaseBill(summary)
+        respond = {
+            if (requests.size == 1) TransportResponse(200, body = page(34 downTo 5, billId(5)))
+            else {
+                repo.seedPurchaseBill(received)
+                repo.seedPurchaseBill(newest)
+                TransportResponse(200, body = page(4..4))
+            }
+        }
+        repo.refreshPurchases()
+        val rows = repo.getPurchaseBills()
+        assertEquals(PurchaseHistoryStatus.COMPLETE, repo.purchaseHistoryStatus.value)
+        assertEquals(32, rows.size)
+        assertEquals((35 downTo 4).map(::billId), rows.map { it.id })
+        assertEquals(received, rows.single { it.id == id })
+        assertEquals(newest, rows.first())
     }
 
     @Test fun legacyListAndPurchaseOnlyCursorValidation() = runBlocking {

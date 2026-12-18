@@ -930,14 +930,15 @@ fun SupplierDetailScreen(
     onPaySupplierExactWithResult: ((supplier: Supplier, amount: BigDecimal, note: String, paymentId: String, allocations: List<PaymentAllocationInput>, onComplete: (Result<SupplierPayment>) -> Unit) -> Unit)? = null,
     onLoadSupplierTargets: ((supplierId: String, resetPagination: Boolean) -> Unit)? = null,
     onLoadMoreSupplierTargets: ((supplierId: String) -> Unit)? = null,
-    onPrepareSupplierPaymentDraft: (() -> Unit)? = null
+    onPrepareSupplierPaymentDraft: (() -> Unit)? = null,
+    onRetryPurchaseHistory: () -> Unit = {}
 ) {
     val paymentDraft = rememberSaveableStateHolder()
     val lang = state.language
     val supplier = state.selectedSupplierForDetail ?: return
     val canManageSuppliers = state.currentSession.canManageSuppliers()
 
-    val bills = if (state.isScopeInvalidated || !state.currentSession.canReadBills()) emptyList() else remember(state.purchaseBills, supplier.id) {
+    val bills = if (!state.canViewPurchaseHistory) emptyList() else remember(state.purchaseBills, supplier.id) {
         state.purchaseBills.filter { it.supplierId == supplier.id }
     }
     val payments = remember(state.supplierPayments, supplier.id) {
@@ -1284,7 +1285,7 @@ fun SupplierDetailScreen(
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                         color = MaterialTheme.colorScheme.onSurface
                     )
-                    StitchBadge(
+                    if (state.hasCompletePurchaseHistory) StitchBadge(
                         text = "${WesternFormatters.formatInt(bills.size)} ${lang.tr("فاتورة", "bills")}",
                         tone = StitchBadgeTone.NEUTRAL,
                         shape = RoundedCornerShape(6.dp)
@@ -1292,7 +1293,10 @@ fun SupplierDetailScreen(
                 }
             }
 
-            if (bills.isEmpty()) {
+            if (state.canViewPurchaseHistory && !state.hasCompletePurchaseHistory) {
+                item { PurchaseHistoryNotice(state, onRetryPurchaseHistory) }
+            }
+            if (bills.isEmpty() && (!state.canViewPurchaseHistory || state.hasCompletePurchaseHistory)) {
                 item {
                     Surface(
                         shape = RoundedCornerShape(12.dp),
@@ -1301,7 +1305,7 @@ fun SupplierDetailScreen(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = if (!state.currentSession.canReadBills()) {
+                            text = if (!state.canViewPurchaseHistory) {
                                 lang.tr("عرض الفواتير غير متاح", "Bill access restricted")
                             } else lang.tr(
                                 "لا توجد فواتير شراء سابقة مسجلة لهذا المورد.",

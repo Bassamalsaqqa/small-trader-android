@@ -1,5 +1,6 @@
 package com.example.viewmodel
 
+import com.example.data.PurchaseHistoryStatus
 import com.example.data.mobile.contract.v2.OfflineSaleLease
 import com.example.data.mobile.contract.v2.PaymentDecimalConsistency
 import com.example.data.mobile.readclient.BootstrapTax
@@ -223,6 +224,7 @@ data class TraderUiState(
     val supplierSettlementTargetsError: String? = null,
     val supplierSettlementTargetsHasMore: Boolean = false,
     val supplierSettlementTargetsNextCursor: String? = null,
+    val purchaseHistoryStatus: PurchaseHistoryStatus = PurchaseHistoryStatus.COMPLETE,
     val purchaseBills: List<PurchaseBill> = emptyList(),
     val supplierPayments: List<SupplierPayment> = emptyList(),
     val selectedSupplierForDetail: Supplier? = null,
@@ -639,6 +641,16 @@ data class TraderUiState(
             .filter { it.date.startsWith(todayDate) && it.invoiceNumber == null && it.creditIls > 0.0 }
             .fold(BigDecimal.ZERO) { acc, tx -> acc.add(BigDecimal(tx.creditIls.toString())) }
             .setScale(2, RoundingMode.HALF_UP).toDouble()
+
+    val canViewPurchaseHistory: Boolean
+        get() = !isScopeInvalidated && currentSession.canReadBills()
+
+    val hasCompletePurchaseHistory: Boolean
+        get() = canViewPurchaseHistory && purchaseHistoryStatus == PurchaseHistoryStatus.COMPLETE
+
+    val canRetryPurchaseHistory: Boolean
+        get() = canViewPurchaseHistory && (purchaseHistoryStatus == PurchaseHistoryStatus.INCOMPLETE ||
+            purchaseHistoryStatus == PurchaseHistoryStatus.FAILED)
 
     val shiftSupplierDisbursementsIls: Double
         get() {

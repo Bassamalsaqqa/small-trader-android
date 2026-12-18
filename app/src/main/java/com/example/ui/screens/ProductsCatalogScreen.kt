@@ -381,7 +381,7 @@ fun ProductsCatalogScreen(
                                 )
                             }
                         }
-                        if (pendingReceiptBillsCount > 0) {
+                        if (state.hasCompletePurchaseHistory && pendingReceiptBillsCount > 0) {
                             StitchBadge(
                                 text = lang.tr(
                                     "${WesternFormatters.formatInt(pendingReceiptBillsCount)} بانتظار الاستلام",

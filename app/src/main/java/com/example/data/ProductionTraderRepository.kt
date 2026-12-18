@@ -124,6 +124,8 @@ import java.util.Date
 import java.util.Locale
 import java.util.UUID
 
+enum class PurchaseHistoryStatus { LOADING, INCOMPLETE, FAILED, COMPLETE }
+
 data class CurrentAuthScope(
     val companyId: ServerUlid,
     val actorId: ServerUlid,
@@ -1185,12 +1187,24 @@ class ProductionTraderRepository(
         )
     }
 
+    private val historyMutex = Mutex()
+    private val historyStatus = MutableStateFlow(PurchaseHistoryStatus.LOADING)
+    val purchaseHistoryStatus: StateFlow<PurchaseHistoryStatus> = historyStatus.asStateFlow()
+
     internal suspend fun refreshPurchases() {
         if (!currentSession.canReadBills()) return
+        withContext(ioDispatcher) {
+            historyMutex.withLock { loadPurchasePages() }
+        }
+    }
+
+    private suspend fun loadPurchasePages() {
+        if (!isScopeActive()) return
+        val active = requireActiveScope()
+        val prior = _purchasesFlow.value.associateBy { it.id }
+        val bills = mutableListOf<PurchaseBill>()
+        historyStatus.value = PurchaseHistoryStatus.LOADING
         try {
-            val active = requireActiveScope()
-            val prior = _purchasesFlow.value
-            val bills = mutableListOf<PurchaseBill>()
             var beforeId: ServerUlid? = null
             do {
                 currentCoroutineContext().ensureActive()
@@ -1205,14 +1219,20 @@ class ProductionTraderRepository(
                 }
                 val rows = requireNotNull(fields["purchases"] ?: fields["data"]).asArray()
                 fields["count"]?.let { require(it.asInt() == rows.size) }
+                // Only a fully validated page can contribute to a partial history.
+                val page = ArrayList<PurchaseBill>(rows.size)
                 for (row in rows.elements) {
                     val bill = parseAuthoritativePurchaseBill(row.asObject())
                     // The index is strictly descending, including across page boundaries.
-                    if (!legacy) require(bills.isEmpty() || bill.id < bills.last().id)
-                    bills.add(bill)
+                    if (!legacy) {
+                        val preceding = page.lastOrNull()?.id ?: beforeId?.value
+                        require(preceding == null || bill.id < preceding)
+                    }
+                    page.add(bill)
                 }
                 if (legacy) {
-                    require(bills.distinctBy { it.id }.size == bills.size)
+                    require(page.distinctBy { it.id }.size == page.size)
+                    bills.addAll(page)
                     break
                 }
                 val more = requireNotNull(fields["has_more"] as? StrictJsonBoolean).value
@@ -1220,23 +1240,51 @@ class ProductionTraderRepository(
                 beforeId = if (more) {
                     require(rows.size > 0)
                     val next = ServerUlid.parse(requireNotNull(cursor).asString())
-                    require(next.value == bills.last().id)
+                    require(next.value == page.last().id)
                     next
                 } else {
                     require(cursor == null || cursor == StrictJsonNull)
                     null
                 }
+                bills.addAll(page)
             } while (beforeId != null)
 
             currentCoroutineContext().ensureActive()
             check(requireActiveScope() == active)
-            // Keep newer local writes or refreshes that arrived during pagination.
-            _purchasesFlow.compareAndSet(prior, bills)
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            if (isScopeActive()) markHistoryIncomplete()
             throw cancelled
-        } catch (e: Exception) {
+        } catch (error: Exception) {
             currentCoroutineContext().ensureActive()
-            if (isScopeActive()) _lastRefreshError.value = e.message
+            if (!isScopeActive()) return
+            if (active == requireActiveScope()) publishPurchases(prior, bills, complete = false)
+            markHistoryIncomplete()
+            _lastRefreshError.value = error.message
+            return
+        }
+        publishPurchases(prior, bills, complete = true)
+        historyStatus.value = PurchaseHistoryStatus.COMPLETE
+    }
+
+    private fun markHistoryIncomplete() {
+        historyStatus.value = if (_purchasesFlow.value.isEmpty()) PurchaseHistoryStatus.FAILED
+            else PurchaseHistoryStatus.INCOMPLETE
+    }
+
+    private fun publishPurchases(
+        prior: Map<String, PurchaseBill>,
+        fetched: List<PurchaseBill>,
+        complete: Boolean
+    ) {
+        // StateFlow retries this merge if a post, receipt or status change races publication.
+        _purchasesFlow.update { current ->
+            requireActiveScope()
+            val merged = linkedMapOf<String, PurchaseBill>()
+            for (row in current) if (prior[row.id] != row) merged[row.id] = row
+            if (complete && merged.isEmpty()) return@update fetched
+            for (row in fetched) merged.putIfAbsent(row.id, row)
+            if (!complete) for (row in current) merged.putIfAbsent(row.id, row)
+            merged.values.sortedByDescending { it.id }
         }
     }
 

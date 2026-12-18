@@ -1,5 +1,6 @@
 package com.example.viewmodel
 
+import com.example.data.PurchaseHistoryStatus
 import com.example.ui.navigation.TraderNavigationPolicy
 import com.example.ui.navigation.MerchantAction
 import com.example.ui.navigation.allowed
@@ -96,6 +97,7 @@ class TraderViewModel(
             customers = repository.getCustomers(),
             customerTransactions = repository.getCustomerTransactions(),
             suppliers = repository.getSuppliers(),
+            purchaseHistoryStatus = productionRepository?.purchaseHistoryStatus?.value ?: PurchaseHistoryStatus.COMPLETE,
             purchaseBills = repository.getPurchaseBills(),
             supplierPayments = repository.getSupplierPayments(),
             expenses = repository.getExpenses(),
@@ -204,13 +206,11 @@ class TraderViewModel(
             }
         }
         viewModelScope.launch {
-            repository.purchasesFlow.collect { list ->
-                if (!ensureActiveScope()) return@collect
-                _uiState.update { current ->
-                    current.copy(
-                        purchaseBills = list
-                    )
-                }
+            repository.purchasesFlow.collect { syncPurchaseHistory() }
+        }
+        productionRepository?.let { live ->
+            viewModelScope.launch {
+                live.purchaseHistoryStatus.collect { syncPurchaseHistory() }
             }
         }
         viewModelScope.launch {
@@ -271,7 +271,36 @@ class TraderViewModel(
         return false
     }
 
+    // Read both current values on either emission so a queued event cannot restore stale bills.
+    private fun syncPurchaseHistory() {
+        if (!ensureActiveScope()) return
+        _uiState.update { state ->
+            if (!state.canViewPurchaseHistory) state else state.copy(
+                purchaseHistoryStatus = productionRepository?.purchaseHistoryStatus?.value ?: PurchaseHistoryStatus.COMPLETE,
+                purchaseBills = repository.purchasesFlow.value
+            )
+        }
+    }
+
+    private var purchaseRefreshJob: Job? = null
+
+    fun retryPurchaseHistory() {
+        val live = productionRepository ?: return
+        if (!ensureActiveScope() || !_uiState.value.canRetryPurchaseHistory || purchaseRefreshJob?.isActive == true) return
+        purchaseRefreshJob = viewModelScope.launch {
+            try {
+                withContext(Dispatchers.IO) { live.refreshPurchases() }
+                syncPurchaseHistory()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                if (ensureActiveScope()) _uiState.update { it.copy(purchaseHistoryStatus = PurchaseHistoryStatus.FAILED) }
+            }
+        }
+    }
+
     private fun invalidateForInactiveScope() {
+        purchaseRefreshJob?.cancel()
         productSearchJob?.cancel()
         productSearchGeneration++
         customerSearchJob?.cancel()

@@ -209,6 +209,7 @@ private fun TraderContent(traderViewModel: TraderViewModel) {
                                 ) })
                         TraderScreen.PURCHASES -> PurchasesScreen(
                             state = state,
+                            onRetryPurchaseHistory = traderViewModel::retryPurchaseHistory,
                             onNewPurchase = { traderViewModel.openReceivePurchaseDialog(true) },
                             onSupplier = traderViewModel::selectSupplierForDetail,
                             onConfirmPhysicalGoodsReceipt = { billId, productId, qty, note ->
@@ -521,6 +522,7 @@ private fun TraderContent(traderViewModel: TraderViewModel) {
                         TraderScreen.SUPPLIER_DETAIL -> {
                             SupplierDetailScreen(
                                 state = state,
+                                onRetryPurchaseHistory = traderViewModel::retryPurchaseHistory,
                                 onBack = {
                                     traderViewModel.resetSupplierSettlementTargets()
                                     traderViewModel.navigateBack()

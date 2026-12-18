@@ -4,6 +4,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
+import com.example.data.PurchaseHistoryStatus
 import com.example.data.OfflineDemoTraderRepository
 import com.example.data.ProductionTraderRepository.ReceiptDraft
 import com.example.data.ProductionTraderRepository.ReceiptHistory
@@ -33,6 +34,52 @@ class BillDetailUiTest {
     private val state = TraderUiState(language = AppLanguage.EN, products = listOf(product),
         purchaseBills = listOf(summary), currentSession = repo.getCurrentSession().copy(isDemoSession = false,
             permissions = setOf("vendors.view", "purchasing.cost.view", "purchasing.purchase.view", "inventory.stock.transfer")))
+
+    @Test fun incompleteHistoryKeepsRowsAndWithholdsTotalsUntilComplete() {
+        val current = mutableStateOf(state.copy(purchaseHistoryStatus = PurchaseHistoryStatus.INCOMPLETE))
+        var retries = 0
+        ui.setContent {
+            SmallTraderTheme(darkTheme = false, isRtl = false) {
+                PurchasesScreen(current.value, {}, {}, onRetryPurchaseHistory = { retries++ })
+            }
+        }
+        ui.onNodeWithTag("purchase_bill_bill").assertHasClickAction()
+        ui.onNodeWithTag("purchases_metric_open_payables").assertDoesNotExist()
+        ui.onNodeWithText("All").assertExists()
+        ui.onNodeWithTag("retry_purchase_history").performClick()
+        ui.runOnIdle {
+            assertEquals(1, retries)
+            current.value = state.copy(purchaseHistoryStatus = PurchaseHistoryStatus.LOADING, purchaseBills = emptyList())
+        }
+        ui.onNodeWithText("Loading purchase history…").assertExists()
+        ui.onNodeWithTag("retry_purchase_history").assertDoesNotExist()
+        ui.onNodeWithText("No purchase bills", substring = true).assertDoesNotExist()
+        ui.runOnIdle { current.value = state }
+        ui.onNodeWithTag("purchases_metric_open_payables").assertExists()
+        ui.onNodeWithTag("purchase_history_notice").assertDoesNotExist()
+    }
+
+    @Test fun failedSupplierHistoryAllowsArabicRetryOnlyWithAccess() {
+        val failed = state.copy(language = AppLanguage.AR, selectedSupplierForDetail = repo.getSuppliers().first(),
+            purchaseHistoryStatus = PurchaseHistoryStatus.FAILED, purchaseBills = emptyList())
+        val current = mutableStateOf(failed)
+        var retries = 0
+        ui.setContent {
+            SmallTraderTheme(darkTheme = false, isRtl = true) {
+                SupplierDetailScreen(current.value, {}, onOpenReceivePurchaseDialog = {}, onRetryPurchaseHistory = { retries++ })
+            }
+        }
+        ui.onNode(hasScrollAction()).performScrollToNode(hasTestTag("retry_purchase_history"))
+        ui.onNodeWithText("إعادة المحاولة").performClick()
+        ui.onNodeWithText("لا توجد فواتير", substring = true).assertDoesNotExist()
+        ui.runOnIdle {
+            assertEquals(1, retries)
+            assertFalse(failed.copy(isScopeInvalidated = true).canRetryPurchaseHistory)
+            current.value = failed.copy(currentSession = failed.currentSession.copy(permissions = setOf("vendors.view")))
+        }
+        ui.onNodeWithTag("purchase_history_notice").assertDoesNotExist()
+        ui.onNodeWithTag("retry_purchase_history").assertDoesNotExist()
+    }
 
     @Test fun mixedBillLoadsOnClickRetriesAndLocksOriginalLine() {
         var reads = 0
@@ -201,6 +248,23 @@ class BillDetailUiTest {
             ui.onNodeWithText(language.tr("لا يوجد مبلغ مستحق", "No balance due")).assertExists()
             ui.onNodeWithText(language.tr("نقدي مسدد بالكامل", "Cash (Fully Settled)")).assertDoesNotExist()
         }
+    }
+
+    @Test fun futureBillWithoutPaymentsDoesNotClaimSettlement() {
+        val future = summary.copy(date = "2099-01-01", serverOutstandingExact = BigDecimal.ZERO)
+        val reader: suspend (PurchaseBill) -> PurchaseBill = { it.copy(summaryOnly = false, lines = listOf(line)) }
+        ui.setContent {
+            SmallTraderTheme(darkTheme = false, isRtl = false) {
+                CompositionLocalProvider(LocalBillReader provides reader) {
+                    PurchasesScreen(state.copy(purchaseBills = listOf(future)), {}, {})
+                }
+            }
+        }
+        ui.onNodeWithText("Nothing due", useUnmergedTree = true).assertExists()
+        ui.onNodeWithText("Fully Paid", useUnmergedTree = true).assertDoesNotExist()
+        ui.onNodeWithTag("purchase_bill_bill").performClick()
+        ui.onNodeWithText("Nothing due", useUnmergedTree = true).assertExists()
+        ui.onNodeWithText("Paid", useUnmergedTree = true).assertDoesNotExist()
     }
 
     @Test fun replacedReaderDiscardsLateResponse() {

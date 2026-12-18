@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import com.example.data.PurchaseHistoryStatus
 import java.math.BigDecimal
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -129,7 +130,8 @@ fun PurchasesScreen(
     onSupplier: (Supplier) -> Unit,
     onConfirmPhysicalGoodsReceipt: ((String, String, Int, String) -> Boolean)? = null,
     onConfirmPhysicalGoodsReceiptResult: ((billId: String, productId: String, receivedQty: Int, batchNote: String, operationId: String, lineId: String?) -> Result<StockMovement>)? = null,
-    onConfirmPhysicalGoodsReceiptWithResult: ((billId: String, productId: String, receivedQty: BigDecimal, batchNote: String, operationId: String, lineId: String?, onComplete: (Result<StockMovement>) -> Unit) -> Unit)? = null
+    onConfirmPhysicalGoodsReceiptWithResult: ((billId: String, productId: String, receivedQty: BigDecimal, batchNote: String, operationId: String, lineId: String?, onComplete: (Result<StockMovement>) -> Unit) -> Unit)? = null,
+    onRetryPurchaseHistory: () -> Unit = {}
 ) {
     if (state.isScopeInvalidated || !state.currentSession.canManageSuppliers()) return
     if (!state.currentSession.canReadBills()) {
@@ -172,6 +174,7 @@ fun PurchasesScreen(
             state = state,
             lang = lang,
             onNewPurchase = onNewPurchase,
+            onRetryPurchaseHistory = onRetryPurchaseHistory,
             onSelectBill = { bill -> selectedBillId = bill.id }
         )
     }
@@ -185,6 +188,7 @@ private fun PurchasesListView(
     state: TraderUiState,
     lang: AppLanguage,
     onNewPurchase: () -> Unit,
+    onRetryPurchaseHistory: () -> Unit,
     onSelectBill: (PurchaseBill) -> Unit
 ) {
     var searchQuery by rememberSaveable { mutableStateOf("") }
@@ -193,6 +197,8 @@ private fun PurchasesListView(
     val counts = remember(state.purchaseBills) {
         PurchasesFilter.entries.associateWith { filter -> state.purchaseBills.count(filter::matches) }
     }
+    fun countSuffix(filter: PurchasesFilter) =
+        if (state.hasCompletePurchaseHistory) " (${WesternFormatters.formatInt(counts.getValue(filter))})" else ""
     val countAwaitingReceipt = counts.getValue(PurchasesFilter.AWAITING_RECEIPT)
     val countTextOnly = counts.getValue(PurchasesFilter.TEXT_ONLY)
     val payables = remember(state.purchaseBills, state.businessInfo.defaultCurrency) {
@@ -276,8 +282,9 @@ private fun PurchasesListView(
                     }
                 }
 
-                // Metric Summary Strip (Operational bottlenecks & open debt)
-                Row(
+                if (!state.hasCompletePurchaseHistory) {
+                    PurchaseHistoryNotice(state, onRetryPurchaseHistory)
+                } else Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
@@ -385,7 +392,7 @@ private fun PurchasesListView(
                         FilterChip(
                             selected = selectedFilter == PurchasesFilter.ALL,
                             onClick = { selectedFilter = PurchasesFilter.ALL },
-                            label = { Text(lang.tr("الكل (${WesternFormatters.formatInt(counts.getValue(PurchasesFilter.ALL))})", "All (${WesternFormatters.formatInt(counts.getValue(PurchasesFilter.ALL))})")) },
+                            label = { Text(lang.tr("الكل", "All") + countSuffix(PurchasesFilter.ALL)) },
                             modifier = Modifier.testTag("purchases_filter_ALL")
                         )
                     }
@@ -393,7 +400,7 @@ private fun PurchasesListView(
                         FilterChip(
                             selected = selectedFilter == PurchasesFilter.AWAITING_RECEIPT,
                             onClick = { selectedFilter = PurchasesFilter.AWAITING_RECEIPT },
-                            label = { Text(lang.tr("بانتظار الاستلام (${WesternFormatters.formatInt(countAwaitingReceipt)})", "Awaiting Receipt (${WesternFormatters.formatInt(countAwaitingReceipt)})")) },
+                            label = { Text(lang.tr("بانتظار الاستلام", "Awaiting Receipt") + countSuffix(PurchasesFilter.AWAITING_RECEIPT)) },
                             modifier = Modifier.testTag("purchases_filter_AWAITING_RECEIPT")
                         )
                     }
@@ -401,7 +408,7 @@ private fun PurchasesListView(
                         FilterChip(
                             selected = selectedFilter == PurchasesFilter.OPEN_PAYABLES,
                             onClick = { selectedFilter = PurchasesFilter.OPEN_PAYABLES },
-                            label = { Text(lang.tr("ذمم معلقة (${WesternFormatters.formatInt(counts.getValue(PurchasesFilter.OPEN_PAYABLES))})", "Open Payables (${WesternFormatters.formatInt(counts.getValue(PurchasesFilter.OPEN_PAYABLES))})")) },
+                            label = { Text(lang.tr("ذمم معلقة", "Open Payables") + countSuffix(PurchasesFilter.OPEN_PAYABLES)) },
                             modifier = Modifier.testTag("purchases_filter_OPEN_PAYABLES")
                         )
                     }
@@ -409,7 +416,7 @@ private fun PurchasesListView(
                         FilterChip(
                             selected = selectedFilter == PurchasesFilter.UNPAID,
                             onClick = { selectedFilter = PurchasesFilter.UNPAID },
-                            label = { Text(lang.tr("غير مدفوعة (${WesternFormatters.formatInt(counts.getValue(PurchasesFilter.UNPAID))})", "Unpaid (${WesternFormatters.formatInt(counts.getValue(PurchasesFilter.UNPAID))})")) },
+                            label = { Text(lang.tr("غير مدفوعة", "Unpaid") + countSuffix(PurchasesFilter.UNPAID)) },
                             modifier = Modifier.testTag("purchases_filter_UNPAID")
                         )
                     }
@@ -417,7 +424,7 @@ private fun PurchasesListView(
                         FilterChip(
                             selected = selectedFilter == PurchasesFilter.PARTIALLY_PAID,
                             onClick = { selectedFilter = PurchasesFilter.PARTIALLY_PAID },
-                            label = { Text(lang.tr("سداد جزئي (${WesternFormatters.formatInt(counts.getValue(PurchasesFilter.PARTIALLY_PAID))})", "Partially Paid (${WesternFormatters.formatInt(counts.getValue(PurchasesFilter.PARTIALLY_PAID))})")) },
+                            label = { Text(lang.tr("سداد جزئي", "Partially Paid") + countSuffix(PurchasesFilter.PARTIALLY_PAID)) },
                             modifier = Modifier.testTag("purchases_filter_PARTIALLY_PAID")
                         )
                     }
@@ -425,7 +432,7 @@ private fun PurchasesListView(
                         FilterChip(
                             selected = selectedFilter == PurchasesFilter.RECEIVED,
                             onClick = { selectedFilter = PurchasesFilter.RECEIVED },
-                            label = { Text(lang.tr("مستلمة بالكامل (${WesternFormatters.formatInt(counts.getValue(PurchasesFilter.RECEIVED))})", "Received (${WesternFormatters.formatInt(counts.getValue(PurchasesFilter.RECEIVED))})")) },
+                            label = { Text(lang.tr("مستلمة بالكامل", "Received") + countSuffix(PurchasesFilter.RECEIVED)) },
                             modifier = Modifier.testTag("purchases_filter_RECEIVED")
                         )
                     }
@@ -434,7 +441,7 @@ private fun PurchasesListView(
                             FilterChip(
                                 selected = selectedFilter == PurchasesFilter.TEXT_ONLY,
                                 onClick = { selectedFilter = PurchasesFilter.TEXT_ONLY },
-                                label = { Text(lang.tr("فواتير نصية (${WesternFormatters.formatInt(countTextOnly)})", "Text-Only (${WesternFormatters.formatInt(countTextOnly)})")) },
+                                label = { Text(lang.tr("فواتير نصية", "Text-Only") + countSuffix(PurchasesFilter.TEXT_ONLY)) },
                                 modifier = Modifier.testTag("purchases_filter_TEXT_ONLY")
                             )
                         }
@@ -458,7 +465,7 @@ private fun PurchasesListView(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Text(
+                    if (state.hasCompletePurchaseHistory) Text(
                         text = lang.tr(
                             "لا توجد فواتير مطابقة للبحث أو التصفية المحددة",
                             "No purchase bills match the selected filter or search"
@@ -473,7 +480,7 @@ private fun PurchasesListView(
                                 selectedFilter = PurchasesFilter.ALL
                             }
                         ) {
-                            Text(lang.tr("عرض جميع الفواتير", "Show All Bills"))
+                            Text(lang.tr("إزالة عوامل التصفية", "Clear filters"))
                         }
                     }
                 }
@@ -672,7 +679,7 @@ private fun PurchaseBillLedgerCard(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     val (financialText, financialTone) = when {
-                        bill.returnedExact.signum() > 0 && bill.remainingPayableExact.signum() == 0 -> lang.tr("لا يوجد رصيد مستحق", "Nothing due") to StitchBadgeTone.SUCCESS
+                        bill.remainingPayableExact.signum() == 0 && (bill.paidExact < bill.totalExact || bill.totalExact.signum() == 0) -> lang.tr("لا يوجد رصيد مستحق", "Nothing due") to StitchBadgeTone.SUCCESS
                         bill.remainingPayableExact <= BigDecimal.ZERO -> lang.tr("مدفوعة بالكامل", "Fully Paid") to StitchBadgeTone.SUCCESS
                         bill.paidExact > BigDecimal.ZERO -> lang.tr(
                             "سداد جزئي (مدفوع ${StitchBidiUtils.formatHumanMoney2dp(bill.paidExact, bill.currency, lang)} • متبقي ${StitchBidiUtils.formatHumanMoney2dp(bill.remainingPayableExact, bill.currency, lang)})",
@@ -935,7 +942,7 @@ internal fun PurchaseBillDetailView(
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         val (pillText, pillTone) = when {
-                            bill.returnedExact.signum() > 0 && bill.remainingPayableExact.signum() == 0 -> lang.tr("لا يوجد رصيد مستحق", "Nothing due") to StitchBadgeTone.SUCCESS
+                            bill.remainingPayableExact.signum() == 0 && (bill.paidExact < bill.totalExact || bill.totalExact.signum() == 0) -> lang.tr("لا يوجد رصيد مستحق", "Nothing due") to StitchBadgeTone.SUCCESS
                             bill.remainingPayableExact <= BigDecimal.ZERO -> lang.tr("مدفوعة بالكامل", "Paid") to StitchBadgeTone.SUCCESS
                             bill.paidExact > BigDecimal.ZERO -> lang.tr("سداد جزئي", "Partial") to StitchBadgeTone.PRIMARY
                             else -> lang.tr("غير مدفوعة", "Unpaid") to StitchBadgeTone.DANGER
@@ -1327,6 +1334,31 @@ internal fun PurchaseBillDetailView(
                     success
                 }
             )
+        }
+    }
+}
+
+internal fun AppLanguage.purchaseHistoryMessage(status: PurchaseHistoryStatus): String? = when (status) {
+    PurchaseHistoryStatus.LOADING -> tr("جارٍ تحميل سجل المشتريات…", "Loading purchase history…")
+    PurchaseHistoryStatus.INCOMPLETE -> tr("سجل المشتريات غير مكتمل. قد لا تظهر بعض الفواتير.", "Purchase history is incomplete. Some bills may be missing.")
+    PurchaseHistoryStatus.FAILED -> tr("تعذّر تحميل سجل المشتريات. قد لا تظهر بعض الفواتير.", "Couldn’t load purchase history. Some bills may be missing.")
+    PurchaseHistoryStatus.COMPLETE -> null
+}
+
+@Composable
+internal fun PurchaseHistoryNotice(state: TraderUiState, onRetry: () -> Unit) {
+    if (!state.canViewPurchaseHistory) return
+    val message = state.language.purchaseHistoryMessage(state.purchaseHistoryStatus) ?: return
+    Row(
+        modifier = Modifier.fillMaxWidth().testTag("purchase_history_notice"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(message, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+        if (state.canRetryPurchaseHistory) {
+            TextButton(onClick = onRetry, modifier = Modifier.heightIn(min = 48.dp).testTag("retry_purchase_history")) {
+                Text(state.language.tr("إعادة المحاولة", "Retry"))
+            }
         }
     }
 }
