@@ -2143,11 +2143,8 @@ internal data class ResolvedReceiptAmounts(
 internal enum class ReceiptDocumentLifecycle { LOCAL, DRAFT, POSTED, VOID, UNKNOWN }
 
 internal fun matchingReceiptDetail(receipt: InvoiceRecord, detail: LiveInvoiceRecord?): LiveInvoiceRecord? =
-    detail?.takeIf {
-        it.id == receipt.id || it.id == receipt.serverInvoiceUlid ||
-            (it.serverInvoiceUlid != null && (it.serverInvoiceUlid == receipt.id ||
-                it.serverInvoiceUlid == receipt.serverInvoiceUlid))
-    }
+    // A shared local id cannot override two conflicting server identities.
+    detail?.takeIf { (it.serverInvoiceUlid ?: it.id) == (receipt.serverInvoiceUlid ?: receipt.id) }
 
 internal fun canShowDirectLocalCashTender(
     receipt: InvoiceRecord,

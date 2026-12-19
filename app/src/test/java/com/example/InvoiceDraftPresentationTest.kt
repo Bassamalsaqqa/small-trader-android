@@ -37,6 +37,7 @@ import com.example.data.mobile.merchantread.LiveCustomerStatement
 import com.example.model.Customer
 import com.example.model.TraderScreen
 import com.example.ui.screens.CustomerDetailScreen
+import com.example.ui.screens.matchingReceiptDetail
 import com.example.data.mobile.contract.ServerUlid
 import com.example.data.mobile.merchantread.HomeRecentInvoice
 import com.example.data.mobile.merchantread.MerchantReadAdapter
@@ -231,6 +232,20 @@ class InvoiceDraftPresentationTest {
         }
     }
 
+    @Test
+    fun receiptUsesTheAuthoritativeInvoiceIdentityAndListNameWhileLoadingDetail() {
+        val sale = item("12.34", "posted")
+        val detail = MerchantReadAdapter.toLiveInvoiceRecord(sale)
+        val receipt = MerchantReadAdapter.toDomainInvoiceRecord(sale)
+        val stale = detail.copy(serverInvoiceUlid = "01JCV8X9M2NQW3TYZ4R5S67803")
+        assertNull(matchingReceiptDetail(receipt, stale))
+        assertNull(matchingReceiptDetail(receipt.copy(serverInvoiceUlid = stale.serverInvoiceUlid), detail))
+        assertSame(detail, matchingReceiptDetail(receipt.copy(id = "local-invoice"), detail))
+        val byId = detail.copy(serverInvoiceUlid = null)
+        assertSame(byId, matchingReceiptDetail(receipt, byId))
+        assertEquals("Draft Customer", receipt.customerNote)
+    }
+
     @Test fun receiptRechecksExpiryBeforeBothActions() = checkDocumentExpiry(statement = false)
 
     @Test fun statementRechecksExpiryBeforeBothActions() = checkDocumentExpiry(statement = true)
@@ -248,6 +263,17 @@ class InvoiceDraftPresentationTest {
         val origin = "https://shop.example"
         val transport = object : ReadClientTransport {
             override fun execute(request: TransportRequest): TransportResponse {
+                if (request.path.endsWith("/sales/invoices/01JCV8X9M2NQW3TYZ4R5S67801")) {
+                    val invoice = """{"id":"01JCV8X9M2NQW3TYZ4R5S67801","company_id":"01JCV8X9M2NQW3TYZ4R5S6789B",
+                        "invoice_number":"INV-801","status":"posted","payment_status":"ON_CREDIT",
+                        "customer_id":"01JCV8X9M2NQW3TYZ4R5S67802","customer_name":"Reviewed customer",
+                        "date":"2026-12-03","currency":"JOD","currency_minor_units":3,"subtotal":"12.346",
+                        "discount":"0","tax":"0","total":"12.346","paid":"0","remaining":"12.346",
+                        "lines":[{"id":"01JCV8X9M2NQW3TYZ4R5S67804","product_id":"01JCV8X9M2NQW3TYZ4R5S67805",
+                        "product_name":"Reviewed line","unit":"box","quantity":"1","unit_price":"12.346",
+                        "line_total":"12.346","tax_rate":"0","discount":"0"}]}"""
+                    return TransportResponse(200, mapOf("Content-Type" to "application/json"), invoice)
+                }
                 if (!request.path.endsWith("/statement")) return TransportResponse(404, body = "{}")
                 val body = """{"customer_id":"${customer.id}","customer_name":"Amal","from_date":null,"to_date":null,
                     "currencies":{"ILS":{"currency":"ILS","opening_balance":"-12.34","closing_balance":"-12.34",
@@ -270,8 +296,11 @@ class InvoiceDraftPresentationTest {
         if (statement) {
             vm.selectCustomerForDetail(customer)
         } else {
-            vm.openInvoiceReceipt(MerchantReadAdapter.toDomainInvoiceRecord(item("12.345678", "posted"))
-                .copy(serverInvoiceUlid = null))
+            vm.openInvoiceReceipt(MerchantReadAdapter.toDomainInvoiceRecord(item("12.346", "posted")))
+            compose.waitUntil(5_000) {
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                vm.uiState.value.selectedInvoiceDetail?.invoiceNumber == "INV-801"
+            }
         }
         val reviewed = vm.uiState.value
         assertFalse(vm.canExportDocument(reviewed,
@@ -311,7 +340,12 @@ class InvoiceDraftPresentationTest {
             tap(copy)
             val copied = clipboard.primaryClip!!.getItemAt(0).text.toString()
             assertTrue(copied.contains(if (statement) "الأمل" else "INV-801"))
-            if (statement) {
+            if (!statement) {
+                assertTrue(copied.contains("Reviewed customer"))
+                assertTrue(copied.contains("Reviewed line"))
+                assertFalse(copied.contains("Draft Customer"))
+                compose.onNodeWithText("Reviewed customer", substring = true).assertExists()
+            } else {
                 assertTrue(copied.contains("رصيد مقدم للزبون"))
                 compose.onNodeWithTag("customer_statement_preview_text").assertTextEquals(copied)
             }

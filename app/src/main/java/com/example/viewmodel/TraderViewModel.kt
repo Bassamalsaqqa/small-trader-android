@@ -1335,10 +1335,10 @@ class TraderViewModel(
                 result.onSuccess { detail ->
                     _uiState.update { current ->
                         val currentActive = current.activeReceipt
-                        if (currentActive == null || (currentActive.id != invoicePublicId && currentActive.serverInvoiceUlid != invoicePublicId)) {
+                        if ((currentActive?.serverInvoiceUlid ?: currentActive?.id) != invoicePublicId) {
                             current
                         } else {
-                            val localMatch = current.invoices.firstOrNull { it.id == invoicePublicId || it.serverInvoiceUlid == invoicePublicId }
+                            val localMatch = current.invoices.firstOrNull { (it.serverInvoiceUlid ?: it.id) == invoicePublicId }
                             current.copy(
                                 selectedInvoiceDetail = com.example.data.mobile.merchantread.MerchantReadAdapter.toLiveInvoiceRecord(detail, localMatch)
                             )
@@ -2700,7 +2700,7 @@ class TraderViewModel(
 
     fun openInvoiceReceipt(invoice: InvoiceRecord) {
         if (_uiState.value.isPaymentUnverifiedHold || _uiState.value.isSubmittingSale) return
-        if (repository !is OfflineDemoTraderRepository) invoice.serverInvoiceUlid?.let { loadInvoiceDetail(it) }
+        if (!ensureActiveScope()) return
         _uiState.update { state ->
             state.withResetPrinterPreview().copy(
                 activeReceipt = invoice,
@@ -2713,6 +2713,7 @@ class TraderViewModel(
                 screenHistory = (state.screenHistory + state.currentScreen).takeLast(8)
             )
         }
+        if (repository !is OfflineDemoTraderRepository) invoice.serverInvoiceUlid?.let { loadInvoiceDetail(it) }
     }
 
     private fun deductConfirmedSaleFromRetainedAvailability(
