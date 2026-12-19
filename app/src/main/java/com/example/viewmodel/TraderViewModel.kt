@@ -6662,7 +6662,7 @@ class TraderViewModel(
             if (rawCount != origCount || (effectiveNotes ?: "") != origNotes) {
                 val err = current.language.tr(
                     "لا يمكن تعديل بيانات جرد معلق قيد الإرسال. جاري استعادة القيم الأصلية",
-                    "Cannot modify parameters of a pending in-flight shift close. Restoring original values"
+                    "Restoring the original cash count while confirmation is pending."
                 )
                 _uiState.update {
                     it.copy(
@@ -6749,8 +6749,8 @@ class TraderViewModel(
                     )
                 }
                 showBanner(
-                    ar = if (snapshot.isShiftClosed) "تم إغلاق الوردية بنجاح (${snapshot.varianceStatus})" else "تم تسجيل جرد الصندوق ومطابقة الوردية بنجاح (${snapshot.varianceStatus})",
-                    en = if (snapshot.isShiftClosed) "Shift closed successfully (${snapshot.varianceStatus})" else "Cash count and shift reconciliation recorded successfully (${snapshot.varianceStatus})"
+                    ar = if (snapshot.isShiftClosed) "تم إغلاق الوردية بنجاح (${snapshot.varianceStatus})" else "تم تسجيل جرد الصندوق والوردية ما زالت مفتوحة (${snapshot.varianceStatus})",
+                    en = if (snapshot.isShiftClosed) "Shift closed successfully (${snapshot.varianceStatus})" else "Cash count recorded. Shift remains open (${snapshot.varianceStatus})"
                 )
                 onComplete?.invoke(Result.success(snapshot))
             } else {

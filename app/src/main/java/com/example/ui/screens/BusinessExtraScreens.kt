@@ -1112,7 +1112,7 @@ fun ShiftCloseDialog(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = lang.tr("تسجيل جرد النقد ومطابقة الوردية", "Record Cash Count & Shift Reconciliation"),
+                    text = lang.tr("تسجيل جرد النقد", "Record Cash Count"),
                     style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                     color = MaterialTheme.colorScheme.onSurface
                 )
@@ -1151,8 +1151,8 @@ fun ShiftCloseDialog(
                             )
                             Text(
                                 text = lang.tr(
-                                    "جاري استعادة عملية إغلاق سابقة قيد الإرسال. لا يمكن تعديل القيم حتى اكتمال التحقق.",
-                                    "Recovering in-flight shift close from local store. Values are read-only until confirmed."
+                                    "جارٍ التحقق من جرد النقد السابق. لا يمكن تعديل القيم حتى يكتمل التحقق.",
+                                    "Checking the previous cash count. Values are read-only during this check."
                                 ),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onTertiaryContainer
@@ -1902,16 +1902,16 @@ fun FinancialReportsScreen(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = lang.tr(
-                                        "جرد الصندوق وإغلاق الوردية",
-                                        "Cash Count & Shift Close"
+                                        "جرد الصندوق",
+                                        "Cash Count"
                                     ),
                                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
                                 )
                                 Text(
                                     text = if (closeSnap != null) {
                                         lang.tr(
-                                            "تم تسجيل الجرد الفعلي وإغلاق الوردية على الخادم",
-                                            "Count observation and shift close recorded on server"
+                                            "تم تسجيل جرد النقد",
+                                            "Cash count recorded"
                                         )
                                     } else {
                                         lang.tr(
@@ -2016,8 +2016,8 @@ fun FinancialReportsScreen(
                             if (!closeSnap.isShiftClosed) {
                                 Text(
                                     text = lang.tr(
-                                        "ملاحظة: تم تسجيل الجرد (${closeSnap.varianceStatus}) بنجاح. الخادم لا يفرض إغلاقاً حصرياً للوردية.",
-                                        "Note: Count observation (${closeSnap.varianceStatus}) recorded. Server leaves shift active."
+                                        "الوردية ما زالت مفتوحة. لم يُسجّل قيد تسوية.",
+                                        "The shift is still open. No adjustment was posted."
                                     ),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant

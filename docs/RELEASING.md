@@ -4,9 +4,8 @@ Lean pilot release playbook for `com.aistudio.smalltrader.psdukx`. Defines proce
 
 ## 1. Current Identity & Outbox Upgrade Rules
 
-- **Unissued source candidate.** `versionName = "1.4.10"`, `versionCode = 16`. No APK has been issued or approved for distribution. Record separate build and acceptance evidence for code 16.
-- **Frozen private acceptance build.** v1.4.9 (code 15) is pinned to `257313f74a0c6983ed6e744a52037687d5aa039c`. See the [README](../README.md#current-release--verification-reality) for the signed APK checksum. Physical upgrade, local data, Keystore and outbox checks under #26 remain pending.
-- **Prior evidence.** Code14 remains historical candidate evidence. The signed code13 candidate is pinned externally to `e123b0f`; later source changes, including the catalog selected-amount correction, do not inherit that APK's qualification and require a higher version code before distribution. Use the external manifest for checksum, signer, source and checks. `applicationId = "com.aistudio.smalltrader.psdukx"` and origin `https://account.palsync.net` remain unchanged. Preserve prior signed artifacts.
+- The [release record](../README.md#current-release--verification-reality) identifies the signed private 1.4.11 (17) build and its predecessors. Verify the APK hash and the code 16 certificate SHA-256 `97cf2b6a04223f59903a502d252986705ccca610bf01ddd737954357ecd328fc` before an in-place upgrade. Never install over a signer mismatch or clear pending data.
+- Code 17 is awaiting physical acceptance. On a device with existing bills, open Purchases and Supplier Detail separately. Check that the first load shows authorized bills, a failed page offers Retry, and reopening does not duplicate records. Then check retained drafts, pending operations, sign-in and the partial-payment steps below.
 - **Signing Incompatibility & Pending Outbox Rule:** The release signing certificate is **incompatible** with debug installs (`INSTALL_FAILED_UPDATE_INCOMPATIBLE`). **Preserve pending offline outbox records; NEVER uninstall, clear app data, or downgrade an installation holding pending outbox sales.** Always bump `versionCode` for every distributed build.
 - **Independent Versioning:** Android, mobile API contract revision, and Laravel backend version independently; record tested compatibility externally in release notes rather than pinning self-referential HEAD SHAs inside source docs.
 
@@ -41,12 +40,11 @@ Approval & Distribution: <Owner decision and private channel>
 
 ## 4. Current Release Limits
 
-- Code11 sign-in failed while Chrome on the same phone reached the website. The bootstrap query allowlist correction shipped in code12; the owner confirmed sign-in on a Poco X6 Pro. That confirmation does not establish full workflows or upgrade/data retention. Code13 has source/manifest review, local unit/lint/signed-build evidence and paired canonical-sale evidence; physical code12→13 acceptance remains pending. Catalog selected amounts now derive from exact saved line totals and fractional quantities instead of catalog-price multiplication; this follow-up is unreleased until its own review and release qualification.
-- The latest controlled Account release verified a fresh complete encrypted off-host recovery point and separate key custody. Restoration of that latest point has not been rehearsed; earlier recovery evidence does not establish it.
-- Template defaults remain conservative. The last verified deployed backend `8e02621` enables authorized Mobile V1/merchant/V2 online-core globally; offline capture/company policies remain **OFF**; **mobile document discounts are NOT implemented** (future proposal only; nonzero discounts rejected in production); shift-close submission remains **blocked**; physical device/KVM acceptance remains **unverified**.
-- References: [Android versioning](https://developer.android.com/studio/publish/versioning), [App signing](https://developer.android.com/studio/publish/app-signing), [apksigner](https://developer.android.com/tools/apksigner).
+- The 18 December Account b1.3 rollout restored the encrypted pre-change backup in isolation and passed six reconciliations for each company after reopening. This does not establish independent recovery after key loss.
+- Authorized online sales and recovery were enabled. Offline sales and subscription enforcement stayed off. Verify effective settings before testing. Use a disposable company for any financial exercise.
+- A recorded cash count leaves the shift open. Exclusive close and automatic variance posting have no approved contract. Mobile document discounts remain disabled.
 
-## 5. Code 16 online partial-payment acceptance
+## 5. Online partial-payment acceptance
 
 Use a registered customer in a disposable test company. Repeat in Arabic and English.
 

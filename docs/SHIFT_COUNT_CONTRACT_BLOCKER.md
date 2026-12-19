@@ -1,4 +1,4 @@
-> **HISTORICAL BLOCKER & MITIGATION RECORD:** Shift-close submission remains **BLOCKED** and production nonzero discounts remain **REJECTED** (mobile document discounts are a future proposal only). See [README.md](../README.md) and [SURFACE_COVERAGE.md](SURFACE_COVERAGE.md).
+> **Current scope.** Authorized merchants can record an immutable cash count and recover its acknowledgement. The server leaves the shift open and posts no variance. The blocker below concerns exclusive close. Earlier implementation notes are historical.
 
 # Shift cash observation contract review — BLOCKED
 
