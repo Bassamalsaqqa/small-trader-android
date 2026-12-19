@@ -147,7 +147,7 @@ fun ReceiptScreen(
     onShareReceipt: ((InvoiceRecord) -> String)? = null,
     onCopyReceipt: ((InvoiceRecord) -> String)? = null,
     onOpenCustomerAccount: ((Customer) -> Unit)? = null,
-    canExportReceipt: () -> Boolean = { !state.isScopeInvalidated }
+    canExportReceipt: () -> Boolean = { state.currentSession.isDemoSession && !state.isScopeInvalidated }
 ) {
     val lang = state.language
     val receipt = state.activeReceipt ?: state.invoices.firstOrNull()
@@ -156,6 +156,12 @@ fun ReceiptScreen(
     val context = LocalContext.current
     var shareFailed by remember(receipt?.id, lang) { mutableStateOf(false) }
     var localActionFeedback by remember(receipt?.id, lang) { mutableStateOf<String?>(null) }
+    fun exportAllowed(): Boolean {
+        if (canExportReceipt()) return true
+        shareFailed = true
+        localActionFeedback = lang.documentReviewRequired()
+        return false
+    }
     var isSalesReturnPreviewOpen by remember(receipt?.id) { mutableStateOf(false) }
     var isInvoiceDetailsExpanded by rememberSaveable(receipt?.id) { mutableStateOf(false) }
 
@@ -1330,7 +1336,7 @@ fun ReceiptScreen(
                             onClick = {
                                 val shareText = onShareReceipt?.invoke(receipt)
                                     ?: buildPlainTextDocument(receipt, state.businessInfo, lang, liveDetail)
-                                if (!canExportReceipt()) return@OutlinedButton
+                                if (!exportAllowed()) return@OutlinedButton
                                 shareFailed = !context.openTextChooser(
                                     lang.tr("مشاركة الفاتورة / الإيصال", "Share Invoice / Receipt"), shareText
                                 )
@@ -1367,8 +1373,17 @@ fun ReceiptScreen(
                             onClick = {
                                 val copyText = onCopyReceipt?.invoke(receipt)
                                     ?: buildPlainTextDocument(receipt, state.businessInfo, lang, liveDetail)
-                                if (!canExportReceipt()) return@OutlinedButton
-                                clipboardManager.setText(AnnotatedString(copyText))
+                                if (!exportAllowed()) return@OutlinedButton
+                                try {
+                                    clipboardManager.setText(AnnotatedString(copyText))
+                                } catch (_: RuntimeException) {
+                                    shareFailed = true
+                                    localActionFeedback = lang.tr(
+                                        "تعذّر النسخ. حاول مجدداً أو اختر «مشاركة».",
+                                        "Couldn’t copy. Try again or choose Share."
+                                    )
+                                    return@OutlinedButton
+                                }
                                 shareFailed = false
                                 val count = state.receiptCopyCount + 1
                                 localActionFeedback = if (count > 1) {

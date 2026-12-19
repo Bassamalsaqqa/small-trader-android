@@ -22,6 +22,15 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.onNodeWithText
 import com.example.data.OfflineDemoTraderRepository
+import com.example.data.ProductionTraderRepository
+import com.example.data.mobile.client.MobileMerchantApiClient
+import com.example.data.mobile.contract.ClientUuid
+import com.example.data.mobile.merchantread.MerchantReadClient
+import com.example.data.mobile.readclient.ReadClientTransport
+import com.example.data.mobile.readclient.TransportRequest
+import com.example.data.mobile.readclient.TransportResponse
+import com.example.ui.WorkspaceScope
+import com.example.ui.staff.FakeStaffSessionCoordinator
 import com.example.data.SampleCatalog
 import com.example.data.TraderRepository
 import com.example.data.mobile.merchantread.LiveCustomerStatement
@@ -148,6 +157,144 @@ class InvoiceDraftPresentationTest {
         compose.onNodeWithTag("copy_receipt_text_button").performScrollTo().performClick()
         feedback.assertTextEquals(lang.tr("تم نسخ نص الوثيقة للحافظة", "Document text copied to clipboard"))
         assertEquals(text, clipboard.primaryClip!!.getItemAt(0).text.toString())
+    }
+
+    @Test
+    fun liveReceiptWithoutAWorkspaceCheckCannotExport() {
+        val receipt = MerchantReadAdapter.toDomainInvoiceRecord(item("12.34", "posted"))
+        val state = TraderUiState(
+            activeReceipt = receipt, language = AppLanguage.EN,
+            currentSession = SampleCatalog.demoStaff.first().copy(isDemoSession = false)
+        )
+        val app = org.robolectric.RuntimeEnvironment.getApplication()
+        val clipboard = app.getSystemService(ClipboardManager::class.java)!!
+        clipboard.setPrimaryClip(ClipData.newPlainText("", "unchanged"))
+        compose.setContent {
+            SmallTraderTheme(isRtl = false) {
+                ReceiptScreen(state, onPrintReceipt = {}, onStartNewSale = {}, onBackToHome = {})
+            }
+        }
+        for (action in listOf("share_receipt_button", "copy_receipt_text_button")) {
+            compose.onNodeWithTag(action).performScrollTo().performClick()
+            compose.onNodeWithTag("receipt_share_feedback")
+                .assertTextEquals("Couldn’t copy or share. Check that you’re signed in and reopen the document.")
+            assertNull(org.robolectric.Shadows.shadowOf(app).nextStartedActivity)
+            assertEquals("unchanged", clipboard.primaryClip!!.getItemAt(0).text.toString())
+        }
+    }
+
+    @Test fun receiptRechecksExpiryBeforeBothActions() = checkDocumentExpiry(statement = false)
+
+    @Test fun statementRechecksExpiryBeforeBothActions() = checkDocumentExpiry(statement = true)
+
+    private fun checkDocumentExpiry(statement: Boolean) {
+        val company = ServerUlid("01JCV8X9M2NQW3TYZ4R5S6789B")
+        val actor = ServerUlid("01JCV8X9M2NQW3TYZ4R5S6789C")
+        val device = ClientUuid("3fa85f64-5717-4562-b3fc-2c963f66afa6")
+        val coordinator = FakeStaffSessionCoordinator(company, actor, device)
+        val ready = coordinator.createReadReadyState(company, "Test shop", currencyMinorUnits = 2)
+        coordinator.authState = ready
+        val scope = WorkspaceScope(coordinator, { coordinator }, ready, coordinator.currentGeneration)
+        val customer = Customer(id = "01ARZ3NDEKTSV4RRFFQ69G5FC1", nameAr = "الأمل", nameEn = "Amal", phone = "")
+        val origin = "https://shop.example"
+        val transport = object : ReadClientTransport {
+            override fun execute(request: TransportRequest): TransportResponse {
+                if (!request.path.endsWith("/statement")) return TransportResponse(404, body = "{}")
+                val body = """{"customer_id":"${customer.id}","customer_name":"Amal","from_date":null,"to_date":null,
+                    "currencies":{"ILS":{"currency":"ILS","opening_balance":"-12.34","closing_balance":"-12.34",
+                    "total_debits":"0","total_credits":"0","entries":[],"aging":{"unspecified":"0","current":"0",
+                    "days_1_30":"0","days_31_60":"0","days_61_90":"0","days_90_plus":"0","total":"0"}}}}"""
+                return TransportResponse(200, mapOf("Content-Type" to "application/json"), body)
+            }
+        }
+        val repo = ProductionTraderRepository.forTesting(
+            MobileMerchantApiClient(transport, origin) { ready.session.token }, company, actor, device,
+            authScopeProvider = scope, ioDispatcher = kotlinx.coroutines.Dispatchers.Unconfined,
+            merchantReadClient = MerchantReadClient(transport, origin, tokenProvider = { _, _ -> scope()?.token })
+        )
+        val expires = java.time.Instant.parse(ready.session.expiresAt).toEpochMilli()
+        var now = expires - 1
+        repo.clock = { now }
+        val vm = TraderViewModel(repo, if (statement) AppLanguage.AR else AppLanguage.EN)
+        if (statement) {
+            vm.selectCustomerForDetail(customer)
+        } else {
+            vm.openInvoiceReceipt(MerchantReadAdapter.toDomainInvoiceRecord(item("12.345678", "posted"))
+                .copy(serverInvoiceUlid = null))
+        }
+        val reviewed = vm.uiState.value
+        val app = org.robolectric.RuntimeEnvironment.getApplication()
+        val clipboard = app.getSystemService(ClipboardManager::class.java)!!
+        val shadow = org.robolectric.Shadows.shadowOf(app)
+        val share = if (statement) "share_reviewed_statement_button" else "share_receipt_button"
+        val copy = if (statement) "copy_customer_statement_button" else "copy_receipt_text_button"
+        fun tap(tag: String) {
+            val button = compose.onNodeWithTag(tag)
+            if (!statement) button.performScrollTo()
+            button.performClick()
+            compose.waitForIdle()
+        }
+        fun preview() {
+            if (!statement) return
+            val tag = "share_customer_statement_button"
+            compose.onAllNodes(hasScrollAction())[0].performScrollToNode(hasTestTag(tag))
+            tap(tag)
+            compose.onNodeWithTag("customer_statement_preview_text").assertExists()
+        }
+        try {
+            compose.setContent {
+                SmallTraderTheme(isRtl = statement) {
+                    if (statement) {
+                        CustomerDetailScreen(reviewed, {}, {}, {},
+                            canExportStatement = { vm.canExportDocument(reviewed) },
+                            onFormatStatementText = { vm.formatCustomerStatementText(customer) })
+                    } else {
+                        ReceiptScreen(reviewed, onPrintReceipt = {}, onStartNewSale = {}, onBackToHome = {},
+                            canExportReceipt = { vm.canExportDocument(reviewed) })
+                    }
+                }
+            }
+            preview()
+            tap(copy)
+            val copied = clipboard.primaryClip!!.getItemAt(0).text.toString()
+            assertTrue(copied.contains(if (statement) "الأمل" else "INV-801"))
+            if (statement) {
+                assertTrue(copied.contains("رصيد مقدم للزبون"))
+                compose.onNodeWithTag("customer_statement_preview_text").assertTextEquals(copied)
+            }
+            tap(share)
+            val chooser = shadow.nextStartedActivity
+            assertEquals(Intent.ACTION_CHOOSER, chooser.action)
+            assertEquals(copied, chooser.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)!!
+                .getStringExtra(Intent.EXTRA_TEXT))
+            // Returning from a dismissed chooser does not send another intent or discard the document.
+            if (statement) {
+                compose.onNodeWithTag("customer_statement_preview_text").assertTextEquals(copied)
+                compose.onNodeWithText("إغلاق").performClick()
+                compose.onNodeWithTag("customer_statement_preview_text").assertDoesNotExist()
+                preview()
+            }
+            clipboard.setPrimaryClip(ClipData.newPlainText("", "unchanged"))
+            for ((index, action) in listOf(share, copy, share, copy).withIndex()) {
+                if (index > 0) {
+                    now = expires - 1
+                    preview()
+                }
+                now = expires + (index / 2)
+                tap(action)
+                assertNull(shadow.nextStartedActivity)
+                assertEquals("unchanged", clipboard.primaryClip!!.getItemAt(0).text.toString())
+                if (statement) compose.onNodeWithTag("customer_statement_preview_text").assertDoesNotExist()
+            }
+            now = expires - 1
+            preview()
+            coordinator.currentGeneration++
+            tap(share)
+            assertNull(shadow.nextStartedActivity)
+            assertEquals("unchanged", clipboard.primaryClip!!.getItemAt(0).text.toString())
+        } finally {
+            repo.close()
+        }
     }
 
     @Test

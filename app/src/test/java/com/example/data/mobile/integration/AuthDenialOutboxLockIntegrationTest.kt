@@ -219,6 +219,50 @@ class AuthDenialOutboxLockIntegrationTest {
         sessionStore.saveSession(record)
     }
 
+    @Test fun documentExportExpiresAtTheBoundaryWithoutInvalidatingPendingWork() {
+        persistValidSession()
+        val coordinator = createCoordinator()
+        assertTrue(coordinator.restoreSession() is CoordinatorResult.Success)
+        val ready = coordinator.authState as StaffAuthState.ReadReady
+        val scope = WorkspaceScope(coordinator, { coordinator }, ready, coordinator.currentGeneration)
+        val device = ready.session.deviceUuid
+        val event = OutboxTestFixtures.createSampleEventV2(
+            companyId = testCompanyUlid, actorId = testActorUlid, deviceId = device,
+            localReceiptNumber = "EXPORT-001"
+        )
+        runBlocking(Dispatchers.IO) {
+            assertTrue(outboxRepository.captureSaleV2(
+                companyId = testCompanyUlid, actorId = testActorUlid, deviceId = device,
+                currencyMinorUnits = 2, event = event
+            ) is CaptureResult.Created)
+        }
+        val repository = ProductionTraderRepository.forTesting(
+            MobileMerchantApiClient(transport, baseOrigin) { ready.session.token },
+            testCompanyUlid, testActorUlid, device, authScopeProvider = scope
+        )
+        try {
+            repository.clock = testClock::nowEpochMs
+            val vm = com.example.viewmodel.TraderViewModel(repository)
+            val reviewed = vm.uiState.value
+            val expiry = java.time.Instant.parse(ready.session.expiresAt).toEpochMilli()
+            testClock.epochMs = expiry - 1
+            assertTrue(vm.canExportDocument(reviewed))
+            testClock.epochMs = expiry
+            assertFalse("No export at expiry", vm.canExportDocument(reviewed))
+            testClock.epochMs++
+            assertFalse("No export after expiry", vm.canExportDocument(reviewed))
+            assertTrue(coordinator.authState === ready)
+            assertTrue(sessionFile.exists())
+            runBlocking(Dispatchers.IO) {
+                assertEquals(OutboxStatus.PENDING.wireValue, outboxRepository.getRecord(
+                    testCompanyUlid, testActorUlid, device, event.clientEventId
+                )?.deliveryState?.status)
+            }
+        } finally {
+            repository.close()
+        }
+    }
+
     @Test fun initialSettingsDenialCannotPublishCachedWorkspace() = runBlocking(Dispatchers.IO) {
         persistValidSession()
         val coordinator = createCoordinator()

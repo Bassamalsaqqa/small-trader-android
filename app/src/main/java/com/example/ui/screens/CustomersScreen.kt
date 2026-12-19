@@ -902,6 +902,11 @@ fun CustomerDetailScreen(
     var isStatementPreviewOpen by remember(customer, state.currentSession, liveStatement, canPreviewStatement, lang, state.businessInfo) {
         mutableStateOf(false)
     }
+    var exportBlocked by remember(customer, state.currentSession, liveStatement, lang) { mutableStateOf(false) }
+    fun exportAllowed(): Boolean {
+        exportBlocked = !canExportStatement()
+        return !exportBlocked
+    }
     val statementError = if (!isDemo && liveStatement == null) state.customerStatementError else null
     val isStatementLoading = !isDemo && liveStatement == null && (state.isLoadingCustomerStatement || statementError == null)
 
@@ -1454,7 +1459,7 @@ fun CustomerDetailScreen(
                         }
                     }
                     OutlinedButton(
-                        onClick = { isStatementPreviewOpen = canExportStatement() },
+                        onClick = { isStatementPreviewOpen = exportAllowed() },
                         enabled = canPreviewStatement,
                         shape = RoundedCornerShape(10.dp),
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
@@ -1471,6 +1476,16 @@ fun CustomerDetailScreen(
                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold)
                         )
                     }
+                }
+            }
+
+            if (exportBlocked) {
+                item {
+                    Text(
+                        text = lang.documentReviewRequired(),
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
+                    )
                 }
             }
 
@@ -1710,7 +1725,7 @@ fun CustomerDetailScreen(
             statementText = statementText,
             lang = lang,
             isDemo = isDemo,
-            canExport = canExportStatement,
+            canExport = ::exportAllowed,
             onDismiss = { isStatementPreviewOpen = false }
         )
     }

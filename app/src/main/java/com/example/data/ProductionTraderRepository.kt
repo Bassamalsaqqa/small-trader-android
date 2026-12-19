@@ -131,7 +131,8 @@ data class CurrentAuthScope(
     val actorId: ServerUlid,
     val deviceId: ClientUuid,
     val token: String,
-    val generation: Long
+    val generation: Long,
+    val expiresAtEpochMs: Long? = null
 ) {
     override fun toString(): String = "CurrentAuthScope(companyId=$companyId, actorId=$actorId, deviceId=$deviceId, generation=$generation, token=[REDACTED])"
 }
@@ -207,18 +208,25 @@ class ProductionTraderRepository(
         if (offlineScopeValidator != null) offlineScopeValidator.invoke() else requireActiveScope()
     }
 
+    private fun matchesWorkspace(current: CurrentAuthScope): Boolean =
+        current.companyId == companyId && current.actorId == actorId &&
+            current.deviceId == deviceId && current.generation == retainedGeneration
+
     override fun isScopeActive(): Boolean {
         val provider = authScopeProvider ?: return true
-        val current = provider.invoke() ?: return false
-        return current.companyId == companyId &&
-            current.actorId == actorId &&
-            current.deviceId == deviceId &&
-            current.generation == retainedGeneration
+        return matchesWorkspace(provider() ?: return false)
+    }
+
+    // Export is local. It cannot rely on a later server response to reject an expired token.
+    internal fun canExportDocument(): Boolean {
+        val current = authScopeProvider?.invoke() ?: return false
+        val expiry = current.expiresAtEpochMs ?: return false
+        return matchesWorkspace(current) && clock() < expiry
     }
 
     private fun requireActiveScope(): CurrentAuthScope {
         val current = authScopeProvider?.invoke() ?: throw SecurityException("Authenticated scope is not active")
-        if (current.companyId != companyId || current.actorId != actorId || current.deviceId != deviceId || current.generation != retainedGeneration) {
+        if (!matchesWorkspace(current)) {
             throw SecurityException("Authenticated scope has changed")
         }
         return current

@@ -5751,8 +5751,12 @@ class TraderViewModel(
     }
 
     // Authentication can be locked before the next UI emission reaches Compose.
-    internal fun canExportDocument(reviewed: TraderUiState): Boolean =
-        !reviewed.isScopeInvalidated && repository.isScopeActive() && _uiState.value === reviewed
+    internal fun canExportDocument(reviewed: TraderUiState): Boolean {
+        if (reviewed.isScopeInvalidated) return false
+        val allowed = productionRepository?.canExportDocument()
+            ?: (reviewed.currentSession.isDemoSession && repository.isScopeActive())
+        return allowed && _uiState.value === reviewed
+    }
 
     fun formatCustomerStatementText(customer: Customer): String {
         val state = _uiState.value
