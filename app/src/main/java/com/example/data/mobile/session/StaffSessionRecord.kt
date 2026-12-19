@@ -24,9 +24,10 @@ data class StaffSessionRecord(
     val actorEmail: String? = null,
     val createdAt: String
 ) {
+    internal val expiresAtEpochMs: Long = SessionValidation.parseRfc3339ToEpochMs(expiresAt, "expires_at")
+
     init {
         SessionValidation.validateToken(token, "token")
-        SessionValidation.validateDateTime(expiresAt, "expires_at")
         SessionValidation.validateDateTime(createdAt, "created_at")
         SessionValidation.validateStringBounds(passwordEpoch, "password_epoch", minLength = 1, maxLength = 128)
         roleLabel?.let { SessionValidation.validateStringBounds(it, "role_label", minLength = 1, maxLength = 255) }

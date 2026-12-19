@@ -325,7 +325,7 @@ internal class WorkspaceScope(
             current.session.selectedCompanyId != company || current.session.actorUlid != actor ||
             current.session.deviceUuid != device || original.currentGeneration != generation ||
             !original.isScopeActive(generation, company)) return null
-        return CurrentAuthScope(company, actor, device, current.session.token, generation)
+        return CurrentAuthScope(company, actor, device, current.session.token, generation, current.session.expiresAtEpochMs)
     }
 
     // Inspect the status before either merchant decoder handles a malformed denial.

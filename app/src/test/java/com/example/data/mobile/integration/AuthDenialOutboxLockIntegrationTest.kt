@@ -219,6 +219,69 @@ class AuthDenialOutboxLockIntegrationTest {
         sessionStore.saveSession(record)
     }
 
+    @Test fun documentExportExpiresAtTheBoundaryWithoutInvalidatingPendingWork() {
+        persistValidSession()
+        val coordinator = createCoordinator()
+        assertTrue(coordinator.restoreSession() is CoordinatorResult.Success)
+        val ready = coordinator.authState as StaffAuthState.ReadReady
+        val scope = WorkspaceScope(coordinator, { coordinator }, ready, coordinator.currentGeneration)
+        val device = ready.session.deviceUuid
+        val event = OutboxTestFixtures.createSampleEventV2(
+            companyId = testCompanyUlid, actorId = testActorUlid, deviceId = device,
+            localReceiptNumber = "EXPORT-001"
+        )
+        runBlocking(Dispatchers.IO) {
+            assertTrue(outboxRepository.captureSaleV2(
+                companyId = testCompanyUlid, actorId = testActorUlid, deviceId = device,
+                currencyMinorUnits = 2, event = event
+            ) is CaptureResult.Created)
+        }
+        val repository = ProductionTraderRepository.forTesting(
+            MobileMerchantApiClient(transport, baseOrigin) { ready.session.token },
+            testCompanyUlid, testActorUlid, device, authScopeProvider = scope,
+            outboxRepository = outboxRepository
+        )
+        try {
+            repository.clock = testClock::nowEpochMs
+            val vm = com.example.viewmodel.TraderViewModel(repository)
+            // The real outbox keeps checkout locked during the initial held-sale lookup.
+            val deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(10)
+            while (vm.uiState.value.isSubmittingSale && System.nanoTime() < deadline) {
+                org.robolectric.shadows.ShadowLooper.idleMainLooper()
+                Thread.sleep(5)
+            }
+            assertFalse(vm.uiState.value.isPaymentUnverifiedHold)
+            assertFalse(vm.uiState.value.isSubmittingSale)
+            vm.openInvoiceReceipt(com.example.model.InvoiceRecord(
+                id = event.clientEventId.value, invoiceNumber = 1, timestamp = testClock.nowIsoUtc(),
+                items = emptyList(), customerNote = "Pending", subtotalExact = java.math.BigDecimal.TEN,
+                discountExact = java.math.BigDecimal.ZERO, netTotalExact = java.math.BigDecimal.TEN,
+                cashReceivedExact = java.math.BigDecimal.TEN, changeReturnedExact = java.math.BigDecimal.ZERO,
+                cashierNameAr = "أحمد", cashierNameEn = "Ahmad", localReceiptNumber = "EXPORT-001",
+                outboxStatus = OutboxStatus.PENDING.wireValue
+            ))
+            val reviewed = vm.uiState.value
+            assertEquals(com.example.model.TraderScreen.RECEIPT, reviewed.currentScreen)
+            assertEquals("EXPORT-001", reviewed.activeReceipt?.localReceiptNumber)
+            val expiry = java.time.Instant.parse(ready.session.expiresAt).toEpochMilli()
+            testClock.epochMs = expiry - 1
+            assertTrue(vm.canExportDocument(reviewed, com.example.model.TraderScreen.RECEIPT))
+            testClock.epochMs = expiry
+            assertFalse("No export at expiry", vm.canExportDocument(reviewed, com.example.model.TraderScreen.RECEIPT))
+            testClock.epochMs++
+            assertFalse("No export after expiry", vm.canExportDocument(reviewed, com.example.model.TraderScreen.RECEIPT))
+            assertTrue(coordinator.authState === ready)
+            assertTrue(sessionFile.exists())
+            runBlocking(Dispatchers.IO) {
+                assertEquals(OutboxStatus.PENDING.wireValue, outboxRepository.getRecord(
+                    testCompanyUlid, testActorUlid, device, event.clientEventId
+                )?.deliveryState?.status)
+            }
+        } finally {
+            repository.close()
+        }
+    }
+
     @Test fun initialSettingsDenialCannotPublishCachedWorkspace() = runBlocking(Dispatchers.IO) {
         persistValidSession()
         val coordinator = createCoordinator()

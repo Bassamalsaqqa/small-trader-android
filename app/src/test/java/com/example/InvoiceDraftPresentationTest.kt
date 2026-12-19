@@ -6,6 +6,7 @@ import android.content.ClipboardManager
 import android.content.ContextWrapper
 import android.content.Intent
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
@@ -22,14 +23,27 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.onNodeWithText
 import com.example.data.OfflineDemoTraderRepository
+import com.example.data.ProductionTraderRepository
+import com.example.data.mobile.client.MobileMerchantApiClient
+import com.example.data.mobile.contract.ClientUuid
+import com.example.data.mobile.merchantread.MerchantReadClient
+import com.example.data.mobile.readclient.ReadClientTransport
+import com.example.data.mobile.readclient.TransportRequest
+import com.example.data.mobile.readclient.TransportResponse
+import com.example.ui.WorkspaceScope
+import com.example.ui.staff.FakeStaffSessionCoordinator
 import com.example.data.SampleCatalog
 import com.example.data.TraderRepository
 import com.example.data.mobile.merchantread.LiveCustomerStatement
 import com.example.model.Customer
+import com.example.model.TraderScreen
 import com.example.ui.screens.CustomerDetailScreen
+import com.example.ui.screens.matchingReceiptDetail
 import com.example.data.mobile.contract.ServerUlid
 import com.example.data.mobile.merchantread.HomeRecentInvoice
 import com.example.data.mobile.merchantread.MerchantReadAdapter
+import com.example.data.mobile.merchantread.SalesInvoiceDetailLine
+import com.example.data.mobile.merchantread.SalesInvoiceDetailResponse
 import com.example.data.mobile.merchantread.SalesInvoiceListItem
 import com.example.model.AppLanguage
 import com.example.model.PrinterStatus
@@ -127,8 +141,7 @@ class InvoiceDraftPresentationTest {
         share()
         val chooser = org.robolectric.Shadows.shadowOf(app).nextStartedActivity
         assertEquals(Intent.ACTION_CHOOSER, chooser.action)
-        assertEquals(lang.tr("مشاركة الفاتورة / الإيصال", "Share Invoice / Receipt"),
-            chooser.getCharSequenceExtra(Intent.EXTRA_TITLE))
+        assertEquals(lang.tr("مشاركة الملخّص", "Share summary"), chooser.getCharSequenceExtra(Intent.EXTRA_TITLE))
         val send = chooser.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)!!
         assertEquals(Intent.ACTION_SEND, send.action)
         assertEquals("text/plain", send.type)
@@ -136,7 +149,9 @@ class InvoiceDraftPresentationTest {
         val text = send.getStringExtra(Intent.EXTRA_TEXT)!!
         assertTrue(text.contains("INV-801"))
         assertTrue(text.contains(lang.tr("فاتورة مبيعات آجلة", "Credit Sales Invoice")))
-        val code = WesternFormatters.formatInvoiceCode(posted.invoiceNumber)
+        val code = requireNotNull(posted.serverInvoiceNumber)
+        assertTrue(text.contains(code))
+        compose.onNodeWithText(lang.tr("قيد المزامنة", "Pending Sync")).assertDoesNotExist()
         feedback.assertTextEquals(lang.tr(
             "تم تجهيز نص الوثيقة للمشاركة ($code)", "Document text prepared for sharing ($code)"
         ))
@@ -151,19 +166,508 @@ class InvoiceDraftPresentationTest {
     }
 
     @Test
+    fun provisionalReceiptsCannotBeMistakenForConfirmedSalesInEitherLanguage() {
+        val posted = MerchantReadAdapter.toDomainInvoiceRecord(item("12.34", "posted"))
+        val pending = posted.copy(serverInvoiceUlid = null, serverInvoiceNumber = null,
+            serverLifecycleStatus = null, serverPaymentStatus = null, outboxStatus = "pending",
+            localReceiptNumber = "LOCAL-TEST-27")
+        val state = mutableStateOf(TraderUiState(activeReceipt = pending, isNewlyCompletedSale = true,
+            currentSession = TraderUiState().currentSession.copy(isDemoSession = false)))
+        val app = org.robolectric.RuntimeEnvironment.getApplication()
+        val clipboard = app.getSystemService(ClipboardManager::class.java)!!
+        val shadow = org.robolectric.Shadows.shadowOf(app)
+        compose.setContent {
+            SmallTraderTheme(isRtl = state.value.language == AppLanguage.AR) {
+                ReceiptScreen(state.value, onPrintReceipt = {}, onStartNewSale = {}, onBackToHome = {},
+                    canExportReceipt = { true })
+            }
+        }
+        for (lang in listOf(AppLanguage.EN, AppLanguage.AR)) {
+            compose.runOnIdle { state.value = state.value.copy(language = lang, activeReceipt = pending) }
+            val notice = lang.tr("إيصال مؤقت بانتظار تأكيد البيع", "Provisional receipt awaiting sale confirmation")
+            compose.onNodeWithText(notice).assertExists()
+            compose.onNodeWithTag("copy_receipt_text_button").performScrollTo().performClick()
+            compose.waitForIdle()
+            val copied = clipboard.primaryClip!!.getItemAt(0).text.toString()
+            assertTrue(copied.contains(notice))
+            assertTrue(copied.contains("LOCAL-TEST-27"))
+            assertFalse(copied.contains("INV-801"))
+            compose.onNodeWithTag("share_receipt_button").performScrollTo().performClick()
+            compose.waitForIdle()
+            val send = shadow.nextStartedActivity.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)!!
+            assertEquals(copied, send.getStringExtra(Intent.EXTRA_TEXT))
+            compose.runOnIdle {
+                state.value = state.value.copy(activeReceipt = posted.copy(serverInvoiceNumber = null,
+                    localReceiptNumber = pending.localReceiptNumber))
+            }
+            compose.onNodeWithText(notice).assertDoesNotExist()
+            compose.onNodeWithTag("copy_receipt_text_button").performScrollTo().performClick()
+            compose.waitForIdle()
+            val confirmed = clipboard.primaryClip!!.getItemAt(0).text.toString()
+            assertTrue(confirmed.contains(lang.tr("رقم الفاتورة غير متاح", "Invoice number unavailable")))
+            assertFalse(confirmed.contains("LOCAL-TEST-27"))
+            assertFalse(confirmed.contains(WesternFormatters.formatInvoiceCode(posted.invoiceNumber)))
+        }
+    }
+
+    @Test
+    fun liveReceiptWithoutAWorkspaceCheckCannotExport() {
+        val receipt = MerchantReadAdapter.toDomainInvoiceRecord(item("12.34", "posted"))
+        val state = TraderUiState(
+            activeReceipt = receipt, language = AppLanguage.EN,
+            currentSession = SampleCatalog.demoStaff.first().copy(isDemoSession = false)
+        )
+        val app = org.robolectric.RuntimeEnvironment.getApplication()
+        val clipboard = app.getSystemService(ClipboardManager::class.java)!!
+        clipboard.setPrimaryClip(ClipData.newPlainText("", "unchanged"))
+        compose.setContent {
+            SmallTraderTheme(isRtl = false) {
+                ReceiptScreen(state, onPrintReceipt = {}, onStartNewSale = {}, onBackToHome = {})
+            }
+        }
+        for (action in listOf("share_receipt_button", "copy_receipt_text_button")) {
+            compose.onNodeWithTag(action).performScrollTo().performClick()
+            compose.onNodeWithTag("receipt_share_feedback")
+                .assertTextEquals("Couldn’t copy or share. Check that you’re signed in and reopen the document.")
+            assertNull(org.robolectric.Shadows.shadowOf(app).nextStartedActivity)
+            assertEquals("unchanged", clipboard.primaryClip!!.getItemAt(0).text.toString())
+        }
+    }
+
+    @Test
+    fun receiptUsesTheAuthoritativeInvoiceIdentityAndListNameWhileLoadingDetail() {
+        val sale = item("12.34", "posted")
+        val detail = MerchantReadAdapter.toLiveInvoiceRecord(sale)
+        val receipt = MerchantReadAdapter.toDomainInvoiceRecord(sale)
+        val stale = detail.copy(serverInvoiceUlid = "01JCV8X9M2NQW3TYZ4R5S67803")
+        assertNull(matchingReceiptDetail(receipt, stale))
+        assertNull(matchingReceiptDetail(receipt.copy(serverInvoiceUlid = stale.serverInvoiceUlid), detail))
+        assertSame(detail, matchingReceiptDetail(receipt.copy(id = "local-invoice"), detail))
+        val byId = detail.copy(serverInvoiceUlid = null)
+        assertSame(byId, matchingReceiptDetail(receipt, byId))
+        assertEquals("Draft Customer", receipt.customerNote)
+    }
+
+    @Test fun receiptRechecksExpiryBeforeBothActions() = checkDocumentExpiry(statement = false)
+
+    @Test
+    fun postedHistoryWithoutLinesSharesOnlyALabelledSummaryUntilDetailArrives() {
+        val sale = item("12.346", "posted")
+        val posted = MerchantReadAdapter.toDomainInvoiceRecord(sale)
+        val missingLines = MerchantReadAdapter.toLiveInvoiceRecord(sale)
+        val loaded = missingLines.copy(lines = listOf(SalesInvoiceDetailLine(
+            id = ServerUlid("01JCV8X9M2NQW3TYZ4R5S67804"), productId = null, productName = "History line",
+            unit = "box", quantity = BigDecimal.ONE, unitPrice = sale.total, lineTotal = sale.total,
+            taxRate = BigDecimal.ZERO, discount = BigDecimal.ZERO
+        )))
+        val state = mutableStateOf(TraderUiState(activeReceipt = posted, isNewlyCompletedSale = false,
+            currentSession = TraderUiState().currentSession.copy(isDemoSession = false)))
+        val app = org.robolectric.RuntimeEnvironment.getApplication()
+        val clipboard = app.getSystemService(ClipboardManager::class.java)!!
+        val shadow = org.robolectric.Shadows.shadowOf(app)
+        compose.setContent {
+            SmallTraderTheme(isRtl = state.value.language == AppLanguage.AR) {
+                ReceiptScreen(state.value, onPrintReceipt = {}, onStartNewSale = {}, onBackToHome = {},
+                    canExportReceipt = { true })
+            }
+        }
+        fun export(summary: Boolean): String {
+            compose.onNodeWithTag("copy_receipt_text_button").performScrollTo().performClick()
+            compose.waitForIdle()
+            val text = clipboard.primaryClip!!.getItemAt(0).text.toString()
+            compose.onNodeWithTag("share_receipt_button").performScrollTo().performClick()
+            compose.waitForIdle()
+            val chooser = shadow.nextStartedActivity
+            val title = if (summary) state.value.language.tr("مشاركة الملخّص", "Share summary")
+                else state.value.language.tr("مشاركة الفاتورة / الإيصال", "Share Invoice / Receipt")
+            assertEquals(title, chooser.getCharSequenceExtra(Intent.EXTRA_TITLE))
+            val send = chooser.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)!!
+            assertEquals(text, send.getStringExtra(Intent.EXTRA_TEXT))
+            return text
+        }
+        for (lang in listOf(AppLanguage.EN, AppLanguage.AR)) {
+            val label = lang.tr("ملخّص الفاتورة فقط. تفاصيل الأصناف غير متاحة.", "Invoice summary only. Item details unavailable.")
+            for (detail in listOf(null, missingLines, loaded.copy(serverInvoiceUlid = "01JCV8X9M2NQW3TYZ4R5S67803"))) {
+                compose.runOnIdle { state.value = state.value.copy(language = lang, selectedInvoiceDetail = detail) }
+                val summary = export(summary = true)
+                assertEquals(label, summary.lineSequence().first())
+                assertTrue(summary.contains("INV-801"))
+                assertFalse(summary.contains("History line"))
+                compose.onNodeWithTag("receipt_summary_notice").performScrollTo().assertTextEquals(label)
+                compose.onNodeWithTag("toggle_invoice_details_button").performScrollTo().performClick()
+                compose.onNodeWithTag("paper_summary_notice", useUnmergedTree = true).assertTextEquals(label)
+                compose.onNodeWithText("0 lines", substring = true).assertDoesNotExist()
+                compose.onNodeWithText("0 صنف", substring = true).assertDoesNotExist()
+                compose.onNodeWithTag("toggle_invoice_details_button").performScrollTo().performClick()
+            }
+            compose.runOnIdle { state.value = state.value.copy(selectedInvoiceDetail = loaded) }
+            compose.onNodeWithTag("receipt_summary_notice").assertDoesNotExist()
+            val complete = export(summary = false)
+            assertFalse(complete.contains(label))
+            assertTrue(complete.contains("History line"))
+        }
+    }
+
+    @Test
+    fun aFailedHistoryReadRetriesOnlyTheActiveInvoiceAndPreservesAReviewedSummary() {
+        val sale = item("12.346", "posted")
+        val attempts = java.util.concurrent.atomic.AtomicInteger()
+        val releaseFirst = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val releaseRetry = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val demo = OfflineDemoTraderRepository()
+        val repository = object : TraderRepository by demo {
+            override fun getCurrentSession() = demo.getCurrentSession().copy(isDemoSession = false)
+            override suspend fun getSalesInvoiceDetail(invoicePublicId: String): Result<SalesInvoiceDetailResponse> {
+                check(invoicePublicId == sale.id.value)
+                if (attempts.incrementAndGet() == 1) {
+                    releaseFirst.await()
+                    return Result.failure(java.io.IOException("Synthetic read interruption"))
+                }
+                releaseRetry.await()
+                val line = SalesInvoiceDetailLine(
+                    id = ServerUlid("01JCV8X9M2NQW3TYZ4R5S67804"), productId = null, productName = "Reloaded item",
+                    unit = "box", quantity = BigDecimal.ONE, unitPrice = sale.total, lineTotal = sale.total,
+                    taxRate = BigDecimal.ZERO, discount = BigDecimal.ZERO
+                )
+                return Result.success(detailResponse(sale, settled = true, lines = listOf(line)))
+            }
+        }
+        val vm = TraderViewModel(repository, AppLanguage.EN)
+        vm.openInvoiceReceipt(MerchantReadAdapter.toDomainInvoiceRecord(sale))
+        compose.setContent {
+            val reviewed = vm.uiState.collectAsState().value
+            SmallTraderTheme(isRtl = false) {
+                ReceiptScreen(reviewed, onPrintReceipt = {}, onStartNewSale = {}, onBackToHome = {},
+                    onRetryReceiptDetail = { vm.retryReceiptDetail(reviewed) }, canExportReceipt = { true })
+            }
+        }
+        fun awaitDetail(condition: () -> Boolean) = compose.waitUntil(5_000) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            condition()
+        }
+        try {
+            awaitDetail { attempts.get() == 1 }
+            val loading = vm.uiState.value
+            compose.onNodeWithTag("receipt_detail_retry").performScrollTo().assertIsNotEnabled()
+            vm.retryReceiptDetail(loading)
+            releaseFirst.complete(Unit)
+            awaitDetail { !vm.uiState.value.isLoadingInvoiceDetail }
+            compose.onNodeWithTag("receipt_summary_notice").assertExists()
+            val failed = vm.uiState.value
+            assertNull(failed.selectedInvoiceDetail)
+            assertTrue(vm.formatReceiptShareText().startsWith("Invoice summary only. Item details unavailable."))
+            vm.retryReceiptDetail(loading)
+            assertFalse(vm.uiState.value.isLoadingInvoiceDetail)
+            compose.onNodeWithTag("receipt_detail_retry").performScrollTo().performClick()
+            awaitDetail { attempts.get() == 2 }
+            compose.onNodeWithTag("receipt_detail_retry").assertIsNotEnabled()
+            vm.retryReceiptDetail(failed)
+            vm.retryReceiptDetail(vm.uiState.value)
+            releaseRetry.complete(Unit)
+            awaitDetail { vm.uiState.value.selectedInvoiceDetail != null }
+            assertFalse(vm.uiState.value.isLoadingInvoiceDetail)
+            assertEquals(2, attempts.get())
+            compose.onNodeWithTag("receipt_detail_retry").assertDoesNotExist()
+            compose.onNodeWithTag("receipt_summary_notice").assertDoesNotExist()
+            compose.onNodeWithText("Reloaded item", substring = true).performScrollTo().assertIsDisplayed()
+            assertFalse(vm.formatReceiptShareText().contains("Invoice summary only"))
+            assertTrue(vm.formatReceiptShareText().contains("Reloaded item"))
+            vm.navigateTo(TraderScreen.USER_PROFILE)
+            vm.retryReceiptDetail(vm.uiState.value)
+            assertFalse(vm.uiState.value.isLoadingInvoiceDetail)
+        } finally {
+            releaseFirst.complete(Unit)
+            releaseRetry.complete(Unit)
+        }
+    }
+
+    private fun detailResponse(
+        sale: SalesInvoiceListItem,
+        settled: Boolean,
+        lines: List<SalesInvoiceDetailLine> = emptyList()
+    ): SalesInvoiceDetailResponse {
+        val paid = if (settled) sale.total else BigDecimal.ZERO
+        return SalesInvoiceDetailResponse(
+            id = sale.id, companyId = ServerUlid("01JCV8X9M2NQW3TYZ4R5S6789B"),
+            invoiceNumber = "INV-801", status = "posted",
+            paymentStatus = if (settled) "PAID_CASH" else "ON_CREDIT",
+            customerId = sale.customerId, customerName = sale.customerName, date = sale.date,
+            currency = sale.currency, currencyMinorUnits = sale.currencyMinorUnits,
+            subtotal = sale.subtotal, discount = sale.discount, tax = sale.tax,
+            total = sale.total, paid = paid, remaining = sale.total.subtract(paid),
+            lines = lines, thermalReceipt = null
+        )
+    }
+
+    @Test
+    fun lateRefreshCannotReplaceNewerDetailAfterReopeningTheSameInvoice() {
+        val sale = item("12.346", "posted")
+        val receipt = MerchantReadAdapter.toDomainInvoiceRecord(sale)
+        val requests = java.util.concurrent.atomic.AtomicInteger()
+        val resumeEarlier = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val demo = OfflineDemoTraderRepository()
+        val repository = object : TraderRepository by demo {
+            override fun getCurrentSession() = demo.getCurrentSession().copy(isDemoSession = false)
+
+            override suspend fun getSalesInvoiceDetail(invoicePublicId: String): Result<SalesInvoiceDetailResponse> {
+                val index = requests.incrementAndGet()
+                if (index == 2) resumeEarlier.await()
+                return Result.success(detailResponse(sale, settled = index == 3))
+            }
+        }
+        val vm = TraderViewModel(repository)
+        fun awaitDetail(condition: () -> Boolean) = compose.waitUntil(5_000) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            condition()
+        }
+        vm.openInvoiceReceipt(receipt)
+        awaitDetail { vm.uiState.value.selectedInvoiceDetail != null }
+        var superseded: Boolean? = null
+        vm.loadInvoiceDetail(sale.id.value) { superseded = it }
+        try {
+            awaitDetail { requests.get() == 2 }
+            vm.openInvoiceReceipt(receipt)
+            awaitDetail { vm.uiState.value.selectedInvoiceDetail?.paymentStatus == "PAID_CASH" }
+        } finally {
+            resumeEarlier.complete(Unit)
+        }
+        awaitDetail { superseded != null }
+        val latest = vm.uiState.value.selectedInvoiceDetail!!
+        assertEquals("PAID_CASH", latest.paymentStatus)
+        assertEquals(0, latest.remainingDebitExact.compareTo(BigDecimal.ZERO))
+        assertEquals(false, superseded)
+    }
+
+    @Test
+    fun returningFromProfileReloadsMissingDetailWithoutEnablingOffscreenExport() {
+        val sale = item("12.346", "posted")
+        val requests = java.util.concurrent.atomic.AtomicInteger()
+        val release = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val demo = OfflineDemoTraderRepository()
+        val repository = object : TraderRepository by demo {
+            override fun getCurrentSession() = demo.getCurrentSession().copy(isDemoSession = false)
+
+            override suspend fun getSalesInvoiceDetail(invoicePublicId: String): Result<SalesInvoiceDetailResponse> {
+                val index = requests.incrementAndGet()
+                if (index <= 2) release.await()
+                return Result.success(detailResponse(sale, settled = index == 3))
+            }
+        }
+        val vm = TraderViewModel(repository)
+        vm.openInvoiceReceipt(MerchantReadAdapter.toDomainInvoiceRecord(sale))
+        var completed: Boolean? = null
+        try {
+            compose.waitUntil(5_000) { requests.get() == 1 }
+            vm.loadInvoiceDetail(sale.id.value) { completed = it }
+            compose.waitUntil(5_000) { requests.get() == 2 }
+            vm.navigateTo(TraderScreen.USER_PROFILE)
+            assertEquals(TraderScreen.USER_PROFILE, vm.uiState.value.currentScreen)
+        } finally {
+            release.complete(Unit)
+        }
+        compose.waitUntil(5_000) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            completed != null
+        }
+        assertEquals(false, completed)
+        assertNull(vm.uiState.value.selectedInvoiceDetail)
+        assertFalse(vm.canExportDocument(vm.uiState.value, TraderScreen.RECEIPT))
+        assertTrue(vm.navigateBack())
+        assertEquals(TraderScreen.RECEIPT, vm.uiState.value.currentScreen)
+        compose.waitUntil(5_000) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            vm.uiState.value.selectedInvoiceDetail?.paymentStatus == "PAID_CASH"
+        }
+        assertEquals(0, vm.uiState.value.selectedInvoiceDetail!!.remainingDebitExact.compareTo(BigDecimal.ZERO))
+        vm.navigateTo(TraderScreen.USER_PROFILE)
+        assertTrue(vm.navigateBack())
+        assertEquals(3, requests.get())
+    }
+
+    @Test fun statementRechecksExpiryBeforeBothActions() = checkDocumentExpiry(statement = true)
+
+    private fun checkDocumentExpiry(statement: Boolean) {
+        val company = ServerUlid("01JCV8X9M2NQW3TYZ4R5S6789B")
+        val actor = ServerUlid("01JCV8X9M2NQW3TYZ4R5S6789C")
+        val device = ClientUuid("3fa85f64-5717-4562-b3fc-2c963f66afa6")
+        val coordinator = FakeStaffSessionCoordinator(company, actor, device)
+        val ready = coordinator.createReadReadyState(company, "Test shop", currencyMinorUnits = 2)
+        coordinator.authState = ready
+        var current = coordinator
+        val scope = WorkspaceScope(coordinator, { current }, ready, coordinator.currentGeneration)
+        val customer = Customer(id = "01ARZ3NDEKTSV4RRFFQ69G5FC1", nameAr = "الأمل", nameEn = "Amal", phone = "")
+        val origin = "https://shop.example"
+        val transport = object : ReadClientTransport {
+            override fun execute(request: TransportRequest): TransportResponse {
+                if (request.path.endsWith("/sales/invoices/01JCV8X9M2NQW3TYZ4R5S67801")) {
+                    val invoice = """{"id":"01JCV8X9M2NQW3TYZ4R5S67801","company_id":"01JCV8X9M2NQW3TYZ4R5S6789B",
+                        "invoice_number":"INV-801","status":"posted","payment_status":"ON_CREDIT",
+                        "customer_id":"01JCV8X9M2NQW3TYZ4R5S67802","customer_name":"Reviewed customer",
+                        "date":"2026-12-03","currency":"JOD","currency_minor_units":3,"subtotal":"12.346",
+                        "discount":"0","tax":"0","total":"12.346","paid":"0","remaining":"12.346",
+                        "lines":[{"id":"01JCV8X9M2NQW3TYZ4R5S67804","product_id":"01JCV8X9M2NQW3TYZ4R5S67805",
+                        "product_name":"Reviewed line","unit":"box","quantity":"1","unit_price":"12.346",
+                        "line_total":"12.346","tax_rate":"0","discount":"0"}]}"""
+                    return TransportResponse(200, mapOf("Content-Type" to "application/json"), invoice)
+                }
+                if (!request.path.endsWith("/statement")) return TransportResponse(404, body = "{}")
+                val body = """{"customer_id":"${customer.id}","customer_name":"Amal","from_date":null,"to_date":null,
+                    "currencies":{"ILS":{"currency":"ILS","opening_balance":"-12.34","closing_balance":"-12.34",
+                    "total_debits":"0","total_credits":"0","entries":[],"aging":{"unspecified":"0","current":"0",
+                    "days_1_30":"0","days_31_60":"0","days_61_90":"0","days_90_plus":"0","total":"0"}}}}"""
+                return TransportResponse(200, mapOf("Content-Type" to "application/json"), body)
+            }
+        }
+        var supplyExpiry = true
+        val repo = ProductionTraderRepository.forTesting(
+            MobileMerchantApiClient(transport, origin) { ready.session.token }, company, actor, device,
+            authScopeProvider = { if (supplyExpiry) scope() else scope()?.copy(expiresAtEpochMs = null) },
+            ioDispatcher = kotlinx.coroutines.Dispatchers.Unconfined,
+            merchantReadClient = MerchantReadClient(transport, origin, tokenProvider = { _, _ -> scope()?.token })
+        )
+        val expires = java.time.Instant.parse(ready.session.expiresAt).toEpochMilli()
+        var now = expires - 1
+        repo.clock = { now }
+        val vm = TraderViewModel(repo, if (statement) AppLanguage.AR else AppLanguage.EN)
+        if (statement) {
+            vm.selectCustomerForDetail(customer)
+        } else {
+            vm.openInvoiceReceipt(MerchantReadAdapter.toDomainInvoiceRecord(item("12.346", "posted")))
+            compose.waitUntil(5_000) {
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                vm.uiState.value.selectedInvoiceDetail?.invoiceNumber == "INV-801"
+            }
+        }
+        val reviewed = vm.uiState.value
+        assertFalse(vm.canExportDocument(reviewed,
+            if (statement) TraderScreen.RECEIPT else TraderScreen.CUSTOMER_DETAIL))
+        val app = org.robolectric.RuntimeEnvironment.getApplication()
+        val clipboard = app.getSystemService(ClipboardManager::class.java)!!
+        val shadow = org.robolectric.Shadows.shadowOf(app)
+        val share = if (statement) "share_reviewed_statement_button" else "share_receipt_button"
+        val copy = if (statement) "copy_customer_statement_button" else "copy_receipt_text_button"
+        fun tap(tag: String) {
+            val button = compose.onNodeWithTag(tag)
+            if (!statement) button.performScrollTo()
+            button.performClick()
+            compose.waitForIdle()
+        }
+        fun preview() {
+            if (!statement) return
+            val tag = "share_customer_statement_button"
+            compose.onAllNodes(hasScrollAction())[0].performScrollToNode(hasTestTag(tag))
+            tap(tag)
+            compose.onNodeWithTag("customer_statement_preview_text").assertExists()
+        }
+        try {
+            compose.setContent {
+                SmallTraderTheme(isRtl = statement) {
+                    if (statement) {
+                        CustomerDetailScreen(reviewed, {}, {}, {},
+                            canExportStatement = { vm.canExportDocument(reviewed, TraderScreen.CUSTOMER_DETAIL) },
+                            onFormatStatementText = { vm.formatCustomerStatementText(customer) })
+                    } else {
+                        ReceiptScreen(reviewed, onPrintReceipt = {}, onStartNewSale = {}, onBackToHome = {},
+                            canExportReceipt = { vm.canExportDocument(reviewed, TraderScreen.RECEIPT) })
+                    }
+                }
+            }
+            preview()
+            tap(copy)
+            val copied = clipboard.primaryClip!!.getItemAt(0).text.toString()
+            assertTrue(copied.contains(if (statement) "الأمل" else "INV-801"))
+            if (!statement) {
+                assertTrue(copied.contains("Reviewed customer"))
+                assertTrue(copied.contains("Reviewed line"))
+                assertFalse(copied.contains("Draft Customer"))
+                compose.onNodeWithText("Reviewed customer", substring = true).assertExists()
+            } else {
+                assertTrue(copied.contains("رصيد مقدم للزبون"))
+                compose.onNodeWithTag("customer_statement_preview_text").assertTextEquals(copied)
+            }
+            tap(share)
+            val chooser = shadow.nextStartedActivity
+            assertEquals(Intent.ACTION_CHOOSER, chooser.action)
+            assertEquals(copied, chooser.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)!!
+                .getStringExtra(Intent.EXTRA_TEXT))
+            // Returning from a dismissed chooser does not send another intent or discard the document.
+            if (statement) {
+                compose.onNodeWithTag("customer_statement_preview_text").assertTextEquals(copied)
+                compose.onNodeWithText("إغلاق").performClick()
+                compose.onNodeWithTag("customer_statement_preview_text").assertDoesNotExist()
+                preview()
+            }
+            clipboard.setPrimaryClip(ClipData.newPlainText("", "unchanged"))
+            for ((index, action) in listOf(share, copy, share, copy).withIndex()) {
+                if (index > 0) {
+                    now = expires - 1
+                    preview()
+                }
+                now = expires + (index / 2)
+                tap(action)
+                assertNull(shadow.nextStartedActivity)
+                assertEquals("unchanged", clipboard.primaryClip!!.getItemAt(0).text.toString())
+                if (statement) compose.onNodeWithTag("customer_statement_preview_text").assertDoesNotExist()
+            }
+            supplyExpiry = false
+            assertFalse(repo.canExportDocument())
+            supplyExpiry = true
+            // A replaced coordinator or a different actor must fail even at the same generation.
+            now = expires - 1
+            val other = FakeStaffSessionCoordinator(company, actor, device)
+            other.authState = ready
+            for (action in listOf(copy, share)) {
+                for (change in listOf("actor", "coordinator", "generation")) {
+                    preview()
+                    when (change) {
+                        "actor" -> coordinator.authState = ready.copy(session = ready.session.copy(
+                            actorUlid = ServerUlid("01JCV8X9M2NQW3TYZ4R5S6789D")
+                        ))
+                        "coordinator" -> current = other
+                        "generation" -> coordinator.currentGeneration++
+                    }
+                    tap(action)
+                    assertNull(shadow.nextStartedActivity)
+                    assertEquals("unchanged", clipboard.primaryClip!!.getItemAt(0).text.toString())
+                    current = coordinator
+                    coordinator.authState = ready
+                    if (change == "generation") coordinator.currentGeneration--
+                }
+            }
+            // A rotated credential for the same workspace supplies its own expiry.
+            now = expires
+            coordinator.authState = ready.copy(session = ready.session.copy(
+                token = "rotated_test_credential_for_same_workspace",
+                expiresAt = java.time.Instant.ofEpochMilli(expires + 10_000).toString()
+            ))
+            preview()
+            tap(copy)
+            assertEquals(copied, clipboard.primaryClip!!.getItemAt(0).text.toString())
+        } finally {
+            repo.close()
+        }
+    }
+
+    @Test
     fun documentExportRechecksTheRepositoryEvenBeforeRecomposition() {
         val demo = OfflineDemoTraderRepository()
         var active = true
         val vm = TraderViewModel(object : TraderRepository by demo {
             override fun isScopeActive() = active
         })
+        val outgoing = vm.uiState.value
+        assertFalse(vm.canExportDocument(outgoing, TraderScreen.RECEIPT))
+        assertFalse(vm.canExportDocument(outgoing, TraderScreen.CUSTOMER_DETAIL))
+        vm.openInvoiceReceipt(MerchantReadAdapter.toDomainInvoiceRecord(item("12.34", "posted"))
+            .copy(serverInvoiceUlid = null))
         val reviewed = vm.uiState.value
-        assertTrue(vm.canExportDocument(reviewed))
+        assertFalse(vm.canExportDocument(reviewed, TraderScreen.CUSTOMER_DETAIL))
+        assertTrue(vm.canExportDocument(reviewed, TraderScreen.RECEIPT))
         active = false
-        assertFalse(vm.canExportDocument(reviewed))
+        assertFalse(vm.canExportDocument(reviewed, TraderScreen.RECEIPT))
         active = true
         vm.toggleLanguage()
-        assertFalse(vm.canExportDocument(reviewed))
+        assertFalse(vm.canExportDocument(reviewed, TraderScreen.RECEIPT))
     }
 
     @Test

@@ -261,6 +261,7 @@ class TraderViewModel(
     private var customerStatementGeneration = 0L
     private var productHistoryJob: Job? = null
     private var productHistoryGeneration = 0L
+    private var invoiceDetailGeneration = 0L
     private var resumeDraftJob: Job? = null
     private var resumeDraftGeneration = 0L
     private var customItemCounter = 1
@@ -319,6 +320,7 @@ class TraderViewModel(
         customerDetailGeneration++
         productHistoryJob?.cancel()
         productHistoryGeneration++
+        invoiceDetailGeneration++
         customerSettlementJob?.cancel()
         customerSettlementGeneration++
         supplierSettlementJob?.cancel()
@@ -390,6 +392,7 @@ class TraderViewModel(
                 selectedSupplierForDetail = null,
                 activeReceipt = null,
                 selectedInvoiceDetail = null,
+                isLoadingInvoiceDetail = false,
                 pendingAction = null,
                 isQuickActionOpen = false,
                 isPaymentCollectionDialogOpen = false,
@@ -557,6 +560,7 @@ class TraderViewModel(
         customerDetailGeneration++
         productHistoryJob?.cancel()
         productHistoryGeneration++
+        invoiceDetailGeneration++
         customerSettlementJob?.cancel()
         customerSettlementGeneration++
         supplierSettlementJob?.cancel()
@@ -599,6 +603,7 @@ class TraderViewModel(
             }
             baseState.copy(
                 currentSession = user,
+                isLoadingInvoiceDetail = false,
                 isPrinterSheetOpen = false,
                 isActionBusy = state.isActionBusy && state.submittingPurchaseFormId == null,
                 activeWarehouseScope = nextScope,
@@ -921,7 +926,10 @@ class TraderViewModel(
             syncProductSearchForScreen(previous)
             val updated = _uiState.value
             if (repository !is OfflineDemoTraderRepository && !updated.currentSession.isDemoSession) {
-                if (previous == TraderScreen.CUSTOMER_DETAIL && updated.selectedCustomerForDetail != null &&
+                if (previous == TraderScreen.RECEIPT && !updated.isNewlyCompletedSale &&
+                    updated.selectedInvoiceDetail == null) {
+                    updated.activeReceipt?.serverInvoiceUlid?.let { loadInvoiceDetail(it) }
+                } else if (previous == TraderScreen.CUSTOMER_DETAIL && updated.selectedCustomerForDetail != null &&
                     updated.selectedCustomerStatement == null && !updated.isLoadingCustomerStatement) {
                     loadCustomerStatement(updated.selectedCustomerForDetail.id)
                 } else if (previous == TraderScreen.PRODUCT_DETAIL && updated.selectedProductForDetail != null &&
@@ -1320,34 +1328,44 @@ class TraderViewModel(
         }
     }
 
+    internal fun retryReceiptDetail(reviewed: TraderUiState) {
+        if (reviewed !== _uiState.value || reviewed.currentScreen != TraderScreen.RECEIPT ||
+            reviewed.currentSession.isDemoSession || reviewed.isLoadingInvoiceDetail || reviewed.isScopeInvalidated) return
+        reviewed.activeReceipt?.serverInvoiceUlid?.let { loadInvoiceDetail(it) }
+    }
+
     fun loadInvoiceDetail(invoicePublicId: String, onComplete: ((Boolean) -> Unit)? = null) {
         if (!ensureActiveScope()) {
             onComplete?.invoke(false)
             return
         }
+        // A receipt can be reopened with the same ID while an older refresh is in flight.
+        val generation = ++invoiceDetailGeneration
+        _uiState.update { it.copy(isLoadingInvoiceDetail = true) }
         viewModelScope.launch(Dispatchers.IO) {
-            val result = repository.getSalesInvoiceDetail(invoicePublicId)
+            val detail = repository.getSalesInvoiceDetail(invoicePublicId).getOrNull()
             withContext(Dispatchers.Main) {
-                if (!ensureActiveScope()) {
+                if (!ensureActiveScope() || generation != invoiceDetailGeneration) {
                     onComplete?.invoke(false)
                     return@withContext
                 }
-                result.onSuccess { detail ->
-                    _uiState.update { current ->
-                        val currentActive = current.activeReceipt
-                        if (currentActive == null || (currentActive.id != invoicePublicId && currentActive.serverInvoiceUlid != invoicePublicId)) {
-                            current
-                        } else {
-                            val localMatch = current.invoices.firstOrNull { it.id == invoicePublicId || it.serverInvoiceUlid == invoicePublicId }
-                            current.copy(
-                                selectedInvoiceDetail = com.example.data.mobile.merchantread.MerchantReadAdapter.toLiveInvoiceRecord(detail, localMatch)
-                            )
-                        }
+                var accepted = false
+                _uiState.update { current ->
+                    val active = current.activeReceipt
+                    if (generation != invoiceDetailGeneration) return@update current
+                    if (current.currentScreen != TraderScreen.RECEIPT ||
+                        (active?.serverInvoiceUlid ?: active?.id) != invoicePublicId ||
+                        detail?.id?.value != invoicePublicId) {
+                        return@update current.copy(isLoadingInvoiceDetail = false)
                     }
-                    onComplete?.invoke(true)
-                }.onFailure {
-                    onComplete?.invoke(false)
+                    accepted = true
+                    val localMatch = current.invoices.firstOrNull { (it.serverInvoiceUlid ?: it.id) == invoicePublicId }
+                    current.copy(
+                        isLoadingInvoiceDetail = false,
+                        selectedInvoiceDetail = com.example.data.mobile.merchantread.MerchantReadAdapter.toLiveInvoiceRecord(detail, localMatch)
+                    )
                 }
+                onComplete?.invoke(accepted)
             }
         }
     }
@@ -2676,11 +2694,13 @@ class TraderViewModel(
     }
 
     private fun commitCompletedSaleReceipt(receipt: InvoiceRecord) {
+        invoiceDetailGeneration++
         syncFromRepository()
         _uiState.update { current ->
             resetSaleBasketState(current).withResetPrinterPreview().copy(
                 activeReceipt = receipt,
                 selectedInvoiceDetail = null,
+                isLoadingInvoiceDetail = false,
                 isNewlyCompletedSale = true,
                 isPaymentUnverifiedHold = false,
                 receiptShareCount = 0,
@@ -2700,11 +2720,13 @@ class TraderViewModel(
 
     fun openInvoiceReceipt(invoice: InvoiceRecord) {
         if (_uiState.value.isPaymentUnverifiedHold || _uiState.value.isSubmittingSale) return
-        if (repository !is OfflineDemoTraderRepository) invoice.serverInvoiceUlid?.let { loadInvoiceDetail(it) }
+        if (!ensureActiveScope()) return
+        invoiceDetailGeneration++
         _uiState.update { state ->
             state.withResetPrinterPreview().copy(
                 activeReceipt = invoice,
                 selectedInvoiceDetail = null,
+                isLoadingInvoiceDetail = false,
                 isNewlyCompletedSale = false,
                 receiptShareCount = 0,
                 receiptCopyCount = 0,
@@ -2713,6 +2735,7 @@ class TraderViewModel(
                 screenHistory = (state.screenHistory + state.currentScreen).takeLast(8)
             )
         }
+        if (repository !is OfflineDemoTraderRepository) invoice.serverInvoiceUlid?.let { loadInvoiceDetail(it) }
     }
 
     private fun deductConfirmedSaleFromRetainedAvailability(
@@ -4470,7 +4493,8 @@ class TraderViewModel(
         val lang = state.language
         val business = state.businessInfo
         val matchingDetail = com.example.ui.screens.matchingReceiptDetail(target, overrideDetail ?: state.selectedInvoiceDetail)
-        val amounts = com.example.ui.screens.resolveReceiptAmounts(target, matchingDetail)
+        val reviewed = com.example.ui.screens.ReviewedReceipt(target, matchingDetail, business, lang, state.currentSession.isDemoSession)
+        val amounts = reviewed.amounts
         if (!amounts.canIssueDocument) return ""
         val txCurrency = amounts.txCurrency
         val unavailCurrency = lang.tr("العملة غير متاحة", "Currency unavailable")
@@ -4491,6 +4515,7 @@ class TraderViewModel(
             amounts.isVoid
 
         val docTitle = when {
+            reviewed.warning != null -> reviewed.warning
             isPaidFull && isCashFull && !amounts.hasReturns -> lang.tr("إيصال قبض وفاتورة مبيعات نقدية", "Cash Sales Invoice & Receipt")
             isPaidFull && isCashFull -> lang.tr("فاتورة مبيعات نقدية (مع مرتجع)", "Cash Sales Invoice (With Return)")
             isPaidFull && amounts.hasReturns -> lang.tr("فاتورة مبيعات مدفوعة (مع مرتجع)", "Paid Sales Invoice (With Return)")
@@ -4501,31 +4526,15 @@ class TraderViewModel(
             isPartial -> lang.tr("فاتورة مبيعات بسداد جزئي", "Partial-Payment Sales Invoice")
             else -> lang.tr("فاتورة مبيعات آجلة (ذمة على الحساب)", "Credit Sales Invoice (On Account)")
         }
-        val docCode = matchingDetail?.invoiceNumber?.takeIf { it.isNotBlank() }
-            ?: target.serverInvoiceNumber?.takeIf { it.isNotBlank() }
-            ?: target.localReceiptNumber?.takeIf { it.isNotBlank() }
-            ?: WesternFormatters.formatInvoiceCode(target.invoiceNumber)
+        val docCode = reviewed.number
+        val storeName = reviewed.storeName
+        val city = reviewed.city
+        val phone = reviewed.phone
+        val customerLabel = reviewed.customer
+        val cashierLabel = reviewed.cashier
+        val dateLabel = reviewed.date
 
-        val storeName = matchingDetail?.thermalReceipt?.let { tr ->
-            val ar = tr.storeNameAr?.takeIf { it.isNotBlank() } ?: tr.storeNameEn.orEmpty()
-            val en = tr.storeNameEn?.takeIf { it.isNotBlank() } ?: tr.storeNameAr.orEmpty()
-            lang.tr(ar, en).takeIf { it.isNotBlank() }
-        } ?: business.name(lang)
-        val city = matchingDetail?.thermalReceipt?.let { tr ->
-            val ar = tr.cityAr?.takeIf { it.isNotBlank() } ?: tr.cityEn.orEmpty()
-            val en = tr.cityEn?.takeIf { it.isNotBlank() } ?: tr.cityAr.orEmpty()
-            lang.tr(ar, en).takeIf { it.isNotBlank() }
-        } ?: business.city(lang)
-        val phone = matchingDetail?.thermalReceipt?.phone?.takeIf { it.isNotBlank() } ?: business.phone
-        val customerLabel = matchingDetail?.thermalReceipt?.customerName?.takeIf { it.isNotBlank() }
-            ?: matchingDetail?.customerName?.takeIf { it.isNotBlank() }
-            ?: target.customerNote
-        val cashierLabel = matchingDetail?.thermalReceipt?.cashier?.takeIf { it.isNotBlank() }
-            ?: lang.tr(target.cashierNameAr, target.cashierNameEn)
-        val dateLabel = matchingDetail?.thermalReceipt?.dateTime?.takeIf { it.isNotBlank() }
-            ?: matchingDetail?.date?.takeIf { it.isNotBlank() }
-            ?: target.timestamp
-
+        reviewed.summaryNotice?.let { sb.appendLine(it) }
         sb.appendLine(storeName)
         sb.appendLine("$city • $phone")
         sb.appendLine("--------------------------------")
@@ -5751,8 +5760,23 @@ class TraderViewModel(
     }
 
     // Authentication can be locked before the next UI emission reaches Compose.
-    internal fun canExportDocument(reviewed: TraderUiState): Boolean =
-        !reviewed.isScopeInvalidated && repository.isScopeActive() && _uiState.value === reviewed
+    internal fun canExportDocument(reviewed: TraderUiState, destination: TraderScreen): Boolean {
+        // A crossfade still composes the outgoing destination with the latest state.
+        if (reviewed.isScopeInvalidated || reviewed.currentScreen != destination) return false
+        when (destination) {
+            TraderScreen.RECEIPT -> if (reviewed.activeReceipt == null) return false
+            TraderScreen.CUSTOMER_DETAIL -> {
+                val customer = reviewed.selectedCustomerForDetail ?: return false
+                if (!reviewed.currentSession.isDemoSession &&
+                    (reviewed.selectedCustomerStatement?.customerId != customer.id ||
+                        reviewed.isLoadingCustomerStatement || reviewed.customerStatementError != null)) return false
+            }
+            else -> return false
+        }
+        val allowed = productionRepository?.canExportDocument()
+            ?: (reviewed.currentSession.isDemoSession && repository.isScopeActive())
+        return allowed && _uiState.value === reviewed
+    }
 
     fun formatCustomerStatementText(customer: Customer): String {
         val state = _uiState.value

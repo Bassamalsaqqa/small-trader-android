@@ -68,6 +68,7 @@ data class TraderUiState(
     val selectedProductHistory: com.example.data.mobile.merchantread.LiveStockMovementHistory? = null,
     val isLoadingProductHistory: Boolean = false,
     val productHistoryError: String? = null,
+    val isLoadingInvoiceDetail: Boolean = false,
     val selectedInvoiceDetail: com.example.data.mobile.merchantread.LiveInvoiceRecord? = null,
     val readStatus: Map<TraderScreen, ReadStatus> = emptyMap(),
     val isScopeInvalidated: Boolean = false,
