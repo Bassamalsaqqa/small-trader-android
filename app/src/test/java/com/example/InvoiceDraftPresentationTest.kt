@@ -151,6 +151,22 @@ class InvoiceDraftPresentationTest {
     }
 
     @Test
+    fun documentExportRechecksTheRepositoryEvenBeforeRecomposition() {
+        val demo = OfflineDemoTraderRepository()
+        var active = true
+        val vm = TraderViewModel(object : TraderRepository by demo {
+            override fun isScopeActive() = active
+        })
+        val reviewed = vm.uiState.value
+        assertTrue(vm.canExportDocument(reviewed))
+        active = false
+        assertFalse(vm.canExportDocument(reviewed))
+        active = true
+        vm.toggleLanguage()
+        assertFalse(vm.canExportDocument(reviewed))
+    }
+
+    @Test
     fun statement_onlySharesTheReviewedLiveText_andClosesOnLossOfScope() {
         val customer = Customer(id = "01ARZ3NDEKTSV4RRFFQ69G5FC1", nameAr = "الأمل", nameEn = "Amal", phone = "")
         val statement = LiveCustomerStatement(customer.id, customer.nameEn, null, null, emptyMap())
@@ -159,11 +175,12 @@ class InvoiceDraftPresentationTest {
             selectedCustomerForDetail = customer, selectedCustomerStatement = statement
         )
         val state = mutableStateOf(ready)
+        var active = true
         val app = org.robolectric.RuntimeEnvironment.getApplication()
         compose.setContent {
             val current = state.value
             SmallTraderTheme(isRtl = current.language == AppLanguage.AR) {
-                CustomerDetailScreen(current, {}, {}, {}, onFormatStatementText = { id ->
+                CustomerDetailScreen(current, {}, {}, {}, canExportStatement = { active }, onFormatStatementText = { id ->
                     assertEquals(customer.id, id)
                     current.language.tr("الأمل 12.34 USD", "Amal 12.34 USD")
                 })
@@ -190,6 +207,24 @@ class InvoiceDraftPresentationTest {
             assertEquals("text/plain", send.type)
             assertEquals(setOf(Intent.EXTRA_TEXT), send.extras!!.keySet())
             assertEquals(expected, send.getStringExtra(Intent.EXTRA_TEXT))
+            val clipboard = app.getSystemService(ClipboardManager::class.java)!!
+            clipboard.setPrimaryClip(ClipData.newPlainText("", "unchanged"))
+            active = false
+            share.performClick()
+            compose.waitForIdle()
+            assertNull(org.robolectric.Shadows.shadowOf(app).nextStartedActivity)
+            preview.assertDoesNotExist()
+            compose.onNodeWithTag(button).performClick()
+            preview.assertDoesNotExist()
+            active = true
+            compose.onNodeWithTag(button).performClick()
+            preview.assertExists()
+            active = false
+            compose.onNodeWithTag("copy_customer_statement_button").performClick()
+            assertEquals("unchanged", clipboard.primaryClip!!.getItemAt(0).text.toString())
+            preview.assertDoesNotExist()
+            active = true
+            compose.onNodeWithTag(button).performClick()
             compose.runOnIdle { state.value = ready.copy(language = lang, isScopeInvalidated = true) }
             preview.assertDoesNotExist()
             share.assertDoesNotExist()

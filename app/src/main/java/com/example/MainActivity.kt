@@ -340,8 +340,10 @@ private fun TraderContent(traderViewModel: TraderViewModel) {
                         }
 
                         TraderScreen.RECEIPT -> {
+                            val reviewed = state
                             ReceiptScreen(
-                                state = state,
+                                state = reviewed,
+                                canExportReceipt = { traderViewModel.canExportDocument(reviewed) },
                                 onPrintReceipt = traderViewModel::simulateThermalPrint,
                                 onOpenPrinterSettings = { traderViewModel.setPrinterSheetOpen(true) },
                                 onStartNewSale = {
@@ -478,8 +480,9 @@ private fun TraderContent(traderViewModel: TraderViewModel) {
                         }
 
                         TraderScreen.CUSTOMER_DETAIL -> {
+                            val reviewed = state
                             CustomerDetailScreen(
-                                state = state,
+                                state = reviewed,
                                 onBack = { traderViewModel.navigateBack() },
                                 onOpenPaymentDialog = { traderViewModel.openPaymentCollectionDialog(true) },
                                 onStartSaleForCustomer = { cust ->
@@ -497,8 +500,9 @@ private fun TraderContent(traderViewModel: TraderViewModel) {
                                 onUpdateCustomerWithDetails = { cid, name, phone, addr, upPhone, upAddr, upLimit, limitExact, onComplete ->
                                     traderViewModel.updateCustomer(cid, name, phone, addr, upPhone, upAddr, upLimit, limitExact, onComplete)
                                 },
+                                canExportStatement = { traderViewModel.canExportDocument(reviewed) },
                                 onFormatStatementText = { cid ->
-                                    (state.customers.firstOrNull { it.id == cid } ?: state.selectedCustomerForDetail?.takeIf { it.id == cid })?.let {
+                                    (reviewed.customers.firstOrNull { it.id == cid } ?: reviewed.selectedCustomerForDetail?.takeIf { it.id == cid })?.let {
                                         traderViewModel.formatCustomerStatementText(it)
                                     } ?: ""
                                 },

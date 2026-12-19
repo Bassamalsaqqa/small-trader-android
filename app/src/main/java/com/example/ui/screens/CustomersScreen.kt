@@ -879,7 +879,8 @@ fun CustomerDetailScreen(
     onUpdateCustomerWithResult: ((customerId: String, name: String, phone: String, address: String, creditLimitIls: Double, onComplete: (Boolean) -> Unit) -> Unit)? = null,
     onUpdateCustomerWithDetails: ((customerId: String, name: String, phone: String, address: String, updatePhone: Boolean, updateAddress: Boolean, updateCreditLimit: Boolean, creditLimit: BigDecimal?, onComplete: (Boolean) -> Unit) -> Unit)? = null,
     onFormatStatementText: ((String) -> String)? = null,
-    onRetryStatement: ((String) -> Unit)? = null
+    onRetryStatement: ((String) -> Unit)? = null,
+    canExportStatement: () -> Boolean = { false }
 ) {
     val lang = state.language
     val financial = TraderTheme.financial
@@ -1453,7 +1454,7 @@ fun CustomerDetailScreen(
                         }
                     }
                     OutlinedButton(
-                        onClick = { isStatementPreviewOpen = true },
+                        onClick = { isStatementPreviewOpen = canExportStatement() },
                         enabled = canPreviewStatement,
                         shape = RoundedCornerShape(10.dp),
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
@@ -1709,6 +1710,7 @@ fun CustomerDetailScreen(
             statementText = statementText,
             lang = lang,
             isDemo = isDemo,
+            canExport = canExportStatement,
             onDismiss = { isStatementPreviewOpen = false }
         )
     }
@@ -1911,6 +1913,7 @@ private fun CustomerStatementShareDialog(
     statementText: String,
     lang: AppLanguage,
     isDemo: Boolean,
+    canExport: () -> Boolean,
     onDismiss: () -> Unit
 ) {
     val clipboard = LocalClipboardManager.current
@@ -1940,6 +1943,7 @@ private fun CustomerStatementShareDialog(
             TextButton(
                 enabled = available,
                 onClick = {
+                    if (!canExport()) return@TextButton onDismiss()
                     feedback = try {
                         clipboard.setText(AnnotatedString(statementText))
                         lang.tr("تم نسخ الكشف", "Statement copied")
@@ -1953,6 +1957,7 @@ private fun CustomerStatementShareDialog(
                 Button(
                     enabled = available,
                     onClick = {
+                        if (!canExport()) return@Button onDismiss()
                         feedback = if (context.openTextChooser(title, statementText)) null
                         else lang.tr("تعذّرت المشاركة. حاول مجدداً أو اختر «نسخ».", "Couldn’t open sharing options. Try again or choose Copy.")
                     },

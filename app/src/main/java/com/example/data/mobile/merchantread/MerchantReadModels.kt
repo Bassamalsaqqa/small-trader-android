@@ -1349,10 +1349,11 @@ data class CustomerStatementAging(
     val days31To60: BigDecimal,
     val days61To90: BigDecimal,
     val days90Plus: BigDecimal,
-    val total: BigDecimal
+    val total: BigDecimal,
+    val unspecified: BigDecimal? = null
 ) {
     companion object {
-        private val ALLOWED_KEYS = setOf("current", "days_1_30", "days_31_60", "days_61_90", "days_90_plus", "total")
+        private val ALLOWED_KEYS = setOf("current", "days_1_30", "days_31_60", "days_61_90", "days_90_plus", "total", "unspecified")
 
         fun fromStrictJson(obj: StrictJsonObject): CustomerStatementAging {
             MerchantReadValidationUtils.checkAllowedKeys(obj, ALLOWED_KEYS, "CustomerStatementAging")
@@ -1362,7 +1363,10 @@ data class CustomerStatementAging(
                 days31To60 = MerchantReadValidationUtils.requireBigDecimal(obj, "days_31_60"),
                 days61To90 = MerchantReadValidationUtils.requireBigDecimal(obj, "days_61_90"),
                 days90Plus = MerchantReadValidationUtils.requireBigDecimal(obj, "days_90_plus"),
-                total = MerchantReadValidationUtils.requireBigDecimal(obj, "total")
+                total = MerchantReadValidationUtils.requireBigDecimal(obj, "total"),
+                unspecified = if ("unspecified" in obj.properties) {
+                    MerchantReadValidationUtils.requireBigDecimal(obj, "unspecified")
+                } else null
             )
         }
     }
@@ -1457,10 +1461,14 @@ class CustomerStatementResponse(
 
         fun fromStrictJson(obj: StrictJsonObject): CustomerStatementResponse {
             MerchantReadValidationUtils.checkAllowedKeys(obj, ALLOWED_KEYS, "CustomerStatementResponse")
-            val rawCurrencies = MerchantReadValidationUtils.requireObject(obj, "currencies")
-            val summaryMap = mutableMapOf<String, CustomerStatementCurrencySummary>()
-            for ((currKey, elem) in rawCurrencies.properties) {
-                summaryMap[currKey] = CustomerStatementCurrencySummary.fromStrictJson(elem.asObject())
+            // PHP encodes an empty currency map as []. Non-empty arrays are invalid.
+            val raw = obj.require("currencies")
+            val currencies = if (raw is StrictJsonArray && raw.elements.isEmpty()) emptyMap()
+                else raw.asObject().properties
+            val summaryMap = currencies.mapValues { (code, elem) ->
+                val summary = CustomerStatementCurrencySummary.fromStrictJson(elem.asObject())
+                if (code != summary.currency) throw CanonicalSerializationException("Statement currency mismatch")
+                summary
             }
             return CustomerStatementResponse(
                 customerId = MerchantReadValidationUtils.requireUlid(obj, "customer_id"),

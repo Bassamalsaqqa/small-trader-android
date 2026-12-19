@@ -146,7 +146,8 @@ fun ReceiptScreen(
     onBackToHome: () -> Unit,
     onShareReceipt: ((InvoiceRecord) -> String)? = null,
     onCopyReceipt: ((InvoiceRecord) -> String)? = null,
-    onOpenCustomerAccount: ((Customer) -> Unit)? = null
+    onOpenCustomerAccount: ((Customer) -> Unit)? = null,
+    canExportReceipt: () -> Boolean = { !state.isScopeInvalidated }
 ) {
     val lang = state.language
     val receipt = state.activeReceipt ?: state.invoices.firstOrNull()
@@ -1329,6 +1330,7 @@ fun ReceiptScreen(
                             onClick = {
                                 val shareText = onShareReceipt?.invoke(receipt)
                                     ?: buildPlainTextDocument(receipt, state.businessInfo, lang, liveDetail)
+                                if (!canExportReceipt()) return@OutlinedButton
                                 shareFailed = !context.openTextChooser(
                                     lang.tr("مشاركة الفاتورة / الإيصال", "Share Invoice / Receipt"), shareText
                                 )
@@ -1365,6 +1367,7 @@ fun ReceiptScreen(
                             onClick = {
                                 val copyText = onCopyReceipt?.invoke(receipt)
                                     ?: buildPlainTextDocument(receipt, state.businessInfo, lang, liveDetail)
+                                if (!canExportReceipt()) return@OutlinedButton
                                 clipboardManager.setText(AnnotatedString(copyText))
                                 shareFailed = false
                                 val count = state.receiptCopyCount + 1
