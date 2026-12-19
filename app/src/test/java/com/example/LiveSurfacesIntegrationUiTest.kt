@@ -462,25 +462,34 @@ class LiveSurfacesIntegrationUiTest {
     // -------------------------------------------------------------------------
 
     @Test
-    fun receiptScreen_serverHistoryEmptyLocalBasket_rendersActualSnapshotLineAndTotal() {
+    fun receiptScreen_serverHistoryEmptyLocalBasket_rendersActualSnapshotLineAndTotal() =
+        checkReviewedReceipt(hasLocalLines = false)
+
+    @Test
+    fun historicalReceiptUsesTheSameSnapshotForPreviewCopyAndShare() =
+        checkReviewedReceipt(hasLocalLines = true)
+
+    private fun checkReviewedReceipt(hasLocalLines: Boolean) {
         val invoiceUlid = "01ARZ3NDEKTSV4RRFFQ69G5FAV"
         val lineUlid = "01ARZ3NDEKTSV4RRFFQ69G5FB1"
         val customerUlid = "01ARZ3NDEKTSV4RRFFQ69G5FC1"
 
-        // Historical local record with empty basket
+        val localLines = if (hasLocalLines) {
+            listOf(BasketItem(SampleCatalog.initialProducts.first().copy(nameEn = "Local item"), 1))
+        } else emptyList()
         val invoice = InvoiceRecord(
             serverLifecycleStatus = "posted",
             id = invoiceUlid,
             invoiceNumber = 99,
             timestamp = "2026-11-19 10:30",
-            items = emptyList(),
+            items = localLines,
             subtotalExact = BigDecimal("135.00"),
             discountExact = BigDecimal.ZERO,
             netTotalExact = BigDecimal("135.00"),
             cashReceivedExact = BigDecimal("135.00"),
             changeReturnedExact = BigDecimal.ZERO,
             customerId = customerUlid,
-            customerNote = "",
+            customerNote = "Earlier label",
             cashierNameAr = "أحمد",
             cashierNameEn = "Ahmad",
             isPaidInFull = true,
@@ -534,6 +543,7 @@ class LiveSurfacesIntegrationUiTest {
 
         val state = TraderUiState(
             currentSession = session,
+            customers = listOf(Customer(customerUlid, "اسم جديد", "Current directory label")),
             activeReceipt = invoice,
             invoices = listOf(invoice),
             selectedInvoiceDetail = liveDetail,
@@ -545,6 +555,7 @@ class LiveSurfacesIntegrationUiTest {
             SmallTraderTheme(darkTheme = false, isRtl = false) {
                 ReceiptScreen(
                     state = state,
+                    canExportReceipt = { true },
                     onPrintReceipt = {},
                     onStartNewSale = {},
                     onBackToHome = {}
@@ -558,12 +569,34 @@ class LiveSurfacesIntegrationUiTest {
         // Server snapshot line item and quantity
         composeTestRule.onNodeWithText("Server Grade Olive Oil 1L (3×)", substring = true).assertIsDisplayed()
 
+        composeTestRule.onNodeWithText("Customer: Al-Quds Mart").assertExists()
+        composeTestRule.onNodeWithText("Local item", substring = true).assertDoesNotExist()
+        composeTestRule.onNodeWithText("Current directory label", substring = true).assertDoesNotExist()
+
         // Dominant net total with server currency
         composeTestRule.onAllNodesWithText("135", substring = true)[0].assertIsDisplayed()
         composeTestRule.onAllNodesWithText("USD", substring = true)[0].assertIsDisplayed()
 
         // Settlement truth: Paid Cash badge
         composeTestRule.onNodeWithText("Paid Cash", substring = true).assertIsDisplayed()
+        if (!hasLocalLines) return
+        composeTestRule.onNodeWithTag("toggle_invoice_details_button").performScrollTo().performClick()
+        composeTestRule.onNodeWithText("1. Server Grade Olive Oil 1L").assertExists()
+        composeTestRule.onNodeWithText("Al-Quds Mart").assertExists()
+        composeTestRule.onNodeWithText("Earlier label", substring = true).assertDoesNotExist()
+        composeTestRule.onNodeWithTag("copy_receipt_text_button").performScrollTo().performClick()
+        val app = org.robolectric.RuntimeEnvironment.getApplication()
+        val text = app.getSystemService(android.content.ClipboardManager::class.java)!!
+            .primaryClip!!.getItemAt(0).text.toString()
+        assertTrue(text.contains("Customer: Al-Quds Mart"))
+        assertTrue(text.contains("1. Server Grade Olive Oil 1L"))
+        assertTrue(text.contains("INV-2026-0099"))
+        assertTrue(text.contains("135.00 USD"))
+        assertTrue(!text.contains("Local item") && !text.contains("Earlier label"))
+        composeTestRule.onNodeWithTag("share_receipt_button").performScrollTo().performClick()
+        val chooser = org.robolectric.Shadows.shadowOf(app).nextStartedActivity
+        val send = chooser.getParcelableExtra(android.content.Intent.EXTRA_INTENT, android.content.Intent::class.java)!!
+        assertEquals(text, send.getStringExtra(android.content.Intent.EXTRA_TEXT))
     }
 
     // -------------------------------------------------------------------------
@@ -1258,6 +1291,7 @@ class LiveSurfacesIntegrationUiTest {
         composeTestRule.setContent {
             SmallTraderTheme(darkTheme = false, isRtl = false) {
                 ReceiptScreen(
+                    canExportReceipt = { true },
                     state = state,
                     onPrintReceipt = {},
                     onStartNewSale = {},
@@ -1372,6 +1406,7 @@ class LiveSurfacesIntegrationUiTest {
         composeTestRule.setContent {
             SmallTraderTheme(darkTheme = false, isRtl = false) {
                 ReceiptScreen(
+                    canExportReceipt = { true },
                     state = state,
                     onPrintReceipt = {},
                     onStartNewSale = {},
@@ -1484,6 +1519,7 @@ class LiveSurfacesIntegrationUiTest {
         composeTestRule.setContent {
             SmallTraderTheme(darkTheme = false, isRtl = false) {
                 ReceiptScreen(
+                    canExportReceipt = { true },
                     state = state,
                     onPrintReceipt = {},
                     onStartNewSale = {},
@@ -1555,6 +1591,7 @@ class LiveSurfacesIntegrationUiTest {
         composeTestRule.setContent {
             SmallTraderTheme(darkTheme = false, isRtl = false) {
                 ReceiptScreen(
+                    canExportReceipt = { true },
                     state = state,
                     onPrintReceipt = {},
                     onStartNewSale = {},
@@ -2092,6 +2129,7 @@ class LiveSurfacesIntegrationUiTest {
         composeTestRule.setContent {
             SmallTraderTheme(darkTheme = false, isRtl = false) {
                 ReceiptScreen(
+                    canExportReceipt = { true },
                     state = stateEn,
                     onPrintReceipt = {},
                     onStartNewSale = {},

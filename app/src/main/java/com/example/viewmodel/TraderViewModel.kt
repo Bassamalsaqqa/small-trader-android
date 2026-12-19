@@ -5751,8 +5751,19 @@ class TraderViewModel(
     }
 
     // Authentication can be locked before the next UI emission reaches Compose.
-    internal fun canExportDocument(reviewed: TraderUiState): Boolean {
-        if (reviewed.isScopeInvalidated) return false
+    internal fun canExportDocument(reviewed: TraderUiState, destination: TraderScreen): Boolean {
+        // A crossfade still composes the outgoing destination with the latest state.
+        if (reviewed.isScopeInvalidated || reviewed.currentScreen != destination) return false
+        when (destination) {
+            TraderScreen.RECEIPT -> if (reviewed.activeReceipt == null) return false
+            TraderScreen.CUSTOMER_DETAIL -> {
+                val customer = reviewed.selectedCustomerForDetail ?: return false
+                if (!reviewed.currentSession.isDemoSession &&
+                    (reviewed.selectedCustomerStatement?.customerId != customer.id ||
+                        reviewed.isLoadingCustomerStatement || reviewed.customerStatementError != null)) return false
+            }
+            else -> return false
+        }
         val allowed = productionRepository?.canExportDocument()
             ?: (reviewed.currentSession.isDemoSession && repository.isScopeActive())
         return allowed && _uiState.value === reviewed

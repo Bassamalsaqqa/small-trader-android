@@ -343,7 +343,7 @@ private fun TraderContent(traderViewModel: TraderViewModel) {
                             val reviewed = state
                             ReceiptScreen(
                                 state = reviewed,
-                                canExportReceipt = { traderViewModel.canExportDocument(reviewed) },
+                                canExportReceipt = { traderViewModel.canExportDocument(reviewed, TraderScreen.RECEIPT) },
                                 onPrintReceipt = traderViewModel::simulateThermalPrint,
                                 onOpenPrinterSettings = { traderViewModel.setPrinterSheetOpen(true) },
                                 onStartNewSale = {
@@ -500,7 +500,7 @@ private fun TraderContent(traderViewModel: TraderViewModel) {
                                 onUpdateCustomerWithDetails = { cid, name, phone, addr, upPhone, upAddr, upLimit, limitExact, onComplete ->
                                     traderViewModel.updateCustomer(cid, name, phone, addr, upPhone, upAddr, upLimit, limitExact, onComplete)
                                 },
-                                canExportStatement = { traderViewModel.canExportDocument(reviewed) },
+                                canExportStatement = { traderViewModel.canExportDocument(reviewed, TraderScreen.CUSTOMER_DETAIL) },
                                 onFormatStatementText = { cid ->
                                     (reviewed.customers.firstOrNull { it.id == cid } ?: reviewed.selectedCustomerForDetail?.takeIf { it.id == cid })?.let {
                                         traderViewModel.formatCustomerStatementText(it)

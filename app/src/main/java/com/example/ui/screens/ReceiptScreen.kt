@@ -90,7 +90,6 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.model.AppLanguage
-import com.example.model.BusinessInfo
 import com.example.model.Customer
 import com.example.model.InvoicePaymentStatus
 import com.example.model.InvoiceRecord
@@ -144,8 +143,6 @@ fun ReceiptScreen(
     onOpenPrinterSettings: () -> Unit = {},
     onStartNewSale: () -> Unit,
     onBackToHome: () -> Unit,
-    onShareReceipt: ((InvoiceRecord) -> String)? = null,
-    onCopyReceipt: ((InvoiceRecord) -> String)? = null,
     onOpenCustomerAccount: ((Customer) -> Unit)? = null,
     canExportReceipt: () -> Boolean = { state.currentSession.isDemoSession && !state.isScopeInvalidated }
 ) {
@@ -193,13 +190,16 @@ fun ReceiptScreen(
         return
     }
 
-    val linkedCustomer = remember(receipt.customerId, state.customers) {
-        receipt.customerId?.let { cid -> state.customers.firstOrNull { it.id == cid } }
-    }
     val liveDetail = matchingReceiptDetail(receipt, state.selectedInvoiceDetail)
-    val detailLines = liveDetail?.thermalReceipt?.lines?.takeIf { it.isNotEmpty() } ?: liveDetail?.lines ?: emptyList()
+    val document = remember(receipt, liveDetail, state.businessInfo, lang) {
+        ReviewedReceipt(receipt, liveDetail, state.businessInfo, lang)
+    }
+    val customerId = liveDetail?.customerId ?: receipt.customerId
+    val linkedCustomer = remember(customerId, state.customers) {
+        state.customers.firstOrNull { it.id == customerId }
+    }
     val isPendingSync = receipt.outboxStatus != null || (receipt.serverInvoiceUlid == null && !state.currentSession.isDemoSession)
-    val amounts = remember(receipt, liveDetail) { resolveReceiptAmounts(receipt, liveDetail) }
+    val amounts = document.amounts
     val displayCurrency = amounts.txCurrency
     val displayNetTotal = WesternFormatters.formatReceiptMoneyBidi(amounts.netTotalExact, displayCurrency, lang)
     val displayRemainingDebit = WesternFormatters.formatReceiptMoneyBidi(amounts.remainingDueExact, displayCurrency, lang)
@@ -215,8 +215,7 @@ fun ReceiptScreen(
                 style = MaterialTheme.typography.titleLarge,
                 modifier = Modifier.testTag("receipt_lifecycle_status")
             )
-            Text(liveDetail?.invoiceNumber ?: receipt.serverInvoiceNumber
-                ?: receipt.localReceiptNumber ?: StitchBidiUtils.formatInvoiceCode(receipt.invoiceNumber))
+            Text(document.number)
             Text("${lang.tr("الإجمالي", "Total")}: $displayNetTotal")
             Text(lang.tr("الإيصال والمشاركة والطباعة غير متاحة قبل تأكيد الترحيل.",
                 "Receipt, sharing and printing are unavailable until posting is confirmed."))
@@ -295,11 +294,8 @@ fun ReceiptScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            val displayDocNumber = receipt.serverInvoiceNumber
-                                ?: receipt.localReceiptNumber
-                                ?: StitchBidiUtils.formatInvoiceCode(receipt.invoiceNumber)
                             StitchBadge(
-                                text = displayDocNumber,
+                                text = document.number,
                                 tone = if (receipt.localReceiptNumber != null && receipt.serverInvoiceNumber == null) StitchBadgeTone.WARNING else StitchBadgeTone.PRIMARY
                             )
                             Text(
@@ -357,7 +353,7 @@ fun ReceiptScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Text(
-                                    text = receipt.serverInvoiceNumber ?: receipt.localReceiptNumber ?: StitchBidiUtils.formatInvoiceCode(receipt.invoiceNumber),
+                                    text = document.number,
                                     style = MaterialTheme.typography.labelLarge.copy(
                                         fontFamily = MonoFontFamily,
                                         fontWeight = FontWeight.Bold
@@ -400,32 +396,32 @@ fun ReceiptScreen(
                             Text(
                                 text = when {
                                     amounts.settlementKind == ReceiptSettlementKind.PAID_CASH && !amounts.hasReturns && isFullAmountPaid -> lang.tr(
-                                        "مسددة نقداً بالكامل ($displayNetTotal) بتاريخ ${receipt.timestamp}",
-                                        "Paid in full (Cash $displayNetTotal) on ${receipt.timestamp}"
+                                        "مسددة نقداً بالكامل ($displayNetTotal) بتاريخ ${document.date}",
+                                        "Paid in full (Cash $displayNetTotal) on ${document.date}"
                                     )
                                     amounts.isPaidInFull && amounts.hasReturns -> lang.tr(
-                                        "مسدد $settledPaidLabel • مرتجع ${returnedLabel.orEmpty()} (الإجمالي $displayNetTotal) بتاريخ ${receipt.timestamp}",
-                                        "Paid $settledPaidLabel • Returned ${returnedLabel.orEmpty()} (Total $displayNetTotal) on ${receipt.timestamp}"
+                                        "مسدد $settledPaidLabel • مرتجع ${returnedLabel.orEmpty()} (الإجمالي $displayNetTotal) بتاريخ ${document.date}",
+                                        "Paid $settledPaidLabel • Returned ${returnedLabel.orEmpty()} (Total $displayNetTotal) on ${document.date}"
                                     )
                                     amounts.isPaidInFull && !isFullAmountPaid && amounts.returnedExact == null -> lang.tr(
-                                        "مدفوع $settledPaidLabel (الإجمالي $displayNetTotal) • المرتجع غير متاح بتاريخ ${receipt.timestamp}",
-                                        "Paid $settledPaidLabel (Total $displayNetTotal) • Returned Unavailable on ${receipt.timestamp}"
+                                        "مدفوع $settledPaidLabel (الإجمالي $displayNetTotal) • المرتجع غير متاح بتاريخ ${document.date}",
+                                        "Paid $settledPaidLabel (Total $displayNetTotal) • Returned Unavailable on ${document.date}"
                                     )
                                     amounts.isPaidInFull -> lang.tr(
-                                        "مسددة بالكامل ($displayNetTotal) بتاريخ ${receipt.timestamp}",
-                                        "Paid in full ($displayNetTotal) on ${receipt.timestamp}"
+                                        "مسددة بالكامل ($displayNetTotal) بتاريخ ${document.date}",
+                                        "Paid in full ($displayNetTotal) on ${document.date}"
                                     )
                                     amounts.settlementKind == ReceiptSettlementKind.SETTLED_BY_RETURN -> lang.tr(
-                                        "مرتجع بالكامل (${returnedLabel.orEmpty()} من $displayNetTotal) • مدفوع $settledPaidLabel بتاريخ ${receipt.timestamp}",
-                                        "Returned in full (${returnedLabel.orEmpty()} of $displayNetTotal) • Paid $settledPaidLabel on ${receipt.timestamp}"
+                                        "مرتجع بالكامل (${returnedLabel.orEmpty()} من $displayNetTotal) • مدفوع $settledPaidLabel بتاريخ ${document.date}",
+                                        "Returned in full (${returnedLabel.orEmpty()} of $displayNetTotal) • Paid $settledPaidLabel on ${document.date}"
                                     )
                                     amounts.settlementKind == ReceiptSettlementKind.SETTLED_NO_PAYMENT -> lang.tr(
-                                        "مسواة دون سداد • مدفوع $settledPaidLabel (الإجمالي $displayNetTotal) بتاريخ ${receipt.timestamp}",
-                                        "Settled without payment • Paid $settledPaidLabel (Total $displayNetTotal) on ${receipt.timestamp}"
+                                        "مسواة دون سداد • مدفوع $settledPaidLabel (الإجمالي $displayNetTotal) بتاريخ ${document.date}",
+                                        "Settled without payment • Paid $settledPaidLabel (Total $displayNetTotal) on ${document.date}"
                                     )
                                     amounts.isVoid -> lang.tr(
-                                        "فاتورة ملغاة ($displayNetTotal) بتاريخ ${receipt.timestamp}",
-                                        "Voided invoice ($displayNetTotal) on ${receipt.timestamp}"
+                                        "فاتورة ملغاة ($displayNetTotal) بتاريخ ${document.date}",
+                                        "Voided invoice ($displayNetTotal) on ${document.date}"
                                     )
                                     amounts.isPartial && amounts.hasReturns -> lang.tr(
                                         "سداد جزئي: مسدد $settledPaidLabel • مرتجع ${returnedLabel.orEmpty()} • متبقي $displayRemainingDebit (الإجمالي $displayNetTotal)",
@@ -440,8 +436,8 @@ fun ReceiptScreen(
                                         "On credit: Returned ${returnedLabel.orEmpty()} • Remaining $displayRemainingDebit (Total $displayNetTotal)"
                                     )
                                     else -> lang.tr(
-                                        "فاتورة آجلة بقيمة $displayRemainingDebit بتاريخ ${receipt.timestamp}",
-                                        "Credit invoice of $displayRemainingDebit issued on ${receipt.timestamp}"
+                                        "فاتورة آجلة بقيمة $displayRemainingDebit بتاريخ ${document.date}",
+                                        "Credit invoice of $displayRemainingDebit issued on ${document.date}"
                                     )
                                 },
                                 style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
@@ -481,33 +477,34 @@ fun ReceiptScreen(
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Text(
-                            text = state.businessInfo.name(lang),
+                            text = document.storeName,
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
-                            text = "${receipt.timestamp} • ${lang.tr("الكاشير:", "Cashier:")} ${lang.tr(receipt.cashierNameAr, receipt.cashierNameEn)}",
+                            text = "${document.date} • ${lang.tr("الكاشير:", "Cashier:")} ${document.cashier}",
                             style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        if (linkedCustomer != null) {
+                        if (document.customer.isNotBlank() || linkedCustomer != null) {
                             Spacer(modifier = Modifier.height(4.dp))
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Text(
-                                    text = "${lang.tr("الزبون:", "Customer:")} ${linkedCustomer.name(lang)}",
+                                    text = "${lang.tr("الزبون:", "Customer:")} ${document.customer.ifBlank { "—" }}",
+                                    modifier = Modifier.weight(1f, fill = false),
                                     style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
                                     color = MaterialTheme.colorScheme.primary
                                 )
-                                if (onOpenCustomerAccount != null && state.isNewlyCompletedSale) {
+                                if (linkedCustomer != null && onOpenCustomerAccount != null && state.isNewlyCompletedSale) {
                                     TextButton(
                                         onClick = { onOpenCustomerAccount(linkedCustomer) },
                                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
                                         modifier = Modifier
-                                            .heightIn(min = 36.dp)
+                                            .heightIn(min = 48.dp)
                                             .testTag("receipt_open_customer_button")
                                     ) {
                                         Text(
@@ -530,55 +527,28 @@ fun ReceiptScreen(
                         modifier = Modifier.fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        if (receipt.items.isNotEmpty()) {
-                            receipt.items.forEach { item ->
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = "${item.product.name(lang)} (${WesternFormatters.formatQuantity(item.quantity)}×)",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        modifier = Modifier.weight(1f),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = WesternFormatters.formatReceiptMoneyBidi(item.lineTotalExact, displayCurrency, lang),
-                                        style = MaterialTheme.typography.bodyMedium.copy(
-                                            fontWeight = FontWeight.SemiBold,
-                                            fontFamily = MonoFontFamily
-                                        ),
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                }
-                            }
-                        } else if (detailLines.isNotEmpty()) {
-                            detailLines.forEach { line ->
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = "${line.productName} (${WesternFormatters.formatQuantity(line.quantity)}×)",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        modifier = Modifier.weight(1f),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = WesternFormatters.formatReceiptMoneyBidi(line.lineTotal, displayCurrency, lang),
-                                        style = MaterialTheme.typography.bodyMedium.copy(
-                                            fontWeight = FontWeight.SemiBold,
-                                            fontFamily = MonoFontFamily
-                                        ),
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                }
+                        document.lines.forEach { line ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "${line.productName} (${WesternFormatters.formatQuantity(line.quantity)}×)",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.weight(1f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = WesternFormatters.formatReceiptMoneyBidi(line.lineTotal, displayCurrency, lang),
+                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontFamily = MonoFontFamily
+                                    ),
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
                             }
                         }
                     }
@@ -1099,7 +1069,7 @@ fun ReceiptScreen(
 
             // 3. Collapsible Detailed Thermal Paper Content (ST-13 Paper Preview)
             val maxDocWidth = if (state.receiptPaperWidthMm == 58) 380.dp else 480.dp
-            val totalLineCount = if (receipt.items.isNotEmpty()) receipt.items.size else detailLines.size
+            val totalLineCount = document.lines.size
             Card(
                 shape = RoundedCornerShape(12.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -1168,10 +1138,9 @@ fun ReceiptScreen(
                         ) {
                             InvoiceReceiptDocumentCard(
                                 receipt = receipt,
-                                business = state.businessInfo,
+                                document = document,
                                 lang = lang,
                                 paperWidthMm = state.receiptPaperWidthMm,
-                                liveDetail = liveDetail,
                                 modifier = Modifier
                                     .widthIn(max = maxDocWidth)
                                     .fillMaxWidth()
@@ -1334,8 +1303,7 @@ fun ReceiptScreen(
                         // System Share (WhatsApp / Native Chooser)
                         OutlinedButton(
                             onClick = {
-                                val shareText = onShareReceipt?.invoke(receipt)
-                                    ?: buildPlainTextDocument(receipt, state.businessInfo, lang, liveDetail)
+                                val shareText = buildPlainTextDocument(receipt, document, lang)
                                 if (!exportAllowed()) return@OutlinedButton
                                 shareFailed = !context.openTextChooser(
                                     lang.tr("مشاركة الفاتورة / الإيصال", "Share Invoice / Receipt"), shareText
@@ -1371,8 +1339,7 @@ fun ReceiptScreen(
                         // Copy Text to Clipboard
                         OutlinedButton(
                             onClick = {
-                                val copyText = onCopyReceipt?.invoke(receipt)
-                                    ?: buildPlainTextDocument(receipt, state.businessInfo, lang, liveDetail)
+                                val copyText = buildPlainTextDocument(receipt, document, lang)
                                 if (!exportAllowed()) return@OutlinedButton
                                 try {
                                     clipboardManager.setText(AnnotatedString(copyText))
@@ -1634,26 +1601,22 @@ private fun SalesReturnPreviewDialog(
 @Composable
 private fun InvoiceReceiptDocumentCard(
     receipt: InvoiceRecord,
-    business: BusinessInfo,
+    document: ReviewedReceipt,
     lang: AppLanguage,
     paperWidthMm: Int,
-    liveDetail: LiveInvoiceRecord? = null,
     modifier: Modifier = Modifier
 ) {
-    val amounts = remember(receipt, liveDetail) { resolveReceiptAmounts(receipt, liveDetail) }
+    val amounts = document.amounts
     if (!amounts.canIssueDocument) return
     val txCurrency = amounts.txCurrency
     val currTag = WesternFormatters.formatReceiptCurrencyTag(txCurrency, lang)
     val isPaidFull = amounts.isPaidInFull
     val isPaidCash = amounts.isCashFull && isPaidFull
     val isPartial = amounts.isPartial
-    val detailLines = liveDetail?.thermalReceipt?.lines?.takeIf { it.isNotEmpty() } ?: liveDetail?.lines ?: emptyList()
-    val totalLineCount = if (receipt.items.isNotEmpty()) receipt.items.size else detailLines.size
-    val totalUnitQty = if (receipt.items.isNotEmpty()) {
-        WesternFormatters.formatQuantity(receipt.totalQuantityDecimal)
-    } else {
-        WesternFormatters.formatQuantity(detailLines.fold(BigDecimal.ZERO) { acc, l -> acc.add(l.quantity) })
-    }
+    val totalLineCount = document.lines.size
+    val totalUnitQty = WesternFormatters.formatQuantity(
+        document.lines.fold(BigDecimal.ZERO) { quantity, line -> quantity.add(line.quantity) }
+    )
 
     val displayNetTotal = WesternFormatters.formatReceiptMoneyBidi(amounts.netTotalExact, txCurrency, lang)
     val displaySubtotal = WesternFormatters.formatReceiptMoneyBidi(amounts.subtotalExact, txCurrency, lang)
@@ -1689,7 +1652,7 @@ private fun InvoiceReceiptDocumentCard(
                 verticalArrangement = Arrangement.spacedBy(3.dp)
             ) {
                 Text(
-                    text = business.name(lang),
+                    text = document.storeName,
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                     color = MaterialTheme.colorScheme.onSurface,
                     textAlign = TextAlign.Center
@@ -1699,7 +1662,7 @@ private fun InvoiceReceiptDocumentCard(
                     horizontalArrangement = Arrangement.Center
                 ) {
                     Text(
-                        text = business.city(lang),
+                        text = document.city,
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -1710,14 +1673,14 @@ private fun InvoiceReceiptDocumentCard(
                     )
                     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                         Text(
-                            text = business.phone,
+                            text = document.phone,
                             style = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoFontFamily),
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
                 Text(
-                    text = "${lang.tr("الرقم الضريبي", "Tax ID")}: ${business.taxNumber} • ${paperWidthMm}mm",
+                    text = "${lang.tr("الرقم الضريبي", "Tax ID")}: ${document.taxNumber} • ${paperWidthMm}mm",
                     style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -1766,7 +1729,7 @@ private fun InvoiceReceiptDocumentCard(
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = receipt.serverInvoiceNumber ?: receipt.localReceiptNumber ?: WesternFormatters.formatInvoiceCode(receipt.invoiceNumber),
+                        text = document.number,
                         style = MaterialTheme.typography.labelMedium.copy(
                             fontFamily = MonoFontFamily,
                             fontWeight = FontWeight.Bold
@@ -1786,22 +1749,22 @@ private fun InvoiceReceiptDocumentCard(
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 DocumentMetaRow(
                     label = lang.tr("رقم الوثيقة:", "Document No:"),
-                    value = receipt.serverInvoiceNumber ?: receipt.localReceiptNumber ?: WesternFormatters.formatInvoiceCode(receipt.invoiceNumber),
+                    value = document.number,
                     useMono = true
                 )
                 DocumentMetaRow(
                     label = lang.tr("التاريخ والوقت:", "Date & Time:"),
-                    value = receipt.timestamp,
+                    value = document.date,
                     useMono = true
                 )
                 DocumentMetaRow(
                     label = lang.tr("الزبون / البيان:", "Customer / Note:"),
-                    value = receipt.customerNote,
+                    value = document.customer,
                     useMono = false
                 )
                 DocumentMetaRow(
                     label = lang.tr("المسؤول:", "Cashier:"),
-                    value = lang.tr(receipt.cashierNameAr, receipt.cashierNameEn),
+                    value = document.cashier,
                     useMono = false
                 )
             }
@@ -1831,77 +1794,38 @@ private fun InvoiceReceiptDocumentCard(
 
             // 5. Numbered Line Items
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (receipt.items.isNotEmpty()) {
-                    receipt.items.forEachIndexed { index, item ->
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 2.dp)
+                document.lines.forEachIndexed { index, line ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 2.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.Top
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.Top
-                            ) {
-                                Text(
-                                    text = "${index + 1}. ${item.product.name(lang)}",
-                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                Spacer(modifier = Modifier.width(10.dp))
-                                Text(
-                                    text = WesternFormatters.formatReceiptMoneyBidi(item.lineTotalExact, txCurrency, lang),
-                                    style = MaterialTheme.typography.bodyMedium.copy(
-                                        fontWeight = FontWeight.SemiBold
-                                    ),
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                            }
-                            val recoveredUnit = item.product.unit(lang).trim()
-                            val unitSuffix = if (recoveredUnit.isNotEmpty()) " ($recoveredUnit)" else ""
                             Text(
-                                text = "${WesternFormatters.formatQuantity(item.quantity)} × ${WesternFormatters.formatReceiptMoneyBidi(item.unitPriceExact, txCurrency, lang)}$unitSuffix",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(start = 14.dp)
+                                text = "${index + 1}. ${line.productName}",
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Text(
+                                text = WesternFormatters.formatReceiptMoneyBidi(line.lineTotal, txCurrency, lang),
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    fontWeight = FontWeight.SemiBold
+                                ),
+                                color = MaterialTheme.colorScheme.onSurface
                             )
                         }
-                    }
-                } else if (detailLines.isNotEmpty()) {
-                    detailLines.forEachIndexed { index, line ->
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 2.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.Top
-                            ) {
-                                Text(
-                                    text = "${index + 1}. ${line.productName}",
-                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                Spacer(modifier = Modifier.width(10.dp))
-                                Text(
-                                    text = WesternFormatters.formatReceiptMoneyBidi(line.lineTotal, txCurrency, lang),
-                                    style = MaterialTheme.typography.bodyMedium.copy(
-                                        fontWeight = FontWeight.SemiBold
-                                    ),
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                            }
-                            Text(
-                                text = "${WesternFormatters.formatQuantity(line.quantity)} × ${WesternFormatters.formatReceiptMoneyBidi(line.unitPrice, txCurrency, lang)} (${line.unit})",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(start = 14.dp)
-                            )
-                        }
+                        Text(
+                            text = "${WesternFormatters.formatQuantity(line.quantity)} × ${WesternFormatters.formatReceiptMoneyBidi(line.unitPrice, txCurrency, lang)}${line.unitSuffix}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(start = 14.dp)
+                        )
                     }
                 }
             }
@@ -2312,11 +2236,10 @@ internal fun resolveReceiptAmounts(
 
 private fun buildPlainTextDocument(
     receipt: InvoiceRecord,
-    business: BusinessInfo,
-    lang: AppLanguage,
-    liveDetail: LiveInvoiceRecord? = null
+    document: ReviewedReceipt,
+    lang: AppLanguage
 ): String {
-    val amounts = resolveReceiptAmounts(receipt, liveDetail)
+    val amounts = document.amounts
     if (!amounts.canIssueDocument) return ""
     val txCurrency = amounts.txCurrency
     val unavailCurrency = lang.tr("العملة غير متاحة", "Currency unavailable")
@@ -2337,46 +2260,15 @@ private fun buildPlainTextDocument(
         amounts.isPartial -> lang.tr("فاتورة مبيعات بسداد جزئي", "Partial-Payment Sales Invoice")
         else -> lang.tr("فاتورة مبيعات آجلة (ذمة على الحساب)", "Credit Sales Invoice (On Account)")
     }
-    val docCode = liveDetail?.invoiceNumber?.takeIf { it.isNotBlank() }
-        ?: receipt.serverInvoiceNumber?.takeIf { it.isNotBlank() }
-        ?: receipt.localReceiptNumber?.takeIf { it.isNotBlank() }
-        ?: WesternFormatters.formatInvoiceCode(receipt.invoiceNumber)
-    val storeName = liveDetail?.thermalReceipt?.let { tr ->
-        val ar = tr.storeNameAr?.takeIf { it.isNotBlank() } ?: tr.storeNameEn.orEmpty()
-        val en = tr.storeNameEn?.takeIf { it.isNotBlank() } ?: tr.storeNameAr.orEmpty()
-        lang.tr(ar, en).takeIf { it.isNotBlank() }
-    } ?: business.name(lang)
-    val city = liveDetail?.thermalReceipt?.let { tr ->
-        val ar = tr.cityAr?.takeIf { it.isNotBlank() } ?: tr.cityEn.orEmpty()
-        val en = tr.cityEn?.takeIf { it.isNotBlank() } ?: tr.cityAr.orEmpty()
-        lang.tr(ar, en).takeIf { it.isNotBlank() }
-    } ?: business.city(lang)
-    val phone = liveDetail?.thermalReceipt?.phone?.takeIf { it.isNotBlank() } ?: business.phone
-    val customerLabel = liveDetail?.thermalReceipt?.customerName?.takeIf { it.isNotBlank() }
-        ?: liveDetail?.customerName?.takeIf { it.isNotBlank() }
-        ?: receipt.customerNote
-    val dateLabel = liveDetail?.thermalReceipt?.dateTime?.takeIf { it.isNotBlank() }
-        ?: liveDetail?.date?.takeIf { it.isNotBlank() }
-        ?: receipt.timestamp
-
-    sb.appendLine(storeName)
-    sb.appendLine("$city • $phone")
+    sb.appendLine(document.storeName)
+    sb.appendLine("${document.city} • ${document.phone}")
     sb.appendLine("--------------------------------")
-    sb.appendLine("$docTitle: $docCode")
-    sb.appendLine("${lang.tr("التاريخ", "Date")}: $dateLabel")
-    sb.appendLine("${lang.tr("الزبون", "Customer")}: $customerLabel")
+    sb.appendLine("$docTitle: ${document.number}")
+    sb.appendLine("${lang.tr("التاريخ", "Date")}: ${document.date}")
+    sb.appendLine("${lang.tr("الزبون", "Customer")}: ${document.customer}")
     sb.appendLine("--------------------------------")
-    val detailLines = liveDetail?.thermalReceipt?.lines?.takeIf { it.isNotEmpty() }
-        ?: liveDetail?.lines
-        ?: emptyList()
-    if (detailLines.isNotEmpty()) {
-        detailLines.forEachIndexed { idx, line ->
-            sb.appendLine("${idx + 1}. ${line.productName} (${WesternFormatters.formatQuantity(line.quantity)} × ${fmtMoney(line.unitPrice)}) = ${fmtMoney(line.lineTotal)}")
-        }
-    } else {
-        receipt.items.forEachIndexed { idx, item ->
-            sb.appendLine("${idx + 1}. ${item.product.name(lang)} (${WesternFormatters.formatQuantity(item.quantity)} × ${fmtMoney(item.unitPriceExact)}) = ${fmtMoney(item.lineTotalExact)}")
-        }
+    document.lines.forEachIndexed { idx, line ->
+        sb.appendLine("${idx + 1}. ${line.productName} (${WesternFormatters.formatQuantity(line.quantity)} × ${fmtMoney(line.unitPrice)}) = ${fmtMoney(line.lineTotal)}")
     }
     sb.appendLine("--------------------------------")
     val hasDiscount = amounts.discountExact.signum() > 0

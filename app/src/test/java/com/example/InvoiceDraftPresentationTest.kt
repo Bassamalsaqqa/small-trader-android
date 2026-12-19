@@ -35,6 +35,7 @@ import com.example.data.SampleCatalog
 import com.example.data.TraderRepository
 import com.example.data.mobile.merchantread.LiveCustomerStatement
 import com.example.model.Customer
+import com.example.model.TraderScreen
 import com.example.ui.screens.CustomerDetailScreen
 import com.example.data.mobile.contract.ServerUlid
 import com.example.data.mobile.merchantread.HomeRecentInvoice
@@ -194,7 +195,8 @@ class InvoiceDraftPresentationTest {
         val coordinator = FakeStaffSessionCoordinator(company, actor, device)
         val ready = coordinator.createReadReadyState(company, "Test shop", currencyMinorUnits = 2)
         coordinator.authState = ready
-        val scope = WorkspaceScope(coordinator, { coordinator }, ready, coordinator.currentGeneration)
+        var current = coordinator
+        val scope = WorkspaceScope(coordinator, { current }, ready, coordinator.currentGeneration)
         val customer = Customer(id = "01ARZ3NDEKTSV4RRFFQ69G5FC1", nameAr = "الأمل", nameEn = "Amal", phone = "")
         val origin = "https://shop.example"
         val transport = object : ReadClientTransport {
@@ -207,9 +209,11 @@ class InvoiceDraftPresentationTest {
                 return TransportResponse(200, mapOf("Content-Type" to "application/json"), body)
             }
         }
+        var supplyExpiry = true
         val repo = ProductionTraderRepository.forTesting(
             MobileMerchantApiClient(transport, origin) { ready.session.token }, company, actor, device,
-            authScopeProvider = scope, ioDispatcher = kotlinx.coroutines.Dispatchers.Unconfined,
+            authScopeProvider = { if (supplyExpiry) scope() else scope()?.copy(expiresAtEpochMs = null) },
+            ioDispatcher = kotlinx.coroutines.Dispatchers.Unconfined,
             merchantReadClient = MerchantReadClient(transport, origin, tokenProvider = { _, _ -> scope()?.token })
         )
         val expires = java.time.Instant.parse(ready.session.expiresAt).toEpochMilli()
@@ -223,6 +227,8 @@ class InvoiceDraftPresentationTest {
                 .copy(serverInvoiceUlid = null))
         }
         val reviewed = vm.uiState.value
+        assertFalse(vm.canExportDocument(reviewed,
+            if (statement) TraderScreen.RECEIPT else TraderScreen.CUSTOMER_DETAIL))
         val app = org.robolectric.RuntimeEnvironment.getApplication()
         val clipboard = app.getSystemService(ClipboardManager::class.java)!!
         val shadow = org.robolectric.Shadows.shadowOf(app)
@@ -246,11 +252,11 @@ class InvoiceDraftPresentationTest {
                 SmallTraderTheme(isRtl = statement) {
                     if (statement) {
                         CustomerDetailScreen(reviewed, {}, {}, {},
-                            canExportStatement = { vm.canExportDocument(reviewed) },
+                            canExportStatement = { vm.canExportDocument(reviewed, TraderScreen.CUSTOMER_DETAIL) },
                             onFormatStatementText = { vm.formatCustomerStatementText(customer) })
                     } else {
                         ReceiptScreen(reviewed, onPrintReceipt = {}, onStartNewSale = {}, onBackToHome = {},
-                            canExportReceipt = { vm.canExportDocument(reviewed) })
+                            canExportReceipt = { vm.canExportDocument(reviewed, TraderScreen.RECEIPT) })
                     }
                 }
             }
@@ -286,12 +292,40 @@ class InvoiceDraftPresentationTest {
                 assertEquals("unchanged", clipboard.primaryClip!!.getItemAt(0).text.toString())
                 if (statement) compose.onNodeWithTag("customer_statement_preview_text").assertDoesNotExist()
             }
+            supplyExpiry = false
+            assertFalse(repo.canExportDocument())
+            supplyExpiry = true
+            // A replaced coordinator or a different actor must fail even at the same generation.
             now = expires - 1
+            val other = FakeStaffSessionCoordinator(company, actor, device)
+            other.authState = ready
+            for (action in listOf(copy, share)) {
+                for (change in listOf("actor", "coordinator", "generation")) {
+                    preview()
+                    when (change) {
+                        "actor" -> coordinator.authState = ready.copy(session = ready.session.copy(
+                            actorUlid = ServerUlid("01JCV8X9M2NQW3TYZ4R5S6789D")
+                        ))
+                        "coordinator" -> current = other
+                        "generation" -> coordinator.currentGeneration++
+                    }
+                    tap(action)
+                    assertNull(shadow.nextStartedActivity)
+                    assertEquals("unchanged", clipboard.primaryClip!!.getItemAt(0).text.toString())
+                    current = coordinator
+                    coordinator.authState = ready
+                    if (change == "generation") coordinator.currentGeneration--
+                }
+            }
+            // A rotated credential for the same workspace supplies its own expiry.
+            now = expires
+            coordinator.authState = ready.copy(session = ready.session.copy(
+                token = "rotated_test_credential_for_same_workspace",
+                expiresAt = java.time.Instant.ofEpochMilli(expires + 10_000).toString()
+            ))
             preview()
-            coordinator.currentGeneration++
-            tap(share)
-            assertNull(shadow.nextStartedActivity)
-            assertEquals("unchanged", clipboard.primaryClip!!.getItemAt(0).text.toString())
+            tap(copy)
+            assertEquals(copied, clipboard.primaryClip!!.getItemAt(0).text.toString())
         } finally {
             repo.close()
         }
@@ -304,13 +338,19 @@ class InvoiceDraftPresentationTest {
         val vm = TraderViewModel(object : TraderRepository by demo {
             override fun isScopeActive() = active
         })
+        val outgoing = vm.uiState.value
+        assertFalse(vm.canExportDocument(outgoing, TraderScreen.RECEIPT))
+        assertFalse(vm.canExportDocument(outgoing, TraderScreen.CUSTOMER_DETAIL))
+        vm.openInvoiceReceipt(MerchantReadAdapter.toDomainInvoiceRecord(item("12.34", "posted"))
+            .copy(serverInvoiceUlid = null))
         val reviewed = vm.uiState.value
-        assertTrue(vm.canExportDocument(reviewed))
+        assertFalse(vm.canExportDocument(reviewed, TraderScreen.CUSTOMER_DETAIL))
+        assertTrue(vm.canExportDocument(reviewed, TraderScreen.RECEIPT))
         active = false
-        assertFalse(vm.canExportDocument(reviewed))
+        assertFalse(vm.canExportDocument(reviewed, TraderScreen.RECEIPT))
         active = true
         vm.toggleLanguage()
-        assertFalse(vm.canExportDocument(reviewed))
+        assertFalse(vm.canExportDocument(reviewed, TraderScreen.RECEIPT))
     }
 
     @Test
