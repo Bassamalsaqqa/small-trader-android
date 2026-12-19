@@ -42,8 +42,8 @@ android {
     applicationId = "com.aistudio.smalltrader.psdukx"
     minSdk = 24
     targetSdk = 36
-    versionCode = 17
-    versionName = "1.4.11"
+    versionCode = 19
+    versionName = "1.4.13"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
