@@ -261,6 +261,7 @@ class TraderViewModel(
     private var customerStatementGeneration = 0L
     private var productHistoryJob: Job? = null
     private var productHistoryGeneration = 0L
+    private var invoiceDetailGeneration = 0L
     private var resumeDraftJob: Job? = null
     private var resumeDraftGeneration = 0L
     private var customItemCounter = 1
@@ -319,6 +320,7 @@ class TraderViewModel(
         customerDetailGeneration++
         productHistoryJob?.cancel()
         productHistoryGeneration++
+        invoiceDetailGeneration++
         customerSettlementJob?.cancel()
         customerSettlementGeneration++
         supplierSettlementJob?.cancel()
@@ -557,6 +559,7 @@ class TraderViewModel(
         customerDetailGeneration++
         productHistoryJob?.cancel()
         productHistoryGeneration++
+        invoiceDetailGeneration++
         customerSettlementJob?.cancel()
         customerSettlementGeneration++
         supplierSettlementJob?.cancel()
@@ -1325,29 +1328,28 @@ class TraderViewModel(
             onComplete?.invoke(false)
             return
         }
+        // A receipt can be reopened with the same ID while an older refresh is in flight.
+        val generation = ++invoiceDetailGeneration
         viewModelScope.launch(Dispatchers.IO) {
-            val result = repository.getSalesInvoiceDetail(invoicePublicId)
+            val detail = repository.getSalesInvoiceDetail(invoicePublicId).getOrNull()
             withContext(Dispatchers.Main) {
-                if (!ensureActiveScope()) {
+                if (!ensureActiveScope() || generation != invoiceDetailGeneration || detail?.id?.value != invoicePublicId) {
                     onComplete?.invoke(false)
                     return@withContext
                 }
-                result.onSuccess { detail ->
-                    _uiState.update { current ->
-                        val currentActive = current.activeReceipt
-                        if ((currentActive?.serverInvoiceUlid ?: currentActive?.id) != invoicePublicId) {
-                            current
-                        } else {
-                            val localMatch = current.invoices.firstOrNull { (it.serverInvoiceUlid ?: it.id) == invoicePublicId }
-                            current.copy(
-                                selectedInvoiceDetail = com.example.data.mobile.merchantread.MerchantReadAdapter.toLiveInvoiceRecord(detail, localMatch)
-                            )
-                        }
-                    }
-                    onComplete?.invoke(true)
-                }.onFailure {
-                    onComplete?.invoke(false)
+                var accepted = false
+                _uiState.update { current ->
+                    val active = current.activeReceipt
+                    accepted = current.currentScreen == TraderScreen.RECEIPT &&
+                        (active?.serverInvoiceUlid ?: active?.id) == invoicePublicId &&
+                        generation == invoiceDetailGeneration
+                    if (!accepted) return@update current
+                    val localMatch = current.invoices.firstOrNull { (it.serverInvoiceUlid ?: it.id) == invoicePublicId }
+                    current.copy(
+                        selectedInvoiceDetail = com.example.data.mobile.merchantread.MerchantReadAdapter.toLiveInvoiceRecord(detail, localMatch)
+                    )
                 }
+                onComplete?.invoke(accepted)
             }
         }
     }
@@ -2676,6 +2678,7 @@ class TraderViewModel(
     }
 
     private fun commitCompletedSaleReceipt(receipt: InvoiceRecord) {
+        invoiceDetailGeneration++
         syncFromRepository()
         _uiState.update { current ->
             resetSaleBasketState(current).withResetPrinterPreview().copy(
@@ -2701,6 +2704,7 @@ class TraderViewModel(
     fun openInvoiceReceipt(invoice: InvoiceRecord) {
         if (_uiState.value.isPaymentUnverifiedHold || _uiState.value.isSubmittingSale) return
         if (!ensureActiveScope()) return
+        invoiceDetailGeneration++
         _uiState.update { state ->
             state.withResetPrinterPreview().copy(
                 activeReceipt = invoice,

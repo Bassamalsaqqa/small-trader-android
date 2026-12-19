@@ -41,6 +41,7 @@ import com.example.ui.screens.matchingReceiptDetail
 import com.example.data.mobile.contract.ServerUlid
 import com.example.data.mobile.merchantread.HomeRecentInvoice
 import com.example.data.mobile.merchantread.MerchantReadAdapter
+import com.example.data.mobile.merchantread.SalesInvoiceDetailResponse
 import com.example.data.mobile.merchantread.SalesInvoiceListItem
 import com.example.model.AppLanguage
 import com.example.model.PrinterStatus
@@ -247,6 +248,55 @@ class InvoiceDraftPresentationTest {
     }
 
     @Test fun receiptRechecksExpiryBeforeBothActions() = checkDocumentExpiry(statement = false)
+
+    @Test
+    fun lateRefreshCannotReplaceNewerDetailAfterReopeningTheSameInvoice() {
+        val sale = item("12.346", "posted")
+        val receipt = MerchantReadAdapter.toDomainInvoiceRecord(sale)
+        val requests = java.util.concurrent.atomic.AtomicInteger()
+        val resumeEarlier = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val demo = OfflineDemoTraderRepository()
+        val repository = object : TraderRepository by demo {
+            override fun getCurrentSession() = demo.getCurrentSession().copy(isDemoSession = false)
+
+            override suspend fun getSalesInvoiceDetail(invoicePublicId: String): Result<SalesInvoiceDetailResponse> {
+                val index = requests.incrementAndGet()
+                if (index == 2) resumeEarlier.await()
+                val paid = if (index == 3) sale.total else BigDecimal.ZERO
+                return Result.success(SalesInvoiceDetailResponse(
+                    id = sale.id, companyId = ServerUlid("01JCV8X9M2NQW3TYZ4R5S6789B"),
+                    invoiceNumber = "INV-801", status = "posted",
+                    paymentStatus = if (index == 3) "PAID_CASH" else "ON_CREDIT",
+                    customerId = sale.customerId, customerName = sale.customerName, date = sale.date,
+                    currency = sale.currency, currencyMinorUnits = sale.currencyMinorUnits,
+                    subtotal = sale.subtotal, discount = sale.discount, tax = sale.tax,
+                    total = sale.total, paid = paid, remaining = sale.total.subtract(paid),
+                    lines = emptyList(), thermalReceipt = null
+                ))
+            }
+        }
+        val vm = TraderViewModel(repository)
+        fun awaitDetail(condition: () -> Boolean) = compose.waitUntil(5_000) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            condition()
+        }
+        vm.openInvoiceReceipt(receipt)
+        awaitDetail { vm.uiState.value.selectedInvoiceDetail != null }
+        var superseded: Boolean? = null
+        vm.loadInvoiceDetail(sale.id.value) { superseded = it }
+        try {
+            awaitDetail { requests.get() == 2 }
+            vm.openInvoiceReceipt(receipt)
+            awaitDetail { vm.uiState.value.selectedInvoiceDetail?.paymentStatus == "PAID_CASH" }
+        } finally {
+            resumeEarlier.complete(Unit)
+        }
+        awaitDetail { superseded != null }
+        val latest = vm.uiState.value.selectedInvoiceDetail!!
+        assertEquals("PAID_CASH", latest.paymentStatus)
+        assertEquals(0, latest.remainingDebitExact.compareTo(BigDecimal.ZERO))
+        assertEquals(false, superseded)
+    }
 
     @Test fun statementRechecksExpiryBeforeBothActions() = checkDocumentExpiry(statement = true)
 
