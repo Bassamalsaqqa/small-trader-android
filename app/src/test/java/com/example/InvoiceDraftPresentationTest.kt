@@ -249,6 +249,20 @@ class InvoiceDraftPresentationTest {
 
     @Test fun receiptRechecksExpiryBeforeBothActions() = checkDocumentExpiry(statement = false)
 
+    private fun detailResponse(sale: SalesInvoiceListItem, settled: Boolean): SalesInvoiceDetailResponse {
+        val paid = if (settled) sale.total else BigDecimal.ZERO
+        return SalesInvoiceDetailResponse(
+            id = sale.id, companyId = ServerUlid("01JCV8X9M2NQW3TYZ4R5S6789B"),
+            invoiceNumber = "INV-801", status = "posted",
+            paymentStatus = if (settled) "PAID_CASH" else "ON_CREDIT",
+            customerId = sale.customerId, customerName = sale.customerName, date = sale.date,
+            currency = sale.currency, currencyMinorUnits = sale.currencyMinorUnits,
+            subtotal = sale.subtotal, discount = sale.discount, tax = sale.tax,
+            total = sale.total, paid = paid, remaining = sale.total.subtract(paid),
+            lines = emptyList(), thermalReceipt = null
+        )
+    }
+
     @Test
     fun lateRefreshCannotReplaceNewerDetailAfterReopeningTheSameInvoice() {
         val sale = item("12.346", "posted")
@@ -262,17 +276,7 @@ class InvoiceDraftPresentationTest {
             override suspend fun getSalesInvoiceDetail(invoicePublicId: String): Result<SalesInvoiceDetailResponse> {
                 val index = requests.incrementAndGet()
                 if (index == 2) resumeEarlier.await()
-                val paid = if (index == 3) sale.total else BigDecimal.ZERO
-                return Result.success(SalesInvoiceDetailResponse(
-                    id = sale.id, companyId = ServerUlid("01JCV8X9M2NQW3TYZ4R5S6789B"),
-                    invoiceNumber = "INV-801", status = "posted",
-                    paymentStatus = if (index == 3) "PAID_CASH" else "ON_CREDIT",
-                    customerId = sale.customerId, customerName = sale.customerName, date = sale.date,
-                    currency = sale.currency, currencyMinorUnits = sale.currencyMinorUnits,
-                    subtotal = sale.subtotal, discount = sale.discount, tax = sale.tax,
-                    total = sale.total, paid = paid, remaining = sale.total.subtract(paid),
-                    lines = emptyList(), thermalReceipt = null
-                ))
+                return Result.success(detailResponse(sale, settled = index == 3))
             }
         }
         val vm = TraderViewModel(repository)
@@ -296,6 +300,52 @@ class InvoiceDraftPresentationTest {
         assertEquals("PAID_CASH", latest.paymentStatus)
         assertEquals(0, latest.remainingDebitExact.compareTo(BigDecimal.ZERO))
         assertEquals(false, superseded)
+    }
+
+    @Test
+    fun returningFromProfileReloadsMissingDetailWithoutEnablingOffscreenExport() {
+        val sale = item("12.346", "posted")
+        val requests = java.util.concurrent.atomic.AtomicInteger()
+        val release = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val demo = OfflineDemoTraderRepository()
+        val repository = object : TraderRepository by demo {
+            override fun getCurrentSession() = demo.getCurrentSession().copy(isDemoSession = false)
+
+            override suspend fun getSalesInvoiceDetail(invoicePublicId: String): Result<SalesInvoiceDetailResponse> {
+                val index = requests.incrementAndGet()
+                if (index <= 2) release.await()
+                return Result.success(detailResponse(sale, settled = index == 3))
+            }
+        }
+        val vm = TraderViewModel(repository)
+        vm.openInvoiceReceipt(MerchantReadAdapter.toDomainInvoiceRecord(sale))
+        var completed: Boolean? = null
+        try {
+            compose.waitUntil(5_000) { requests.get() == 1 }
+            vm.loadInvoiceDetail(sale.id.value) { completed = it }
+            compose.waitUntil(5_000) { requests.get() == 2 }
+            vm.navigateTo(TraderScreen.USER_PROFILE)
+            assertEquals(TraderScreen.USER_PROFILE, vm.uiState.value.currentScreen)
+        } finally {
+            release.complete(Unit)
+        }
+        compose.waitUntil(5_000) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            completed != null
+        }
+        assertEquals(false, completed)
+        assertNull(vm.uiState.value.selectedInvoiceDetail)
+        assertFalse(vm.canExportDocument(vm.uiState.value, TraderScreen.RECEIPT))
+        assertTrue(vm.navigateBack())
+        assertEquals(TraderScreen.RECEIPT, vm.uiState.value.currentScreen)
+        compose.waitUntil(5_000) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            vm.uiState.value.selectedInvoiceDetail?.paymentStatus == "PAID_CASH"
+        }
+        assertEquals(0, vm.uiState.value.selectedInvoiceDetail!!.remainingDebitExact.compareTo(BigDecimal.ZERO))
+        vm.navigateTo(TraderScreen.USER_PROFILE)
+        assertTrue(vm.navigateBack())
+        assertEquals(3, requests.get())
     }
 
     @Test fun statementRechecksExpiryBeforeBothActions() = checkDocumentExpiry(statement = true)

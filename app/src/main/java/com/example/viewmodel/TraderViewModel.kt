@@ -924,7 +924,10 @@ class TraderViewModel(
             syncProductSearchForScreen(previous)
             val updated = _uiState.value
             if (repository !is OfflineDemoTraderRepository && !updated.currentSession.isDemoSession) {
-                if (previous == TraderScreen.CUSTOMER_DETAIL && updated.selectedCustomerForDetail != null &&
+                if (previous == TraderScreen.RECEIPT && !updated.isNewlyCompletedSale &&
+                    updated.selectedInvoiceDetail == null) {
+                    updated.activeReceipt?.serverInvoiceUlid?.let { loadInvoiceDetail(it) }
+                } else if (previous == TraderScreen.CUSTOMER_DETAIL && updated.selectedCustomerForDetail != null &&
                     updated.selectedCustomerStatement == null && !updated.isLoadingCustomerStatement) {
                     loadCustomerStatement(updated.selectedCustomerForDetail.id)
                 } else if (previous == TraderScreen.PRODUCT_DETAIL && updated.selectedProductForDetail != null &&
