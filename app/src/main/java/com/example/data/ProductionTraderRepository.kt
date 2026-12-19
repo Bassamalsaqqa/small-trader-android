@@ -68,6 +68,7 @@ import com.example.data.mobile.session.StaffSessionCoordinator
 import com.example.data.mobile.sync.HttpSaleSyncGateway
 import com.example.data.mobile.sync.SaleSyncCoordinator
 import com.example.data.mobile.sync.SaleSyncCoordinatorImpl
+import com.example.data.mobile.sync.ServerSaleAck
 import com.example.data.mobile.sync.SaleSyncGateway
 import com.example.data.mobile.sync.SyncStatusOutcome
 import com.example.data.mobile.sync.SyncSubmitOutcome
@@ -2233,8 +2234,21 @@ class ProductionTraderRepository(
         ).withOutboxState(record)
     }
 
-    private fun InvoiceRecord.withOutboxState(record: OutboxRecord): InvoiceRecord {
+    private fun InvoiceRecord.withOutboxState(record: OutboxRecord, confirmation: ServerSaleAck? = null): InvoiceRecord {
         val delivery = record.deliveryState
+        // The draft's local counter is never an official invoice number. Only project
+        // numbers from an acknowledgement bound to this persisted delivery or a
+        // previously verified copy of exactly the same event.
+        val confirmed = record.status == OutboxStatus.CONFIRMED && delivery.invoiceUlid != null
+        val ack = confirmation?.takeIf {
+            confirmed && it.companyId == companyId && it.clientEventId.value == record.clientEventId &&
+                it.payloadDigest.value == record.payloadDigest && it.invoiceUlid.value == delivery.invoiceUlid &&
+                it.paymentUlid?.value == delivery.paymentUlid && it.serverAcknowledgedAt == delivery.serverAcknowledgedAt
+        }
+        val cached = if (!confirmed || ack != null) null else _invoicesFlow.value.firstOrNull {
+            it.clientEventId == record.clientEventId && it.salePayloadDigest == record.payloadDigest &&
+                it.serverInvoiceUlid == delivery.invoiceUlid && it.serverPaymentUlid == delivery.paymentUlid
+        }
         var resolvedLocalReceipt = localReceiptNumber
         var resolvedCurrency = normalizedCurrency
         val rawRecordMinorUnits = record.event.currencyMinorUnits
@@ -2264,7 +2278,9 @@ class ProductionTraderRepository(
             clientEventId = record.clientEventId,
             salePayloadDigest = record.payloadDigest,
             serverInvoiceUlid = delivery.invoiceUlid,
+            serverInvoiceNumber = ack?.invoiceNumber ?: cached?.serverInvoiceNumber,
             serverPaymentUlid = delivery.paymentUlid,
+            serverPaymentReceiptNumber = ack?.paymentReceiptNumber ?: cached?.serverPaymentReceiptNumber,
             serverPostedAt = delivery.serverAcknowledgedAt,
             // Confirmed outbox delivery is explicit canonical posting evidence, unlike Home summaries.
             serverLifecycleStatus = if (record.status == OutboxStatus.CONFIRMED) "posted" else serverLifecycleStatus,
@@ -2349,11 +2365,8 @@ class ProductionTraderRepository(
                 val coordinator = syncCoordinator ?: SaleSyncCoordinatorImpl(outbox, checkNotNull(saleSyncGateway))
                 val outcome = coordinator.reconcileOnlineSaleStatus(record, intent) { requireActiveScope() }
                 val current = checkNotNull(outbox.getRecord(companyId, actorId, deviceId, eventId))
-                val receipt = invoice.withOutboxState(current)
-                if (outcome is SyncStatusOutcome.Posted) publishSale(receipt.copy(
-                    serverInvoiceNumber = outcome.ack.invoiceNumber,
-                    serverPaymentReceiptNumber = outcome.ack.paymentReceiptNumber
-                )) else {
+                val receipt = invoice.withOutboxState(current, (outcome as? SyncStatusOutcome.Posted)?.ack)
+                if (outcome is SyncStatusOutcome.Posted) publishSale(receipt) else {
                     // A check can clear a hold only when its own authenticated lookup verifies the result.
                     require(current.status != OutboxStatus.CONFIRMED) { "Could not verify the held sale" }
                     publishSale(receipt)
@@ -2681,11 +2694,14 @@ class ProductionTraderRepository(
             val outbox = outboxRepository ?: return@withContext Result.failure(IllegalStateException("OutboxRepository not configured"))
             val gateway = saleSyncGateway ?: return@withContext Result.failure(IllegalStateException("SaleSyncGateway not configured"))
             val coordinator = syncCoordinator ?: SaleSyncCoordinatorImpl(outbox, gateway)
-            val result = coordinator.synchronizeScope(companyId, actorId, deviceId, batchSize = batchSize)
+            val receipts = mutableMapOf<String, ServerSaleAck>()
+            val result = coordinator.synchronizeScope(companyId, actorId, deviceId, batchSize = batchSize) {
+                receipts[it.clientEventId.value] = it
+            }
             val records = outbox.getRecordsByScope(companyId, actorId, deviceId)
             for (record in records) {
                 if (record.status == OutboxStatus.CONFIRMED) {
-                    val inv = heldInvoice(record).withOutboxState(record)
+                    val inv = heldInvoice(record).withOutboxState(record, receipts[record.clientEventId])
                     publishSale(inv)
                 }
             }
@@ -2892,6 +2908,7 @@ class ProductionTraderRepository(
             requireNoOtherHeldSale = true,
             localTender = tenderedExact.toPlainString() to changeReturnedExact.toPlainString()
         )
+        var confirmation: ServerSaleAck? = null
         when (captureResult) {
             is CaptureResult.Conflict ->
                 return@withContext Result.failure(IllegalStateException("Local outbox conflict for event ${clientEventId.value}"))
@@ -2901,7 +2918,9 @@ class ProductionTraderRepository(
                 saveInvoiceDisplayMetadata(outbox, clientEventId, digest.value, invoice)
                 requireActiveScope()
                 val coordinator = syncCoordinator ?: SaleSyncCoordinatorImpl(outbox, gateway)
-                coordinator.synchronizeScope(companyId, actorId, deviceId, batchSize = 1, onlyEventId = clientEventId)
+                coordinator.synchronizeScope(companyId, actorId, deviceId, batchSize = 1, onlyEventId = clientEventId) {
+                    if (it.clientEventId == clientEventId) confirmation = it
+                }
             }
             is CaptureResult.Duplicate -> Unit
         }
@@ -2924,7 +2943,7 @@ class ProductionTraderRepository(
                     currency = profile.currency,
                     currencyMinorUnits = profile.currencyMinorUnits,
                     taxExact = invoice.taxExact ?: intentTaxExact
-                ).withOutboxState(record)
+                ).withOutboxState(record, confirmation)
             )
         )
     }

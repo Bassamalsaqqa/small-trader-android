@@ -146,7 +146,9 @@ class InvoiceDraftPresentationTest {
         val text = send.getStringExtra(Intent.EXTRA_TEXT)!!
         assertTrue(text.contains("INV-801"))
         assertTrue(text.contains(lang.tr("فاتورة مبيعات آجلة", "Credit Sales Invoice")))
-        val code = WesternFormatters.formatInvoiceCode(posted.invoiceNumber)
+        val code = requireNotNull(posted.serverInvoiceNumber)
+        assertTrue(text.contains(code))
+        compose.onNodeWithText(lang.tr("قيد المزامنة", "Pending Sync")).assertDoesNotExist()
         feedback.assertTextEquals(lang.tr(
             "تم تجهيز نص الوثيقة للمشاركة ($code)", "Document text prepared for sharing ($code)"
         ))
@@ -158,6 +160,51 @@ class InvoiceDraftPresentationTest {
         compose.onNodeWithTag("copy_receipt_text_button").performScrollTo().performClick()
         feedback.assertTextEquals(lang.tr("تم نسخ نص الوثيقة للحافظة", "Document text copied to clipboard"))
         assertEquals(text, clipboard.primaryClip!!.getItemAt(0).text.toString())
+    }
+
+    @Test
+    fun provisionalReceiptsCannotBeMistakenForConfirmedSalesInEitherLanguage() {
+        val posted = MerchantReadAdapter.toDomainInvoiceRecord(item("12.34", "posted"))
+        val pending = posted.copy(serverInvoiceUlid = null, serverInvoiceNumber = null,
+            serverLifecycleStatus = null, serverPaymentStatus = null, outboxStatus = "pending",
+            localReceiptNumber = "LOCAL-TEST-27")
+        val state = mutableStateOf(TraderUiState(activeReceipt = pending, isNewlyCompletedSale = true,
+            currentSession = TraderUiState().currentSession.copy(isDemoSession = false)))
+        val app = org.robolectric.RuntimeEnvironment.getApplication()
+        val clipboard = app.getSystemService(ClipboardManager::class.java)!!
+        val shadow = org.robolectric.Shadows.shadowOf(app)
+        compose.setContent {
+            SmallTraderTheme(isRtl = state.value.language == AppLanguage.AR) {
+                ReceiptScreen(state.value, onPrintReceipt = {}, onStartNewSale = {}, onBackToHome = {},
+                    canExportReceipt = { true })
+            }
+        }
+        for (lang in listOf(AppLanguage.EN, AppLanguage.AR)) {
+            compose.runOnIdle { state.value = state.value.copy(language = lang, activeReceipt = pending) }
+            val notice = lang.tr("إيصال مؤقت بانتظار تأكيد البيع", "Provisional receipt awaiting sale confirmation")
+            compose.onNodeWithText(notice).assertExists()
+            compose.onNodeWithTag("copy_receipt_text_button").performScrollTo().performClick()
+            compose.waitForIdle()
+            val copied = clipboard.primaryClip!!.getItemAt(0).text.toString()
+            assertTrue(copied.contains(notice))
+            assertTrue(copied.contains("LOCAL-TEST-27"))
+            assertFalse(copied.contains("INV-801"))
+            compose.onNodeWithTag("share_receipt_button").performScrollTo().performClick()
+            compose.waitForIdle()
+            val send = shadow.nextStartedActivity.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)!!
+            assertEquals(copied, send.getStringExtra(Intent.EXTRA_TEXT))
+            compose.runOnIdle {
+                state.value = state.value.copy(activeReceipt = posted.copy(serverInvoiceNumber = null,
+                    localReceiptNumber = pending.localReceiptNumber))
+            }
+            compose.onNodeWithText(notice).assertDoesNotExist()
+            compose.onNodeWithTag("copy_receipt_text_button").performScrollTo().performClick()
+            compose.waitForIdle()
+            val confirmed = clipboard.primaryClip!!.getItemAt(0).text.toString()
+            assertTrue(confirmed.contains(lang.tr("رقم الفاتورة غير متاح", "Invoice number unavailable")))
+            assertFalse(confirmed.contains("LOCAL-TEST-27"))
+            assertFalse(confirmed.contains(WesternFormatters.formatInvoiceCode(posted.invoiceNumber)))
+        }
     }
 
     @Test

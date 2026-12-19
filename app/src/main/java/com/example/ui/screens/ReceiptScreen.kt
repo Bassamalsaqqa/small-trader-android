@@ -191,14 +191,13 @@ fun ReceiptScreen(
     }
 
     val liveDetail = matchingReceiptDetail(receipt, state.selectedInvoiceDetail)
-    val document = remember(receipt, liveDetail, state.businessInfo, lang) {
-        ReviewedReceipt(receipt, liveDetail, state.businessInfo, lang)
+    val document = remember(receipt, liveDetail, state.businessInfo, lang, state.currentSession.isDemoSession) {
+        ReviewedReceipt(receipt, liveDetail, state.businessInfo, lang, state.currentSession.isDemoSession)
     }
     val customerId = liveDetail?.customerId ?: receipt.customerId
     val linkedCustomer = remember(customerId, state.customers) {
         state.customers.firstOrNull { it.id == customerId }
     }
-    val isPendingSync = receipt.outboxStatus != null || (receipt.serverInvoiceUlid == null && !state.currentSession.isDemoSession)
     val amounts = document.amounts
     val displayCurrency = amounts.txCurrency
     val displayNetTotal = WesternFormatters.formatReceiptMoneyBidi(amounts.netTotalExact, displayCurrency, lang)
@@ -275,7 +274,7 @@ fun ReceiptScreen(
 
                         Text(
                             text = when {
-                                receipt.localReceiptNumber != null && receipt.serverInvoiceNumber == null -> lang.tr("تم تسجيل البيع محلياً (معلق)", "Sale Captured Locally (Pending)")
+                                document.warning != null -> document.warning
                                 amounts.settlementKind == ReceiptSettlementKind.PAID_CASH && !amounts.hasReturns -> lang.tr("تم تسجيل البيع بنجاح", "Sale Completed Successfully")
                                 amounts.isPaidInFull && amounts.hasReturns -> lang.tr("تم تسجيل الفاتورة (سداد مع مرتجع)", "Invoice Settled (Paid & Returned)")
                                 amounts.isPaidInFull -> lang.tr("تم تسجيل البيع وتحصيله بالكامل", "Sale Recorded — Paid in Full")
@@ -296,7 +295,7 @@ fun ReceiptScreen(
                         ) {
                             StitchBadge(
                                 text = document.number,
-                                tone = if (receipt.localReceiptNumber != null && receipt.serverInvoiceNumber == null) StitchBadgeTone.WARNING else StitchBadgeTone.PRIMARY
+                                tone = if (document.provisional) StitchBadgeTone.WARNING else StitchBadgeTone.PRIMARY
                             )
                             Text(
                                 text = "•",
@@ -381,7 +380,7 @@ fun ReceiptScreen(
                                         else -> StitchBadgeTone.DANGER
                                     }
                                 )
-                                if (isPendingSync) {
+                                if (document.provisional) {
                                     StitchBadge(
                                         text = lang.tr("قيد المزامنة", "Pending Sync"),
                                         tone = StitchBadgeTone.WARNING
@@ -1315,8 +1314,8 @@ fun ReceiptScreen(
                                     )
                                 } else {
                                     lang.tr(
-                                        "تم تجهيز نص الوثيقة للمشاركة (${WesternFormatters.formatInvoiceCode(receipt.invoiceNumber)})",
-                                        "Document text prepared for sharing (${WesternFormatters.formatInvoiceCode(receipt.invoiceNumber)})"
+                                        "تم تجهيز نص الوثيقة للمشاركة (${document.number})",
+                                        "Document text prepared for sharing (${document.number})"
                                     )
                                 }
                             },
@@ -1477,6 +1476,7 @@ fun ReceiptScreen(
     if (isSalesReturnPreviewOpen) {
         SalesReturnPreviewDialog(
             receipt = receipt,
+            documentNumber = document.number,
             lang = lang,
             onDismiss = { isSalesReturnPreviewOpen = false }
         )
@@ -1486,6 +1486,7 @@ fun ReceiptScreen(
 @Composable
 private fun SalesReturnPreviewDialog(
     receipt: InvoiceRecord,
+    documentNumber: String,
     lang: AppLanguage,
     onDismiss: () -> Unit
 ) {
@@ -1498,8 +1499,8 @@ private fun SalesReturnPreviewDialog(
         title = {
             Text(
                 text = lang.tr(
-                    "معاينة مرتجع مبيعات / إشعار دائن (${WesternFormatters.formatInvoiceCode(receipt.invoiceNumber)})",
-                    "Sales Return / Credit Note Preview (${WesternFormatters.formatInvoiceCode(receipt.invoiceNumber)})"
+                    "معاينة مرتجع مبيعات / إشعار دائن ($documentNumber)",
+                    "Sales Return / Credit Note Preview ($documentNumber)"
                 ),
                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
             )
@@ -1707,6 +1708,7 @@ private fun InvoiceReceiptDocumentCard(
                 ) {
                     Text(
                         text = when {
+                            document.warning != null -> document.warning
                             isPaidCash && !amounts.hasReturns -> lang.tr("إيصال قبض وفاتورة مبيعات نقدية", "Cash Sales Invoice & Receipt")
                             isPaidCash -> lang.tr("فاتورة مبيعات نقدية (مسواة مع مرتجع)", "Cash Sales Invoice (Settled with Return)")
                             isPaidFull && amounts.hasReturns -> lang.tr("فاتورة مبيعات مدفوعة (مع مرتجع)", "Paid Sales Invoice (Settled with Return)")
@@ -2250,6 +2252,7 @@ private fun buildPlainTextDocument(
     )
     val sb = StringBuilder()
     val docTitle = when {
+        document.warning != null -> document.warning
         amounts.settlementKind == ReceiptSettlementKind.PAID_CASH && !amounts.hasReturns -> lang.tr("إيصال قبض وفاتورة مبيعات نقدية", "Cash Sales Invoice & Receipt")
         amounts.settlementKind == ReceiptSettlementKind.PAID_CASH -> lang.tr("فاتورة مبيعات نقدية (مع مرتجع)", "Cash Sales Invoice (With Return)")
         amounts.isPaidInFull && amounts.hasReturns -> lang.tr("فاتورة مبيعات مدفوعة (مع مرتجع)", "Paid Sales Invoice (With Return)")
@@ -2395,7 +2398,7 @@ fun InvoicesHistoryScreen(
         state.invoices.count { it.paymentStatus == InvoicePaymentStatus.SETTLED }
     }
 
-    val filteredInvoices = remember(state.invoices, searchQuery, selectedFilter) {
+    val filteredInvoices = remember(state.invoices, searchQuery, selectedFilter, lang, state.currentSession.isDemoSession) {
         val q = TraderUiState.normalizeForSearch(WesternFormatters.sanitizeWesternDigits(searchQuery.trim()))
         state.invoices.filter { inv ->
             val matchesStatus = when (selectedFilter) {
@@ -2409,15 +2412,13 @@ fun InvoicesHistoryScreen(
             if (!matchesStatus) return@filter false
             if (q.isEmpty()) return@filter true
 
-            val invNumStr = inv.invoiceNumber.toString()
-            val invCodeStr = WesternFormatters.formatInvoiceCode(inv.invoiceNumber).lowercase()
+            val invCodeStr = TraderUiState.normalizeForSearch(inv.documentReference(lang, state.currentSession.isDemoSession))
             val noteNorm = TraderUiState.normalizeForSearch(inv.customerNote)
             val hasMatchingItem = inv.items.any { item ->
                 TraderUiState.normalizeForSearch(item.product.nameAr).contains(q) ||
                     TraderUiState.normalizeForSearch(item.product.nameEn).contains(q)
             }
-            invNumStr.contains(q) ||
-                invCodeStr.contains(q) ||
+            invCodeStr.contains(q) ||
                 noteNorm.contains(q) ||
                 inv.timestamp.contains(q) ||
                 hasMatchingItem

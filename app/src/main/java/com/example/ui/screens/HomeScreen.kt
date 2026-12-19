@@ -1191,7 +1191,10 @@ fun RecentInvoiceRow(
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     Text(
-                        text = StitchBidiUtils.formatInvoiceCode(invoice.invoiceNumber, lang.tr("فاتورة", "Invoice")),
+                        text = if (invoice.serverInvoiceUlid != null || invoice.serverLifecycleStatus != null ||
+                            invoice.outboxStatus != null || invoice.localReceiptNumber != null) {
+                            invoice.documentReference(lang, demo = false)
+                        } else StitchBidiUtils.formatInvoiceCode(invoice.invoiceNumber, lang.tr("فاتورة", "Invoice")),
                         style = MaterialTheme.typography.titleSmall.copy(fontSize = 14.sp),
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onSurface,

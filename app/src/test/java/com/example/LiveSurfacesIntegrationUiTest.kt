@@ -597,6 +597,8 @@ class LiveSurfacesIntegrationUiTest {
         val chooser = org.robolectric.Shadows.shadowOf(app).nextStartedActivity
         val send = chooser.getParcelableExtra(android.content.Intent.EXTRA_INTENT, android.content.Intent::class.java)!!
         assertEquals(text, send.getStringExtra(android.content.Intent.EXTRA_TEXT))
+        composeTestRule.onNodeWithText("Document text prepared for sharing (INV-2026-0099)").assertExists()
+        composeTestRule.onNodeWithText("Pending Sync").assertDoesNotExist()
     }
 
     // -------------------------------------------------------------------------

@@ -90,7 +90,9 @@ interface SaleSyncCoordinator {
         deviceId: ClientUuid,
         batchSize: Int = 10,
         leaseDurationMillis: Long = 30_000L,
-        onlyEventId: ClientUuid? = null
+        onlyEventId: ClientUuid? = null,
+        // Deliver verified receipt identifiers in memory, separately from diagnostic counts.
+        onConfirmed: (ServerSaleAck) -> Unit = {}
     ): SyncBatchResult
 }
 
@@ -148,7 +150,8 @@ class SaleSyncCoordinatorImpl(
         deviceId: ClientUuid,
         batchSize: Int,
         leaseDurationMillis: Long,
-        onlyEventId: ClientUuid?
+        onlyEventId: ClientUuid?,
+        onConfirmed: (ServerSaleAck) -> Unit
     ): SyncBatchResult {
         require(batchSize in 1..OutboxRepository.MAX_BATCH_SIZE) {
             "batchSize must be between 1 and ${OutboxRepository.MAX_BATCH_SIZE} (was $batchSize)"
@@ -156,6 +159,8 @@ class SaleSyncCoordinatorImpl(
         require(leaseDurationMillis in 1_000L..OutboxRepository.MAX_LEASE_DURATION_MILLIS) {
             "leaseDurationMillis must be between 1,000 and ${OutboxRepository.MAX_LEASE_DURATION_MILLIS} ms (was $leaseDurationMillis)"
         }
+
+        val receipts = mutableListOf<ServerSaleAck>()
 
         // 1. Guard against executing if scope is already locked due to auth denial
         if (outboxRepository.isQueueLocked(companyId, actorId, deviceId)) {
@@ -399,6 +404,7 @@ class SaleSyncCoordinatorImpl(
                             false
                         }
                         if (confirmed) {
+                            receipts.add(ack)
                             confirmedCount++
                         }
                     } else {
@@ -504,6 +510,7 @@ class SaleSyncCoordinatorImpl(
                                     false
                                 }
                                 if (confirmed) {
+                                    receipts.add(ack)
                                     confirmedCount++
                                 }
                             } else {
@@ -659,6 +666,8 @@ class SaleSyncCoordinatorImpl(
             } catch (_: Exception) {}
         }
 
+        // Only notify the checkout after processing and releasing the remaining claims.
+        receipts.forEach(onConfirmed)
         val summary = buildString {
             append("Claimed: ${batch.records.size}, Confirmed: $confirmedCount, Conflict: $conflictCount")
             if (parkedV1Count > 0) append(", ParkedV1: $parkedV1Count")

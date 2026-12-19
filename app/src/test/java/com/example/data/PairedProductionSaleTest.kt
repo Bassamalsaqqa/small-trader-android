@@ -808,6 +808,8 @@ class PairedProductionSaleTest {
                                 assertEquals("CONFIRMED", online2.outboxStatus)
                                 assertNotNull(online2.serverInvoiceUlid)
                                 assertNotNull(online2.serverPaymentUlid)
+                                assertFalse(online2.serverInvoiceNumber.isNullOrBlank())
+                                assertFalse(online2.serverPaymentReceiptNumber.isNullOrBlank())
                                 assertOnlineWireTotals(requireNotNull(online2.clientEventId), "12.500000")
 
                                 // 3) Online ILS noTax + fractional qty
@@ -937,6 +939,11 @@ class PairedProductionSaleTest {
 
                                 val sync2 = repo.syncOfflineSales().getOrThrow()
                                 assertEquals(2, sync2.confirmedCount)
+                                val delivered = listOf(ilsOffline1Id, offline2.clientEventId).map { eventId ->
+                                    repo.getInvoices().single { it.clientEventId == eventId }
+                                }
+                                assertTrue(delivered.all { !it.serverInvoiceNumber.isNullOrBlank() })
+                                assertEquals(2, delivered.map { it.serverInvoiceNumber }.distinct().size)
                                 assertEquals(0, repo.getPendingOfflineSalesCount())
                                 assertOfflineWireTotal(requireNotNull(ilsOffline1Id), "17.400000")
                                 assertOfflineWireTotal(requireNotNull(offline2.clientEventId), "26.100000")

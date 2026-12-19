@@ -4470,7 +4470,8 @@ class TraderViewModel(
         val lang = state.language
         val business = state.businessInfo
         val matchingDetail = com.example.ui.screens.matchingReceiptDetail(target, overrideDetail ?: state.selectedInvoiceDetail)
-        val amounts = com.example.ui.screens.resolveReceiptAmounts(target, matchingDetail)
+        val reviewed = com.example.ui.screens.ReviewedReceipt(target, matchingDetail, business, lang, state.currentSession.isDemoSession)
+        val amounts = reviewed.amounts
         if (!amounts.canIssueDocument) return ""
         val txCurrency = amounts.txCurrency
         val unavailCurrency = lang.tr("العملة غير متاحة", "Currency unavailable")
@@ -4491,6 +4492,7 @@ class TraderViewModel(
             amounts.isVoid
 
         val docTitle = when {
+            reviewed.warning != null -> reviewed.warning
             isPaidFull && isCashFull && !amounts.hasReturns -> lang.tr("إيصال قبض وفاتورة مبيعات نقدية", "Cash Sales Invoice & Receipt")
             isPaidFull && isCashFull -> lang.tr("فاتورة مبيعات نقدية (مع مرتجع)", "Cash Sales Invoice (With Return)")
             isPaidFull && amounts.hasReturns -> lang.tr("فاتورة مبيعات مدفوعة (مع مرتجع)", "Paid Sales Invoice (With Return)")
@@ -4501,30 +4503,13 @@ class TraderViewModel(
             isPartial -> lang.tr("فاتورة مبيعات بسداد جزئي", "Partial-Payment Sales Invoice")
             else -> lang.tr("فاتورة مبيعات آجلة (ذمة على الحساب)", "Credit Sales Invoice (On Account)")
         }
-        val docCode = matchingDetail?.invoiceNumber?.takeIf { it.isNotBlank() }
-            ?: target.serverInvoiceNumber?.takeIf { it.isNotBlank() }
-            ?: target.localReceiptNumber?.takeIf { it.isNotBlank() }
-            ?: WesternFormatters.formatInvoiceCode(target.invoiceNumber)
-
-        val storeName = matchingDetail?.thermalReceipt?.let { tr ->
-            val ar = tr.storeNameAr?.takeIf { it.isNotBlank() } ?: tr.storeNameEn.orEmpty()
-            val en = tr.storeNameEn?.takeIf { it.isNotBlank() } ?: tr.storeNameAr.orEmpty()
-            lang.tr(ar, en).takeIf { it.isNotBlank() }
-        } ?: business.name(lang)
-        val city = matchingDetail?.thermalReceipt?.let { tr ->
-            val ar = tr.cityAr?.takeIf { it.isNotBlank() } ?: tr.cityEn.orEmpty()
-            val en = tr.cityEn?.takeIf { it.isNotBlank() } ?: tr.cityAr.orEmpty()
-            lang.tr(ar, en).takeIf { it.isNotBlank() }
-        } ?: business.city(lang)
-        val phone = matchingDetail?.thermalReceipt?.phone?.takeIf { it.isNotBlank() } ?: business.phone
-        val customerLabel = matchingDetail?.thermalReceipt?.customerName?.takeIf { it.isNotBlank() }
-            ?: matchingDetail?.customerName?.takeIf { it.isNotBlank() }
-            ?: target.customerNote
-        val cashierLabel = matchingDetail?.thermalReceipt?.cashier?.takeIf { it.isNotBlank() }
-            ?: lang.tr(target.cashierNameAr, target.cashierNameEn)
-        val dateLabel = matchingDetail?.thermalReceipt?.dateTime?.takeIf { it.isNotBlank() }
-            ?: matchingDetail?.date?.takeIf { it.isNotBlank() }
-            ?: target.timestamp
+        val docCode = reviewed.number
+        val storeName = reviewed.storeName
+        val city = reviewed.city
+        val phone = reviewed.phone
+        val customerLabel = reviewed.customer
+        val cashierLabel = reviewed.cashier
+        val dateLabel = reviewed.date
 
         sb.appendLine(storeName)
         sb.appendLine("$city • $phone")

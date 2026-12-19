@@ -274,6 +274,53 @@ class ProductionSaleRecoveryTest {
     }
 
     @Test
+    fun normalCheckoutUsesTheVerifiedDocumentNumbersInsteadOfTheLocalCounter() {
+        for (postedBeforeSubmit in listOf(false, true)) withFixture { server, file ->
+            withDatabase(file) { db ->
+                val outbox = outbox(db)
+                val repo = repository(server, outbox)
+                val vm = TraderViewModel(repo)
+                try {
+                    await(vm) { !it.isPaymentUnverifiedHold }
+                    server.enqueue(json(catalog(null, "10.00")))
+                    runBlocking { repo.refreshProducts().getOrThrow() }
+                    assertEquals("GET", take(server).method)
+                    val product = repo.getProducts().single()
+                    vm.addProductToBasket(product, 1)
+                    vm.selectSaleLineTax(product.id, null)
+                    vm.updateCashInputText("20.00")
+                    val eventId = vm.uiState.value.currentSaleClientEventId
+                    server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+                        var submitted = false
+                        override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): MockResponse {
+                            if (request.method == "POST") {
+                                submitted = true
+                                return json("{}")
+                            }
+                            if (!postedBeforeSubmit && !submitted) return json(status(eventId))
+                            val retained = requireNotNull(outbox.getRecord(company, actor, device, ClientUuid.parse(eventId)))
+                            return json(status(eventId, retained.payloadDigest))
+                        }
+                    }
+                    vm.completeCashSale()
+                    val receipt = requireNotNull(await(vm) { it.currentScreen == TraderScreen.RECEIPT }.activeReceipt)
+                    assertEquals("CONFIRMED", receipt.outboxStatus)
+                    assertEquals(1041, receipt.invoiceNumber)
+                    assertEquals("INV-100", receipt.serverInvoiceNumber)
+                    assertEquals("REC-100", receipt.serverPaymentReceiptNumber)
+                    assertTrue(vm.formatReceiptShareText(receipt).contains("INV-100"))
+                    assertFalse(vm.formatReceiptShareText(receipt).contains("1041"))
+                    assertEquals(if (postedBeforeSubmit) 2 else 4, server.requestCount)
+                    assertEquals(1, db.outboxDao().eventCount())
+                } finally {
+                    vm.viewModelScope.cancel()
+                    repo.close()
+                }
+            }
+        }
+    }
+
+    @Test
     fun lostAcknowledgementRestoresSameSaleAndRequiresVerifiedGet() = withFixture { server, file ->
         val (eventId, digest, statusPath) = withDatabase(file) { db ->
             val outbox = outbox(db)
