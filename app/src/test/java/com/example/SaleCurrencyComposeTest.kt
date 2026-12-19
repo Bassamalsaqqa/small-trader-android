@@ -139,6 +139,8 @@ class SaleCurrencyComposeTest {
             .assertTextContains("= \u2066$expected", substring = true)
         for (scan in listOf(Step.SCAN, Step.FEEDBACK)) {
             show(scan)
+            compose.onNodeWithTag("manual_barcode_input").assertExists()
+            compose.onNodeWithText(language.tr("وضع المحاكاة", "Simulation")).assertDoesNotExist()
             scannerSummary().assertTextContains(expected, substring = true)
         }
         show(Step.REVIEW)
@@ -146,6 +148,9 @@ class SaleCurrencyComposeTest {
         show(Step.PAYMENT)
         total("payment_total_due_text")
         show(Step.RECEIPT)
+        compose.onNodeWithTag("print_bluetooth_receipt_button").assertDoesNotExist()
+        compose.onNodeWithTag("share_receipt_button").assertTextContains(language.tr("مشاركة", "Share"))
+        compose.onNodeWithTag("copy_receipt_text_button").assertTextContains(language.tr("نسخ", "Copy"))
         compose.onAllNodesWithText(expected, substring = true, useUnmergedTree = true)[0].assertExists()
     }
 }

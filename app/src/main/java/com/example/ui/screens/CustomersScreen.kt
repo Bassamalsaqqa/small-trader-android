@@ -88,6 +88,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
@@ -886,12 +889,18 @@ fun CustomerDetailScreen(
         state.customerTransactions.filter { it.customerId == customer.id }
     }
     var isEditCustomerOpen by rememberSaveable(customer.id) { mutableStateOf(false) }
-    var isStatementPreviewOpen by rememberSaveable(customer.id) { mutableStateOf(false) }
 
     val isDemo = state.currentSession.isDemoSession
     val liveStatement = if (!isDemo && state.selectedCustomerStatement?.customerId == customer.id) {
         state.selectedCustomerStatement
     } else null
+    val canPreviewStatement = !state.isScopeInvalidated && (isDemo ||
+        (liveStatement != null && !state.isLoadingCustomerStatement &&
+            state.customerStatementError == null && onFormatStatementText != null))
+    // A change in customer, session or statement must require a new review.
+    var isStatementPreviewOpen by remember(customer, state.currentSession, liveStatement, canPreviewStatement, lang, state.businessInfo) {
+        mutableStateOf(false)
+    }
     val statementError = if (!isDemo && liveStatement == null) state.customerStatementError else null
     val isStatementLoading = !isDemo && liveStatement == null && (state.isLoadingCustomerStatement || statementError == null)
 
@@ -1445,6 +1454,7 @@ fun CustomerDetailScreen(
                     }
                     OutlinedButton(
                         onClick = { isStatementPreviewOpen = true },
+                        enabled = canPreviewStatement,
                         shape = RoundedCornerShape(10.dp),
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                         modifier = Modifier
@@ -1455,7 +1465,8 @@ fun CustomerDetailScreen(
                         Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(
-                            text = lang.tr("مشاركة / كشف الحساب", "Share Statement"),
+                            text = if (isDemo) lang.tr("معاينة الكشف", "Preview statement")
+                                else lang.tr("مشاركة الكشف", "Share statement"),
                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold)
                         )
                     }
@@ -1683,20 +1694,21 @@ fun CustomerDetailScreen(
         )
     }
 
-    if (isStatementPreviewOpen) {
-        val statementText = onFormatStatementText?.invoke(customer.id) ?: buildString {
-            appendLine("${lang.tr("كشف حساب الزبون:", "Customer Statement:")} ${customer.name(lang)}")
-            val balStr = if (balExact != null) {
-                StitchBidiUtils.formatHumanMoney2dp(balExact, currency, lang)
-            } else {
-                lang.tr("غير متاح (يرجى تحديث الكشف)", "Unavailable (refresh statement)")
-            }
-            appendLine("${lang.tr("الرصيد الحالي:", "Current Balance:")} $balStr")
+    if (isStatementPreviewOpen && canPreviewStatement) {
+        val statementText = remember {
+            val text = onFormatStatementText?.invoke(customer.id).orEmpty()
+            if (isDemo) {
+                val sample = text.ifBlank {
+                    val balance = balExact?.let { StitchBidiUtils.formatHumanMoney2dp(it, currency, lang) } ?: "—"
+                    "${customer.name(lang)} — $balance"
+                }
+                lang.tr("كشف تجريبي", "Demo statement") + "\n" + sample
+            } else text
         }
         CustomerStatementShareDialog(
-            customer = customer,
             statementText = statementText,
             lang = lang,
+            isDemo = isDemo,
             onDismiss = { isStatementPreviewOpen = false }
         )
     }
@@ -1896,85 +1908,60 @@ private fun EditCustomerDialog(
 
 @Composable
 private fun CustomerStatementShareDialog(
-    customer: Customer,
     statementText: String,
     lang: AppLanguage,
+    isDemo: Boolean,
     onDismiss: () -> Unit
 ) {
     val clipboard = LocalClipboardManager.current
-    var copied by rememberSaveable { mutableStateOf(false) }
+    val context = LocalContext.current
+    var feedback by remember { mutableStateOf<String?>(null) }
+    val title = if (isDemo) lang.tr("كشف تجريبي", "Demo statement")
+        else lang.tr("مشاركة كشف الحساب", "Share statement")
+    val available = statementText.isNotBlank()
 
     AlertDialog(
         onDismissRequest = onDismiss,
         shape = RoundedCornerShape(12.dp),
-        title = {
-            Text(
-                text = lang.tr("مشاركة كشف حساب الزبون", "Share Customer Statement"),
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
-            )
-        },
+        title = { Text(title, style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)) },
         text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                feedback?.let {
+                    Text(it, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                }
                 Text(
-                    text = lang.tr(
-                        "كشف الحساب",
-                        "Statement text ready to copy and share:"
-                    ),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    text = statementText.ifBlank { lang.tr("حدّث الكشف وحاول مجدداً", "Refresh the statement and try again.") },
+                    style = MaterialTheme.typography.bodyMedium,
+                    modifier = Modifier.verticalScroll(rememberScrollState()).testTag("customer_statement_preview_text")
                 )
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = statementText,
-                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoFontFamily),
-                        modifier = Modifier
-                            .padding(12.dp)
-                            .testTag("customer_statement_preview_text")
-                    )
-                }
-                if (copied) {
-                    Text(
-                        text = lang.tr("تم نسخ كشف حساب ${customer.name(lang)} للحافظة بنجاح", "Statement copied to clipboard"),
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                        color = TraderTheme.financial.income
-                    )
-                }
             }
         },
         confirmButton = {
-            Button(
+            TextButton(
+                enabled = available,
                 onClick = {
-                    clipboard.setText(AnnotatedString(statementText))
-                    copied = true
+                    feedback = try {
+                        clipboard.setText(AnnotatedString(statementText))
+                        lang.tr("تم نسخ الكشف", "Statement copied")
+                    } catch (_: RuntimeException) {
+                        lang.tr("تعذّر نسخ الكشف", "Couldn’t copy the statement")
+                    }
                 },
-                shape = RoundedCornerShape(10.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary
-                ),
-                modifier = Modifier
-                    .heightIn(min = 48.dp)
-                    .testTag("copy_customer_statement_button")
-            ) {
-                Text(
-                    text = lang.tr("نسخ الكشف للمشاركة", "Copy Statement"),
-                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
-                )
+                modifier = Modifier.heightIn(min = 48.dp).testTag("copy_customer_statement_button")
+            ) { Text(lang.tr("نسخ", "Copy")) }
+            if (!isDemo) {
+                Button(
+                    enabled = available,
+                    onClick = {
+                        feedback = if (context.openTextChooser(title, statementText)) null
+                        else lang.tr("تعذّرت المشاركة. حاول مجدداً أو اختر «نسخ».", "Couldn’t open sharing options. Try again or choose Copy.")
+                    },
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("share_reviewed_statement_button")
+                ) { Text(lang.tr("مشاركة", "Share")) }
             }
         },
         dismissButton = {
-            TextButton(
-                onClick = onDismiss,
-                modifier = Modifier.heightIn(min = 48.dp)
-            ) {
+            TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
                 Text(lang.tr("إغلاق", "Close"))
             }
         }

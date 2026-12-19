@@ -599,6 +599,7 @@ class TraderViewModel(
             }
             baseState.copy(
                 currentSession = user,
+                isPrinterSheetOpen = false,
                 isActionBusy = state.isActionBusy && state.submittingPurchaseFormId == null,
                 activeWarehouseScope = nextScope,
                 warehouseAvailabilityScope = if (preserveAvailability) baseState.warehouseAvailabilityScope else null,
@@ -4327,10 +4328,11 @@ class TraderViewModel(
     }
 
     fun setPrinterSheetOpen(open: Boolean) {
-        _uiState.update { it.copy(isPrinterSheetOpen = open) }
+        _uiState.update { it.copy(isPrinterSheetOpen = open && it.currentSession.isDemoSession) }
     }
 
     fun selectPaperWidth(widthMm: Int) {
+        if (!_uiState.value.currentSession.isDemoSession) return
         _uiState.update { state ->
             val printer = state.connectedPrinter
             state.copy(
@@ -4350,6 +4352,7 @@ class TraderViewModel(
     }
 
     fun scanBluetoothPrinters() {
+        if (!_uiState.value.currentSession.isDemoSession) return
         printJob?.cancel()
         _uiState.update { state ->
             val ready = state.connectedPrinter != null && state.connectedPrinter.isPaired
@@ -4363,6 +4366,7 @@ class TraderViewModel(
     }
 
     fun connectBluetoothPrinter(device: BluetoothPrinterDevice) {
+        if (!_uiState.value.currentSession.isDemoSession) return
         printJob?.cancel()
         if (!device.isPaired) {
             _uiState.update {
@@ -4390,6 +4394,7 @@ class TraderViewModel(
     }
 
     fun disconnectBluetoothPrinter() {
+        if (!_uiState.value.currentSession.isDemoSession) return
         printJob?.cancel()
         _uiState.update {
             it.copy(
@@ -4404,6 +4409,7 @@ class TraderViewModel(
 
     fun simulateThermalPrint() {
         val state = _uiState.value
+        if (!state.currentSession.isDemoSession) return
         val activeReceipt = state.activeReceipt ?: state.invoices.firstOrNull() ?: return
         val detail = com.example.ui.screens.matchingReceiptDetail(activeReceipt, state.selectedInvoiceDetail)
         val amounts = com.example.ui.screens.resolveReceiptAmounts(activeReceipt, detail)
@@ -4434,6 +4440,9 @@ class TraderViewModel(
         }
 
         _uiState.update { current ->
+            if (!current.currentSession.isDemoSession || current.currentSession != state.currentSession ||
+                (current.activeReceipt ?: current.invoices.firstOrNull()) != activeReceipt
+            ) return@update current
             val updatedReceipt = activeReceipt.copy(printCount = activeReceipt.printCount + 1)
             val updatedInvoices = current.invoices.map { inv ->
                 if (inv.id == updatedReceipt.id) updatedReceipt else inv

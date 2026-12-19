@@ -667,7 +667,7 @@ private fun TraderContent(traderViewModel: TraderViewModel) {
                 }
 
                 // Simulated Bluetooth Receipt Printer Bottom Sheet
-                if (state.isPrinterSheetOpen) {
+                if (state.currentSession.isDemoSession && state.isPrinterSheetOpen) {
                     BluetoothPrinterModalSheet(
                         state = state,
                         onDismiss = { traderViewModel.setPrinterSheetOpen(false) },

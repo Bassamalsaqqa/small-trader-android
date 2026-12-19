@@ -1,6 +1,5 @@
 package com.example.ui.screens
 
-import android.content.Intent
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -1186,7 +1185,8 @@ fun ReceiptScreen(
                     modifier = Modifier.padding(14.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    val printer = state.connectedPrinter
+                    val demo = state.currentSession.isDemoSession
+                    val printer = state.connectedPrinter.takeIf { demo }
                     val isPrinterErrorOrDisconnected =
                         state.printerStatus == PrinterStatus.ERROR ||
                             state.printerStatus == PrinterStatus.DISCONNECTED ||
@@ -1200,15 +1200,12 @@ fun ReceiptScreen(
                     ) {
                         Column {
                             Text(
-                                text = lang.tr("خيارات التوثيق والمشاركة", "Documentation & Share"),
+                                text = lang.tr("مشاركة الإيصال", "Share receipt"),
                                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                                 color = MaterialTheme.colorScheme.onSurface
                             )
-                            Text(
-                                text = lang.tr(
-                                    "طباعة الإيصال أو مشاركة نص الفاتورة عبر النظام",
-                                    "Print receipt or share invoice text"
-                                ),
+                            if (demo) Text(
+                                text = lang.tr("الطباعة للتجربة فقط", "Printing is simulated"),
                                 style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -1233,7 +1230,7 @@ fun ReceiptScreen(
                         }
                     }
 
-                    if (isPrinterErrorOrDisconnected) {
+                    if (demo && isPrinterErrorOrDisconnected) {
                         Surface(
                             shape = RoundedCornerShape(8.dp),
                             color = TraderTheme.financial.warningContainer,
@@ -1280,7 +1277,7 @@ fun ReceiptScreen(
                                 )
                             }
                         }
-                    } else if (state.printerStatus == PrinterStatus.PRINTED_SUCCESS) {
+                    } else if (demo && state.printerStatus == PrinterStatus.PRINTED_SUCCESS) {
                         Text(
                             text = lang.tr(state.printProgressStepAr, state.printProgressStepEn),
                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
@@ -1311,7 +1308,7 @@ fun ReceiptScreen(
                             else -> lang.tr("إعادة طباعة", "Reprint")
                         }
 
-                        Button(
+                        if (demo) Button(
                             onClick = onPrintReceipt,
                             shape = RoundedCornerShape(10.dp),
                             contentPadding = PaddingValues(0.dp),
@@ -1332,25 +1329,13 @@ fun ReceiptScreen(
                             onClick = {
                                 val shareText = onShareReceipt?.invoke(receipt)
                                     ?: buildPlainTextDocument(receipt, state.businessInfo, lang, liveDetail)
-                                shareFailed = try {
-                                    val sendIntent = Intent().apply {
-                                        action = Intent.ACTION_SEND
-                                        putExtra(Intent.EXTRA_TEXT, shareText)
-                                        type = "text/plain"
-                                    }
-                                    val shareIntent = Intent.createChooser(
-                                        sendIntent,
-                                        lang.tr("مشاركة الفاتورة / الإيصال", "Share Invoice / Receipt")
-                                    )
-                                    context.startActivity(shareIntent)
-                                    false
-                                } catch (_: RuntimeException) {
-                                    true
-                                }
+                                shareFailed = !context.openTextChooser(
+                                    lang.tr("مشاركة الفاتورة / الإيصال", "Share Invoice / Receipt"), shareText
+                                )
                                 localActionFeedback = if (shareFailed) {
                                     lang.tr(
-                                        "تعذّر فتح خيارات المشاركة. حاول مجدداً أو اختر «نسخ النص».",
-                                        "Couldn’t open sharing options. Try again or choose Copy Text."
+                                        "تعذّر فتح خيارات المشاركة. حاول مجدداً أو اختر «نسخ».",
+                                        "Couldn’t open sharing options. Try again or choose Copy."
                                     )
                                 } else {
                                     lang.tr(
@@ -1368,9 +1353,11 @@ fun ReceiptScreen(
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Share,
-                                contentDescription = lang.tr("مشاركة الوثيقة", "Share Document"),
+                                contentDescription = null,
                                 modifier = Modifier.size(20.dp)
                             )
+                            Spacer(Modifier.width(6.dp))
+                            Text(lang.tr("مشاركة", "Share"))
                         }
 
                         // Copy Text to Clipboard
@@ -1402,9 +1389,11 @@ fun ReceiptScreen(
                         ) {
                             Icon(
                                 imageVector = Icons.Default.ContentCopy,
-                                contentDescription = lang.tr("نسخ النص", "Copy Text"),
+                                contentDescription = null,
                                 modifier = Modifier.size(20.dp)
                             )
+                            Spacer(Modifier.width(6.dp))
+                            Text(lang.tr("نسخ", "Copy"))
                         }
                     }
 
@@ -1419,7 +1408,7 @@ fun ReceiptScreen(
                     ) {
                         Text(
                             text = lang.tr(
-                                "معاينة مرتجع مبيعات / إشعار دائن (Sales Return Preview)",
+                                "معاينة مرتجع مبيعات / إشعار دائن",
                                 "Sales Return / Credit Note Preview"
                             ),
                             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
