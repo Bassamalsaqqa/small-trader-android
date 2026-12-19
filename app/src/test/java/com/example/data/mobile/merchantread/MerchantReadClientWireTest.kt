@@ -538,6 +538,20 @@ class MerchantReadClientWireTest {
             "days_90_plus":"0.000","total":"1.234"}}}"""
         val statement = (load(json) as MerchantReadResult.Success).value
         assertEquals(BigDecimal("1.234"), statement.currencies.getValue("JOD").aging.unspecified)
+        fun entry(type: String, number: String, reference: String) = json.replace(
+            "\"entries\":[]",
+            """"entries":[{"date":"2026-12-01","type":"$type","number":"$number","reference":"$reference",
+                "description":"رصيد","debit":"1.234","credit":"0.000","balance":"1.234"}]"""
+        )
+        val reference = "س".repeat(99) + "📦"
+        for ((type, number) in listOf("payment" to "PAY-1", "opening_balance" to reference, "reversal" to "REV-$reference")) {
+            val result = load(entry(type, number, reference)) as MerchantReadResult.Success
+            val row = result.value.currencies.getValue("JOD").entries.single()
+            assertEquals(reference, row.reference)
+            assertEquals(number, row.number)
+            assertTrue(load(entry(type, number, reference + "X")) is MerchantReadResult.SchemaError)
+        }
+        assertTrue(load(entry("payment", "P".repeat(65), reference)) is MerchantReadResult.SchemaError)
         for (empty in listOf("[]", "{}")) {
             assertTrue((load(empty) as MerchantReadResult.Success).value.currencies.isEmpty())
         }
