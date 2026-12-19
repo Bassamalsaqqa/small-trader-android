@@ -343,6 +343,7 @@ private fun TraderContent(traderViewModel: TraderViewModel) {
                             val reviewed = state
                             ReceiptScreen(
                                 state = reviewed,
+                                onRetryReceiptDetail = { traderViewModel.retryReceiptDetail(reviewed) },
                                 canExportReceipt = { traderViewModel.canExportDocument(reviewed, TraderScreen.RECEIPT) },
                                 onPrintReceipt = traderViewModel::simulateThermalPrint,
                                 onOpenPrinterSettings = { traderViewModel.setPrinterSheetOpen(true) },

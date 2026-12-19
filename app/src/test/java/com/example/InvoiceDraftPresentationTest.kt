@@ -6,6 +6,7 @@ import android.content.ClipboardManager
 import android.content.ContextWrapper
 import android.content.Intent
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
@@ -41,6 +42,7 @@ import com.example.ui.screens.matchingReceiptDetail
 import com.example.data.mobile.contract.ServerUlid
 import com.example.data.mobile.merchantread.HomeRecentInvoice
 import com.example.data.mobile.merchantread.MerchantReadAdapter
+import com.example.data.mobile.merchantread.SalesInvoiceDetailLine
 import com.example.data.mobile.merchantread.SalesInvoiceDetailResponse
 import com.example.data.mobile.merchantread.SalesInvoiceListItem
 import com.example.model.AppLanguage
@@ -139,8 +141,7 @@ class InvoiceDraftPresentationTest {
         share()
         val chooser = org.robolectric.Shadows.shadowOf(app).nextStartedActivity
         assertEquals(Intent.ACTION_CHOOSER, chooser.action)
-        assertEquals(lang.tr("مشاركة الفاتورة / الإيصال", "Share Invoice / Receipt"),
-            chooser.getCharSequenceExtra(Intent.EXTRA_TITLE))
+        assertEquals(lang.tr("مشاركة الملخّص", "Share summary"), chooser.getCharSequenceExtra(Intent.EXTRA_TITLE))
         val send = chooser.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)!!
         assertEquals(Intent.ACTION_SEND, send.action)
         assertEquals("text/plain", send.type)
@@ -249,7 +250,142 @@ class InvoiceDraftPresentationTest {
 
     @Test fun receiptRechecksExpiryBeforeBothActions() = checkDocumentExpiry(statement = false)
 
-    private fun detailResponse(sale: SalesInvoiceListItem, settled: Boolean): SalesInvoiceDetailResponse {
+    @Test
+    fun postedHistoryWithoutLinesSharesOnlyALabelledSummaryUntilDetailArrives() {
+        val sale = item("12.346", "posted")
+        val posted = MerchantReadAdapter.toDomainInvoiceRecord(sale)
+        val missingLines = MerchantReadAdapter.toLiveInvoiceRecord(sale)
+        val loaded = missingLines.copy(lines = listOf(SalesInvoiceDetailLine(
+            id = ServerUlid("01JCV8X9M2NQW3TYZ4R5S67804"), productId = null, productName = "History line",
+            unit = "box", quantity = BigDecimal.ONE, unitPrice = sale.total, lineTotal = sale.total,
+            taxRate = BigDecimal.ZERO, discount = BigDecimal.ZERO
+        )))
+        val state = mutableStateOf(TraderUiState(activeReceipt = posted, isNewlyCompletedSale = false,
+            currentSession = TraderUiState().currentSession.copy(isDemoSession = false)))
+        val app = org.robolectric.RuntimeEnvironment.getApplication()
+        val clipboard = app.getSystemService(ClipboardManager::class.java)!!
+        val shadow = org.robolectric.Shadows.shadowOf(app)
+        compose.setContent {
+            SmallTraderTheme(isRtl = state.value.language == AppLanguage.AR) {
+                ReceiptScreen(state.value, onPrintReceipt = {}, onStartNewSale = {}, onBackToHome = {},
+                    canExportReceipt = { true })
+            }
+        }
+        fun export(summary: Boolean): String {
+            compose.onNodeWithTag("copy_receipt_text_button").performScrollTo().performClick()
+            compose.waitForIdle()
+            val text = clipboard.primaryClip!!.getItemAt(0).text.toString()
+            compose.onNodeWithTag("share_receipt_button").performScrollTo().performClick()
+            compose.waitForIdle()
+            val chooser = shadow.nextStartedActivity
+            val title = if (summary) state.value.language.tr("مشاركة الملخّص", "Share summary")
+                else state.value.language.tr("مشاركة الفاتورة / الإيصال", "Share Invoice / Receipt")
+            assertEquals(title, chooser.getCharSequenceExtra(Intent.EXTRA_TITLE))
+            val send = chooser.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)!!
+            assertEquals(text, send.getStringExtra(Intent.EXTRA_TEXT))
+            return text
+        }
+        for (lang in listOf(AppLanguage.EN, AppLanguage.AR)) {
+            val label = lang.tr("ملخّص الفاتورة فقط. تفاصيل الأصناف غير متاحة.", "Invoice summary only. Item details unavailable.")
+            for (detail in listOf(null, missingLines, loaded.copy(serverInvoiceUlid = "01JCV8X9M2NQW3TYZ4R5S67803"))) {
+                compose.runOnIdle { state.value = state.value.copy(language = lang, selectedInvoiceDetail = detail) }
+                val summary = export(summary = true)
+                assertEquals(label, summary.lineSequence().first())
+                assertTrue(summary.contains("INV-801"))
+                assertFalse(summary.contains("History line"))
+                compose.onNodeWithTag("receipt_summary_notice").performScrollTo().assertTextEquals(label)
+                compose.onNodeWithTag("toggle_invoice_details_button").performScrollTo().performClick()
+                compose.onNodeWithTag("paper_summary_notice", useUnmergedTree = true).assertTextEquals(label)
+                compose.onNodeWithText("0 lines", substring = true).assertDoesNotExist()
+                compose.onNodeWithText("0 صنف", substring = true).assertDoesNotExist()
+                compose.onNodeWithTag("toggle_invoice_details_button").performScrollTo().performClick()
+            }
+            compose.runOnIdle { state.value = state.value.copy(selectedInvoiceDetail = loaded) }
+            compose.onNodeWithTag("receipt_summary_notice").assertDoesNotExist()
+            val complete = export(summary = false)
+            assertFalse(complete.contains(label))
+            assertTrue(complete.contains("History line"))
+        }
+    }
+
+    @Test
+    fun aFailedHistoryReadRetriesOnlyTheActiveInvoiceAndPreservesAReviewedSummary() {
+        val sale = item("12.346", "posted")
+        val attempts = java.util.concurrent.atomic.AtomicInteger()
+        val releaseFirst = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val releaseRetry = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val demo = OfflineDemoTraderRepository()
+        val repository = object : TraderRepository by demo {
+            override fun getCurrentSession() = demo.getCurrentSession().copy(isDemoSession = false)
+            override suspend fun getSalesInvoiceDetail(invoicePublicId: String): Result<SalesInvoiceDetailResponse> {
+                check(invoicePublicId == sale.id.value)
+                if (attempts.incrementAndGet() == 1) {
+                    releaseFirst.await()
+                    return Result.failure(java.io.IOException("Synthetic read interruption"))
+                }
+                releaseRetry.await()
+                val line = SalesInvoiceDetailLine(
+                    id = ServerUlid("01JCV8X9M2NQW3TYZ4R5S67804"), productId = null, productName = "Reloaded item",
+                    unit = "box", quantity = BigDecimal.ONE, unitPrice = sale.total, lineTotal = sale.total,
+                    taxRate = BigDecimal.ZERO, discount = BigDecimal.ZERO
+                )
+                return Result.success(detailResponse(sale, settled = true, lines = listOf(line)))
+            }
+        }
+        val vm = TraderViewModel(repository, AppLanguage.EN)
+        vm.openInvoiceReceipt(MerchantReadAdapter.toDomainInvoiceRecord(sale))
+        compose.setContent {
+            val reviewed = vm.uiState.collectAsState().value
+            SmallTraderTheme(isRtl = false) {
+                ReceiptScreen(reviewed, onPrintReceipt = {}, onStartNewSale = {}, onBackToHome = {},
+                    onRetryReceiptDetail = { vm.retryReceiptDetail(reviewed) }, canExportReceipt = { true })
+            }
+        }
+        fun awaitDetail(condition: () -> Boolean) = compose.waitUntil(5_000) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            condition()
+        }
+        try {
+            awaitDetail { attempts.get() == 1 }
+            val loading = vm.uiState.value
+            compose.onNodeWithTag("receipt_detail_retry").performScrollTo().assertIsNotEnabled()
+            vm.retryReceiptDetail(loading)
+            releaseFirst.complete(Unit)
+            awaitDetail { !vm.uiState.value.isLoadingInvoiceDetail }
+            compose.onNodeWithTag("receipt_summary_notice").assertExists()
+            val failed = vm.uiState.value
+            assertNull(failed.selectedInvoiceDetail)
+            assertTrue(vm.formatReceiptShareText().startsWith("Invoice summary only. Item details unavailable."))
+            vm.retryReceiptDetail(loading)
+            assertFalse(vm.uiState.value.isLoadingInvoiceDetail)
+            compose.onNodeWithTag("receipt_detail_retry").performScrollTo().performClick()
+            awaitDetail { attempts.get() == 2 }
+            compose.onNodeWithTag("receipt_detail_retry").assertIsNotEnabled()
+            vm.retryReceiptDetail(failed)
+            vm.retryReceiptDetail(vm.uiState.value)
+            releaseRetry.complete(Unit)
+            awaitDetail { vm.uiState.value.selectedInvoiceDetail != null }
+            assertFalse(vm.uiState.value.isLoadingInvoiceDetail)
+            assertEquals(2, attempts.get())
+            compose.onNodeWithTag("receipt_detail_retry").assertDoesNotExist()
+            compose.onNodeWithTag("receipt_summary_notice").assertDoesNotExist()
+            compose.onNodeWithText("Reloaded item", substring = true).performScrollTo().assertIsDisplayed()
+            assertFalse(vm.formatReceiptShareText().contains("Invoice summary only"))
+            assertTrue(vm.formatReceiptShareText().contains("Reloaded item"))
+            vm.navigateTo(TraderScreen.USER_PROFILE)
+            vm.retryReceiptDetail(vm.uiState.value)
+            assertFalse(vm.uiState.value.isLoadingInvoiceDetail)
+        } finally {
+            releaseFirst.complete(Unit)
+            releaseRetry.complete(Unit)
+        }
+    }
+
+    private fun detailResponse(
+        sale: SalesInvoiceListItem,
+        settled: Boolean,
+        lines: List<SalesInvoiceDetailLine> = emptyList()
+    ): SalesInvoiceDetailResponse {
         val paid = if (settled) sale.total else BigDecimal.ZERO
         return SalesInvoiceDetailResponse(
             id = sale.id, companyId = ServerUlid("01JCV8X9M2NQW3TYZ4R5S6789B"),
@@ -259,7 +395,7 @@ class InvoiceDraftPresentationTest {
             currency = sale.currency, currencyMinorUnits = sale.currencyMinorUnits,
             subtotal = sale.subtotal, discount = sale.discount, tax = sale.tax,
             total = sale.total, paid = paid, remaining = sale.total.subtract(paid),
-            lines = emptyList(), thermalReceipt = null
+            lines = lines, thermalReceipt = null
         )
     }
 

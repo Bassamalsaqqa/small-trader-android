@@ -392,6 +392,7 @@ class TraderViewModel(
                 selectedSupplierForDetail = null,
                 activeReceipt = null,
                 selectedInvoiceDetail = null,
+                isLoadingInvoiceDetail = false,
                 pendingAction = null,
                 isQuickActionOpen = false,
                 isPaymentCollectionDialogOpen = false,
@@ -602,6 +603,7 @@ class TraderViewModel(
             }
             baseState.copy(
                 currentSession = user,
+                isLoadingInvoiceDetail = false,
                 isPrinterSheetOpen = false,
                 isActionBusy = state.isActionBusy && state.submittingPurchaseFormId == null,
                 activeWarehouseScope = nextScope,
@@ -1326,6 +1328,12 @@ class TraderViewModel(
         }
     }
 
+    internal fun retryReceiptDetail(reviewed: TraderUiState) {
+        if (reviewed !== _uiState.value || reviewed.currentScreen != TraderScreen.RECEIPT ||
+            reviewed.currentSession.isDemoSession || reviewed.isLoadingInvoiceDetail || reviewed.isScopeInvalidated) return
+        reviewed.activeReceipt?.serverInvoiceUlid?.let { loadInvoiceDetail(it) }
+    }
+
     fun loadInvoiceDetail(invoicePublicId: String, onComplete: ((Boolean) -> Unit)? = null) {
         if (!ensureActiveScope()) {
             onComplete?.invoke(false)
@@ -1333,22 +1341,27 @@ class TraderViewModel(
         }
         // A receipt can be reopened with the same ID while an older refresh is in flight.
         val generation = ++invoiceDetailGeneration
+        _uiState.update { it.copy(isLoadingInvoiceDetail = true) }
         viewModelScope.launch(Dispatchers.IO) {
             val detail = repository.getSalesInvoiceDetail(invoicePublicId).getOrNull()
             withContext(Dispatchers.Main) {
-                if (!ensureActiveScope() || generation != invoiceDetailGeneration || detail?.id?.value != invoicePublicId) {
+                if (!ensureActiveScope() || generation != invoiceDetailGeneration) {
                     onComplete?.invoke(false)
                     return@withContext
                 }
                 var accepted = false
                 _uiState.update { current ->
                     val active = current.activeReceipt
-                    accepted = current.currentScreen == TraderScreen.RECEIPT &&
-                        (active?.serverInvoiceUlid ?: active?.id) == invoicePublicId &&
-                        generation == invoiceDetailGeneration
-                    if (!accepted) return@update current
+                    if (generation != invoiceDetailGeneration) return@update current
+                    if (current.currentScreen != TraderScreen.RECEIPT ||
+                        (active?.serverInvoiceUlid ?: active?.id) != invoicePublicId ||
+                        detail?.id?.value != invoicePublicId) {
+                        return@update current.copy(isLoadingInvoiceDetail = false)
+                    }
+                    accepted = true
                     val localMatch = current.invoices.firstOrNull { (it.serverInvoiceUlid ?: it.id) == invoicePublicId }
                     current.copy(
+                        isLoadingInvoiceDetail = false,
                         selectedInvoiceDetail = com.example.data.mobile.merchantread.MerchantReadAdapter.toLiveInvoiceRecord(detail, localMatch)
                     )
                 }
@@ -2687,6 +2700,7 @@ class TraderViewModel(
             resetSaleBasketState(current).withResetPrinterPreview().copy(
                 activeReceipt = receipt,
                 selectedInvoiceDetail = null,
+                isLoadingInvoiceDetail = false,
                 isNewlyCompletedSale = true,
                 isPaymentUnverifiedHold = false,
                 receiptShareCount = 0,
@@ -2712,6 +2726,7 @@ class TraderViewModel(
             state.withResetPrinterPreview().copy(
                 activeReceipt = invoice,
                 selectedInvoiceDetail = null,
+                isLoadingInvoiceDetail = false,
                 isNewlyCompletedSale = false,
                 receiptShareCount = 0,
                 receiptCopyCount = 0,
@@ -4519,6 +4534,7 @@ class TraderViewModel(
         val cashierLabel = reviewed.cashier
         val dateLabel = reviewed.date
 
+        reviewed.summaryNotice?.let { sb.appendLine(it) }
         sb.appendLine(storeName)
         sb.appendLine("$city • $phone")
         sb.appendLine("--------------------------------")

@@ -39,6 +39,12 @@ internal class ReviewedReceipt(
             Line(it.product.name(lang), it.quantity, it.product.unit(lang), it.unitPriceExact, it.lineTotalExact)
         }
 
+    // History initially has an authorized total without an itemized document.
+    val summaryNotice = if (amounts.canIssueDocument && lines.isEmpty()) lang.tr(
+        "ملخّص الفاتورة فقط. تفاصيل الأصناف غير متاحة.",
+        "Invoice summary only. Item details unavailable."
+    ) else null
+
     class Line(
         val productName: String,
         val quantity: BigDecimal,

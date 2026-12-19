@@ -144,6 +144,7 @@ fun ReceiptScreen(
     onStartNewSale: () -> Unit,
     onBackToHome: () -> Unit,
     onOpenCustomerAccount: ((Customer) -> Unit)? = null,
+    onRetryReceiptDetail: (() -> Unit)? = null,
     canExportReceipt: () -> Boolean = { state.currentSession.isDemoSession && !state.isScopeInvalidated }
 ) {
     val lang = state.language
@@ -203,6 +204,9 @@ fun ReceiptScreen(
     val displayNetTotal = WesternFormatters.formatReceiptMoneyBidi(amounts.netTotalExact, displayCurrency, lang)
     val displayRemainingDebit = WesternFormatters.formatReceiptMoneyBidi(amounts.remainingDueExact, displayCurrency, lang)
 
+    val retryDetail = onRetryReceiptDetail?.takeIf {
+        !state.currentSession.isDemoSession && receipt.serverInvoiceUlid != null && !state.isScopeInvalidated
+    }
     if (!amounts.canIssueDocument) {
         Column(
             modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
@@ -218,6 +222,9 @@ fun ReceiptScreen(
             Text("${lang.tr("الإجمالي", "Total")}: $displayNetTotal")
             Text(lang.tr("الإيصال والمشاركة والطباعة غير متاحة قبل تأكيد الترحيل.",
                 "Receipt, sharing and printing are unavailable until posting is confirmed."))
+            if (amounts.documentLifecycle == ReceiptDocumentLifecycle.UNKNOWN && retryDetail != null) {
+                ReceiptDetailRetry(lang, state.isLoadingInvoiceDetail, retryDetail)
+            }
             OutlinedButton(onClick = onBackToHome, modifier = Modifier.heightIn(min = 48.dp)) {
                 Text(lang.tr("العودة للرئيسية", "Back to Home"))
             }
@@ -526,6 +533,14 @@ fun ReceiptScreen(
                         modifier = Modifier.fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
+                        document.summaryNotice?.let { notice ->
+                            Text(
+                                text = notice,
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                modifier = Modifier.testTag("receipt_summary_notice")
+                            )
+                            if (retryDetail != null) ReceiptDetailRetry(lang, state.isLoadingInvoiceDetail, retryDetail)
+                        }
                         document.lines.forEach { line ->
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -1102,7 +1117,9 @@ fun ReceiptScreen(
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
                                 Text(
-                                    text = lang.tr(
+                                    text = if (document.summaryNotice != null) lang.tr(
+                                        "ملخّص الفاتورة", "Invoice summary"
+                                    ) else lang.tr(
                                         "${WesternFormatters.formatInt(totalLineCount)} أصناف • عرض الورقة ${state.receiptPaperWidthMm} مم",
                                         "${WesternFormatters.formatInt(totalLineCount)} items • ${state.receiptPaperWidthMm}mm paper"
                                     ),
@@ -1175,7 +1192,8 @@ fun ReceiptScreen(
                     ) {
                         Column {
                             Text(
-                                text = lang.tr("مشاركة الإيصال", "Share receipt"),
+                                text = if (document.summaryNotice != null) lang.tr("مشاركة الملخّص", "Share summary")
+                                    else lang.tr("مشاركة الإيصال", "Share receipt"),
                                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                                 color = MaterialTheme.colorScheme.onSurface
                             )
@@ -1305,7 +1323,8 @@ fun ReceiptScreen(
                                 val shareText = buildPlainTextDocument(receipt, document, lang)
                                 if (!exportAllowed()) return@OutlinedButton
                                 shareFailed = !context.openTextChooser(
-                                    lang.tr("مشاركة الفاتورة / الإيصال", "Share Invoice / Receipt"), shareText
+                                    if (document.summaryNotice != null) lang.tr("مشاركة الملخّص", "Share summary")
+                                    else lang.tr("مشاركة الفاتورة / الإيصال", "Share Invoice / Receipt"), shareText
                                 )
                                 localActionFeedback = if (shareFailed) {
                                     lang.tr(
@@ -1774,19 +1793,28 @@ private fun InvoiceReceiptDocumentCard(
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
             // 4. Line Items Table Header
+            if (document.summaryNotice != null) {
+                Text(
+                    text = document.summaryNotice,
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    modifier = Modifier.testTag("paper_summary_notice")
+                )
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = lang.tr(
-                        "الأصناف (${WesternFormatters.formatInt(totalLineCount)} صنف • $totalUnitQty وحدة)",
-                        "Items (${WesternFormatters.formatInt(totalLineCount)} lines • $totalUnitQty units)"
-                    ),
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                if (document.summaryNotice == null) {
+                    Text(
+                        text = lang.tr(
+                            "الأصناف (${WesternFormatters.formatInt(totalLineCount)} صنف • $totalUnitQty وحدة)",
+                            "Items (${WesternFormatters.formatInt(totalLineCount)} lines • $totalUnitQty units)"
+                        ),
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
                 Text(
                     text = lang.tr("المبلغ ($currTag)", "Amount ($currTag)"),
                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
@@ -2142,6 +2170,18 @@ internal data class ResolvedReceiptAmounts(
 
 internal enum class ReceiptDocumentLifecycle { LOCAL, DRAFT, POSTED, VOID, UNKNOWN }
 
+@Composable
+private fun ReceiptDetailRetry(lang: AppLanguage, loading: Boolean, retry: () -> Unit) {
+    OutlinedButton(
+        onClick = retry,
+        enabled = !loading,
+        modifier = Modifier.heightIn(min = 48.dp).testTag("receipt_detail_retry")
+    ) {
+        Text(if (loading) lang.tr("جارٍ تحميل التفاصيل…", "Loading details…")
+            else lang.tr("إعادة تحميل التفاصيل", "Reload details"))
+    }
+}
+
 internal fun matchingReceiptDetail(receipt: InvoiceRecord, detail: LiveInvoiceRecord?): LiveInvoiceRecord? =
     // A shared local id cannot override two conflicting server identities.
     detail?.takeIf { (it.serverInvoiceUlid ?: it.id) == (receipt.serverInvoiceUlid ?: receipt.id) }
@@ -2260,6 +2300,7 @@ private fun buildPlainTextDocument(
         amounts.isPartial -> lang.tr("فاتورة مبيعات بسداد جزئي", "Partial-Payment Sales Invoice")
         else -> lang.tr("فاتورة مبيعات آجلة (ذمة على الحساب)", "Credit Sales Invoice (On Account)")
     }
+    document.summaryNotice?.let { sb.appendLine(it) }
     sb.appendLine(document.storeName)
     sb.appendLine("${document.city} • ${document.phone}")
     sb.appendLine("--------------------------------")
