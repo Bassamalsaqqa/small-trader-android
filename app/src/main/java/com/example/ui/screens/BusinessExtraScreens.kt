@@ -3208,8 +3208,8 @@ fun BusinessSettingsScreen(
             }
         }
 
-        // 3. Group 2: Printing & Hardware (ONE printer configuration row)
-        item {
+        // Only the demo has a printer simulator.
+        if (session.isDemoSession) item {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
                     text = lang.tr("إعدادات الطباعة والعتاد", "Printing & Hardware"),

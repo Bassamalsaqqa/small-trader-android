@@ -522,6 +522,47 @@ class MerchantReadClientWireTest {
     }
 
     // ------------------------------------------------------------------------
+    @Test
+    fun testCustomerStatement_currentLaravelAgingAndEmptyCurrencies() {
+        val mock = MockTransport()
+        val client = MerchantReadClient(mock, "https://api.example.com")
+        fun load(currencies: String): MerchantReadResult<CustomerStatementResponse> {
+            val body = """{"customer_id":"${customerId.value}","customer_name":"Apex",
+                "from_date":null,"to_date":null,"currencies":$currencies}"""
+            mock.nextResponse = TransportResponse(200, mapOf("Content-Type" to "application/json"), body)
+            return client.getCustomerStatement(companyId, customerId, token = validToken)
+        }
+        val json = """{"JOD":{"currency":"JOD","opening_balance":"0.000","closing_balance":"1.234",
+            "total_debits":"1.234","total_credits":"0.000","entries":[],"aging":{"unspecified":"1.234",
+            "current":"0.000","days_1_30":"0.000","days_31_60":"0.000","days_61_90":"0.000",
+            "days_90_plus":"0.000","total":"1.234"}}}"""
+        val statement = (load(json) as MerchantReadResult.Success).value
+        assertEquals(BigDecimal("1.234"), statement.currencies.getValue("JOD").aging.unspecified)
+        fun entry(type: String, number: String, reference: String) = json.replace(
+            "\"entries\":[]",
+            """"entries":[{"date":"2026-12-01","type":"$type","number":"$number","reference":"$reference",
+                "description":"رصيد","debit":"1.234","credit":"0.000","balance":"1.234"}]"""
+        )
+        val reference = "س".repeat(99) + "📦"
+        for ((type, number) in listOf("payment" to "PAY-1", "opening_balance" to reference, "reversal" to "REV-$reference")) {
+            val result = load(entry(type, number, reference)) as MerchantReadResult.Success
+            val row = result.value.currencies.getValue("JOD").entries.single()
+            assertEquals(reference, row.reference)
+            assertEquals(number, row.number)
+            assertTrue(load(entry(type, number, reference + "X")) is MerchantReadResult.SchemaError)
+        }
+        assertTrue(load(entry("payment", "P".repeat(65), reference)) is MerchantReadResult.SchemaError)
+        for (empty in listOf("[]", "{}")) {
+            assertTrue((load(empty) as MerchantReadResult.Success).value.currencies.isEmpty())
+        }
+        for (invalid in listOf("[{}]", "null", json.replace("unspecified", "unexpected"),
+            json.replace("\"unspecified\":\"1.234\"", "\"unspecified\":1.234"),
+            json.replaceFirst("JOD", "USD"))) {
+            assertTrue(load(invalid) is MerchantReadResult.SchemaError)
+        }
+    }
+
+    // ------------------------------------------------------------------------
     // 6. Suppliers List & Detail Wire Test
     // ------------------------------------------------------------------------
     @Test

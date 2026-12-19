@@ -731,7 +731,7 @@ fun HomeScreen(
                         )
                         Spacer(modifier = Modifier.size(8.dp))
                         Text(
-                            text = lang.tr("مسح باركود", "Scan Barcode"),
+                            text = lang.tr("إدخال باركود", "Enter barcode"),
                             style = MaterialTheme.typography.labelMedium.copy(fontSize = 13.sp),
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onSurface

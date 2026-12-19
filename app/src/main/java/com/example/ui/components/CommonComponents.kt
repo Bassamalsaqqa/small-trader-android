@@ -974,7 +974,7 @@ fun SimulatedBarcodeScannerSheet(
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
-                    Surface(
+                    if (state.currentSession.isDemoSession) Surface(
                         shape = RoundedCornerShape(6.dp),
                         color = MaterialTheme.colorScheme.surfaceVariant
                     ) {
@@ -1148,7 +1148,7 @@ fun SimulatedBarcodeScannerSheet(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = lang.tr("باركود الأصناف (اضغط للمسح المتتالي)", "Catalog Barcodes (Tap for successive scans)"),
+                    text = lang.tr("اضغط على الصنف لإضافته", "Tap a product to add it"),
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

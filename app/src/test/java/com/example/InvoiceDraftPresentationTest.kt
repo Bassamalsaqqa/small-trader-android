@@ -9,6 +9,10 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasScrollAction
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -18,6 +22,11 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.onNodeWithText
 import com.example.data.OfflineDemoTraderRepository
+import com.example.data.SampleCatalog
+import com.example.data.TraderRepository
+import com.example.data.mobile.merchantread.LiveCustomerStatement
+import com.example.model.Customer
+import com.example.ui.screens.CustomerDetailScreen
 import com.example.data.mobile.contract.ServerUlid
 import com.example.data.mobile.merchantread.HomeRecentInvoice
 import com.example.data.mobile.merchantread.MerchantReadAdapter
@@ -59,6 +68,22 @@ class InvoiceDraftPresentationTest {
         returnedExact = BigDecimal.ZERO, remainingExact = BigDecimal(total)
     )
 
+    @Test
+    fun liveSessionCannotOpenOrRecordSimulatedPrinting() {
+        val demo = OfflineDemoTraderRepository()
+        val vm = TraderViewModel(object : TraderRepository by demo {
+            override fun getCurrentSession() = demo.getCurrentSession().copy(isDemoSession = false)
+        })
+        vm.openInvoiceReceipt(MerchantReadAdapter.toDomainInvoiceRecord(item("12.34", "posted")))
+        assertFalse(vm.uiState.value.currentSession.isDemoSession)
+        val receipt = requireNotNull(vm.uiState.value.activeReceipt)
+        vm.setPrinterSheetOpen(true)
+        vm.simulateThermalPrint()
+        assertFalse(vm.uiState.value.isPrinterSheetOpen)
+        assertEquals(receipt, vm.uiState.value.activeReceipt)
+        assertNotEquals(PrinterStatus.PRINTED_SUCCESS, vm.uiState.value.printerStatus)
+    }
+
     @Test fun receiptShare_failureRetryAndCopyEnglish() = checkSharing(AppLanguage.EN)
 
     @Test fun receiptShare_failureRetryAndCopyArabic() = checkSharing(AppLanguage.AR)
@@ -92,8 +117,8 @@ class InvoiceDraftPresentationTest {
         }
         val feedback = compose.onNodeWithTag("receipt_share_feedback")
         val failure = lang.tr(
-            "تعذّر فتح خيارات المشاركة. حاول مجدداً أو اختر «نسخ النص».",
-            "Couldn’t open sharing options. Try again or choose Copy Text."
+            "تعذّر فتح خيارات المشاركة. حاول مجدداً أو اختر «نسخ».",
+            "Couldn’t open sharing options. Try again or choose Copy."
         )
         share()
         feedback.assertTextEquals(failure).assertIsDisplayed()
@@ -123,6 +148,109 @@ class InvoiceDraftPresentationTest {
         compose.onNodeWithTag("copy_receipt_text_button").performScrollTo().performClick()
         feedback.assertTextEquals(lang.tr("تم نسخ نص الوثيقة للحافظة", "Document text copied to clipboard"))
         assertEquals(text, clipboard.primaryClip!!.getItemAt(0).text.toString())
+    }
+
+    @Test
+    fun documentExportRechecksTheRepositoryEvenBeforeRecomposition() {
+        val demo = OfflineDemoTraderRepository()
+        var active = true
+        val vm = TraderViewModel(object : TraderRepository by demo {
+            override fun isScopeActive() = active
+        })
+        val reviewed = vm.uiState.value
+        assertTrue(vm.canExportDocument(reviewed))
+        active = false
+        assertFalse(vm.canExportDocument(reviewed))
+        active = true
+        vm.toggleLanguage()
+        assertFalse(vm.canExportDocument(reviewed))
+    }
+
+    @Test
+    fun statement_onlySharesTheReviewedLiveText_andClosesOnLossOfScope() {
+        val customer = Customer(id = "01ARZ3NDEKTSV4RRFFQ69G5FC1", nameAr = "الأمل", nameEn = "Amal", phone = "")
+        val statement = LiveCustomerStatement(customer.id, customer.nameEn, null, null, emptyMap())
+        val ready = TraderUiState(
+            currentSession = SampleCatalog.demoStaff.first().copy(isDemoSession = false),
+            selectedCustomerForDetail = customer, selectedCustomerStatement = statement
+        )
+        val state = mutableStateOf(ready)
+        var active = true
+        val app = org.robolectric.RuntimeEnvironment.getApplication()
+        compose.setContent {
+            val current = state.value
+            SmallTraderTheme(isRtl = current.language == AppLanguage.AR) {
+                CustomerDetailScreen(current, {}, {}, {}, canExportStatement = { active }, onFormatStatementText = { id ->
+                    assertEquals(customer.id, id)
+                    current.language.tr("الأمل 12.34 USD", "Amal 12.34 USD")
+                })
+            }
+        }
+        val button = "share_customer_statement_button"
+        fun scrollToPreviewButton() {
+            compose.onAllNodes(hasScrollAction())[0].performScrollToNode(hasTestTag(button))
+        }
+        val preview = compose.onNodeWithTag("customer_statement_preview_text")
+        val share = compose.onNodeWithTag("share_reviewed_statement_button")
+        for (lang in listOf(AppLanguage.AR, AppLanguage.EN)) {
+            compose.runOnIdle { state.value = ready.copy(language = lang) }
+            scrollToPreviewButton()
+            compose.onNodeWithTag(button).performClick()
+            val expected = lang.tr("الأمل 12.34 USD", "Amal 12.34 USD")
+            preview.assertTextEquals(expected)
+            share.assertIsDisplayed().performClick()
+            compose.waitForIdle()
+            val chooser = org.robolectric.Shadows.shadowOf(app).nextStartedActivity
+            assertEquals(Intent.ACTION_CHOOSER, chooser.action)
+            val send = chooser.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)!!
+            assertEquals(Intent.ACTION_SEND, send.action)
+            assertEquals("text/plain", send.type)
+            assertEquals(setOf(Intent.EXTRA_TEXT), send.extras!!.keySet())
+            assertEquals(expected, send.getStringExtra(Intent.EXTRA_TEXT))
+            val clipboard = app.getSystemService(ClipboardManager::class.java)!!
+            clipboard.setPrimaryClip(ClipData.newPlainText("", "unchanged"))
+            active = false
+            share.performClick()
+            compose.waitForIdle()
+            assertNull(org.robolectric.Shadows.shadowOf(app).nextStartedActivity)
+            preview.assertDoesNotExist()
+            compose.onNodeWithTag(button).performClick()
+            preview.assertDoesNotExist()
+            active = true
+            compose.onNodeWithTag(button).performClick()
+            preview.assertExists()
+            active = false
+            compose.onNodeWithTag("copy_customer_statement_button").performClick()
+            assertEquals("unchanged", clipboard.primaryClip!!.getItemAt(0).text.toString())
+            preview.assertDoesNotExist()
+            active = true
+            compose.onNodeWithTag(button).performClick()
+            compose.runOnIdle { state.value = ready.copy(language = lang, isScopeInvalidated = true) }
+            preview.assertDoesNotExist()
+            share.assertDoesNotExist()
+        }
+        for (unavailable in listOf(
+            ready.copy(selectedCustomerStatement = statement.copy(customerId = "another")),
+            ready.copy(isLoadingCustomerStatement = true),
+            ready.copy(customerStatementError = "restricted"),
+            ready.copy(isScopeInvalidated = true)
+        )) {
+            compose.runOnIdle { state.value = unavailable }
+            scrollToPreviewButton()
+            compose.onNodeWithTag(button).assertIsNotEnabled()
+            preview.assertDoesNotExist()
+        }
+        compose.runOnIdle {
+            state.value = ready.copy(language = AppLanguage.EN, currentSession = ready.currentSession.copy(isDemoSession = true))
+        }
+        scrollToPreviewButton()
+        compose.onNodeWithTag(button).performClick()
+        val sample = "Demo statement\nAmal 12.34 USD"
+        preview.assertTextEquals(sample)
+        share.assertDoesNotExist()
+        compose.onNodeWithTag("copy_customer_statement_button").performClick()
+        val clipboard = app.getSystemService(ClipboardManager::class.java)!!
+        assertEquals(sample, clipboard.primaryClip!!.getItemAt(0).text.toString())
     }
 
     @Test

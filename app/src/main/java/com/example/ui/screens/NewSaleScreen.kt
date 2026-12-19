@@ -123,7 +123,7 @@ import com.example.viewmodel.maxUnitQuantityForBaseStock
  * Rebuilt Native New Sale (POS) Catalog Screen for Small Trader (التاجر الصغير).
  *
  * Implements Google Stitch Canonical Direction (ST-06, ST-07, ST-53 / DESIGN_LOCK.md):
- * 1. Unified Search & Scanner: 48dp tactile search field with camera scanner trigger,
+ * 1. Unified Search & Scanner: 48dp tactile search field with barcode entry trigger,
  *    clearing shortcut, and horizontal scrolling category pills.
  * 2. Dense Product Cards: Standard 12dp Stitch cards with 8dp spacing and 16dp gutters.
  *    Long Arabic titles wrap cleanly across 2 lines without clipping on narrow 360dp screens.
@@ -374,7 +374,7 @@ private fun PosCatalogResultsBody(
 /**
  * ST-06 / ST-07 Unified POS Instrument Header:
  * - Search bar with Western digit normalization and clear query shortcut.
- * - Embedded 48dp camera barcode scanner trigger.
+ * - Embedded 48dp barcode entry trigger.
  * - Horizontal scrolling category pills with active pale blue highlights.
  * - Pinned '+ Custom' item button.
  */
@@ -628,7 +628,7 @@ private fun PosSearchAndCategoryHeader(
                         .background(MaterialTheme.colorScheme.outlineVariant)
                 )
 
-                // 48dp tactile camera scanner button
+                // 48dp tactile barcode entry button
                 IconButton(
                     onClick = onOpenScanner,
                     modifier = Modifier
@@ -637,7 +637,7 @@ private fun PosSearchAndCategoryHeader(
                 ) {
                     Icon(
                         imageVector = Icons.Default.QrCodeScanner,
-                        contentDescription = lang.tr("مسح الباركود بالكاميرا", "Scan barcode"),
+                        contentDescription = lang.tr("إدخال باركود", "Enter barcode"),
                         tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(22.dp)
                     )

@@ -1315,9 +1315,14 @@ data class CustomerStatementEntry(
     init {
         MerchantReadValidationUtils.validateDateString(date, "statement_entry.date")
         MerchantReadValidationUtils.validateStringBounds(type, "statement_entry.type", minLength = 1, maxLength = 32)
-        MerchantReadValidationUtils.validateStringBounds(number, "statement_entry.number", minLength = 1, maxLength = 64)
-        if (reference != null) {
-            MerchantReadValidationUtils.validateStringBounds(reference, "statement_entry.reference", minLength = 1, maxLength = 64)
+        // Laravel counts Unicode characters. Opening balances reuse the reference as their number.
+        if (reference != null && reference.codePointCount(0, reference.length) !in 1..MAX_REFERENCE) {
+            throw CanonicalSerializationException("Invalid statement reference length")
+        }
+        val usesReference = reference != null && ((type == "opening_balance" && number == reference) ||
+            (type == "reversal" && number == "REV-$reference"))
+        if (!usesReference) {
+            MerchantReadValidationUtils.validateStringBounds(number, "statement_entry.number", minLength = 1, maxLength = 64)
         }
     }
 
@@ -1325,6 +1330,7 @@ data class CustomerStatementEntry(
         "CustomerStatementEntry(date='$date', type='$type', number='$number', reference=${if (reference != null) "'$reference'" else "null"}, description='[REDACTED]', debit=$debit, credit=$credit, balance=$balance)"
 
     companion object {
+        private const val MAX_REFERENCE = 100
         private val ALLOWED_KEYS = setOf("date", "type", "number", "reference", "description", "debit", "credit", "balance")
 
         fun fromStrictJson(obj: StrictJsonObject): CustomerStatementEntry {
@@ -1332,8 +1338,8 @@ data class CustomerStatementEntry(
             return CustomerStatementEntry(
                 date = MerchantReadValidationUtils.requireString(obj, "date", minLength = 10, maxLength = 10),
                 type = MerchantReadValidationUtils.requireString(obj, "type", minLength = 1, maxLength = 32),
-                number = MerchantReadValidationUtils.requireString(obj, "number", minLength = 1, maxLength = 64),
-                reference = MerchantReadValidationUtils.requireNullableString(obj, "reference", minLength = 1, maxLength = 64),
+                number = MerchantReadValidationUtils.requireString(obj, "number", minLength = 1, maxLength = 2 * MAX_REFERENCE + 4),
+                reference = MerchantReadValidationUtils.requireNullableString(obj, "reference", minLength = 1, maxLength = 2 * MAX_REFERENCE),
                 description = MerchantReadValidationUtils.requireString(obj, "description", minLength = 0, maxLength = 255),
                 debit = MerchantReadValidationUtils.requireBigDecimal(obj, "debit"),
                 credit = MerchantReadValidationUtils.requireBigDecimal(obj, "credit"),
@@ -1349,10 +1355,11 @@ data class CustomerStatementAging(
     val days31To60: BigDecimal,
     val days61To90: BigDecimal,
     val days90Plus: BigDecimal,
-    val total: BigDecimal
+    val total: BigDecimal,
+    val unspecified: BigDecimal? = null
 ) {
     companion object {
-        private val ALLOWED_KEYS = setOf("current", "days_1_30", "days_31_60", "days_61_90", "days_90_plus", "total")
+        private val ALLOWED_KEYS = setOf("current", "days_1_30", "days_31_60", "days_61_90", "days_90_plus", "total", "unspecified")
 
         fun fromStrictJson(obj: StrictJsonObject): CustomerStatementAging {
             MerchantReadValidationUtils.checkAllowedKeys(obj, ALLOWED_KEYS, "CustomerStatementAging")
@@ -1362,7 +1369,10 @@ data class CustomerStatementAging(
                 days31To60 = MerchantReadValidationUtils.requireBigDecimal(obj, "days_31_60"),
                 days61To90 = MerchantReadValidationUtils.requireBigDecimal(obj, "days_61_90"),
                 days90Plus = MerchantReadValidationUtils.requireBigDecimal(obj, "days_90_plus"),
-                total = MerchantReadValidationUtils.requireBigDecimal(obj, "total")
+                total = MerchantReadValidationUtils.requireBigDecimal(obj, "total"),
+                unspecified = if ("unspecified" in obj.properties) {
+                    MerchantReadValidationUtils.requireBigDecimal(obj, "unspecified")
+                } else null
             )
         }
     }
@@ -1457,10 +1467,14 @@ class CustomerStatementResponse(
 
         fun fromStrictJson(obj: StrictJsonObject): CustomerStatementResponse {
             MerchantReadValidationUtils.checkAllowedKeys(obj, ALLOWED_KEYS, "CustomerStatementResponse")
-            val rawCurrencies = MerchantReadValidationUtils.requireObject(obj, "currencies")
-            val summaryMap = mutableMapOf<String, CustomerStatementCurrencySummary>()
-            for ((currKey, elem) in rawCurrencies.properties) {
-                summaryMap[currKey] = CustomerStatementCurrencySummary.fromStrictJson(elem.asObject())
+            // PHP encodes an empty currency map as []. Non-empty arrays are invalid.
+            val raw = obj.require("currencies")
+            val currencies = if (raw is StrictJsonArray && raw.elements.isEmpty()) emptyMap()
+                else raw.asObject().properties
+            val summaryMap = currencies.mapValues { (code, elem) ->
+                val summary = CustomerStatementCurrencySummary.fromStrictJson(elem.asObject())
+                if (code != summary.currency) throw CanonicalSerializationException("Statement currency mismatch")
+                summary
             }
             return CustomerStatementResponse(
                 customerId = MerchantReadValidationUtils.requireUlid(obj, "customer_id"),
