@@ -1,49 +1,42 @@
-# Android Releases & Updates
+# Android releases and in-place updates
 
-Lean pilot release playbook for `com.aistudio.smalltrader.psdukx`. Defines procedure only — **not** approval to distribute, deploy, or activate live endpoints.
+Use the private release record to match `com.aistudio.smalltrader.psdukx`, the source commit and the installed signer. Distribution and signing require the owner's authorization.
 
 ## 1. Current Identity & Outbox Upgrade Rules
 
-- The [release record](../README.md#current-release--verification-reality) lists private builds through 1.4.13 (19) and the 1.4.14 (20) target. Verify the private build receipt, installed package and certificate SHA-256 `97cf2b6a04223f59903a502d252986705ccca610bf01ddd737954357ecd328fc` before an in-place upgrade. Never install over a signer mismatch or clear pending data.
-- For code 20, record the version and signer actually installed, pending count and identifiers privately before the upgrade. After restarting, sign in normally, verify retained work, and confirm that a retry produces a single result. Check a receipt and a customer statement in English and Arabic against the source. Use an approved test destination. Cancel the system chooser and return to the same document. With an expired test session, neither action may replace the clipboard or launch a chooser. Preserve the queue through sign-in. Test genuine peripherals separately. The live app supports manual barcode entry and system sharing.
-- Continue the outstanding purchase checks. On a device with existing bills, open Purchases and Supplier Detail separately. Check that the first load shows authorized bills, a failed page offers Retry, and reopening does not duplicate records. Then check retained drafts, pending operations, sign-in and the partial-payment steps below.
-- **Signing Incompatibility & Pending Outbox Rule:** The release signing certificate is **incompatible** with debug installs (`INSTALL_FAILED_UPDATE_INCOMPATIBLE`). **Preserve pending offline outbox records; NEVER uninstall, clear app data, or downgrade an installation holding pending outbox sales.** Always bump `versionCode` for every distributed build.
-- **Independent Versioning:** Android, mobile API contract revision, and Laravel backend version independently; record tested compatibility externally in release notes rather than pinning self-referential HEAD SHAs inside source docs.
+The [current release](../README.md#current-release--verification-reality) follows signed 1.4.14 (20). Check the installed version and certificate SHA-256 `97cf2b6a04223f59903a502d252986705ccca610bf01ddd737954357ecd328fc`. Debug and release signatures differ. **Never uninstall, clear data, downgrade or replace an installation holding pending work.** Stop on a signer mismatch. Ship a higher compatible version for a correction.
 
 ## 2. Six-Step Release Procedure
 
-1. **Prepare:** Bump `versionCode` / `versionName` in `app/build.gradle.kts` on a clean reviewed commit (do not tag yet). Confirm default-OFF pilot flags (`staffReadWorkspace=false`, `offlineOwnerPilot=false`, `staffAllowHttpLoopback=false`).
-2. **Verify:** Run JVM/Robolectric suite, lint, contract validator, and paired harness (record exact counts/skips):
+1. Check the reviewed commit, version name, increasing version code, HTTPS origin and disabled pilot, loopback and debug-signing flags. Keep the staff read workspace off. Record Android, API revision and Account versions independently.
+2. Run the [local gates](LOCAL_ANDROID_HANDOFF.md), release lint and [paired HTTP checks](../tools/paired/README.md). Record exact tree IDs, test counts and skips.
+3. Supply the private upload keystore through `KEYSTORE_PATH` or `MYAPP_UPLOAD_STORE_FILE`, alias `upload`, `STORE_PASSWORD` and `KEY_PASSWORD`. Keep secrets outside Git and logs. Verify the actual APK. Never distribute a benchmark or debug-signed build.
    ```bash
-   ./gradlew :app:testDebugUnitTest :app:lintDebug
-   python3 tools/validate-mobile-contract.py && python3 -O tools/validate-mobile-contract.py
+   ./gradlew :app:lintRelease :app:assembleRelease
+   apk=app/build/outputs/apk/release/app-release.apk
+   apksigner verify --verbose --print-certs "$apk"
+   sha256sum "$apk"
    ```
-   *(Device/KVM emulator checks, hardware Keystore, TalkBack, IME, CameraX, and Bluetooth ESC/POS remain unverified until run on physical hardware.)*
-3. **Build & Verify Signed APK:** Never ship `benchmark` or `-Psmalltrader.allowInsecureDebugSigningForRelease=true`. Supply owner keystore via env vars (`KEYSTORE_PATH` or `MYAPP_UPLOAD_STORE_FILE`, `STORE_PASSWORD`, `KEY_PASSWORD`; alias `upload`). `validateReleaseOrigin` enforces strict HTTPS `STAFF_WORKSPACE_ORIGIN`.
-   ```bash
-   ./gradlew :app:assembleRelease
-   apksigner verify --verbose --print-certs app/build/outputs/apk/release/app-release.apk
-   sha256sum app/build/outputs/apk/release/app-release.apk
-   ```
-4. **Upgrade Compatibility Check:** Install in place (`adb install -r`) over the previous release-signed pilot build on a test device; verify Room outbox v1->v2->v3 (`OutboxDatabase`, nullable `currency_minor_units`) records, auth locks, and pending sales survive intact without destructive fallback.
-5. **Approve & Tag:** Present the release record below to the Owner. Only after approval, tag the verified commit (`v<version>`) and share the signed APK privately (never commit APKs to Git).
-6. **Install In Place:** Distribute via private channel (`adb install -r app/build/outputs/apk/release/app-release.apk`). On defect, ship a higher `versionCode`; never uninstall pending data.
+4. On an approved test device, record the installed predecessor, signer, pending IDs and counts privately. Use a disposable business. Test the actual predecessor and signed code 20 separately. Upgrade in place with `adb install -r "$apk"`. Check Keystore, Room migrations, pending records and auth locks. Restart offline, reauthenticate and reconnect. Verify one invoice, one intended payment and one stock effect for a single stock line. Repeat a lost acknowledgement without creating a second transaction.
+5. Compare Arabic and English receipts and statements with their source. Cancel the chooser and return. Expiry or revocation must block both Copy and Share without altering the clipboard or pending work. Check TalkBack, IME, large text and supported external input on hardware. Check Purchases and Supplier Detail separately with existing bills, failed pagination, retry, retained drafts and no duplicate rows.
+6. Submit the record for approval before tagging the verified commit `v<version>` or distributing the APK privately. Never attach a signed APK to a public release. Keep [device acceptance](https://github.com/Bassamalsaqqa/small-trader-android/issues/26) open while evidence is missing.
 
-## 3. Release Record Template (External Pinning)
+## 3. Release record
 
-```text
-Version / versionCode: <versionName> / <versionCode>
-Source & Compatibility: Android <commit>, Backend <commit/release>, API contract <revision>
-Checks: <unit/paired/lint counts & skips; device acceptance status>
-Artifact: <APK SHA-256> / Signer: <cert SHA-256>
-Approval & Distribution: <Owner decision and private channel>
-```
+Privately record version, build code, installed predecessor, exact source and API pair, APK and signer digests, test outcomes, remaining device checks, owner decision and delivery channel. Keep prior signed artifacts and recovery material.
+
+| Private build | Source | APK SHA-256 |
+|---|---|---|
+| 1.4.9 (15) | `257313f74a0c6983ed6e744a52037687d5aa039c` | `210d08477a467797493d5a7a528b7d2368ab45c1d0a048d038f191f095def62f` |
+| 1.4.10 (16) | `818278d0` | `097179e95029f93429469b7c1ca50dd791c6cb77ff0d75e3896e993df83b6ce5` |
+| [1.4.11 (17)](https://github.com/Bassamalsaqqa/small-trader-android/releases/tag/v1.4.11) | `41da9d90` | `bfc30ee46620db6ad8272227c4ab16981b99300645aa626360d63293f02376b5` |
+| 1.4.12 (18) | `34108321` | `debac6079e82d5ee4eabc4bbea30cc51536d905b0c04fc9994ddc1cd3ce367fc` |
+| 1.4.13 (19) | `5d77ea02`, tree of `434937b8` | `2f8e6270e8920ba7f930f0bf52fd55a7ed7de7b78abf7435ed75d23297abbdae` |
+| 1.4.14 (20) | `acb07abf`, tree of `14f5e2ff` | Private signed receipt |
 
 ## 4. Current Release Limits
 
-- The 18 December Account b1.3 rollout restored the encrypted pre-change backup in isolation and passed six reconciliations for each company after reopening. This does not establish independent recovery after key loss.
-- Authorized online sales and recovery were enabled. Offline sales and subscription enforcement stayed off. Verify effective settings before testing. Use a disposable company for any financial exercise.
-- A recorded cash count leaves the shift open. Exclusive close and automatic variance posting have no approved contract. Mobile document discounts remain disabled.
+Use [surface coverage](SURFACE_COVERAGE.md) for supported operations and feature holds. An isolated server restore does not establish recovery after key loss. Do not activate the offline pilot to run routine acceptance.
 
 ## 5. Online partial-payment acceptance
 
