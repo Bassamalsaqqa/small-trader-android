@@ -128,6 +128,9 @@ sealed interface SyncStatusOutcome {
  * - Typed category metadata provides safe inspection for callers.
  */
 sealed interface SyncSubmitOutcome {
+    /** Only the online POST can attest to a missing execution grant before posting. */
+    data object SalePermissionDenied : SyncSubmitOutcome
+
     data class Rejected(val receipt: ServerSaleRejection) : SyncSubmitOutcome
 
     /**

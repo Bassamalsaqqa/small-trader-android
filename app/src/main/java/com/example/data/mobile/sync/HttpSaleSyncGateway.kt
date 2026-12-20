@@ -21,10 +21,11 @@ import java.nio.charset.StandardCharsets
 /** Credential revocation was already processed by the staff coordinator and its Room bridge. */
 internal class SaleWorkspaceLocked : SecurityException("Sale workspace locked")
 
-internal fun membershipRevoked(body: String): Boolean = runCatching {
-    com.example.data.mobile.readclient.ReadClientErrorResponse.fromStrictJson(
-        StrictJsonParser.parseObject(body)).code == "FORBIDDEN_TENANT_MISMATCH"
-}.getOrDefault(false)
+private fun denial(body: String) = runCatching {
+    com.example.data.mobile.readclient.ReadClientErrorResponse.fromStrictJson(StrictJsonParser.parseObject(body))
+}.getOrNull()
+
+internal fun membershipRevoked(body: String): Boolean = denial(body)?.code == "FORBIDDEN_TENANT_MISMATCH"
 
 /**
  * Concrete HTTP implementation of [SaleSyncGateway] dispatching to native Mobile V2 routes:
@@ -332,7 +333,15 @@ class HttpSaleSyncGateway(
                     }
                 }
                 401 -> SyncSubmitOutcome.AuthDenied("Authentication required or token expired")
-                403 -> SyncSubmitOutcome.MembershipDenied("Tenant membership or action permission denied", membershipRevoked = membershipRevoked(response.body))
+                403 -> {
+                    // Generic FORBIDDEN also covers foreign receipts. Never infer permission
+                    // loss from prose, an offline intake, or a status lookup after POST.
+                    val error = denial(response.body)
+                    if (expectedIntent != null && error?.code == "SALE_PERMISSION_DENIED" &&
+                        error.details == null && error.conflictEvidence == null
+                    ) SyncSubmitOutcome.SalePermissionDenied
+                    else SyncSubmitOutcome.MembershipDenied(membershipRevoked = error?.code == "FORBIDDEN_TENANT_MISMATCH")
+                }
                 409 -> if (expectedIntent == null) SyncSubmitOutcome.BusinessConflict()
                 else when (val status = checkStatus(companyId, actorId, deviceId, clientEventId, payloadDigest, expectedIntent)) {
                     is SyncStatusOutcome.Posted -> SyncSubmitOutcome.Posted(status.ack)

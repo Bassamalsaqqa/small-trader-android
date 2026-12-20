@@ -26,7 +26,8 @@ data class SyncBatchResult(
     val authBlocked: Boolean = false,
     val membershipDenied: Boolean = false,
     val stoppedEarly: Boolean = false,
-    val summary: String = ""
+    val summary: String = "",
+    val salePermissionDenied: Boolean = false
 )
 
 /**
@@ -223,6 +224,7 @@ class SaleSyncCoordinatorImpl(
         var timeoutCount = 0
         var authBlocked = false
         var membershipDenied = false
+        var salePermissionDenied = false
         var stoppedEarly = false
 
         // 3. Process each claimed record individually
@@ -337,17 +339,20 @@ class SaleSyncCoordinatorImpl(
                 if (membershipRevoked) {
                     outboxRepository.lockQueueOnAuthDenied(companyId, actorId, deviceId, SyncDiagnostics.MEMBERSHIP_DENIED)
                     authBlocked = true
-                } else if (guardOnlineRetry != null) {
-                    // A denied online POST or status read (even after POST) proves no terminal outcome.
-                    // Release only our claim. Recovery still requires a new check and operator choice.
-                    if (isClaimValidAndUnexpired(companyId, actorId, deviceId, clientEventId, batch.claimToken)) {
-                        outboxRepository.recordTimeout(companyId, actorId, deviceId, clientEventId, batch.claimToken,
-                            SyncDiagnostics.SALE_PERMISSION_DENIED)
-                    }
                 } else if (outboxRepository.markClaimConflict(companyId, actorId, deviceId, clientEventId,
                         batch.claimToken, SyncDiagnostics.MEMBERSHIP_DENIED)) {
                     conflictCount++
                 }
+            }
+
+            // A fresh workspace must still obtain an explicit operator choice. Claiming
+            // this event in an ordinary batch cannot authorize a second submission.
+            if (guardOnlineRetry == null && expectedIntent != null &&
+                record.deliveryState.errorMessage == SyncDiagnostics.SALE_PERMISSION_DENIED) {
+                outboxRepository.recordTimeout(companyId, actorId, deviceId, clientEventId, batch.claimToken,
+                    SyncDiagnostics.SALE_PERMISSION_DENIED)
+                stoppedEarly = true
+                break
             }
 
             // Invariant: Reconcile gateway status BEFORE any submit (including UNKNOWN_ACK)
@@ -594,6 +599,22 @@ class SaleSyncCoordinatorImpl(
                             break
                         }
 
+                        SyncSubmitOutcome.SalePermissionDenied -> {
+                            if (expectedIntent == null || event.deviceLeaseId != null) {
+                                stopForDenial(membershipRevoked = false)
+                            } else {
+                                // Release only this claim. The original tender and intent remain
+                                // held for a new authenticated review, on first POST and on retry.
+                                salePermissionDenied = true
+                                stoppedEarly = true
+                                if (isClaimValidAndUnexpired(companyId, actorId, deviceId, clientEventId, batch.claimToken)) {
+                                    outboxRepository.recordTimeout(companyId, actorId, deviceId, clientEventId,
+                                        batch.claimToken, SyncDiagnostics.SALE_PERMISSION_DENIED)
+                                }
+                            }
+                            break
+                        }
+
                         is SyncSubmitOutcome.MembershipDenied -> {
                             stopForDenial(submitOutcome.membershipRevoked)
                             break
@@ -692,6 +713,7 @@ class SaleSyncCoordinatorImpl(
             timeoutCount = timeoutCount,
             authBlocked = authBlocked,
             membershipDenied = membershipDenied,
+            salePermissionDenied = salePermissionDenied,
             stoppedEarly = stoppedEarly,
             summary = summary
         )

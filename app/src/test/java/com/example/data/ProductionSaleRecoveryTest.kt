@@ -849,50 +849,150 @@ class ProductionSaleRecoveryTest {
         }
     }
 
-    @Test
-    fun deniedRetryPostRequiresRenewedGrantsAndFreshChecks() = verifyRetryDenial(onPost = true)
+    private fun salePermissionDenied() =
+        json("""{"error":{"code":"SALE_PERMISSION_DENIED","message":"Action is unauthorized."}}""").setResponseCode(403)
 
     @Test
-    fun deniedRetryLookupReleasesClaimWithoutPosting() = verifyRetryDenial(onPost = false)
+    fun deniedRetryLookupReleasesClaimWithoutPosting() = verifyAmbiguousDenial(onPost = false)
 
-    private fun verifyRetryDenial(onPost: Boolean) = withFixture { server, file ->
+    @Test
+    fun ambiguousRetryPostCannotBeReopenedByAnotherAbsence() = verifyAmbiguousDenial(onPost = true)
+
+    private fun verifyAmbiguousDenial(onPost: Boolean) = withFixture { server, file ->
         val intent = interruptedSale(file)
+        val id = intent.clientEventId
+        withDatabase(file) { db ->
+            val storage = outbox(db)
+            val repo = repository(server, storage, grants = saleGrants)
+            try {
+                server.enqueue(json(absence(id.value)))
+                val offer = checkNotNull(runBlocking { repo.checkHeldSaleForRecovery(id.value).getOrThrow() }.retry)
+                if (onPost) server.enqueue(json(absence(id.value)))
+                server.enqueue(json("""{"error":{"code":"FORBIDDEN","message":"Action is unauthorized."}}""").setResponseCode(403))
+                val held = runBlocking { repo.retryHeldSale(offer).getOrThrow() }
+                assertEquals("conflict", held.outboxStatus)
+                assertNull(repo.deniedSaleRetryEventId)
+                assertNull(storage.getRecord(company, actor, device, id)!!.deliveryState.claimToken)
+                assertEquals("GET", take(server).method)
+                if (onPost) assertEquals("GET", take(server).method)
+                assertEquals(if (onPost) "POST" else "GET", take(server).method)
+                assertTrue(runBlocking { repo.retryHeldSale(offer) }.isFailure)
+            } finally { repo.close() }
+            val renewed = repository(server, storage, scope = auth.copy(generation = 2), grants = saleGrants)
+            try {
+                server.enqueue(json(absence(id.value)))
+                assertNull(runBlocking { renewed.checkHeldSaleForRecovery(id.value).getOrThrow() }.retry)
+                assertEquals("GET", take(server).method)
+                // Even a parked online event may be confirmed by a matching receipt, without replay.
+                server.enqueue(json(status(id.value, intent.computePayloadDigest().value)))
+                val confirmed = runBlocking { renewed.checkHeldSaleStatus(id.value).getOrThrow() }
+                assertEquals("CONFIRMED", confirmed.outboxStatus)
+                assertEquals("GET", take(server).method)
+                assertEquals(if (onPost) 5 else 4, server.requestCount)
+            } finally { renewed.close() }
+        }
+    }
+
+    @Test
+    fun firstAndRepeatedPostDenialsKeepOneSaleUntilExplicitAuthorizedRetry() = withFixture { server, file ->
+        val intent = withDatabase(file) { db ->
+            val storage = outbox(db)
+            val repo = repository(server, storage, grants = saleGrants)
+            val vm = TraderViewModel(repo)
+            try {
+                await(vm) { !it.isPaymentUnverifiedHold }
+                server.enqueue(json(catalog(null, "10.00")))
+                runBlocking { repo.refreshProducts().getOrThrow() }
+                assertEquals("GET", take(server).method)
+                val item = repo.getProducts().single()
+                vm.addProductToBasket(item, 1)
+                vm.selectSaleLineTax(item.id, null)
+                vm.updateCashInputText("20.00")
+                val id = ClientUuid.parse(vm.uiState.value.currentSaleClientEventId)
+                server.enqueue(json(absence(id.value)))
+                server.enqueue(salePermissionDenied())
+                vm.completeCashSale()
+                val held = await(vm) { it.isPaymentUnverifiedHold && !it.isSubmittingSale }
+                assertEquals("unknown_ack", held.activeReceipt?.outboxStatus)
+                assertTrue(held.isSaleRetryDenied)
+                assertEquals("GET", take(server).method)
+                val original = storage.getRecord(company, actor, device, id)!!
+                val profile = OnlineSaleIntentProfile.fromStrictJson(StrictJsonParser.parseObject(original.payloadBytes.decodeToString()))
+                assertEquals(profile.toWireRequestJson(), take(server).body.readUtf8())
+                server.enqueue(json(absence(id.value)))
+                vm.checkHeldSaleStatus()
+                assertNull(await(vm) { !it.isSubmittingSale }.heldSaleRetry)
+                assertEquals("GET", take(server).method)
+                assertEquals(4, server.requestCount)
+                profile
+            } finally { vm.viewModelScope.cancel(); repo.close() }
+        }
+        verifyRetryDenial(server, file, intent)
+    }
+
+    @Test
+    fun deniedRetryPostRequiresRenewedGrantsAndFreshChecks() = withFixture { server, file ->
+        verifyRetryDenial(server, file, interruptedSale(file))
+    }
+
+    private fun verifyRetryDenial(server: MockWebServer, file: File, intent: OnlineSaleIntentProfile) {
+        val start = server.requestCount
         val id = intent.clientEventId
         val digest = intent.computePayloadDigest().value
         val path = "/api/mobile/v2/companies/${company.value}/offline-events/${id.value}/status"
         withDatabase(file) { db ->
             val storage = outbox(db)
             val original = storage.getRecord(company, actor, device, id)!!
+            val tender = checkNotNull(storage.loadLocalTender(company, actor, device, id, digest))
+            assertEquals(0, BigDecimal("20.00").compareTo(tender.first.toBigDecimal()))
+            assertEquals(0, BigDecimal("10.00").compareTo(tender.second.toBigDecimal()))
             fun review(repo: ProductionTraderRepository): HeldSaleRetry? {
                 server.enqueue(json(absence(id.value)))
                 val result = runBlocking { repo.checkHeldSaleForRecovery(id.value).getOrThrow() }
                 assertLookup(server, path)
                 return result.retry
             }
-            val repo = repository(server, storage, grants = saleGrants)
+            val repo = repository(server, storage, scope = auth.copy(generation = 2), grants = saleGrants)
             try {
                 val choice = checkNotNull(review(repo))
-                if (onPost) server.enqueue(json(absence(id.value)))
-                server.enqueue(json("""{"error":{"code":"FORBIDDEN","message":"Denied"}}""").setResponseCode(403))
+                server.enqueue(json(absence(id.value)))
+                server.enqueue(salePermissionDenied())
                 runBlocking { repo.retryHeldSale(choice).getOrThrow() }
                 assertLookup(server, path)
-                if (onPost) assertEquals(intent.toWireRequestJson(), take(server).body.readUtf8())
+                assertEquals(intent.toWireRequestJson(), take(server).body.readUtf8())
                 val retained = storage.getRecord(company, actor, device, id)!!
                 assertEquals(OutboxStatus.UNKNOWN_ACK, retained.status)
                 assertNull(retained.deliveryState.claimToken)
                 assertNull(retained.deliveryState.claimExpiresAt)
                 assertTrue(original.payloadBytes.contentEquals(retained.payloadBytes))
-                assertEquals("20.00" to "10.00", storage.loadLocalTender(company, actor, device, id, digest))
+                assertEquals(tender, storage.loadLocalTender(company, actor, device, id, digest))
                 assertFalse(storage.isQueueLocked(company, actor, device))
                 assertTrue(runBlocking { repo.retryHeldSale(choice) }.isFailure)
+                val origin = "http://127.0.0.1:${server.port}"
+                val coordinator = com.example.data.mobile.sync.SaleSyncCoordinatorImpl(storage,
+                    HttpSaleSyncGateway(OkHttpTransport(origin, allowHttpLoopback = true), origin) { token })
+                coordinator.synchronizeScope(company, actor, device, batchSize = 1, onlyEventId = id)
+                assertEquals(start + 3, server.requestCount)
                 assertNull(review(repo)) // Own-event access cannot renew denied posting grants.
-                assertEquals(if (onPost) 4 else 3, server.requestCount)
+                assertEquals(start + 4, server.requestCount)
             } finally { repo.close() }
 
-            val restricted = repository(server, storage, scope = auth.copy(generation = 2),
+            val restricted = repository(server, storage, scope = auth.copy(generation = 3),
                 grants = saleGrants - "sales.invoice.post")
-            try { assertNull(review(restricted)) } finally { restricted.close() }
-            val renewed = repository(server, storage, scope = auth.copy(generation = 3), grants = saleGrants)
+            val vm = TraderViewModel(restricted)
+            try {
+                assertTrue(await(vm) { it.activeReceipt != null }.isSaleRetryDenied)
+                server.enqueue(json(absence(id.value)))
+                vm.checkHeldSaleStatus()
+                val held = await(vm) { !it.isSubmittingSale }
+                assertLookup(server, path)
+                assertTrue(held.isSaleRetryDenied)
+                assertNull(held.heldSaleRetry)
+                assertTrue(held.checkoutErrorEn.orEmpty().contains("permission"))
+                assertTrue(held.checkoutErrorAr.orEmpty().contains("صلاحية"))
+                assertEquals(start + 5, server.requestCount)
+            } finally { vm.viewModelScope.cancel(); restricted.close() }
+            val renewed = repository(server, storage, scope = auth.copy(generation = 4), grants = saleGrants)
             try {
                 val choice = checkNotNull(review(renewed))
                 server.enqueue(json(absence(id.value)))
@@ -905,6 +1005,8 @@ class ProductionSaleRecoveryTest {
                 assertEquals(intent.toWireRequestJson(), request.body.readUtf8())
                 assertLookup(server, path)
                 assertEquals("CONFIRMED", receipt.outboxStatus)
+                assertEquals(start + 9, server.requestCount)
+                assertTrue(original.payloadBytes.contentEquals(storage.getRecord(company, actor, device, id)!!.payloadBytes))
                 assertEquals(1, db.outboxDao().eventCount())
             } finally { renewed.close() }
         }

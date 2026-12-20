@@ -2515,7 +2515,15 @@ class ProductionTraderRepository(
         return invoice
     }
 
-    private fun heldInvoice(record: OutboxRecord): InvoiceRecord {
+    private fun heldInvoice(
+        record: OutboxRecord,
+        onlineIntent: OnlineSaleIntentProfile? = if (record.event.deviceLeaseId == null) retainedSaleIntent(record) else null
+    ): InvoiceRecord {
+        // A replacement workspace has its own grants. Re-evaluate the retained settlement
+        // even before the first status read, without relying on the previous session's flag.
+        if (onlineIntent != null && retryable(record) && !hasSaleExecutionGrants(onlineIntent)) {
+            deniedSaleRetryEventId = record.clientEventId
+        }
         val cached = _invoicesFlow.value.firstOrNull {
             it.clientEventId == record.clientEventId && it.salePayloadDigest == record.payloadDigest
         }
@@ -2526,7 +2534,7 @@ class ProductionTraderRepository(
             val event = OfflineSaleEventV2.fromStrictJson(root)
             recoverOfflineInvoice(record, event)
         } else {
-            recoverInvoice(record, retainedSaleIntent(record))
+            recoverInvoice(record, checkNotNull(onlineIntent))
         }
     }
 
@@ -2574,6 +2582,11 @@ class ProductionTraderRepository(
         }
     }
 
+    private fun hasSaleExecutionGrants(intent: OnlineSaleIntentProfile): Boolean =
+        "sales.invoice.create" in permissions && "sales.invoice.post" in permissions &&
+            (intent.payment.settlementMode == "unpaid" ||
+                ("money.receipt.create" in permissions && "money.receipt.allocate" in permissions))
+
     // Own-event status permission alone never authorizes execution. The server checks live grants
     // again under lock on POST. No offline lease, replacement cash account or new intent is used.
     private fun canRetryOnline(scope: CurrentAuthScope, intent: OnlineSaleIntentProfile): Boolean =
@@ -2582,10 +2595,9 @@ class ProductionTraderRepository(
             !isNetworkOffline && partialPaymentOnline() &&
             intent.currency == baseCurrency && intent.currencyMinorUnits == currencyMinorUnits &&
             intent.warehouseId == defaultWarehouse.id &&
-            "sales.invoice.create" in permissions && "sales.invoice.post" in permissions &&
+            hasSaleExecutionGrants(intent) &&
             (intent.payment.settlementMode == "unpaid" ||
-                (intent.payment.cashAccountId == approvedCashAccount.id && approvedCashAccount.currency == intent.currency &&
-                    "money.receipt.create" in permissions && "money.receipt.allocate" in permissions))
+                (intent.payment.cashAccountId == approvedCashAccount.id && approvedCashAccount.currency == intent.currency))
 
     internal suspend fun checkHeldSaleForRecovery(expectedEventId: String): Result<HeldSaleCheck> = withContext(ioDispatcher) {
         saleMutex.withLock {
@@ -2596,7 +2608,7 @@ class ProductionTraderRepository(
                 val eventId = ClientUuid.parse(expectedEventId)
                 val record = checkNotNull(outbox.getRecord(companyId, actorId, deviceId, eventId))
                 val intent = retainedSaleIntent(record)
-                val invoice = heldInvoice(record)
+                val invoice = heldInvoice(record, intent)
                 if (outbox.isQueueLocked(companyId, actorId, deviceId))
                     return@runCatching HeldSaleCheck(publishSale(invoice.withOutboxState(record)))
                 val coordinator = syncCoordinator ?: SaleSyncCoordinatorImpl(outbox, checkNotNull(saleSyncGateway))
@@ -2657,7 +2669,7 @@ class ProductionTraderRepository(
                         check((live.deliveryState.claimExpiresAt ?: 0L) > clock())
                     }
                 ) { confirmation = it }
-                if (result.membershipDenied && !result.authBlocked) deniedSaleRetryEventId = choice.eventId
+                if (result.salePermissionDenied) deniedSaleRetryEventId = choice.eventId
                 check(requireActiveScope() == review.scope)
                 val current = checkNotNull(outbox.getRecord(companyId, actorId, deviceId, eventId))
                 check(current.payloadDigest == choice.digest)
@@ -3221,9 +3233,10 @@ class ProductionTraderRepository(
                 saveInvoiceDisplayMetadata(outbox, clientEventId, digest.value, invoice)
                 requireActiveScope()
                 val coordinator = syncCoordinator ?: SaleSyncCoordinatorImpl(outbox, gateway)
-                coordinator.synchronizeScope(companyId, actorId, deviceId, batchSize = 1, onlyEventId = clientEventId) {
+                val result = coordinator.synchronizeScope(companyId, actorId, deviceId, batchSize = 1, onlyEventId = clientEventId) {
                     if (it.clientEventId == clientEventId) confirmation = it
                 }
+                if (result.salePermissionDenied) deniedSaleRetryEventId = clientEventId.value
             }
             is CaptureResult.Duplicate -> Unit
         }

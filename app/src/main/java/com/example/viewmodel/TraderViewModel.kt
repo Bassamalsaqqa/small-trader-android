@@ -2904,7 +2904,9 @@ class TraderViewModel(
     private fun showHeldSale(invoice: InvoiceRecord?, retry: HeldSaleRetry? = null, queueLocked: Boolean = false) {
         _uiState.update { current ->
             val locked = queueLocked || current.isSaleQueueLocked || invoice?.outboxStatus == "auth_blocked"
-            val denied = invoice?.clientEventId != null && invoice.clientEventId == recoverSales?.deniedSaleRetryEventId
+            val denied = !locked && invoice?.clientEventId != null &&
+                invoice.outboxStatus in setOf("pending", "unknown_ack", "in_flight") &&
+                invoice.clientEventId == recoverSales?.deniedSaleRetryEventId
             current.copy(
                 activeReceipt = invoice,
                 isSaleQueueLocked = locked,
@@ -2920,11 +2922,13 @@ class TraderViewModel(
                 isActionBusy = false,
                 checkoutErrorAr = when {
                     locked -> current.saleLockMessage(AppLanguage.AR)
+                    denied -> current.saleRetryDeniedMessage(AppLanguage.AR)
                     invoice?.outboxStatus == "rejected" -> "رُفض البيع. يلزم تأكيد معالجة النقد."
                     else -> "تعذر تأكيد حالة البيع. تحقق من حالة الدفع."
                 },
                 checkoutErrorEn = when {
                     locked -> current.saleLockMessage(AppLanguage.EN)
+                    denied -> current.saleRetryDeniedMessage(AppLanguage.EN)
                     invoice?.outboxStatus == "rejected" -> "Sale rejected. Cash handling needs acknowledgement."
                     else -> "Sale confirmation is unavailable. Check payment status."
                 }

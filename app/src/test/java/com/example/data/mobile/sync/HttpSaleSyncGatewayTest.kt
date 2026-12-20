@@ -86,6 +86,31 @@ class HttpSaleSyncGatewayTest {
         )) assertTrue(gateway(invalid).checkStatus(company, actor, device, event, hash, profile) is SyncStatusOutcome.TransientUnknown)
     }
 
+    @Test fun ambiguousOrMisplaced403NeverIdentifiesAnExecutionDenial() {
+        val profile = createProfile("full", "58.000000")
+        val hash = profile.computePayloadDigest()
+        val canonical = CanonicalJsonSerializer.serialize(profile).toByteArray()
+        val denied = """{"error":{"code":"SALE_PERMISSION_DENIED","message":"Denied"}}"""
+        fun forbidden(body: String, accepted: Boolean = false) = HttpSaleSyncGateway(object : ReadClientTransport {
+            override fun execute(request: TransportRequest) =
+                if (accepted && request.method == HttpMethod.POST) TransportResponse(201, body = "{}")
+                else TransportResponse(403, body = body)
+        }, "https://example.com") { "token" }
+
+        for (invalid in listOf(
+            "{}", """{"error":{"code":"SALE_PERMISSION_DENIED"}}""",
+            """{"error":{"code":"FORBIDDEN","message":"SALE_PERMISSION_DENIED"}}""",
+            """{"error":{"code":"UNKNOWN","message":"Denied"}}""",
+            """{"error":{"code":"SALE_PERMISSION_DENIED","message":"Denied","conflict_evidence":{}}}""",
+            """{"error":{"code":"SALE_PERMISSION_DENIED","message":"Denied","unexpected":true}}"""
+        )) assertTrue(forbidden(invalid).submitSale(company, actor, device, event, hash, canonical) is SyncSubmitOutcome.MembershipDenied)
+        val afterPost = forbidden(denied, accepted = true).submitSale(company, actor, device, event, hash, canonical)
+        assertTrue(afterPost is SyncSubmitOutcome.MembershipDenied)
+        val offline = com.example.data.mobile.outbox.OutboxTestFixtures.loadGoldenIntakeRequestV2().event
+        assertTrue(forbidden(denied).submitSale(offline.companyId, offline.actorId, offline.deviceId, offline.clientEventId,
+            offline.computePayloadDigest(), CanonicalJsonSerializer.serialize(offline).toByteArray()) is SyncSubmitOutcome.MembershipDenied)
+    }
+
     @Test fun timeoutAfter409KeepsHoldAndOffline409DoesNotQueryStatus() {
         val p = createProfile("full", "58.000000")
         var calls = 0

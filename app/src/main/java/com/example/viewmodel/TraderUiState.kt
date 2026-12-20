@@ -656,6 +656,11 @@ data class TraderUiState(
     val creditCeilingExcessIls: Double
         get() = creditCeilingExcessExact.toDouble()
 
+    internal fun saleRetryDeniedMessage(lang: AppLanguage) = lang.tr(
+        "ليس لديك صلاحية إعادة إرسال هذا البيع. اطلب من المدير مراجعة صلاحياتك، ثم سجّل الدخول من جديد وتحقّق من حالة البيع. لا تكرّر البيع أو تقبض المبلغ مرة أخرى.",
+        "You don’t have permission to retry this sale. Ask your manager to review your permissions, then sign back in and check the sale status. Do not repeat the sale or collect cash again."
+    )
+
     internal fun saleLockMessage(lang: AppLanguage) = lang.tr(
         "المبيعات مقفلة. لا تقبض أي مبلغ. اطلب من المدير مراجعة المبيعات على هذا الجهاز.",
         "Sales are locked. Do not collect cash. Ask your manager to review sales on this device."

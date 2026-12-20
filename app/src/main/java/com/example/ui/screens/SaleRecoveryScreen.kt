@@ -98,10 +98,7 @@ internal fun SaleRecoveryScreen(
                     "اطلب من المدير مراجعة هذا البيع باستخدام المرجع. لا تكرّر البيع. لا تقبض المبلغ مرة أخرى.",
                     "Ask your manager to review this sale using the reference. Do not repeat the sale. Do not collect cash again."
                 )
-                state.isSaleRetryDenied -> lang.tr(
-                    "اطلب من المدير مراجعة صلاحياتك، ثم سجّل الدخول من جديد وتحقّق من البيع. لا تقبض المبلغ مرة أخرى.",
-                    "Ask your manager to review your permissions, then sign back in and check this sale. Do not collect cash again."
-                )
+                state.isSaleRetryDenied -> state.saleRetryDeniedMessage(lang)
                 receipt?.outboxStatus == "conflict" -> lang.tr(
                     "راجع العملية مع المسؤول بهذا المرجع. لا تكرّر البيع أو القبض.",
                     "Review this reference with your manager. Do not repeat the sale or collect cash again."
