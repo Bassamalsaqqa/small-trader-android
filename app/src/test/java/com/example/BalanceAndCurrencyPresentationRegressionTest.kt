@@ -850,7 +850,11 @@ class BalanceAndCurrencyPresentationRegressionTest {
     fun delayedSupplierPaymentIsNotAnnouncedOnAnotherAccount() =
         confirmPaymentOutsideDirectory(switchParties = true)
 
-    private fun confirmPaymentOutsideDirectory(switchParties: Boolean) = runBlocking {
+    @Test
+    fun paymentOutsideTheLoadedDirectoryUsesTheVerifiedBalanceFromTheReceipt() =
+        confirmPaymentOutsideDirectory(switchParties = false, withBalance = true)
+
+    private fun confirmPaymentOutsideDirectory(switchParties: Boolean, withBalance: Boolean = false) = runBlocking {
         val posted = java.util.concurrent.CountDownLatch(1)
         val release = java.util.concurrent.CountDownLatch(if (switchParties) 1 else 0)
         val transport = object : ReadClientTransport {
@@ -858,8 +862,9 @@ class BalanceAndCurrencyPresentationRegressionTest {
                 if (request.method == HttpMethod.POST && request.path.endsWith("/suppliers/${supplierA.value}/payments")) {
                     posted.countDown()
                     check(release.await(10, java.util.concurrent.TimeUnit.SECONDS))
+                    val balance = if (withBalance) ""","balance_owed":"105.000000","advances":"0.000000"""" else ""
                     return TransportResponse(201, emptyMap(),
-                        """{"id":"SP-200","supplier_id":"${supplierA.value}","amount_exact":"15.000000","currency":"ILS","allocations":[]}""")
+                        """{"id":"SP-200","supplier_id":"${supplierA.value}","amount_exact":"15.000000","currency":"ILS","allocations":[]$balance}""")
                 }
                 return TransportResponse(503, emptyMap(), "{}")
             }
@@ -903,6 +908,12 @@ class BalanceAndCurrencyPresentationRegressionTest {
             return@runBlocking
         }
         assertEquals(party.id, state.selectedSupplierForDetail?.id)
+        if (withBalance) {
+            assertEquals(0, requireNotNull(state.selectedSupplierForDetail?.netBalanceExact).compareTo(BigDecimal("105")))
+            assertTrue(state.lastSupplierActionMessageEn.orEmpty().contains("105.00"))
+            assertTrue(state.lastSupplierActionMessageAr.orEmpty().contains("105.00"))
+            return@runBlocking
+        }
         assertNull(state.selectedSupplierForDetail?.netBalanceExact)
         assertTrue(state.lastSupplierActionMessageEn.orEmpty().contains("unavailable", ignoreCase = true))
         assertTrue(state.lastSupplierActionMessageAr.orEmpty().contains("غير متاح"))

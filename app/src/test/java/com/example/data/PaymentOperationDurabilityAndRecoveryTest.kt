@@ -879,7 +879,17 @@ class PaymentOperationDurabilityAndRecoveryTest {
     @Test
     fun delayedDenialCannotAppearOnAnotherSupplier() = verifyFromDirectory(supplierSide = true, leaveForDetail = true, deny = true)
 
-    private fun verifyFromDirectory(supplierSide: Boolean, leaveForDetail: Boolean = false, deny: Boolean = false) {
+    @Test
+    fun rejectionForAnotherSupplierCannotRestoreAnAlreadyVerifiedPayment() =
+        verifyFromDirectory(supplierSide = true, rejectOther = true)
+
+    private fun verifyFromDirectory(
+        supplierSide: Boolean,
+        leaveForDetail: Boolean = false,
+        deny: Boolean = false,
+        rejectOther: Boolean = false,
+        inspectFeedback: Boolean = false
+    ) {
         val party = if (supplierSide) "supplier" else "customer"
         val prefix = if (supplierSide) "supplier_pay" else "payment"
         val directory = if (supplierSide) TraderScreen.SUPPLIERS else TraderScreen.CUSTOMERS
@@ -895,6 +905,10 @@ class PaymentOperationDurabilityAndRecoveryTest {
             override fun execute(request: TransportRequest): TransportResponse {
                 if (request.method == HttpMethod.POST && request.path.endsWith("/payments")) {
                     posts.incrementAndGet()
+                    if (rejectOther && request.path.endsWith("/suppliers/${supplierB.value}/payments")) {
+                        return TransportResponse(422, mapOf("Content-Type" to "application/json"),
+                            """{"error":{"code":"VALIDATION_FAILED","message":"Insufficient cash in register"}}""")
+                    }
                     return TransportResponse(201, mapOf("Idempotency-Key" to "conflicting"), receipt)
                 }
                 if (!request.path.endsWith("/receipts/status")) return TransportResponse(404, emptyMap(), "{}")
@@ -962,16 +976,94 @@ class PaymentOperationDurabilityAndRecoveryTest {
                 composeTestRule.waitForIdle()
             }
             composeTestRule.onNodeWithTag("${party}_action_feedback_banner").assertExists()
+            if (inspectFeedback) {
+                assertFalse(vm.uiState.value.isSupplierActionError)
+                assertNull(vm.uiState.value.lastSupplierActionMessageAr)
+                assertNull(vm.uiState.value.lastSupplierActionMessageEn)
+            }
             if (!deny) {
-                composeTestRule.runOnIdle { open() }
+                if (rejectOther) {
+                    val other = supplier.copy(id = supplierB.value, nameEn = "Supplier B")
+                    composeTestRule.runOnIdle { vm.openSupplierPayment(other) }
+                    composeTestRule.waitForIdle()
+                    amount.performScrollTo().performTextReplacement("44")
+                    val rejected = operation()
+                    submit.assertIsEnabled().performClick()
+                    waitFor { posts.get() == 2 && !busy() && rejected != operation() }
+                    amount.performScrollTo().assertTextContains("44")
+                    composeTestRule.onNodeWithText("Cancel").performClick()
+                    composeTestRule.runOnIdle { vm.navigateTo(directory) }
+                    composeTestRule.waitForIdle()
+                    composeTestRule.runOnIdle { vm.selectSupplierForDetail(supplier) }
+                    composeTestRule.waitForIdle()
+                    composeTestRule.onNodeWithTag("open_pay_supplier_dialog_button").performScrollTo().performClick()
+                } else {
+                    composeTestRule.runOnIdle { open() }
+                }
                 composeTestRule.waitForIdle()
                 amount.performScrollTo().assertTextContains("")
                 note.performScrollTo().assertTextContains("")
                 submit.assertIsNotEnabled()
             }
-            assertEquals(1, posts.get())
+            assertEquals(if (rejectOther) 2 else 1, posts.get())
         } finally {
             gate.countDown()
+            db.close()
+        }
+    }
+
+    @Test
+    fun verificationRetiresUnconfirmedSupplierFeedback() =
+        verifyFromDirectory(supplierSide = true, inspectFeedback = true)
+
+    @Test
+    fun untouchedFullBalanceFollowsRefreshButManualAmountDoesNot() {
+        var supplier by mutableStateOf(Supplier(supplierA.value, "مورد", "Supplier", balanceOwedExact = BigDecimal("120")))
+        composeTestRule.setContent {
+            SmallTraderTheme {
+                PaySupplierDialog(supplier, AppLanguage.EN, {}, onPaySupplier = { _, _, _ -> error("preview only") })
+            }
+        }
+        val field = composeTestRule.onNodeWithTag("supplier_pay_amount_input")
+        field.performScrollTo().assertTextContains("120.00")
+        composeTestRule.onNodeWithTag("supplier_pay_note_input").performScrollTo().performTextInput("review")
+        supplier = supplier.copy(balanceOwedExact = BigDecimal("20"))
+        field.performScrollTo().assertTextContains("20.00")
+        supplier = supplier.copy(balanceOwedExact = null)
+        field.assertTextContains("")
+        composeTestRule.onNodeWithTag("confirm_supplier_payment_button").assertIsNotEnabled()
+        supplier = supplier.copy(balanceOwedExact = BigDecimal("45"))
+        field.assertTextContains("45.00").performTextReplacement("16")
+        supplier = supplier.copy(balanceOwedExact = BigDecimal("10"))
+        field.assertTextContains("16")
+        composeTestRule.onNodeWithTag("supplier_pay_note_input").performScrollTo().assertTextContains("review")
+    }
+
+    @Test
+    fun quickPayUsesTheSelectedSearchResultWhileTheDirectoryStillHasAnOlderAmount() {
+        server!!.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest) = MockResponse().setResponseCode(404).setBody("{}")
+        }
+        val db = OutboxDatabase.buildDatabase(context, dbFile.absolutePath, allowMainThreadQueries = true)
+        try {
+            val repo = newRepo(RoomMerchantCommandStore(db, cryptoEngine))
+            val stale = Supplier(supplierA.value, "مورد", "Supplier", balanceOwedExact = BigDecimal("120"))
+            val field = ProductionTraderRepository::class.java.getDeclaredField("_suppliersFlow")
+            field.isAccessible = true
+            @Suppress("UNCHECKED_CAST")
+            val directory = field.get(repo) as kotlinx.coroutines.flow.MutableStateFlow<List<Supplier>>
+            directory.value = listOf(stale)
+            val vm = TraderViewModel(repo)
+            composeTestRule.setContent { com.example.SmallTraderApp(vm) }
+            composeTestRule.waitUntil(5_000) {
+                org.robolectric.shadows.ShadowLooper.idleMainLooper()
+                vm.uiState.value.suppliers.any { it.id == stale.id }
+            }
+            composeTestRule.runOnIdle { vm.openSupplierPayment(stale.copy(balanceOwedExact = BigDecimal("20"))) }
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithTag("supplier_pay_amount_input").performScrollTo().assertTextContains("20.00")
+            assertEquals(BigDecimal("20"), vm.uiState.value.selectedSupplierForDetail?.netBalanceExact)
+        } finally {
             db.close()
         }
     }
