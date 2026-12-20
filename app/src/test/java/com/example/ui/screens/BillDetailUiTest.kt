@@ -315,6 +315,32 @@ class BillDetailUiTest {
         }
     }
 
+    @Test
+    fun supplierAccountIsNeverInferredFromOneBillOrShownWithoutAccess() {
+        val supplier = Supplier("s", "المورّد", "Supplier", balanceOwedExact = BigDecimal("251.90"), advancesExact = BigDecimal("150"))
+        val party = mutableStateOf<Supplier?>(null)
+        val allowed = mutableStateOf(true)
+        val grants = state.currentSession.permissions.orEmpty() + "money.vendor_payment.create"
+        ui.setContent {
+            val session = state.currentSession.copy(permissions = if (allowed.value) grants else grants - "vendors.view")
+            SmallTraderTheme(darkTheme = false, isRtl = false) {
+                PurchaseBillDetailView(
+                    bill = summary.copy(summaryOnly = false), supplier = party.value, state = state.copy(currentSession = session),
+                    lang = AppLanguage.EN, onBack = {}, onSupplier = {}, onConfirmPhysicalGoodsReceipt = null
+                )
+            }
+        }
+        ui.onNodeWithText("Balance unavailable", substring = true).assertExists()
+        ui.runOnIdle { party.value = supplier.copy(id = "other") }
+        ui.onNodeWithText("Balance unavailable", substring = true).assertExists()
+        ui.onNodeWithText("101.90", substring = true).assertDoesNotExist()
+        ui.runOnIdle { party.value = supplier }
+        ui.onNodeWithText("101.90", substring = true).assertExists()
+        ui.runOnIdle { allowed.value = false }
+        ui.onNodeWithText("101.90", substring = true).assertDoesNotExist()
+        ui.onNodeWithText("150.00", substring = true).assertDoesNotExist()
+    }
+
     @Test fun clearedReturnEnglish() = clearedReturn(AppLanguage.EN)
     @Test fun clearedReturnArabic() = clearedReturn(AppLanguage.AR)
 

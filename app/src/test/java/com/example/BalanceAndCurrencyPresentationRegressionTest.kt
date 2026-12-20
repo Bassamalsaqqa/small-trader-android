@@ -67,6 +67,7 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
+import org.junit.Assert.assertNull
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -624,7 +625,8 @@ class BalanceAndCurrencyPresentationRegressionTest {
         val supplier = Supplier(id = supplierA.value, nameEn = "West", nameAr = "الغرب", balanceOwedExact = BigDecimal("914.25"))
         val state = TraderUiState(
             currentSession = ownerSession.copy(permissions = setOf("vendors.view", "money.vendor_payment.create")),
-            language = AppLanguage.EN, businessInfo = jodBusiness, suppliers = listOf(supplier), selectedSupplierForDetail = supplier
+            language = AppLanguage.EN, businessInfo = jodBusiness, suppliers = listOf(supplier), selectedSupplierForDetail = supplier,
+            lastSupplierActionMessageEn = "Paid 914.25 JOD"
         )
         var prepared = false
         composeTestRule.setContent {
@@ -696,6 +698,21 @@ class BalanceAndCurrencyPresentationRegressionTest {
         composeTestRule.onNodeWithTag("suppliers_directory_list").performScrollToNode(hasTestTag("supplier_row_s_adv_sub"))
         composeTestRule.onNodeWithTag("supplier_row_s_adv_sub").assertIsDisplayed()
         composeTestRule.onNodeWithTag("supplier_row_s_pos_sub").assertDoesNotExist()
+    }
+
+    @Test
+    fun supplierDetailReflectsTheSamePayableAfterAdvancesAsTheDirectory() {
+        val supplier = Supplier(supplierA.value, "الغرب", "West", balanceOwedExact = BigDecimal("120"), advancesExact = BigDecimal("15"))
+        val state = TraderUiState(
+            currentSession = ownerSession, language = AppLanguage.EN, businessInfo = jodBusiness,
+            suppliers = listOf(supplier), selectedSupplierForDetail = supplier
+        )
+        composeTestRule.setContent {
+            SmallTraderTheme(darkTheme = false, isRtl = false) {
+                SupplierDetailScreen(state = state, onBack = {}, onOpenReceivePurchaseDialog = {})
+            }
+        }
+        composeTestRule.onNodeWithTag("supplier_detail_balance_value").assertTextContains("105.00 JOD", substring = true)
     }
 
     @Test
@@ -825,6 +842,72 @@ class BalanceAndCurrencyPresentationRegressionTest {
     // -------------------------------------------------------------------------
     // 6. TraderViewModel Payment Feedback & Statement Formatting + CashPayment Bill Chip Exactness
     // -------------------------------------------------------------------------
+    @Test
+    fun paymentOutsideTheLoadedDirectoryDoesNotLeaveThePreviousSupplierDebtVisible() =
+        confirmPaymentOutsideDirectory(switchParties = false)
+
+    @Test
+    fun delayedSupplierPaymentIsNotAnnouncedOnAnotherAccount() =
+        confirmPaymentOutsideDirectory(switchParties = true)
+
+    private fun confirmPaymentOutsideDirectory(switchParties: Boolean) = runBlocking {
+        val posted = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(if (switchParties) 1 else 0)
+        val transport = object : ReadClientTransport {
+            override fun execute(request: TransportRequest): TransportResponse {
+                if (request.method == HttpMethod.POST && request.path.endsWith("/suppliers/${supplierA.value}/payments")) {
+                    posted.countDown()
+                    check(release.await(10, java.util.concurrent.TimeUnit.SECONDS))
+                    return TransportResponse(201, emptyMap(),
+                        """{"id":"SP-200","supplier_id":"${supplierA.value}","amount_exact":"15.000000","currency":"ILS","allocations":[]}""")
+                }
+                return TransportResponse(503, emptyMap(), "{}")
+            }
+        }
+        val repo = ProductionTraderRepository.forTesting(
+            apiClient = MobileMerchantApiClient(transport, "https://api.example.com") { validToken },
+            companyId = companyA, actorId = actorA, deviceId = deviceA,
+            commandStore = InMemoryMerchantCommandStore(), permissions = ownerSession.permissions!!
+        )
+        val vm = TraderViewModel(repo)
+        vm.switchUserSession(ownerSession)
+        val party = Supplier(supplierA.value, "مورد", "Supplier", balanceOwedExact = BigDecimal("120"))
+        vm.openSupplierPayment(party)
+        assertEquals(party.id, vm.uiState.value.selectedSupplierForDetail?.id)
+        val done = kotlinx.coroutines.CompletableDeferred<Result<com.example.model.SupplierPayment>>()
+        vm.paySupplierAmountExactResult(party.id, BigDecimal("15.00"), "partial", vm.uiState.value.draftSupplierPaymentOperationId) {
+            done.complete(it)
+        }
+        val other = Supplier(customerA.value, "الثاني", "Other", balanceOwedExact = BigDecimal("41"))
+        if (switchParties) {
+            try {
+                composeTestRule.waitUntil(5_000) {
+                    org.robolectric.shadows.ShadowLooper.idleMainLooper()
+                    posted.count == 0L
+                }
+                vm.selectSupplierForDetail(other)
+            } finally {
+                release.countDown()
+            }
+        }
+        composeTestRule.waitUntil(5_000) {
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            done.isCompleted
+        }
+        assertTrue(done.await().isSuccess)
+        val state = vm.uiState.value
+        if (switchParties) {
+            assertEquals(other, state.selectedSupplierForDetail)
+            assertNull(state.lastSupplierActionMessageAr)
+            assertNull(state.lastSupplierActionMessageEn)
+            return@runBlocking
+        }
+        assertEquals(party.id, state.selectedSupplierForDetail?.id)
+        assertNull(state.selectedSupplierForDetail?.netBalanceExact)
+        assertTrue(state.lastSupplierActionMessageEn.orEmpty().contains("unavailable", ignoreCase = true))
+        assertTrue(state.lastSupplierActionMessageAr.orEmpty().contains("غير متاح"))
+    }
+
     @Test
     fun viewModelPaymentFeedbackAndStatementText_preserveJodSubCentAndHistoricalCurrency() = runBlocking {
         val transport = object : ReadClientTransport {
