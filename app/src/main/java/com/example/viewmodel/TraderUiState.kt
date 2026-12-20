@@ -223,6 +223,7 @@ data class TraderUiState(
     // Suppliers & Purchasing
     val suppliers: List<Supplier> = emptyList(),
     val suppliersHasMore: Boolean = false,
+    val supplierDirectoryRevision: Long = 0,
     val supplierSearchQuery: String = "",
     val supplierSearchHasMore: Boolean = false,
     val supplierSearchResults: List<Supplier>? = null,

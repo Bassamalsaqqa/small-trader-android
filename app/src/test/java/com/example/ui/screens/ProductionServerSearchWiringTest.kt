@@ -357,6 +357,11 @@ class ProductionServerSearchWiringTest {
         val changed = vm.uiState.value.customerSearchResults!!.single()
         assertEquals(null, changed.phone)
         assertEquals(null, changed.code)
+        vm.searchCustomers("")
+        advanceUntilIdle()
+        val cached = vm.uiState.value.customers.single { it.id == changed.id }
+        assertEquals(null, cached.phone)
+        assertEquals(null, cached.code)
 
         vm.searchCustomers("name")
         advanceUntilIdle()
@@ -400,6 +405,96 @@ class ProductionServerSearchWiringTest {
         advanceUntilIdle()
         assertEquals(null, vm.uiState.value.customerSearchResults)
         assertEquals("Selected customer must survive clearing search", "01JMBCST000000000000008500", vm.uiState.value.selectedCustomer?.id)
+    }
+
+    private fun partyRepository(transport: ReadClientTransport): ProductionTraderRepository =
+        ProductionTraderRepository.forTesting(
+            apiClient = MobileMerchantApiClient(transport, "https://api.example.com") { validToken },
+            companyId = companyId, actorId = actorId, deviceId = deviceId,
+            commandStore = InMemoryMerchantCommandStore(),
+            authScopeProvider = { validScope },
+            permissions = setOf("customers.view", "vendors.view", "sales.invoice.create"),
+            ioDispatcher = testDispatcher
+        )
+
+    @Test
+    fun deniedCustomerSearchRetiresTheLoadedDirectoryAndSelection() = revokedPartySearch(false)
+
+    @Test
+    fun deniedSupplierSearchRetiresOnlyTheSupplierDirectory() = revokedPartySearch(true)
+
+    private fun revokedPartySearch(supplier: Boolean) = runTest(testDispatcher) {
+        val id = "01JMBCST000000000000008500"
+        var deny = false
+        val transport = object : ReadClientTransport {
+            override fun execute(request: TransportRequest): TransportResponse {
+                val kind = request.path.substringAfterLast('/')
+                if (kind != "customers" && kind != "suppliers") return TransportResponse(404, emptyMap(), "{}")
+                if (deny && (kind == "suppliers") == supplier) return TransportResponse(403, emptyMap(),
+                    """{"error":{"code":"FORBIDDEN","message":"Directory access unavailable"}}""")
+                val row = """{"id":"$id","name":"Nour","code":"A10","phone":null,"is_walk_in":false}"""
+                return TransportResponse(200, emptyMap(),
+                    """{"company_id":"${companyId.value}","generated_at":"2026-11-22T10:00:00Z","$kind":[$row],"has_more":false,"next_cursor":null}""")
+            }
+        }
+        val repo = partyRepository(transport)
+        repo.refreshCustomers().getOrThrow()
+        repo.refreshSuppliers().getOrThrow()
+        val vm = TraderViewModel(repo)
+        advanceUntilIdle()
+        val customer = vm.uiState.value.customers.single()
+        val vendor = vm.uiState.value.suppliers.single()
+        if (supplier) vm.selectSupplierForDetail(vendor) else vm.assignCustomerToSale(customer)
+        advanceUntilIdle()
+        deny = true
+        fun search(term: String) = if (supplier) vm.searchSuppliers(term) else vm.searchCustomers(term)
+        search("Nour")
+        advanceUntilIdle()
+        assertNotNull(if (supplier) vm.uiState.value.supplierSearchError else vm.uiState.value.customerSearchError)
+        search("")
+        advanceUntilIdle()
+        assertFalse(vm.uiState.value.isScopeInvalidated)
+        if (supplier) {
+            assertTrue(repo.getSuppliers().isEmpty())
+            assertTrue(vm.uiState.value.suppliers.isEmpty())
+            vm.selectSupplierForDetail(vendor)
+            assertEquals(null, vm.uiState.value.selectedSupplierForDetail)
+            assertEquals(customer, vm.uiState.value.customers.single())
+        } else {
+            assertTrue(repo.getCustomers().isEmpty())
+            assertTrue(vm.uiState.value.customers.isEmpty())
+            vm.assignCustomerToSale(customer)
+            assertEquals(null, vm.uiState.value.selectedCustomer)
+            assertTrue(vm.uiState.value.needsCustomerDecision)
+            assertEquals(vendor, vm.uiState.value.suppliers.single())
+        }
+        deny = false
+        if (supplier) repo.refreshSuppliers().getOrThrow() else repo.refreshCustomers().getOrThrow()
+        advanceUntilIdle()
+        assertEquals(id, vm.uiState.value.suppliers.single().id)
+        assertEquals(id, vm.uiState.value.customers.single().id)
+    }
+
+    @Test
+    fun walkInFromSearchRemainsWalkInWhenItsUncachedDetailOmitsTheFlag() = runTest(testDispatcher) {
+        val walkIn = "01JMB000000000000000000005"
+        val repo = partyRepository(object : ReadClientTransport {
+            override fun execute(request: TransportRequest): TransportResponse {
+                val data = if (request.path.endsWith("/customers")) {
+                    """{"company_id":"${companyId.value}","generated_at":"2026-11-22T10:00:00Z","customers":[{"id":"$walkIn","name":"Cash","phone":null,"code":null,"is_walk_in":true}],"has_more":false,"next_cursor":null}"""
+                } else """{"id":"$walkIn","name":"Cash","phone":null,"currency":"ILS","balance":"0.00"}"""
+                return TransportResponse(200, emptyMap(), data)
+            }
+        })
+        val vm = TraderViewModel(repo)
+        vm.searchCustomers("Cash")
+        advanceUntilIdle()
+        val row = vm.uiState.value.customerSearchResults!!.single()
+        assertTrue(row.isWalkIn)
+        vm.assignCustomerToSale(row)
+        advanceUntilIdle()
+        assertTrue(repo.getCustomers().single().isWalkIn)
+        assertTrue(vm.uiState.value.selectedCustomer!!.isWalkIn)
     }
 
     private fun ProductCatalogItem.toJsonString(): String =

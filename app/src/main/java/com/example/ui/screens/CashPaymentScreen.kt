@@ -1700,6 +1700,10 @@ private fun PartialPaymentAction(
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(review.customer.name(lang))
+                    Text(
+                        partyReference(review.customer.id, review.customer.code, review.customer.phone),
+                        style = MaterialTheme.typography.bodyMedium
+                    )
                     Text(lang.tr("المقبوض نقداً: $paid", "Cash received: $paid"))
                     Text(lang.tr("المتبقي على حساب الزبون: $due", "Balance due on account: $due"))
                 }

@@ -126,9 +126,12 @@ internal fun <T> PartyDirectory(
     val rows = remember(matches, filter) {
         if (filter == BalanceGroup.ALL) matches else matches.filter { it.balance?.signum() == filter.sign }
     }
-    // A return from detail can restore the field after the server query was cleared.
-    LaunchedEffect(state.pendingAction, state.currentSession.id) {
-        if (state.pendingAction == null && remote && !current) onSearch?.invoke(query)
+    // The bill picker borrows supplier search. Restore the directory query only after it closes.
+    val billOpen = !customer && state.isReceivePurchaseDialogOpen
+    LaunchedEffect(state.pendingAction, state.currentSession.id, billOpen) {
+        if (!billOpen && !state.isScopeInvalidated && state.pendingAction == null && remote && !current) {
+            onSearch?.invoke(query)
+        }
     }
     fun search(value: String) {
         query = value

@@ -317,7 +317,7 @@ class DodyUiReviewRegressionTest {
         assertEquals(0, composeTestRule.onAllNodesWithText("ILS", substring = true).fetchSemanticsNodes().size)
 
         // Customer collapsed subtitle & dock subtotal/discount use BiDi + business currency
-        composeTestRule.onNodeWithText("\u206612.50 JOD\u2069 • 0795556666").assertIsDisplayed()
+        composeTestRule.onNodeWithText("\u206612.50 JOD\u2069 • \u2066#ev_jod\u2069 · \u20660795556666\u2069").assertIsDisplayed()
         composeTestRule.onNodeWithText("Subtotal: \u206650.00 JOD\u2069").assertIsDisplayed()
         composeTestRule.onNodeWithText("Discount: - \u206650.00 JOD\u2069").assertIsDisplayed()
 

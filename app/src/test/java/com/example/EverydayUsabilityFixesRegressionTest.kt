@@ -1005,6 +1005,9 @@ class EverydayUsabilityFixesRegressionTest {
             )
             // 2) Customer A detail GET fails 403 too (selectCustomerForDetail launches both)
             transport.responses.addLast(TransportResponse(403, emptyMap(), """{}"""))
+            // The detail denial withdraws directory access. A fresh list permits reopening.
+            transport.responses.addLast(TransportResponse(200, emptyMap(),
+                """{"company_id":"${companyId.value}","generated_at":"2026-11-22T10:00:00Z","customers":[{"id":"${custAId.value}","name":"Cust A","code":null,"phone":null,"is_walk_in":false}],"has_more":false,"next_cursor":null}"""))
             // 3) Retry Customer A statement -> 200 OK
             transport.responses.addLast(
                 TransportResponse(
@@ -1013,6 +1016,8 @@ class EverydayUsabilityFixesRegressionTest {
                     """{"customer_id":"${custAId.value}","customer_name":"Cust A","from_date":null,"to_date":null,"currencies":{"ILS":{"currency":"ILS","opening_balance":"0.00","closing_balance":"55.00","total_debits":"55.00","total_credits":"0.00","entries":[{"date":"2026-11-18","type":"invoice","number":"INV-1","reference":null,"description":"Sale","debit":"55.00","credit":"0.00","balance":"55.00"}],"aging":{"current":"55.00","days_1_30":"0.00","days_31_60":"0.00","days_61_90":"0.00","days_90_plus":"0.00","total":"55.00"}}}}"""
                 )
             )
+            transport.responses.addLast(TransportResponse(200, emptyMap(),
+                """{"id":"${custAId.value}","name":"Cust A","currency":"ILS","balance":"10.00"}"""))
             // 4) Product history 403 Forbidden -> must NOT invalidate scope or leak secret text
             transport.responses.addLast(
                 TransportResponse(
@@ -1051,12 +1056,17 @@ class EverydayUsabilityFixesRegressionTest {
             assertFalse(vm.uiState.value.customerStatementError.orEmpty().contains("secret internal sql trace diagnostic"))
             assertNull(vm.uiState.value.selectedCustomerStatement)
 
-            // Retry loads statement cleanly
-            vm.loadCustomerStatement(custA.id)
+            assertNull(vm.uiState.value.selectedCustomerForDetail)
+            vm.selectCustomerForDetail(custA)
+            assertNull(vm.uiState.value.selectedCustomerForDetail)
+            wireRepo.refreshCustomers().getOrThrow()
+            advanceUntilIdle()
+            vm.selectCustomerForDetail(wireRepo.getCustomers().single())
             advanceUntilIdle()
             assertFalse(vm.uiState.value.isLoadingCustomerStatement)
             assertNull(vm.uiState.value.customerStatementError)
             assertNotNull(vm.uiState.value.selectedCustomerStatement)
+            assertEquals(custA.id, vm.uiState.value.selectedCustomerStatement?.customerId)
 
             // Product stock history 403 Forbidden check
             val prod = Product(

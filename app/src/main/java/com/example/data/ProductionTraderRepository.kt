@@ -249,6 +249,7 @@ class ProductionTraderRepository(
         isReceiptStatusChecked: Boolean = false,
         reviewedReceipts: Set<String> = emptySet(),
         validateResponse: ((StrictJsonObject) -> Result<StrictJsonObject>)? = null,
+        onLocalReplay: (() -> Unit)? = null,
         postAction: suspend (key: String) -> Result<StrictJsonObject>
     ): Result<StrictJsonObject> {
         val scopeBefore = requireActiveScope()
@@ -298,7 +299,7 @@ class ProductionTraderRepository(
                     onSuccess = { validateResponse?.invoke(it) ?: Result.success(it) },
                     onFailure = { Result.failure(it) }
                 )
-                val error = validation.exceptionOrNull() ?: return validation
+                val error = validation.exceptionOrNull() ?: return validation.also { onLocalReplay?.invoke() }
                 if (paymentForm != null) {
                     commandStore.reopenInvalidCompletedCommand(
                         paymentForm, record, error.message ?: "Invalid cached payment response"
@@ -719,8 +720,23 @@ class ProductionTraderRepository(
 
     private val _customersHasMoreFlow = MutableStateFlow<Boolean>(false)
     override val customersHasMoreFlow: StateFlow<Boolean> = _customersHasMoreFlow.asStateFlow()
+    private val customerReads = DirectoryAccess {
+        _customersFlow.value = emptyList()
+        _customersHasMoreFlow.value = true
+    }
+    private val supplierReads = DirectoryAccess {
+        _suppliersFlow.value = emptyList()
+        _suppliersHasMoreFlow.value = true
+    }
+    internal val customerDirectoryAccess = customerReads.state
+    internal val supplierDirectoryAccess = supplierReads.state
 
-    private val supplierBalanceReads = SupplierBalanceReads()
+    private val supplierBalanceReads = BalanceReads<Supplier, SupplierBalance>(
+        Supplier::id, { SupplierBalance(it.balanceOwedExact, it.advancesExact) }, Supplier::withBalance
+    )
+    private val customerBalanceReads = BalanceReads<Customer, BigDecimal>(
+        Customer::id, Customer::balanceExact, { row, balance -> row.copy(balanceExact = balance) }
+    )
     private val supplierRevisions = ConcurrentHashMap<String, AtomicLong>()
     private val supplierLocks = ConcurrentHashMap<String, Any>()
     private fun getSupplierLock(supplierId: String): Any = supplierLocks.computeIfAbsent(supplierId) { Any() }
@@ -863,7 +879,8 @@ class ProductionTraderRepository(
     override suspend fun refreshCustomers(): Result<Unit> = withContext(ioDispatcher) {
         try {
             val scope = requireActiveScope()
-            val page = apiClient.getCustomers(companyId, limit = 50).getOrThrow()
+            val revision = customerReads.start()
+            val page = customerReads.check(apiClient.getCustomers(companyId, limit = 50)).getOrThrow()
             check(requireActiveScope() == scope) { "Session changed during customer refresh" }
             require(page.companyId == companyId)
             val mapped = page.customers.map { item ->
@@ -877,12 +894,14 @@ class ProductionTraderRepository(
                     balanceExact = null,
                     creditLimitExact = null,
                     totalPurchasesExact = null,
-                    isWalkIn = item.isWalkIn,
+                    isWalkIn = item.isWalkIn || item.id == walkInCustomerId,
                     code = item.code
                 )
             }
-            _customersFlow.value = mapped
-            _customersHasMoreFlow.value = page.hasMore
+            customerReads.publish(revision) {
+                _customersFlow.value = mapped
+                _customersHasMoreFlow.value = page.hasMore
+            }
             Result.success(Unit)
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
@@ -901,7 +920,8 @@ class ProductionTraderRepository(
             return@withContext Result.success(PartyPage(_customersFlow.value))
         }
         try {
-            val res = apiClient.getCustomers(companyId, search = trimmed, limit = 30, cursor = cursor)
+            val revision = customerReads.start()
+            val res = customerReads.check(apiClient.getCustomers(companyId, search = trimmed, limit = 30, cursor = cursor))
             if (res.isSuccess) {
                 kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.let { if (!it.isActive) throw kotlinx.coroutines.CancellationException() }
                 check(requireActiveScope() == before) { "Session changed during customer search" }
@@ -920,13 +940,23 @@ class ProductionTraderRepository(
                         balanceExact = existing?.balanceExact,
                         creditLimitExact = existing?.creditLimitExact,
                         totalPurchasesExact = existing?.totalPurchasesExact,
-                        isWalkIn = item.isWalkIn,
+                        isWalkIn = item.isWalkIn || item.id == walkInCustomerId,
                         code = item.code,
                         isDetailLoaded = existing?.isDetailLoaded ?: false
                     )
                 }
                 val next = page.nextCursor.takeIf { page.hasMore && it != cursor }
-                Result.success(PartyPage(list.distinctBy(Customer::id), page.hasMore, next))
+                customerReads.publish(revision) {
+                    val matches = list.associateBy(Customer::id)
+                    _customersFlow.update { rows ->
+                        rows.map { row ->
+                            val fresh = matches[row.id] ?: return@map row
+                            row.copy(nameAr = fresh.nameAr, nameEn = fresh.nameEn, phone = fresh.phone,
+                                code = fresh.code, isWalkIn = fresh.isWalkIn)
+                        }
+                    }
+                    Result.success(PartyPage(list.distinctBy(Customer::id), page.hasMore, next))
+                }
             } else {
                 Result.failure(res.exceptionOrNull() ?: RuntimeException("Failed to search customers"))
             }
@@ -1123,7 +1153,8 @@ class ProductionTraderRepository(
         val before = requireActiveScope()
         val read = supplierBalanceReads.start()
         try {
-            val res = apiClient.getSuppliers(companyId, search = search)
+            val revision = supplierReads.start()
+            val res = supplierReads.check(apiClient.getSuppliers(companyId, search = search))
             if (res.isSuccess) {
                 kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.let { if (!it.isActive) throw kotlinx.coroutines.CancellationException() }
                 check(requireActiveScope() == before) { "Session changed during supplier refresh" }
@@ -1139,8 +1170,10 @@ class ProductionTraderRepository(
                     }
                     if (search.isNullOrBlank()) {
                         supplierBalanceReads.publish(read, list) { current ->
-                            _suppliersHasMoreFlow.value = hasMore
-                            _suppliersFlow.value = current
+                            supplierReads.publish(revision) {
+                                _suppliersHasMoreFlow.value = hasMore
+                                _suppliersFlow.value = current
+                            }
                         }
                     }
                 }
@@ -1172,7 +1205,8 @@ class ProductionTraderRepository(
         }
         val read = supplierBalanceReads.start()
         try {
-            val res = apiClient.getSuppliers(companyId, search = trimmed, limit = 50)
+            val revision = supplierReads.start()
+            val res = supplierReads.check(apiClient.getSuppliers(companyId, search = trimmed, limit = 50))
             if (res.isSuccess) {
                 kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.let { if (!it.isActive) throw kotlinx.coroutines.CancellationException() }
                 check(requireActiveScope() == before) { "Session changed during supplier search" }
@@ -1185,10 +1219,12 @@ class ProductionTraderRepository(
                     }
                 } else emptyList()
                 supplierBalanceReads.publish(read, list) { current ->
-                    val matches = current.associateBy(Supplier::id)
-                    _suppliersFlow.update { directory -> directory.map { matches[it.id] ?: it } }
-                    val more = (root.properties["has_more"] as? StrictJsonBoolean)?.value == true
-                    Result.success(PartyPage(current.distinctBy(Supplier::id), more))
+                    supplierReads.publish(revision) {
+                        val matches = current.associateBy(Supplier::id)
+                        _suppliersFlow.update { directory -> directory.map { matches[it.id] ?: it } }
+                        val more = (root.properties["has_more"] as? StrictJsonBoolean)?.value == true
+                        Result.success(PartyPage(current.distinctBy(Supplier::id), more))
+                    }
                 }
             } else {
                 Result.failure(res.exceptionOrNull() ?: RuntimeException("Failed to search suppliers"))
@@ -2323,6 +2359,7 @@ class ProductionTraderRepository(
         if (debtor != null && invoice.outboxStatus == "CONFIRMED" && invoice.remainingDebitExact.signum() > 0) {
             synchronized(getCustomerLock(debtor)) {
                 incrementCustomerRevision(debtor)
+                customerBalanceReads.payment(debtor, null)
                 _customersFlow.update { customers ->
                     customers.map { if (it.id == debtor) it.copy(balanceExact = null, isDetailLoaded = false) else it }
                 }
@@ -3277,39 +3314,26 @@ class ProductionTraderRepository(
             val unallocatedAmount = parsedFields.unallocatedAmount
             val parsedAllocations = parsedFields.allocations
 
-            // Authoritative customer detail from server with strict session recheck
-            val snapshotBalance = snapshot.customerBalance()
-
-            val getCustomerRes = if (snapshotBalance == null) {
-                val beforeFollowup = requireActiveScope()
-                val res = apiClient.getCustomer(companyId, ServerUlid.parse(customerId))
-                if (requireActiveScope() != beforeFollowup) {
-                    throw SecurityException("Authenticated scope changed during customer balance refresh")
-                }
-                res
-            } else null
-
-            val refreshFailed = getCustomerRes != null && getCustomerRes.isFailure
-            val serverCustomerObj = getCustomerRes?.getOrNull()
+            // A local replay confirms the same operation offline. It adds no balance observation.
+            val localReplay = parsedFields.origin == PaymentOrigin.LOCAL_REPLAY
+            val observed = if (localReplay) null else {
+                snapshot.takeIf { parsedFields.origin == PaymentOrigin.NEW }?.customerBalance()
+                    ?: currentPaymentParty(customerId, supplier = false)?.customerBalance()
+            }
 
             val authoritativeBalanceExact: BigDecimal? = synchronized(getCustomerLock(customerId)) {
                 val currentRevision = getCustomerRevision(customerId)
                 val isLatest = (currentRevision == postPaymentRevision) || (inFlightCounter.get() == 1 && currentRevision <= postPaymentRevision)
-                val authBalance = snapshotBalance
-                    ?: serverCustomerObj?.properties?.get("balance").toNullableBigDecimal()
-                    ?: serverCustomerObj?.properties?.get("balance_ils").toNullableBigDecimal()
-
-                if (isLatest) {
+                if (!localReplay && isLatest) {
                     incrementCustomerRevision(customerId)
-                    val publishedBalance = if (refreshFailed) null else authBalance
+                    customerBalanceReads.payment(customerId, observed)
                     _customersFlow.update { list ->
                         list.map { c ->
-                            if (c.id == customerId) c.copy(balanceExact = publishedBalance) else c
+                            if (c.id == customerId) c.copy(balanceExact = observed) else c
                         }
                     }
-                    publishedBalance
+                    observed
                 } else {
-                    // Older payment cannot clear newer state! Leave existing state in _customersFlow
                     _customersFlow.value.firstOrNull { it.id == customerId }?.balanceExact
                 }
             }
@@ -3566,6 +3590,7 @@ class ProductionTraderRepository(
                     nameAr = serverName,
                     nameEn = serverName,
                     phone = authoritativePhone,
+                    code = if ("code" in response.properties) response.properties["code"].toNullableString() else current.code,
                     addressAr = authoritativeAddressAr,
                     addressEn = authoritativeAddressAr,
                     creditLimitExact = if (updateCreditLimit) authoritativeCreditLimit else current.creditLimitExact
@@ -3639,8 +3664,10 @@ class ProductionTraderRepository(
         val creditLimitRevisionBefore = getCreditLimitRevision(customerId)
         val revisionBefore = getCustomerRevision(customerId)
         val inFlightBefore = customerInFlightPayments[customerId]?.get() ?: 0
+        val read = customerBalanceReads.start()
         try {
-            val res = apiClient.getCustomer(companyId, ulid)
+            val access = customerReads.start()
+            val res = customerReads.check(apiClient.getCustomer(companyId, ulid))
             if (res.isFailure) {
                 return@withContext Result.failure(res.exceptionOrNull() ?: RuntimeException("Failed to get customer detail"))
             }
@@ -3690,34 +3717,41 @@ class ProductionTraderRepository(
                     addressEn = address ?: currentCust?.addressEn,
                     creditLimitExact = resolvedCreditLimit,
                     balanceExact = resolvedBalance,
-                    isWalkIn = currentCust?.isWalkIn ?: false,
+                    isWalkIn = currentCust?.isWalkIn == true || id == walkInCustomerId.value,
                     isDetailLoaded = canPublishBalance || currentCust?.isDetailLoaded == true
                 )
-                _customersFlow.update { list ->
-                    if (list.none { it.id == id }) list + built
-                    else list.map { c ->
-                        if (c.id == id) {
-                            c.copy(
-                                nameAr = nameAr,
-                                nameEn = nameEn,
-                                phone = if ("phone" in obj.properties) phone else c.phone,
-                                code = if ("code" in obj.properties) code else c.code,
-                                addressAr = address ?: c.addressAr,
-                                addressEn = address ?: c.addressEn,
-                                creditLimitExact = resolvedCreditLimit,
-                                balanceExact = resolvedBalance,
-                                isDetailLoaded = canPublishBalance || currentCust?.isDetailLoaded == true
-                            )
-                        } else c
+                customerBalanceReads.publish(read, listOf(built)) { rows ->
+                    val latest = rows.single()
+                    customerReads.publish(access) {
+                        _customersFlow.update { list ->
+                            if (list.none { it.id == id }) list + latest
+                            else list.map { c ->
+                                if (c.id == id) {
+                                    c.copy(
+                                        nameAr = nameAr,
+                                        nameEn = nameEn,
+                                        phone = if ("phone" in obj.properties) phone else c.phone,
+                                        code = if ("code" in obj.properties) code else c.code,
+                                        addressAr = address ?: c.addressAr,
+                                        addressEn = address ?: c.addressEn,
+                                        creditLimitExact = resolvedCreditLimit,
+                                        balanceExact = latest.balanceExact,
+                                        isDetailLoaded = canPublishBalance || currentCust?.isDetailLoaded == true
+                                    )
+                                } else c
+                            }
+                        }
                     }
+                    latest
                 }
-                built
             }
             Result.success(detail)
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
         } catch (e: Exception) {
             Result.failure(e)
+        } finally {
+            customerBalanceReads.finish(read)
         }
     }
 
@@ -3736,7 +3770,8 @@ class ProductionTraderRepository(
         val inFlightBefore = supplierInFlightPayments[supplierId]?.get() ?: 0
         val read = supplierBalanceReads.start()
         try {
-            val res = apiClient.getSupplier(companyId, ulid)
+            val access = supplierReads.start()
+            val res = supplierReads.check(apiClient.getSupplier(companyId, ulid))
             if (res.isFailure) {
                 return@withContext Result.failure(res.exceptionOrNull() ?: RuntimeException("Failed to get supplier detail"))
             }
@@ -3784,8 +3819,10 @@ class ProductionTraderRepository(
                 )
                 supplierBalanceReads.publish(read, listOf(built)) { rows ->
                     val current = rows.single()
-                    _suppliersFlow.update { list ->
-                        if (list.none { it.id == id }) list + current else list.map { if (it.id == id) current else it }
+                    supplierReads.publish(access) {
+                        _suppliersFlow.update { list ->
+                            if (list.none { it.id == id }) list + current else list.map { if (it.id == id) current else it }
+                        }
                     }
                     current
                 }
@@ -4024,19 +4061,23 @@ class ProductionTraderRepository(
                 ?: response.properties["name_ar"].toNullableString()
                 ?: error("Missing supplier name")
             val existing = _suppliersFlow.value.firstOrNull { it.id == id }
+            val code = if ("code" in response.properties) response.properties["code"].toNullableString() else existing?.code
+            val updatedPhone = if ("phone" in response.properties) response.properties["phone"].toNullableString() else phone.ifBlank { null }
             val supplier = existing?.copy(
                 nameAr = serverName,
                 nameEn = serverName,
                 companyAr = null,
                 companyEn = null,
-                phone = response.properties["phone"].toNullableString() ?: phone.ifBlank { null }
+                code = code,
+                phone = updatedPhone
             ) ?: Supplier(
                 id = id,
                 nameAr = serverName,
                 nameEn = serverName,
                 companyAr = null,
                 companyEn = null,
-                phone = response.properties["phone"].toNullableString() ?: phone.ifBlank { null },
+                code = code,
+                phone = updatedPhone,
                 balanceOwedExact = null
             )
             _suppliersFlow.update { list ->
@@ -4702,33 +4743,18 @@ class ProductionTraderRepository(
             val unallocatedAmount = parsedFields.unallocatedAmount
             val parsedAllocations = parsedFields.allocations
 
-            // Authoritative supplier detail from server (unknown balance remains null) with strict session recheck
-            val (snapshotBalanceOwed, snapshotAdvances) = snapshot.supplierBalance()
-
-            val getSupplierRes = if (snapshotBalanceOwed == null && snapshotAdvances == null) {
-                val beforeFollowup = requireActiveScope()
-                val res = apiClient.getSupplier(companyId, ServerUlid.parse(supplierId))
-                if (requireActiveScope() != beforeFollowup) {
-                    throw SecurityException("Authenticated scope changed during supplier balance refresh")
-                }
-                res
-            } else null
-
-            val refreshFailed = getSupplierRes != null && getSupplierRes.isFailure
-            val serverSupplierObj = getSupplierRes?.getOrNull()
-            val authoritativeBalanceExact: BigDecimal? = snapshotBalanceOwed
-                ?: serverSupplierObj?.properties?.get("balance_owed").toNullableBigDecimal()
-                ?: serverSupplierObj?.properties?.get("owed").toNullableBigDecimal()
-                ?: serverSupplierObj?.properties?.get("balance").toNullableBigDecimal()
-            val authoritativeAdvancesExact: BigDecimal? = snapshotAdvances
-                ?: serverSupplierObj?.properties?.get("advances").toNullableBigDecimal()
+            val localReplay = parsedFields.origin == PaymentOrigin.LOCAL_REPLAY
+            val observed = if (localReplay) null else {
+                snapshot.takeIf { parsedFields.origin == PaymentOrigin.NEW }?.supplierBalance()
+                    ?.takeIf { it.owed != null || it.advances != null }
+                    ?: currentPaymentParty(supplierId, supplier = true)?.supplierBalance()
+            }
 
             val refreshed = synchronized(getSupplierLock(supplierId)) {
                 val currentRevision = getSupplierRevision(supplierId)
                 val isLatest = (currentRevision == postPaymentRevision) || (inFlightCounter.get() == 1 && currentRevision <= postPaymentRevision)
-                if (isLatest) {
+                if (!localReplay && isLatest) {
                     incrementSupplierRevision(supplierId)
-                    val observed = if (refreshFailed) null else SupplierBalance(authoritativeBalanceExact, authoritativeAdvancesExact)
                     supplierBalanceReads.payment(supplierId, observed)
                     _suppliersFlow.update { list ->
                         list.map { if (it.id == supplierId) it.withBalance(observed) else it }
@@ -5098,8 +5124,31 @@ class ProductionTraderRepository(
         return response
     }
 
-    private fun StrictJsonObject.customerBalance() =
-        properties["balance"].toNullableBigDecimal() ?: properties["running_balance"].toNullableBigDecimal()
+    // A completed receipt proves the payment. A delayed receipt cannot prove today's balance.
+    // Missing, revoked or mismatched follow-up data leaves the amount unknown without undoing the receipt.
+    private fun currentPaymentParty(id: String, supplier: Boolean): StrictJsonObject? {
+        val scope = requireActiveScope()
+        if (!ServerUlid.isValid(id)) return null
+        val reads = if (supplier) supplierReads else customerReads
+        val access = reads.start()
+        val result = if (supplier) apiClient.getSupplier(companyId, ServerUlid.parse(id))
+            else apiClient.getCustomer(companyId, ServerUlid.parse(id))
+        check(requireActiveScope() == scope) { "Session changed during payment balance refresh" }
+        val party = reads.check(result).getOrNull() ?: return null
+        if (reads.start() != access || reads.state.value.denied) return null
+        val fields = party.properties
+        if (fields["id"].toNullableString() != id ||
+            ("company_id" in fields && fields["company_id"].toNullableString() != companyId.value) ||
+            ("currency" in fields && fields["currency"].toNullableString() != baseCurrency)
+        ) return null
+        return party
+    }
+
+    private fun StrictJsonObject.customerBalance() = when {
+        "balance" in properties -> properties["balance"].toNullableBigDecimal()
+        "balance_ils" in properties && baseCurrency == "ILS" -> properties["balance_ils"].toNullableBigDecimal()
+        else -> properties["running_balance"].toNullableBigDecimal()
+    }
 
     private fun StrictJsonObject.supplierBalance() = SupplierBalance(
         properties["balance_owed"].toNullableBigDecimal() ?: properties["owed"].toNullableBigDecimal()
@@ -5107,11 +5156,10 @@ class ProductionTraderRepository(
         properties["advances"].toNullableBigDecimal()
     )
 
-    // Supersede reads begun before verification even for an archived or off-page party.
-    // A receipt without a balance retires the old suggestion, never an inferred zero.
-    private fun publishVerifiedBalance(id: String, supplier: Boolean, receipt: StrictJsonObject): VerifiedPayment {
+    private fun publishVerifiedBalance(id: String, supplier: Boolean): VerifiedPayment {
+        val current = currentPaymentParty(id, supplier)
         if (supplier) {
-            val balance = receipt.supplierBalance()
+            val balance = current?.supplierBalance() ?: SupplierBalance(null, null)
             synchronized(getSupplierLock(id)) {
                 incrementSupplierRevision(id)
                 supplierBalanceReads.payment(id, balance)
@@ -5119,9 +5167,10 @@ class ProductionTraderRepository(
             }
             return VerifiedPayment.Disbursement(id, balance)
         }
-        val balance = receipt.customerBalance()
+        val balance = current?.customerBalance()
         synchronized(getCustomerLock(id)) {
             incrementCustomerRevision(id)
+            customerBalanceReads.payment(id, balance)
             _customersFlow.update { rows -> rows.map { if (it.id == id) it.copy(balanceExact = balance) else it } }
         }
         return VerifiedPayment.Collection(id, balance)
@@ -5151,9 +5200,9 @@ class ProductionTraderRepository(
                         response
                     }
                 } ?: return@runCatching null
-                val receipt = status.getOrThrow()
+                status.getOrThrow()
                 check(requireActiveScope() == scope)
-                val confirmed = publishVerifiedBalance(payment.partyId, form == "supplier_payment", receipt)
+                val confirmed = publishVerifiedBalance(payment.partyId, form == "supplier_payment")
                 // Resolve only this completed draft. A newer operation must never be rotated.
                 getDraftOperationId(form)
                 confirmed
@@ -5437,6 +5486,7 @@ class ProductionTraderRepository(
         submitted: SubmittedPayment,
         post: suspend (String) -> Result<StrictJsonObject>
     ): Result<PaymentReceipt> {
+        var directReply: StrictJsonObject? = null
         var verified: PaymentReceipt? = null
         executeDurableCommand(
             commandType = submitted.commandType,
@@ -5447,10 +5497,14 @@ class ProductionTraderRepository(
             validateResponse = { snapshot ->
                 runCatching {
                     verified = submitted.read(snapshot, command.idempotencyKey, companyId.value)
+                        .copy(origin = if (snapshot === directReply && command.activeDraft == null) {
+                            PaymentOrigin.NEW
+                        } else PaymentOrigin.RECOVERED)
                     snapshot
                 }
             },
-            postAction = post
+            onLocalReplay = { verified = verified?.copy(origin = PaymentOrigin.LOCAL_REPLAY) },
+            postAction = { key -> post(key).onSuccess { directReply = it } }
         ).getOrElse { return Result.failure(it) }
         val receipt = checkNotNull(verified) { "Payment completed without verification" }
         if (command.activeDraft != null || command.commandId == command.persistedDraftId) {

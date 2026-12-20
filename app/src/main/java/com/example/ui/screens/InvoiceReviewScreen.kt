@@ -642,7 +642,8 @@ private fun CustomerAndAccountImpactCard(
                                 lang.tr("بيع نقدي مباشر", "Direct cash sale")
                             } else {
                                 val balanceText = StitchBidiUtils.formatHumanMoney2dp(selectedCustomer.balanceExact, currency, lang)
-                                "$balanceText • ${selectedCustomer.phone ?: "--"}"
+                                val reference = partyReference(selectedCustomer.id, selectedCustomer.code, selectedCustomer.phone)
+                                "$balanceText • $reference"
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = if (selectedCustomer != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant

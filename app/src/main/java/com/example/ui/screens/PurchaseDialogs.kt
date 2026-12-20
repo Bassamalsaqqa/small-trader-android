@@ -49,6 +49,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -802,13 +803,17 @@ fun ReceivePurchaseBillDialog(
 
     val supportsFinancialOnly = state.currentSession.isDemoSession
     var billMode by rememberSaveable { mutableStateOf(PurchaseBillMode.STRUCTURED) }
-    var selectedSupplierId by rememberSaveable(state.purchaseFormId, state.currentSession.id) {
-        mutableStateOf(state.purchaseFormSupplierId ?: suppliers.firstOrNull()?.id?.takeIf { supportsFinancialOnly })
+    val openingId = state.purchaseFormSupplierId
+    var selectedSupplierId by rememberSaveable(state.purchaseFormId, state.currentSession, openingId, state.supplierDirectoryRevision) {
+        mutableStateOf(openingId ?: suppliers.firstOrNull()?.id?.takeIf { supportsFinancialOnly })
     }
-    var outsideDirectory by remember(state.purchaseFormId, state.currentSession) {
-        mutableStateOf(state.selectedSupplierForDetail?.takeIf { it.id == state.purchaseFormSupplierId })
+    var wasListed by rememberSaveable(state.purchaseFormId, state.currentSession, openingId, selectedSupplierId) {
+        mutableStateOf(suppliers.any { it.id == selectedSupplierId })
     }
-    var supplierQuery by rememberSaveable(state.purchaseFormId, state.currentSession.id) { mutableStateOf("") }
+    var outsideDirectory by remember(state.purchaseFormId, state.currentSession, openingId, state.supplierDirectoryRevision) {
+        mutableStateOf(state.selectedSupplierForDetail?.takeIf { it.id == openingId && !wasListed })
+    }
+    var supplierQuery by rememberSaveable(state.purchaseFormId, state.currentSession, openingId) { mutableStateOf("") }
     var purchaseDesc by rememberSaveable { mutableStateOf("") }
     var freeformTotal by rememberSaveable { mutableStateOf("") }
     var purchasePaid by rememberSaveable { mutableStateOf("0") }
@@ -860,10 +865,18 @@ fun ReceivePurchaseBillDialog(
         purchaseDesc.trim()
     }
 
-    // A search can reach a supplier outside the loaded page. A complete directory
-    // that removes a supplier must invalidate the selection.
-    val selectedSupplier = suppliers.firstOrNull { it.id == selectedSupplierId }
-        ?: outsideDirectory?.takeIf { state.suppliersHasMore && it.id == selectedSupplierId }
+    // A live search or detail choice can be newer than the directory, even before its first read.
+    // Once listed, only the directory can supply the row. Withdrawal requires a new choice.
+    val listedSupplier = suppliers.firstOrNull { it.id == selectedSupplierId }
+    val selectedSupplier = listedSupplier ?: outsideDirectory?.takeIf { !wasListed && it.id == selectedSupplierId }
+    if (listedSupplier != null && !wasListed) {
+        SideEffect {
+            wasListed = true
+            outsideDirectory = null
+        }
+    } else if (selectedSupplier == null && selectedSupplierId != null) {
+        SideEffect { selectedSupplierId = null }
+    }
     val isFormValid = supplierQuery.isBlank() && selectedSupplier != null && selectedSupplier.id.isNotBlank() && (if (billMode == PurchaseBillMode.STRUCTURED) {
         structuredLines.isNotEmpty() && totalVal > BigDecimal.ZERO && isPaidValid && effectiveDesc.isNotBlank()
     } else {

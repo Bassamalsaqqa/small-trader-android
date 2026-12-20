@@ -893,7 +893,9 @@ class PaymentOperationDurabilityAndRecoveryTest {
         verifyWhileOpen: Boolean = false,
         balanceIncluded: Boolean = false,
         finishSaveLast: Boolean = false,
-        editCurrentCustomer: Boolean = false
+        editCurrentCustomer: Boolean = false,
+        furtherPayment: Boolean = false,
+        unavailableDetail: Boolean = false
     ) {
         val party = if (supplierSide) "supplier" else "customer"
         val prefix = if (supplierSide) "supplier_pay" else "payment"
@@ -922,6 +924,12 @@ class PaymentOperationDurabilityAndRecoveryTest {
                             """{"error":{"code":"VALIDATION_FAILED","message":"Insufficient cash in register"}}""")
                     }
                     return TransportResponse(201, mapOf("Idempotency-Key" to "conflicting"), receipt)
+                }
+                if (request.method == HttpMethod.GET && request.path.endsWith("/${party}s/$id") && gate.count == 0L) {
+                    if (unavailableDetail) return TransportResponse(403, emptyMap(), "{}")
+                    val current = if (!furtherPayment) balance else if (supplierSide)
+                        ""","balance_owed":"195.00","advances":"15.00"""" else ""","balance":"180.00""""
+                    return TransportResponse(200, emptyMap(), """{"id":"$id","currency":"ILS","name":"Party"$current}""")
                 }
                 if (editCurrentCustomer && request.path.endsWith("/customers/$id")) {
                     if (request.method == HttpMethod.PUT) {
@@ -1035,7 +1043,11 @@ class PaymentOperationDurabilityAndRecoveryTest {
                 val state = vm.uiState.value
                 val due = if (supplierSide) state.selectedSupplierForDetail?.netBalanceExact
                     else state.selectedCustomerForDetail?.balanceExact
-                if (balanceIncluded) assertEquals(BigDecimal("220.00"), due) else assertNull(due)
+                when {
+                    unavailableDetail || !balanceIncluded -> assertNull(due)
+                    furtherPayment -> assertEquals(BigDecimal("180.00"), due)
+                    else -> assertEquals(BigDecimal("220.00"), due)
+                }
                 assertEquals(1, posts.get())
                 return
             }
@@ -1104,6 +1116,18 @@ class PaymentOperationDurabilityAndRecoveryTest {
     fun aLateCustomerEditCannotInventABalanceOmittedByVerification() =
         verifyFromDirectory(supplierSide = false, verifyWhileOpen = true, saveDuringVerification = true,
             finishSaveLast = true, editCurrentCustomer = true)
+
+    @Test
+    fun verifyingAPriorReceiptUsesTodaysBalanceAfterAnotherCustomerCollection() =
+        verifyFromDirectory(supplierSide = false, verifyWhileOpen = true, balanceIncluded = true, furtherPayment = true)
+
+    @Test
+    fun verifyingAPriorSupplierPaymentUsesTheCurrentBalanceAndAdvances() =
+        verifyFromDirectory(supplierSide = true, verifyWhileOpen = true, balanceIncluded = true, furtherPayment = true)
+
+    @Test
+    fun aConfirmedHistoricalReceiptDoesNotAuthorizeACurrentBalanceAfterReadDenial() =
+        verifyFromDirectory(supplierSide = false, verifyWhileOpen = true, balanceIncluded = true, unavailableDetail = true)
 
     @Test
     fun verificationRefreshesAnOpenCustomerBalance() =

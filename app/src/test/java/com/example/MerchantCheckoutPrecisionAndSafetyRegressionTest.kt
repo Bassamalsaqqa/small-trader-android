@@ -7,7 +7,9 @@ import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import com.example.data.OfflineDemoTraderRepository
 import com.example.data.ProductionTraderRepository
 import com.example.data.TraderRepository
@@ -23,6 +25,8 @@ import com.example.data.mobile.contract.StrictJsonString
 import com.example.data.mobile.contract.TaxPercentage
 import com.example.data.mobile.contract.v2.OnlineSaleIntentLine
 import com.example.data.mobile.readclient.BootstrapResponse
+import com.example.model.AppLanguage
+import com.example.model.BasketItem
 import com.example.model.BusinessInfo
 import com.example.model.Customer
 import com.example.model.InvoiceRecord
@@ -31,7 +35,9 @@ import com.example.model.TraderScreen
 import com.example.model.UserRole
 import com.example.model.UserSession
 import com.example.ui.screens.CashPaymentScreen
+import com.example.ui.screens.InvoiceReviewScreen
 import com.example.ui.theme.SmallTraderTheme
+import com.example.viewmodel.TraderUiState
 import com.example.viewmodel.TraderViewModel
 import java.io.File
 import kotlinx.coroutines.flow.Flow
@@ -55,6 +61,56 @@ class MerchantCheckoutPrecisionAndSafetyRegressionTest {
 
     @get:Rule
     val composeTestRule = createComposeRule()
+
+    private fun namesakeSale(language: AppLanguage): TraderUiState {
+        val first = Customer(
+            id = "01JCV8X9M2NQW3TYZ4R5S67891", nameAr = "ليلى", nameEn = "Layla",
+            phone = "0599000000", code = "C-100", balanceExact = BigDecimal.ZERO, isDetailLoaded = true
+        )
+        val second = first.copy(id = "01JCV8X9M2NQW3TYZ4R5S67892", code = if (language.isRtl) null else "C-200")
+        val product = OfflineDemoTraderRepository().getProducts().first().copy(
+            priceExact = BigDecimal("100.00"), saleCurrencyMinorUnits = 2, isStockTracked = false,
+            taxRateId = null, taxRateExact = BigDecimal.ZERO, isTaxInclusive = false
+        )
+        val state = TraderUiState(language = language)
+        return state.copy(
+            currentSession = state.currentSession.copy(isDemoSession = false, permissions = setOf("customers.view")),
+            customers = listOf(first, second), selectedCustomerId = second.id,
+            basket = listOf(BasketItem(product, 1)), cashInputText = "40.25"
+        )
+    }
+
+    @Test
+    fun invoiceReviewIdentifiesTheSelectedNamesake() {
+        val state = namesakeSale(AppLanguage.EN)
+        composeTestRule.setContent {
+            SmallTraderTheme(isRtl = false) {
+                InvoiceReviewScreen(
+                    state, onAddMoreItems = {}, onIncrementProduct = {}, onDecrementProduct = {},
+                    onRemoveProduct = {}, onSelectDiscountPreset = {}, onUpdateCustomDiscount = {},
+                    onUpdateCustomerNote = {}, onAssignCustomer = {}, onProceedToCashPayment = {}
+                )
+            }
+        }
+        composeTestRule.onNodeWithText("\u2066C-200\u2069 · \u20660599000000\u2069", substring = true)
+            .assertIsDisplayed()
+        composeTestRule.onNodeWithText("C-100", substring = true).assertDoesNotExist()
+    }
+
+    @Test
+    fun arabicPartialConfirmationIdentifiesNamesakeWithoutACode() {
+        val state = namesakeSale(AppLanguage.AR)
+        composeTestRule.setContent {
+            SmallTraderTheme(isRtl = true) {
+                CashPaymentScreen(state, onSetExactAmount = {}, onSelectDenomination = {},
+                    onCompleteSale = {}, onCompletePartialSale = {})
+            }
+        }
+        composeTestRule.onNodeWithTag("review_partial_payment").assertIsEnabled().performScrollTo().performClick()
+        composeTestRule.onNodeWithTag("confirm_partial_payment").assertIsDisplayed()
+        composeTestRule.onNodeWithText("\u2066#S67892\u2069 · \u20660599000000\u2069").assertIsDisplayed()
+        composeTestRule.onNodeWithText("C-100", substring = true).assertDoesNotExist()
+    }
 
     @Test
     fun cashCollection_unrepresentableThreeDecimals_blockedBeforeTender_withClearMessage() {

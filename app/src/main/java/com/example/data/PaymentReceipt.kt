@@ -16,6 +16,8 @@ sealed interface VerifiedPayment {
     class Disbursement(val supplierId: String, val balance: SupplierBalance) : VerifiedPayment
 }
 
+internal enum class PaymentOrigin { NEW, RECOVERED, LOCAL_REPLAY }
+
 internal data class PaymentReceipt(
     val source: StrictJsonObject,
     val id: String,
@@ -23,7 +25,8 @@ internal data class PaymentReceipt(
     val isAdvance: Boolean,
     val allocatedAmount: BigDecimal,
     val unallocatedAmount: BigDecimal,
-    val allocations: List<PaymentAllocationResult>
+    val allocations: List<PaymentAllocationResult>,
+    val origin: PaymentOrigin = PaymentOrigin.NEW
 )
 
 private fun StrictJsonObject.text(key: String): String =

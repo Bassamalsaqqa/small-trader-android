@@ -85,6 +85,8 @@ class TraderViewModel(
 ) : ViewModel() {
 
     private val productionRepository = repository as? ProductionTraderRepository
+    private val customersDenied get() = productionRepository?.customerDirectoryAccess?.value?.denied == true
+    private val suppliersDenied get() = productionRepository?.supplierDirectoryAccess?.value?.denied == true
     internal val billReader: (suspend (PurchaseBill) -> PurchaseBill)? = productionRepository?.let { it::readBillDetail }
     internal val receiptSession = productionRepository?.let { ReceiptSession(viewModelScope, it::receiptProduct, it::receiptHistory) }
     private val recoverSales = productionRepository?.takeIf { it.supportsSaleRecovery }
@@ -164,11 +166,12 @@ class TraderViewModel(
                 }
             }
         }
+        observeDirectoryAccess()
         viewModelScope.launch {
             repository.customersFlow.collect { list ->
                 if (!ensureActiveScope()) return@collect
                 _uiState.update { current ->
-                    if (!current.currentSession.canReadCustomers()) return@update current
+                    if (!current.currentSession.canReadCustomers() || customersDenied) return@update current
                     current.copy(
                         customers = list,
                         selectedCustomerForDetail = current.selectedCustomerForDetail?.afterDirectoryRead(list)
@@ -178,7 +181,7 @@ class TraderViewModel(
         }
         viewModelScope.launch {
             repository.suppliersFlow.collect { list ->
-                if (!ensureActiveScope()) return@collect
+                if (!ensureActiveScope() || suppliersDenied) return@collect
                 _uiState.update { current ->
                     current.copy(
                         suppliers = list,
@@ -482,14 +485,66 @@ class TraderViewModel(
         }
     }
 
+    private fun observeDirectoryAccess() {
+        val live = productionRepository ?: return
+        viewModelScope.launch {
+            var revision = 0L
+            live.customerDirectoryAccess.collect { access ->
+                if (access.revision == revision || !ensureActiveScope()) return@collect
+                revision = access.revision
+                customerDetailGeneration++
+                customerDetailJob?.cancel()
+                customerStatementJob?.cancel()
+                resetCustomerSettlementTargets()
+                _uiState.update { state ->
+                    // Preserve a draft's customer ID. A missing row requires an explicit decision,
+                    // never a silent fallback to a walk-in sale.
+                    state.copy(
+                        customers = if (access.denied) emptyList() else live.getCustomers(),
+                        customerSearchResults = null, customerSearchNextCursor = null,
+                        customerSearchHasMore = false, isLoadingMoreCustomers = false,
+                        isSearchingCustomers = false, selectedCustomerForDetail = null,
+                        selectedCustomerStatement = null, isLoadingCustomerStatement = false,
+                        isPaymentCollectionDialogOpen = false,
+                        currentScreen = if (state.currentScreen == TraderScreen.CUSTOMER_DETAIL)
+                            TraderScreen.CUSTOMERS else state.currentScreen,
+                        readStatus = state.readStatus + (TraderScreen.CUSTOMERS to ReadStatus.FAILED)
+                    )
+                }
+            }
+        }
+        viewModelScope.launch {
+            live.supplierDirectoryAccess.collect { access ->
+                if (access.revision == _uiState.value.supplierDirectoryRevision || !ensureActiveScope()) return@collect
+                supplierDetailJob?.cancel()
+                resetSupplierSettlementTargets()
+                _uiState.update { state ->
+                    state.copy(
+                        supplierDirectoryRevision = access.revision,
+                        suppliers = if (access.denied) emptyList() else live.getSuppliers(),
+                        supplierSearchResults = null, supplierSearchHasMore = false,
+                        isSearchingSuppliers = false, selectedSupplierForDetail = null,
+                        purchaseFormSupplierId = null,
+                        currentScreen = if (state.currentScreen == TraderScreen.SUPPLIER_DETAIL)
+                            TraderScreen.SUPPLIERS else state.currentScreen,
+                        readStatus = state.readStatus + (TraderScreen.SUPPLIERS to ReadStatus.FAILED)
+                    )
+                }
+            }
+        }
+    }
+
     // List responses have no balance. They cannot invalidate a fresher detail or payment confirmation.
     private fun Customer.afterDirectoryRead(rows: List<Customer>): Customer {
         val match = rows.firstOrNull { it.id == id } ?: return this
-        return if (match.isDetailLoaded || (!isDetailLoaded && balanceExact == null)) match else this
+        return if (match.isDetailLoaded || (!isDetailLoaded && balanceExact == null)) match else copy(
+            nameAr = match.nameAr, nameEn = match.nameEn, phone = match.phone, code = match.code,
+            isWalkIn = match.isWalkIn
+        )
     }
 
     private fun syncCustomers() {
-        if (!_uiState.value.currentSession.canReadCustomers()) return
+        if (customersDenied || !_uiState.value.currentSession.canReadCustomers()) return
         val updatedCustomers = repository.getCustomers()
         _uiState.update { current ->
             current.copy(
@@ -501,7 +556,7 @@ class TraderViewModel(
     }
 
     private fun syncSuppliersAndPurchases() {
-        val updatedSuppliers = repository.getSuppliers()
+        val updatedSuppliers = if (suppliersDenied) emptyList() else repository.getSuppliers()
         _uiState.update { current ->
             current.copy(
                 suppliers = updatedSuppliers,
@@ -2322,7 +2377,7 @@ class TraderViewModel(
     }
 
     fun assignCustomerToSale(customer: Customer?) {
-        if (customer != null && !_uiState.value.currentSession.canReadCustomers()) return
+        if (customer != null && (customersDenied || !_uiState.value.currentSession.canReadCustomers())) return
         if (!ensureActiveScope()) return
         if (_uiState.value.isPaymentUnverifiedHold || _uiState.value.isSubmittingSale) return
         _uiState.update { state ->
@@ -3025,6 +3080,7 @@ class TraderViewModel(
 
     // Customer Ledger & Debt Collections
     fun selectCustomerForDetail(customer: Customer) {
+        if (customersDenied) return
         if (!_uiState.value.currentSession.canReadCustomers()) return
         if (!ensureActiveScope()) return
         val isLive = repository !is OfflineDemoTraderRepository
@@ -3085,7 +3141,7 @@ class TraderViewModel(
             return
         }
         if (!ensureActiveScope()) return
-        if (!MerchantAction.COLLECT.allowed(_uiState.value.currentSession)) return
+        if (customersDenied || !MerchantAction.COLLECT.allowed(_uiState.value.currentSession)) return
         val customer = _uiState.value.selectedCustomerForDetail
         if (customer != null) {
             loadCustomerSettlementTargets(customer.id, resetPagination = true)
@@ -3108,6 +3164,7 @@ class TraderViewModel(
     }
 
     fun openPaymentCollectionForCustomer(customer: Customer) {
+        if (customersDenied) return
         if (!_uiState.value.currentSession.canReadCustomers()) return
         if (!ensureActiveScope()) return
         if (!MerchantAction.COLLECT.allowed(_uiState.value.currentSession)) return
@@ -3232,7 +3289,7 @@ class TraderViewModel(
         onComplete: (Result<CustomerTransaction>) -> Unit = {}
     ): Boolean {
         if (repository is ProductionTraderRepository &&
-            (!ensureActiveScope() || !MerchantAction.COLLECT.allowed(_uiState.value.currentSession))) {
+            (!ensureActiveScope() || customersDenied || !MerchantAction.COLLECT.allowed(_uiState.value.currentSession))) {
             val err = Result.failure<CustomerTransaction>(SecurityException("Payment permission is unavailable"))
             onComplete(err)
             return false
@@ -3616,6 +3673,7 @@ class TraderViewModel(
 
     // Suppliers & Purchasing Operations
     fun openSupplierPayment(supplier: Supplier) {
+        if (suppliersDenied) return
         if (!ensureActiveScope()) return
         if (!MerchantAction.PAY.allowed(_uiState.value.currentSession)) return
         supplierSearchJob?.cancel()
@@ -3637,6 +3695,7 @@ class TraderViewModel(
     }
 
     fun selectSupplierForDetail(supplier: Supplier) {
+        if (suppliersDenied) return
         if (!ensureActiveScope()) return
         if (!_uiState.value.currentSession.canManageSuppliers()) return
         _uiState.update { state ->
@@ -3856,7 +3915,7 @@ class TraderViewModel(
         onComplete: (Result<PurchaseBill>) -> Unit = {}
     ): Result<PurchaseBill> {
         val snapshot = _uiState.value
-        if (!snapshot.currentSession.canRecordPurchase() || !ensureActiveScope()) {
+        if (suppliersDenied || !snapshot.currentSession.canRecordPurchase() || !ensureActiveScope()) {
             val denied = Result.failure<PurchaseBill>(SecurityException("Purchase permission required"))
             onComplete(denied)
             return denied
@@ -4040,7 +4099,7 @@ class TraderViewModel(
         onComplete: (Result<SupplierPayment>) -> Unit = {}
     ): Result<SupplierPayment> {
         if (repository is ProductionTraderRepository &&
-            (!ensureActiveScope() || !MerchantAction.PAY.allowed(_uiState.value.currentSession))) {
+            (!ensureActiveScope() || suppliersDenied || !MerchantAction.PAY.allowed(_uiState.value.currentSession))) {
             val err = Result.failure<SupplierPayment>(SecurityException("Payment permission is unavailable"))
             onComplete(err)
             return err

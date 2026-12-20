@@ -26,7 +26,11 @@ import com.example.ui.components.StitchBadgeTone
 import com.example.ui.components.StitchBidiUtils
 import com.example.viewmodel.TraderUiState
 import com.example.viewmodel.TraderViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -123,6 +127,42 @@ class CustomerSupplierDirectoryWireTest {
     // =========================================================================
     // 1. P1 Unknown Balances: Nullable Directory Balances Must NOT Show Settled
     // =========================================================================
+
+    @Test
+    fun aDelayedDirectoryReadCannotRestoreRowsAfterAForbiddenSearchAndLaterReauthorization() = runBlocking {
+        for (supplier in listOf(false, true)) {
+            val started = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            val kind = if (supplier) "suppliers" else "customers"
+            val transport = object : ReadClientTransport {
+                override fun execute(request: TransportRequest): TransportResponse {
+                    if (request.queryParams["search"] != null) return TransportResponse(403, emptyMap(), "{}")
+                    val late = started.count == 1L
+                    if (late) {
+                        started.countDown()
+                        check(release.await(10, TimeUnit.SECONDS))
+                    }
+                    val name = if (late) "Old" else "Authorized"
+                    val row = """{"id":"01JMBCST000000000000000001","code":null,"phone":null,"name":"$name","is_walk_in":false}"""
+                    return TransportResponse(200, emptyMap(),
+                        """{"company_id":"${companyId.value}","generated_at":"2026-11-22T10:00:00Z","$kind":[$row],"has_more":false,"next_cursor":null}""")
+                }
+            }
+            val repo = createRepository(transport)
+            suspend fun refresh() = if (supplier) repo.refreshSuppliers() else repo.refreshCustomers()
+            val earlier = async(Dispatchers.IO) { refresh() }
+            try {
+                assertTrue(started.await(5, TimeUnit.SECONDS))
+                val denied = if (supplier) repo.searchSuppliers("Old") else repo.searchCustomers("Old")
+                assertTrue(denied.isFailure)
+                refresh().getOrThrow()
+            } finally {
+                release.countDown()
+            }
+            earlier.await()
+            assertEquals("Authorized", if (supplier) repo.getSuppliers().single().nameEn else repo.getCustomers().single().nameEn)
+        }
+    }
 
     @Test
     fun testNullableCustomerBalance_MustNotShowSettled_OrZero_OrDebtFree() {
@@ -399,7 +439,7 @@ class CustomerSupplierDirectoryWireTest {
                 {
                     "id": "$targetCustomerId",
                     "name": "الزبون المعدل رسمياً",
-                    "code": "CUST-001",
+                    "code": "CUST-204",
                     "phone": "0599-999888",
                     "credit_limit": "2500.00"
                 }
@@ -416,6 +456,7 @@ class CustomerSupplierDirectoryWireTest {
         )
         assertTrue("Update customer must succeed", updateRes.isSuccess)
         val updated = updateRes.getOrThrow()
+        assertEquals("CUST-204", updated.code)
         assertEquals(targetCustomerId, updated.id)
         assertEquals("الزبون المعدل رسمياً", updated.nameAr)
         assertEquals("0599-999888", updated.phone)
@@ -493,7 +534,7 @@ class CustomerSupplierDirectoryWireTest {
                 {
                     "id": "$targetSupplierId",
                     "name": "شركة التوريدات الوطنية المحدثة",
-                    "code": "SUPP-001",
+                    "code": "SUPP-204",
                     "phone": "09-2399999"
                 }
                 """.trimIndent()
@@ -509,6 +550,7 @@ class CustomerSupplierDirectoryWireTest {
         )
         assertTrue("Update supplier must succeed", updateRes.isSuccess)
         val updated = updateRes.getOrThrow()
+        assertEquals("SUPP-204", updated.code)
         assertEquals(targetSupplierId, updated.id)
         assertEquals("شركة التوريدات الوطنية المحدثة", updated.nameAr)
         assertEquals("09-2399999", updated.phone)

@@ -403,24 +403,8 @@ class MobileMerchantApiClient(
         val params = mutableMapOf("limit" to limit.coerceIn(1, 100).toString())
         if (cursor != null) params["cursor"] = cursor
         if (search != null && search.isNotBlank()) params["search"] = search.trim()
-        val request = TransportRequest(
-            method = HttpMethod.GET,
-            path = path,
-            baseOrigin = baseOrigin,
-            queryParams = params,
-            headers = authHeaders()
-        )
-        return try {
-            val response = transport.execute(request)
-            if (response.statusCode in 200..299) {
-                val obj = StrictJsonParser.parseObject(response.body)
-                Result.success(CustomerDirectoryResponse.fromStrictJson(obj))
-            } else {
-                Result.failure(HttpTransportException(HttpTransportException.CATEGORY_SERVER_ERROR, parseErrorMessage(response.body, response.statusCode)))
-            }
-        } catch (e: Exception) {
-            Result.failure(e)
-        }
+        return execute(HttpMethod.GET, path, queryParams = params)
+            .mapCatching { CustomerDirectoryResponse.fromStrictJson(it) }
     }
 
     fun getCustomer(companyId: ServerUlid, customerId: ServerUlid): Result<StrictJsonObject> {
