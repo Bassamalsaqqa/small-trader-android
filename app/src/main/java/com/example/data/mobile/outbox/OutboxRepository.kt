@@ -838,6 +838,11 @@ class OutboxRepositoryImpl(
                 // New event insertion.
                 // Check if queue is locked due to auth denial:
                 val isLocked = database.outboxDao().isScopeLocked(companyIdStr, actorIdStr, deviceIdStr)
+                // Online checkout cannot start under a durable lock, even with no held rows.
+                // Preserve duplicate reads above and the storage-only offline capture policy.
+                if (isLocked && deviceLeaseIdStr == null) {
+                    return@runInTransaction CaptureResult.ScopeRejected(clientEventIdStr, "Sale queue locked")
+                }
                 val initialStatus = if (isLocked) {
                     OutboxStatus.AUTH_BLOCKED.wireValue
                 } else {

@@ -31,7 +31,7 @@ internal fun TraderUiState.partialSaleReview(): PartialSaleReview? {
     if (!hasPartialTender || customer.isWalkIn || !ServerUlid.isValid(customer.id) || !customer.isDetailLoaded ||
         isCreditSaleBlockedByUnknownBalance || partialExceedsLimit || hasRecoveryScopeMismatch ||
         hasInsufficientBasketStock || hasUnresolvedSaleTax || hasUnsupportedProductionDiscount ||
-        isSubmittingSale || isActionBusy || isPaymentUnverifiedHold || isResumingDraft
+        isSubmittingSale || isActionBusy || isPaymentUnverifiedHold || isSaleQueueLocked || isResumingDraft
     ) return null
     return PartialSaleReview(currentSaleClientEventId, customer, basket, businessInfo.defaultCurrency,
         cashTenderedExact, remainingUnpaidExact)

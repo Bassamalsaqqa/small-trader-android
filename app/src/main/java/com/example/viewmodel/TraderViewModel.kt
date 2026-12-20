@@ -8,6 +8,7 @@ import com.example.ui.navigation.canVerifyPayment
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.CurrentAuthScope
+import com.example.data.HeldSaleRetry
 import com.example.data.OfflineDemoTraderRepository
 import com.example.data.SampleCatalog
 import com.example.data.PartyPage
@@ -19,6 +20,7 @@ import com.example.model.ProductEditSnapshot
 import com.example.data.mobile.contract.ContractConstants
 import com.example.data.mobile.contract.ServerUlid
 import com.example.data.mobile.contract.v2.PaymentDecimalConsistency
+import com.example.data.mobile.merchantread.LiveHomeMetrics
 import com.example.data.mobile.readclient.ProductCatalogItem
 import com.example.data.mobile.readclient.ProductLookupBatchResult
 import com.example.data.mobile.readclient.ProductPackagingUnit
@@ -156,7 +158,7 @@ class TraderViewModel(
         } else {
             repository.getInvoices().firstOrNull {
                 it.clientEventId != null && !isInvoiceCanonicallyConfirmed(it, it.clientEventId)
-            }?.let(::showHeldSale)
+            }?.let { showHeldSale(it) }
         }
         viewModelScope.launch {
             repository.productsFlow.collect { list ->
@@ -235,9 +237,13 @@ class TraderViewModel(
                 if (!ensureActiveScope()) return@collect
                 _uiState.update { current ->
                     current.copy(
-                        invoices = list,
+                        invoices = current.visibleInvoices(list),
                         activeReceipt = current.activeReceipt?.let { ar ->
-                            list.firstOrNull { it.id == ar.id || (!ar.clientEventId.isNullOrBlank() && it.clientEventId == ar.clientEventId) } ?: ar
+                            val updated = list.firstOrNull {
+                                it.id == ar.id || (!ar.clientEventId.isNullOrBlank() && it.clientEventId == ar.clientEventId)
+                            } ?: ar
+                            updated.takeIf { !current.invoiceAccessDenied || !it.isServerInvoice ||
+                                current.isNewlyCompletedSale || current.isPaymentUnverifiedHold }
                         }
                     )
                 }
@@ -274,9 +280,42 @@ class TraderViewModel(
     private var productHistoryJob: Job? = null
     private var productHistoryGeneration = 0L
     private var invoiceDetailGeneration = 0L
+    private var invoiceAccessGeneration = 0L
     private var resumeDraftJob: Job? = null
     private var resumeDraftGeneration = 0L
     private var customItemCounter = 1
+
+    private fun TraderUiState.visibleInvoices(rows: List<InvoiceRecord>): List<InvoiceRecord> =
+        if (invoiceAccessDenied) rows.filterNot { it.isServerInvoice } else rows
+
+    private fun LiveHomeMetrics.withoutInvoices() =
+        copy(recentInvoices = emptyList(), salesTodayCount = null, salesTodayTotal = null)
+
+    // Invalidate the whole read grant, even if the user has backed out of the receipt.
+    // Only a first page started after this denial may restore history.
+    private fun denyInvoiceAccess(deniedDetail: String? = null) {
+        invoiceAccessGeneration++
+        invoiceDetailGeneration++
+        _uiState.update { current ->
+            val keepReceipt = current.isPaymentUnverifiedHold || current.activeReceipt?.isServerInvoice == false ||
+                (current.isNewlyCompletedSale && current.activeReceipt?.serverInvoiceUlid != deniedDetail)
+            current.copy(
+                invoiceAccessDenied = true,
+                readStatus = current.readStatus + (TraderScreen.INVOICES_HISTORY to ReadStatus.FAILED),
+                invoices = current.invoices.filterNot { it.isServerInvoice },
+                liveHomeMetrics = current.liveHomeMetrics?.withoutInvoices(),
+                invoicePageFailed = false,
+                liveInvoicesHasMore = false,
+                isLiveInvoicesLoading = false,
+                activeReceipt = current.activeReceipt.takeIf { keepReceipt },
+                selectedInvoiceDetail = null,
+                isLoadingInvoiceDetail = false,
+                lastSharedReceiptText = null,
+                receiptShareCount = 0,
+                receiptCopyCount = 0
+            )
+        }
+    }
 
     private fun ensureActiveScope(): Boolean {
         if (repository.isScopeActive()) return true
@@ -345,6 +384,9 @@ class TraderViewModel(
         _uiState.update { state ->
             state.copy(
                 isScopeInvalidated = true,
+                heldSaleRetry = null,
+                isSaleQueueLocked = false,
+                isSaleRetryDenied = false,
                 isCustomItemDialogOpen = false,
                 activeWarehouseScope = null,
                 warehouseAvailabilityScope = null,
@@ -414,6 +456,9 @@ class TraderViewModel(
                 activeReceipt = null,
                 selectedInvoiceDetail = null,
                 isLoadingInvoiceDetail = false,
+                lastSharedReceiptText = null,
+                receiptShareCount = 0,
+                receiptCopyCount = 0,
                 pendingAction = null,
                 isQuickActionOpen = false,
                 isPaymentCollectionDialogOpen = false,
@@ -627,7 +672,7 @@ class TraderViewModel(
             current.copy(
                 products = updatedProducts,
                 stockMovements = repository.getStockMovements(),
-                invoices = repository.getInvoices(),
+                invoices = current.visibleInvoices(repository.getInvoices()),
                 customers = updatedCustomers,
                 customerTransactions = if (canReadCustomers) repository.getCustomerTransactions() else emptyList(),
                 suppliers = updatedSuppliers,
@@ -667,6 +712,7 @@ class TraderViewModel(
         if (!ensureActiveScope()) return
         val currentState = _uiState.value
         if (currentState.isPaymentUnverifiedHold || currentState.isSubmittingSale) return
+        if (user != currentState.currentSession) invoiceAccessGeneration++
         catalogEntry = CatalogEntry()
         productSearchJob?.cancel()
         productSearchGeneration++
@@ -729,7 +775,10 @@ class TraderViewModel(
                 liveTreasurySummary = state.liveTreasurySummary.takeIf { state.currentSession == user },
                 shiftCloseSuccessSnapshot = state.shiftCloseSuccessSnapshot.takeIf { state.currentSession == user },
                 readStatus = if (state.currentSession != user) emptyMap() else state.readStatus,
-                invoiceAccessDenied = if (state.currentSession != user) false else state.invoiceAccessDenied,
+                invoiceAccessDenied = state.invoiceAccessDenied && !user.isDemoSession,
+                activeReceipt = state.activeReceipt.takeIf { state.currentSession == user },
+                selectedInvoiceDetail = state.selectedInvoiceDetail.takeIf { state.currentSession == user },
+                lastSharedReceiptText = state.lastSharedReceiptText.takeIf { state.currentSession == user },
                 invoicePageFailed = false,
                 isLoadingInvoiceDetail = false,
                 isPrinterSheetOpen = false,
@@ -1232,7 +1281,10 @@ class TraderViewModel(
                 if (!ensureActiveScope()) return@collect
                 _uiState.update { current ->
                     current.copy(
-                        liveHomeMetrics = home?.let { com.example.data.mobile.merchantread.MerchantReadAdapter.toLiveHomeMetrics(it) }
+                        liveHomeMetrics = home?.let {
+                            val metrics = com.example.data.mobile.merchantread.MerchantReadAdapter.toLiveHomeMetrics(it)
+                            if (current.invoiceAccessDenied) metrics.withoutInvoices() else metrics
+                        }
                     )
                 }
             }
@@ -1273,7 +1325,7 @@ class TraderViewModel(
                 if (!ensureActiveScope()) return@collect
                 _uiState.update { current ->
                     current.copy(
-                        liveInvoicesHasMore = hasMore
+                        liveInvoicesHasMore = hasMore && !current.invoiceAccessDenied
                     )
                 }
             }
@@ -1281,7 +1333,7 @@ class TraderViewModel(
         viewModelScope.launch {
             repository.isInvoicesLoadingFlow.collect { loading ->
                 if (!ensureActiveScope()) return@collect
-                _uiState.update { current -> current.copy(isLiveInvoicesLoading = loading) }
+                _uiState.update { current -> current.copy(isLiveInvoicesLoading = loading && !current.invoiceAccessDenied) }
             }
         }
     }
@@ -1295,14 +1347,17 @@ class TraderViewModel(
             onComplete?.invoke(false)
             return
         }
+        val access = invoiceAccessGeneration
         _uiState.update { it.copy(invoicePageFailed = false, isLiveInvoicesLoading = true) }
         viewModelScope.launch {
             val result = repository.loadMoreInvoices()
             if (!ensureActiveScope() || _uiState.value.currentSession != user) return@launch
-            _uiState.update {
-                it.copy(invoicePageFailed = result.isFailure, isLiveInvoicesLoading = false,
-                    invoiceAccessDenied = result.exceptionOrNull() is SecurityException)
+            if (access != invoiceAccessGeneration) {
+                onComplete?.invoke(false)
+                return@launch
             }
+            if (result.exceptionOrNull() is SecurityException) denyInvoiceAccess()
+            else _uiState.update { it.copy(invoicePageFailed = result.isFailure, isLiveInvoicesLoading = false) }
             onComplete?.invoke(result.isSuccess)
         }
     }
@@ -1487,20 +1542,28 @@ class TraderViewModel(
     }
 
     fun loadInvoiceDetail(invoicePublicId: String, onComplete: ((Boolean) -> Unit)? = null) {
-        if (!ensureActiveScope()) {
+        if (!ensureActiveScope() || _uiState.value.invoiceHistoryRestricted) {
             onComplete?.invoke(false)
             return
         }
         // A receipt can be reopened with the same ID while an older refresh is in flight.
+        val access = invoiceAccessGeneration
         val generation = ++invoiceDetailGeneration
         _uiState.update { it.copy(isLoadingInvoiceDetail = true) }
         viewModelScope.launch(Dispatchers.IO) {
-            val detail = repository.getSalesInvoiceDetail(invoicePublicId).getOrNull()
+            val result = repository.getSalesInvoiceDetail(invoicePublicId)
             withContext(Dispatchers.Main) {
-                if (!ensureActiveScope() || generation != invoiceDetailGeneration) {
+                if (!ensureActiveScope() || access != invoiceAccessGeneration) {
                     onComplete?.invoke(false)
                     return@withContext
                 }
+                // A denial applies to the grant. Successful detail belongs only to this selection.
+                if (result.exceptionOrNull() is SecurityException) denyInvoiceAccess(invoicePublicId)
+                if (generation != invoiceDetailGeneration) {
+                    onComplete?.invoke(false)
+                    return@withContext
+                }
+                val detail = result.getOrNull()
                 var accepted = false
                 _uiState.update { current ->
                     val active = current.activeReceipt
@@ -1542,6 +1605,7 @@ class TraderViewModel(
         }
         if (!refreshOnEntry && previous != null && !(retry && previous == ReadStatus.FAILED)) return
         val expenseRevision = productionRepository?.expenseDenialRevision?.value
+        val access = invoiceAccessGeneration
         _uiState.update { it.copy(readStatus = it.readStatus + (screen to ReadStatus.LOADING)) }
         viewModelScope.launch {
             val result = when (screen) {
@@ -1581,11 +1645,22 @@ class TraderViewModel(
             if (!ensureActiveScope() || _uiState.value.currentSession != state.currentSession) return@launch
             if (screen == TraderScreen.EXPENSES && expenseRevision != productionRepository?.expenseDenialRevision?.value) return@launch
             val status = if (result.isSuccess) ReadStatus.READY else ReadStatus.FAILED
+            if (screen == TraderScreen.INVOICES_HISTORY) {
+                if (access != invoiceAccessGeneration) return@launch
+                if (result.exceptionOrNull() is SecurityException) {
+                    denyInvoiceAccess()
+                    return@launch
+                }
+            }
             _uiState.update { current ->
                 val updated = current.copy(readStatus = current.readStatus + (screen to status))
-                if (screen == TraderScreen.INVOICES_HISTORY) updated.copy(
-                    invoicePageFailed = false, invoiceAccessDenied = result.exceptionOrNull() is SecurityException
-                ) else updated
+                if (screen != TraderScreen.INVOICES_HISTORY) return@update updated
+                // An identical first page need not emit again after access is restored.
+                if (current.invoiceAccessDenied && result.isSuccess) updated.copy(
+                    invoiceAccessDenied = false,
+                    invoices = repository.getInvoices(),
+                    liveInvoicesHasMore = repository.invoicesHasMoreFlow.value
+                ) else updated.copy(invoicePageFailed = false)
             }
         }
     }
@@ -2567,6 +2642,9 @@ class TraderViewModel(
     }
 
     private fun ensureRecoveryReadyForCheckout(state: TraderUiState): Boolean {
+        if (state.isSaleQueueLocked && !state.isPaymentUnverifiedHold) {
+            return failCheckoutValidation(state.saleLockMessage(AppLanguage.AR), state.saleLockMessage(AppLanguage.EN))
+        }
         if (state.needsCustomerDecision && !state.isPaymentUnverifiedHold) {
             return failCheckoutValidation(
                 ar = "الزبون المحدّد غير متاح. راجع الزبون في الفاتورة قبل الدفع.",
@@ -2823,10 +2901,15 @@ class TraderViewModel(
         else viewModelScope.launch { complete() }
     }
 
-    private fun showHeldSale(invoice: InvoiceRecord?) {
+    private fun showHeldSale(invoice: InvoiceRecord?, retry: HeldSaleRetry? = null, queueLocked: Boolean = false) {
         _uiState.update { current ->
+            val locked = queueLocked || current.isSaleQueueLocked || invoice?.outboxStatus == "auth_blocked"
+            val denied = invoice?.clientEventId != null && invoice.clientEventId == recoverSales?.deniedSaleRetryEventId
             current.copy(
                 activeReceipt = invoice,
+                isSaleQueueLocked = locked,
+                isSaleRetryDenied = denied,
+                heldSaleRetry = retry?.takeUnless { locked || denied || current.isNetworkOffline || current.isScopeInvalidated },
                 isPaymentUnverifiedHold = true,
                 isNewlyCompletedSale = false,
                 basket = invoice?.items ?: current.basket,
@@ -2835,8 +2918,16 @@ class TraderViewModel(
                 currentScreen = TraderScreen.CASH_PAYMENT,
                 isSubmittingSale = false,
                 isActionBusy = false,
-                checkoutErrorAr = if (invoice?.outboxStatus == "rejected") "رُفض البيع. يلزم تأكيد معالجة النقد." else "تعذر تأكيد حالة البيع. تحقق من حالة الدفع.",
-                checkoutErrorEn = if (invoice?.outboxStatus == "rejected") "Sale rejected. Cash handling needs acknowledgement." else "Sale confirmation is unavailable. Check payment status."
+                checkoutErrorAr = when {
+                    locked -> current.saleLockMessage(AppLanguage.AR)
+                    invoice?.outboxStatus == "rejected" -> "رُفض البيع. يلزم تأكيد معالجة النقد."
+                    else -> "تعذر تأكيد حالة البيع. تحقق من حالة الدفع."
+                },
+                checkoutErrorEn = when {
+                    locked -> current.saleLockMessage(AppLanguage.EN)
+                    invoice?.outboxStatus == "rejected" -> "Sale rejected. Cash handling needs acknowledgement."
+                    else -> "Sale confirmation is unavailable. Check payment status."
+                }
             )
         }
     }
@@ -2847,34 +2938,37 @@ class TraderViewModel(
     ): Boolean {
         val captured = _uiState.value
         val authScope = repository.currentAuthScopeSnapshot()
-        val restored = production.restoreHeldSale()
+        val restored = production.restoreSaleCheckout()
         if (!ensureActiveScope()) return true
         val current = _uiState.value
         if (current.isScopeInvalidated || repository.currentAuthScopeSnapshot() != authScope ||
             current.currentSession != captured.currentSession || current.saleSessionId != captured.saleSessionId ||
             current.currentSaleClientEventId != captured.currentSaleClientEventId || current.activeReceipt != captured.activeReceipt
         ) return true
-        val invoice = restored.getOrNull()
-        if (invoice != null || restored.isFailure) {
-            showHeldSale(invoice)
+        val checkout = restored.getOrNull()
+        val locked = checkout?.queueLocked == true
+        if (checkout == null || checkout.held != null) {
+            showHeldSale(checkout?.held, queueLocked = locked)
             return true
         }
+        // An empty locked queue is a checkout restriction, not an unanswered payment.
         _uiState.update {
             it.copy(
+                isSaleQueueLocked = locked,
                 isPaymentUnverifiedHold = false,
-                isSubmittingSale = if (keepDraftWhenEmpty) it.isSubmittingSale else false,
-                isActionBusy = if (keepDraftWhenEmpty) it.isActionBusy else false,
-                checkoutErrorAr = null,
-                checkoutErrorEn = null
+                isSubmittingSale = if (keepDraftWhenEmpty && !locked) it.isSubmittingSale else false,
+                isActionBusy = if (keepDraftWhenEmpty && !locked) it.isActionBusy else false,
+                checkoutErrorAr = if (locked) it.saleLockMessage(AppLanguage.AR) else null,
+                checkoutErrorEn = if (locked) it.saleLockMessage(AppLanguage.EN) else null
             )
         }
-        return false
+        return locked
     }
 
     fun acknowledgeRejectedSale() {
         if (!ensureActiveScope()) return
         val state = _uiState.value
-        if (!state.isPaymentUnverifiedHold || state.isSubmittingSale || state.activeReceipt?.outboxStatus != "rejected") return
+        if (state.isSaleQueueLocked || !state.isPaymentUnverifiedHold || state.isSubmittingSale || state.activeReceipt?.outboxStatus != "rejected") return
         val eventId = state.activeReceipt.clientEventId ?: return
         val production = recoverSales ?: return
         val authScope = repository.currentAuthScopeSnapshot()
@@ -2897,13 +2991,24 @@ class TraderViewModel(
         }
     }
 
-    fun checkHeldSaleStatus() {
+    fun checkHeldSaleStatus() = resolveHeldSale(null)
+
+    fun retryHeldSale(choice: HeldSaleRetry) = resolveHeldSale(choice)
+
+    private fun resolveHeldSale(choice: HeldSaleRetry?) {
         if (!ensureActiveScope()) return
         val authScope = repository.currentAuthScopeSnapshot()
         val state = _uiState.value
-        if (!state.isPaymentUnverifiedHold || state.isSubmittingSale) return
+        if (state.isSaleQueueLocked || !state.isPaymentUnverifiedHold || state.isSubmittingSale) return
         val receipt = state.activeReceipt
-        if (!_uiState.compareAndSet(state, state.copy(isSubmittingSale = true))) return
+        if (choice != null && (choice !== state.heldSaleRetry || recoverSales == null ||
+                state.isScopeInvalidated || state.currentSession.isDemoSession || state.isNetworkOffline ||
+                state.isOfflineSyncing || state.currentScreen != TraderScreen.CASH_PAYMENT ||
+                !MerchantAction.SALE.allowed(state.currentSession) || choice.eventId != state.currentSaleClientEventId ||
+                receipt == null || choice.eventId != receipt.clientEventId || choice.digest != receipt.salePayloadDigest ||
+                receipt.outboxStatus !in setOf("pending", "in_flight", "unknown_ack"))
+        ) return
+        if (!_uiState.compareAndSet(state, state.copy(isSubmittingSale = true, heldSaleRetry = null))) return
         viewModelScope.launch {
             if (receipt == null) {
                 if (recoverSales != null) restoreSaleHold(recoverSales)
@@ -2911,9 +3016,13 @@ class TraderViewModel(
                 return@launch
             }
             val eventId = receipt.clientEventId
-            val checked = if (recoverSales != null) {
-                eventId?.let { recoverSales.checkHeldSaleStatus(it).getOrNull() }
-            } else repository.getInvoices().firstOrNull { isInvoiceCanonicallyConfirmed(it, eventId) }
+            val lookup = if (choice == null && eventId != null)
+                recoverSales?.checkHeldSaleForRecovery(eventId)?.getOrNull() else null
+            val checked = when {
+                choice != null -> recoverSales?.retryHeldSale(choice)?.getOrNull()
+                recoverSales != null -> lookup?.invoice
+                else -> repository.getInvoices().firstOrNull { isInvoiceCanonicallyConfirmed(it, eventId) }
+            }
             if (!ensureActiveScope()) return@launch
             val current = _uiState.value
             if (current.isScopeInvalidated || repository.currentAuthScopeSnapshot() != authScope ||
@@ -2923,8 +3032,14 @@ class TraderViewModel(
                 current.activeReceipt?.salePayloadDigest != receipt.salePayloadDigest ||
                 !current.isPaymentUnverifiedHold || !current.isSubmittingSale
             ) return@launch
-            if (checked == null || !isInvoiceCanonicallyConfirmed(checked, eventId)) {
-                showHeldSale(checked ?: receipt)
+            if (checked == null || checked.clientEventId != eventId ||
+                (recoverSales != null && checked.salePayloadDigest != receipt.salePayloadDigest)
+            ) {
+                showHeldSale(receipt)
+                return@launch
+            }
+            if (!isInvoiceCanonicallyConfirmed(checked, eventId)) {
+                showHeldSale(checked, lookup?.retry)
                 return@launch
             }
 
@@ -2978,13 +3093,14 @@ class TraderViewModel(
 
     fun openInvoiceReceipt(invoice: InvoiceRecord) {
         if (_uiState.value.isPaymentUnverifiedHold || _uiState.value.isSubmittingSale) return
-        if (!ensureActiveScope()) return
+        if (!ensureActiveScope() || (_uiState.value.invoiceHistoryRestricted && invoice.isServerInvoice)) return
+        val readDetail = repository !is OfflineDemoTraderRepository && invoice.serverInvoiceUlid != null
         invoiceDetailGeneration++
         _uiState.update { state ->
             state.withResetPrinterPreview().copy(
                 activeReceipt = invoice,
                 selectedInvoiceDetail = null,
-                isLoadingInvoiceDetail = false,
+                isLoadingInvoiceDetail = readDetail,
                 isNewlyCompletedSale = false,
                 receiptShareCount = 0,
                 receiptCopyCount = 0,
@@ -2993,7 +3109,7 @@ class TraderViewModel(
                 screenHistory = (state.screenHistory + state.currentScreen).takeLast(8)
             )
         }
-        if (repository !is OfflineDemoTraderRepository) invoice.serverInvoiceUlid?.let { loadInvoiceDetail(it) }
+        if (readDetail) invoice.serverInvoiceUlid?.let { loadInvoiceDetail(it) }
     }
 
     private fun deductConfirmedSaleFromRetainedAvailability(
@@ -3044,7 +3160,9 @@ class TraderViewModel(
         if (repository is ProductionTraderRepository) {
             repository.isNetworkOffline = isOffline
         }
-        _uiState.update { it.copy(isNetworkOffline = isOffline) }
+        _uiState.update {
+            it.copy(isNetworkOffline = isOffline, heldSaleRetry = if (isOffline) null else it.heldSaleRetry)
+        }
     }
 
     private var offlineSummaryJob: Job? = null
@@ -4734,7 +4852,11 @@ class TraderViewModel(
         }
     }
 
-    fun formatReceiptShareText(receipt: InvoiceRecord? = _uiState.value.activeReceipt ?: _uiState.value.invoices.firstOrNull()): String =
+    private fun receiptForExport(): InvoiceRecord? = with(_uiState.value) {
+        activeReceipt ?: invoices.firstOrNull().takeUnless { invoiceAccessDenied }
+    }
+
+    fun formatReceiptShareText(receipt: InvoiceRecord? = receiptForExport()): String =
         formatReceiptShareText(receipt, overrideDetail = null)
 
     internal fun formatReceiptShareText(
@@ -4743,6 +4865,8 @@ class TraderViewModel(
     ): String {
         val target = receipt ?: return ""
         val state = _uiState.value
+        if (!repository.isScopeActive() || !state.canReviewReceipt(target) || state.isLoadingInvoiceDetail ||
+            (state.invoiceHistoryRestricted && overrideDetail != null)) return ""
         val lang = state.language
         val business = state.businessInfo
         val matchingDetail = com.example.ui.screens.matchingReceiptDetail(target, overrideDetail ?: state.selectedInvoiceDetail)
@@ -4750,7 +4874,7 @@ class TraderViewModel(
         return reviewed.text
     }
 
-    fun recordReceiptShare(receipt: InvoiceRecord? = _uiState.value.activeReceipt ?: _uiState.value.invoices.firstOrNull()): String {
+    fun recordReceiptShare(receipt: InvoiceRecord? = receiptForExport()): String {
         val text = formatReceiptShareText(receipt)
         if (text.isNotEmpty()) {
             _uiState.update {
@@ -4763,7 +4887,7 @@ class TraderViewModel(
         return text
     }
 
-    fun recordReceiptCopy(receipt: InvoiceRecord? = _uiState.value.activeReceipt ?: _uiState.value.invoices.firstOrNull()): String {
+    fun recordReceiptCopy(receipt: InvoiceRecord? = receiptForExport()): String {
         val text = formatReceiptShareText(receipt)
         if (text.isNotEmpty()) {
             _uiState.update {
@@ -5810,7 +5934,8 @@ class TraderViewModel(
         // A crossfade still composes the outgoing destination with the latest state.
         if (reviewed.isScopeInvalidated || reviewed.currentScreen != destination) return false
         when (destination) {
-            TraderScreen.RECEIPT -> if (reviewed.activeReceipt == null) return false
+            TraderScreen.RECEIPT -> if (reviewed.activeReceipt == null || reviewed.isLoadingInvoiceDetail ||
+                !reviewed.canReviewReceipt(reviewed.activeReceipt)) return false
             TraderScreen.CUSTOMER_DETAIL -> {
                 val customer = reviewed.selectedCustomerForDetail ?: return false
                 if (!reviewed.currentSession.isDemoSession &&

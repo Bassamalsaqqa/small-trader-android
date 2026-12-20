@@ -150,6 +150,7 @@ fun CashPaymentScreen(
     onCompleteCreditSale: () -> Unit = {},
     onSearchCustomers: ((String) -> Unit)? = null,
     onCheckHeldStatus: () -> Unit = {},
+    onRetryHeldSale: ((com.example.data.HeldSaleRetry) -> Unit)? = null,
     onAcknowledgeRejectedSale: () -> Unit = {},
     onCompletePartialSale: ((PartialSaleReview) -> Unit)? = null,
     onLoadMoreCustomers: (() -> Unit)? = null
@@ -173,8 +174,12 @@ fun CashPaymentScreen(
     val isExact = state.isExactCashTendered
     val errorMsg = state.checkoutErrorMessage
 
+    if (state.isSaleQueueLocked && !state.isPaymentUnverifiedHold) {
+        Text(state.saleLockMessage(lang), modifier = Modifier.verticalScroll(scrollState).padding(16.dp))
+        return
+    }
     if (state.isPaymentUnverifiedHold) {
-        SaleRecoveryScreen(state, onCheckHeldStatus, onAcknowledgeRejectedSale)
+        SaleRecoveryScreen(state, onCheckHeldStatus, onAcknowledgeRejectedSale, onRetryHeldSale)
         return
     }
     if (state.needsCustomerDecision) {

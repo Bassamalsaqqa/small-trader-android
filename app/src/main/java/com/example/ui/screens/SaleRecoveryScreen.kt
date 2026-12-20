@@ -23,7 +23,7 @@ internal fun saleDeliveryLabel(lang: AppLanguage, status: String?, local: Boolea
         "in_flight" -> lang.tr("الإرسال قيد التحقّق", "Checking delivery")
         "unknown_ack" -> lang.tr("لم يصل تأكيد البيع", "No confirmation received")
         "conflict" -> lang.tr("البيع يحتاج إلى مراجعة", "Sale needs review")
-        "auth_blocked" -> lang.tr("يلزم تسجيل الدخول", "Sign in to continue")
+        "auth_blocked" -> lang.tr("المبيعات مقفلة", "Sales are locked")
         "rejected" -> lang.tr("رُفض البيع", "Sale rejected")
         null, "confirmed" -> null
         else -> lang.tr("تعذّر تحديد حالة البيع", "Sale status unavailable")
@@ -33,12 +33,20 @@ internal fun saleDeliveryLabel(lang: AppLanguage, status: String?, local: Boolea
 internal fun SaleRecoveryScreen(
     state: TraderUiState,
     onCheck: () -> Unit,
-    onAcknowledge: () -> Unit
+    onAcknowledge: () -> Unit,
+    onRetry: ((com.example.data.HeldSaleRetry) -> Unit)? = null
 ) {
     val lang = state.language
     val receipt = state.activeReceipt
     val rejected = receipt?.outboxStatus == "rejected"
+    val locked = state.isSaleQueueLocked || receipt?.outboxStatus == "auth_blocked"
     val checking = state.isSubmittingSale
+    val retry = state.heldSaleRetry?.takeIf {
+        !locked && !state.isSaleRetryDenied && onRetry != null && state.isPaymentUnverifiedHold && !state.isScopeInvalidated && !state.isNetworkOffline &&
+            !state.isOfflineSyncing && state.currentSaleClientEventId == it.eventId &&
+            receipt != null && receipt.clientEventId == it.eventId && receipt.salePayloadDigest == it.digest &&
+            receipt.outboxStatus in setOf("pending", "in_flight", "unknown_ack")
+    }
     Column(
         modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState())
             .padding(horizontal = 20.dp, vertical = 24.dp).testTag("cash_payment_screen"),
@@ -86,13 +94,25 @@ internal fun SaleRecoveryScreen(
                     "لم تصدر فاتورة. عالج أي نقد استلمته خارج التطبيق قبل المتابعة. التأكيد لا يسجّل دفعة أو استرداداً.",
                     "No invoice was issued. Handle any cash collected outside the app. Acknowledging records no payment or refund."
                 )
-                receipt?.outboxStatus == "auth_blocked" -> lang.tr(
-                    "سجّل دخولك بالحساب نفسه للتحقق من البيع. لا تقبض المبلغ مرة أخرى.",
-                    "Sign in with the same account to verify this sale. Do not collect cash again."
+                locked -> lang.tr(
+                    "اطلب من المدير مراجعة هذا البيع باستخدام المرجع. لا تكرّر البيع. لا تقبض المبلغ مرة أخرى.",
+                    "Ask your manager to review this sale using the reference. Do not repeat the sale. Do not collect cash again."
+                )
+                state.isSaleRetryDenied -> lang.tr(
+                    "اطلب من المدير مراجعة صلاحياتك، ثم سجّل الدخول من جديد وتحقّق من البيع. لا تقبض المبلغ مرة أخرى.",
+                    "Ask your manager to review your permissions, then sign back in and check this sale. Do not collect cash again."
                 )
                 receipt?.outboxStatus == "conflict" -> lang.tr(
                     "راجع العملية مع المسؤول بهذا المرجع. لا تكرّر البيع أو القبض.",
                     "Review this reference with your manager. Do not repeat the sale or collect cash again."
+                )
+                retry != null -> lang.tr(
+                    "لم يجد الخادم هذا البيع. راجع المبلغ قبل إعادة إرسال البيع نفسه. لا تقبض المبلغ مرة أخرى.",
+                    "The server found no record of this sale. Review the amount before retrying the same sale. Do not collect cash again."
+                )
+                receipt?.outboxStatus == "in_flight" -> lang.tr(
+                    "قد يكون الإرسال جاريًا. انتظر قليلًا ثم تحقّق من الحالة. لا تقبض المبلغ مرة أخرى.",
+                    "This sale may still be sending. Wait a moment and check again. Do not collect cash again."
                 )
                 else -> lang.tr(
                     "لا تكرّر البيع أو تقبض المبلغ مرة أخرى. تحقّق عند الاتصال لمعرفة إن صدرت الفاتورة.",
@@ -101,7 +121,8 @@ internal fun SaleRecoveryScreen(
             },
             style = MaterialTheme.typography.bodyLarge
         )
-        Button(
+        if (locked && rejected) Text(state.saleLockMessage(lang))
+        if (!locked) Button(
             onClick = if (rejected) onAcknowledge else onCheck,
             enabled = !checking,
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
@@ -112,6 +133,15 @@ internal fun SaleRecoveryScreen(
                 rejected -> lang.tr("عالجت النقد، عودة لتعديل البيع", "Cash handled, return to edit")
                 else -> lang.tr("تحقّق من حالة البيع", "Check sale status")
             }, style = MaterialTheme.typography.titleMedium)
+        }
+        if (retry != null && onRetry != null) {
+            OutlinedButton(
+                onClick = { onRetry(retry) },
+                enabled = !checking,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("retry_held_sale_button")
+            ) {
+                Text(lang.tr("إعادة إرسال البيع نفسه", "Retry original sale"), style = MaterialTheme.typography.titleMedium)
+            }
         }
     }
 }

@@ -220,7 +220,17 @@ class HttpSaleSyncGateway(
                             require(conflict.require("resolution_status").asString() == "rejected")
                             SyncStatusOutcome.Rejected(ServerSaleRejection(companyId, clientEventId, payloadDigest))
                         }
-                        "unknown" -> SyncStatusOutcome.NotFound
+                        "unknown" -> {
+                            // Only the exact V2 projection distinguishes absence from an unresolved
+                            // receipt, a disabled endpoint or an incomplete status response.
+                            if (expectedIntent != null && root.properties.keys == setOf(
+                                    "client_event_id", "company_id", "status", "payload_digest",
+                                    "official_invoice", "conflict", "queried_at"
+                                ) && root["payload_digest"] is StrictJsonNull &&
+                                root["official_invoice"] is StrictJsonNull && root["conflict"] is StrictJsonNull &&
+                                Rfc3339Validator.isValid(root.require("queried_at").asString())
+                            ) SyncStatusOutcome.VerifiedOnlineAbsence else SyncStatusOutcome.NotFound
+                        }
                         else -> SyncStatusOutcome.TransientUnknown("Unrecognized server status")
                     }
                 }

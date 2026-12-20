@@ -44,6 +44,19 @@ fun ReceiptScreen(
     val lang = state.language
     val demo = state.currentSession.isDemoSession
     val receipt = state.activeReceipt
+    if (state.invoiceHistoryRestricted && (receipt == null || !state.canReviewReceipt(receipt))) {
+        Column(Modifier.fillMaxSize().padding(16.dp).testTag("receipt_access_denied"),
+            verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
+            horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(lang.tr("لا تملك صلاحية عرض الفواتير.", "You don’t have access to invoices."),
+                Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+            OutlinedButton(onClick = onBackToHome,
+                modifier = Modifier.heightIn(min = 48.dp).testTag("receipt_home_button")) {
+                Text(lang.tr("رجوع", "Back"))
+            }
+        }
+        return
+    }
     if (receipt == null || state.isScopeInvalidated) {
         Box(Modifier.fillMaxSize().testTag("receipt_screen"), contentAlignment = Alignment.Center) {
             Text(lang.tr("لا توجد وثيقة محددة", "No document selected"))
@@ -58,7 +71,9 @@ fun ReceiptScreen(
     val totals = doc.amounts
     val history = !state.isNewlyCompletedSale && state.screenHistory.isNotEmpty()
     val backLabel = if (history) lang.tr("رجوع", "Back") else lang.tr("الرئيسية", "Home")
-    val retry = onRetryReceiptDetail?.takeIf { !demo && receipt.serverInvoiceUlid != null }
+    val retry = onRetryReceiptDetail?.takeIf {
+        !demo && !state.invoiceHistoryRestricted && receipt.serverInvoiceUlid != null
+    }
     val scroll = rememberScrollState()
     var expanded by rememberSaveable(receipt.id) { mutableStateOf(false) }
     var previewReturn by remember(receipt.id) { mutableStateOf(false) }
@@ -114,7 +129,7 @@ fun ReceiptScreen(
                     })
                 }
                 if (expanded) ReceiptPaper(doc, lang, state.receiptPaperWidthMm)
-                ReceiptActions(doc, lang, canExportReceipt)
+                if (!state.isLoadingInvoiceDetail) ReceiptActions(doc, lang, canExportReceipt)
                 val customerId = detail?.customerId ?: receipt.customerId
                 if (onOpenCustomerAccount != null && customerId != null &&
                     (demo || state.currentSession.permissions?.contains("customers.view") == true)) {

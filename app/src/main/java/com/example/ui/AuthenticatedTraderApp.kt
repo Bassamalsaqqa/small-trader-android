@@ -387,6 +387,7 @@ internal class WorkspaceScope(
         origin: String,
         commands: MerchantCommandStore,
         allowHttpLoopback: Boolean = false,
+        onLockFailure: () -> Unit = {},
         onDenied: () -> Unit
     ): ReadClientTransport = object : ReadClientTransport {
         private val validatedOrigin = EndpointSecurity.validateBaseOrigin(origin, allowHttpLoopback)
@@ -403,9 +404,11 @@ internal class WorkspaceScope(
             val response = delegate.execute(
                 if (request.baseOrigin == validatedOrigin) request else request.copy(baseOrigin = validatedOrigin)
             )
-            if (response.statusCode == 401 && invoke() != null &&
-                original.denyMerchantRequest(generation, ready) !is CoordinatorResult.StaleOperation
-            ) {
+            val revoked = response.statusCode == 403 && membershipRevoked(response.body)
+            if ((response.statusCode == 401 || revoked) && invoke() != null) {
+                val result = if (revoked) original.denyMembership(generation, ready)
+                    else original.denyMerchantRequest(generation, ready)
+                if (result is CoordinatorResult.StaleOperation) return response
                 try {
                     // UI teardown can close Room before the caller regains control.
                     // If persistence fails, SUBMITTED still requires reconciliation.
@@ -418,7 +421,12 @@ internal class WorkspaceScope(
                         )
                     }
                 } finally {
-                    onDenied()
+                    try {
+                        // Retry the scoped queue lock even if command persistence failed.
+                        if (result is CoordinatorResult.Error) onLockFailure()
+                    } finally {
+                        onDenied()
+                    }
                 }
             }
             return response
@@ -463,21 +471,22 @@ internal suspend fun openWorkspaceRepository(
                         authScopeProvider.permitsCapture(lease.companyId, lease.actorId, lease.deviceId) &&
                             leaseStore.authorizesCapture(lease, event)
                     })
+                val retryQueueLock: () -> Unit = {
+                    outboxRepo.lockQueueOnAuthDenied(
+                        readyState.bootstrap.companyId, readyState.session.actorUlid,
+                        readyState.session.deviceUuid, "AUTH_DENIED"
+                    )
+                }
                 ProductionTraderRepository.fromReadReady(
                     readReady = readyState,
                     outboxRepository = outboxRepo,
                     transport = authScopeProvider.guardMerchantRequests(
-                        transport, configuredOrigin, commandStore, allowHttpLoopback, onDenied
+                        transport, configuredOrigin, commandStore, allowHttpLoopback,
+                        onLockFailure = retryQueueLock, onDenied = onDenied
                     ),
                     syncTransport = authScopeProvider.guardSaleRequests(
                         transport, configuredOrigin, allowHttpLoopback,
-                        onLockFailure = {
-                            outboxRepo.lockQueueOnAuthDenied(
-                                readyState.bootstrap.companyId, readyState.session.actorUlid,
-                                readyState.session.deviceUuid, "AUTH_DENIED"
-                            )
-                        },
-                        onDenied = onDenied
+                        onLockFailure = retryQueueLock, onDenied = onDenied
                     ),
                     baseOrigin = configuredOrigin,
                     allowHttpLoopback = allowHttpLoopback,

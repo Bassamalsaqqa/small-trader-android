@@ -340,6 +340,7 @@ private fun TraderContent(traderViewModel: TraderViewModel, onSignOut: (() -> Un
                                 onLoadMoreCustomers = traderViewModel::loadMoreCustomers,
                                 onSearchCustomers = traderViewModel::searchCustomers,
                                 onCheckHeldStatus = traderViewModel::checkHeldSaleStatus,
+                                onRetryHeldSale = traderViewModel::retryHeldSale,
                                 onAcknowledgeRejectedSale = traderViewModel::acknowledgeRejectedSale
                             )
                         }

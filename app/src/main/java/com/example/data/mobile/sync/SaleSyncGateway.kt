@@ -69,11 +69,11 @@ sealed interface SyncStatusOutcome {
      */
     data class Posted(val ack: ServerSaleAck) : SyncStatusOutcome
 
-    /**
-     * The server has no record of this clientEventId for this company.
-     * Permits submission of the original canonical bare event bytes.
-     */
+    /** Legacy initial/offline dispatch signal. Never sufficient to retry a held sale. */
     data object NotFound : SyncStatusOutcome
+
+    /** Authenticated 200 with the complete, empty V2 status projection for this online intent. */
+    data object VerifiedOnlineAbsence : SyncStatusOutcome
 
     /**
      * 409 Business conflict: The event conflicts with existing server business rules or ledger state.

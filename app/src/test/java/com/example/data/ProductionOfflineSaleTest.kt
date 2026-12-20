@@ -752,7 +752,8 @@ class ProductionOfflineSaleTest {
         precision: Int = 2,
         currency: String = "JOD",
         scope: CurrentAuthScope = authA,
-        leaseStore: SqliteOfflineLeaseStore
+        leaseStore: SqliteOfflineLeaseStore,
+        permissions: Set<String> = setOf("pos.sale")
     ): ProductionTraderRepository {
         val origin = "http://127.0.0.1:${server.port}"
         val transport = OkHttpTransport(origin, allowHttpLoopback = true, readTimeoutMs = 1500, callTimeoutMs = 3000)
@@ -766,6 +767,7 @@ class ProductionOfflineSaleTest {
                 tokenProvider = MerchantReadTokenProvider { _, _ -> scope.token }),
             baseCurrency = currency,
             currencyMinorUnits = precision,
+            permissions = permissions,
             outboxRepository = outbox,
             saleSyncGateway = HttpSaleSyncGateway(transport, origin) { scope.token },
             bootstrapTaxes = listOf(inclusiveTax),
@@ -1208,10 +1210,28 @@ class ProductionOfflineSaleTest {
     }
 
     @Test
-    fun reviewRegisteredCustomerIsRetainedAndGatedBeforeCash() = withFixture { server, file ->
+    fun offlineCashierWithoutCustomerAccessCannotAttachCachedParty() = withFixture { server, file ->
         withDatabase(file) { db ->
             val store = SqliteOfflineLeaseStore(crypto, bootIdentity = { "test-boot" }) { db.openHelper.writableDatabase }
             val repo = repository(server, outbox(db), leaseStore = store)
+            val vm = TraderViewModel(repo)
+            try {
+                await(vm) { !it.isPaymentUnverifiedHold }
+                vm.setNetworkOffline(true)
+                assertFalse(vm.uiState.value.currentSession.canReadCustomers())
+                vm.assignCustomerToSale(com.example.model.Customer(id = companyB.value, nameAr = "زبون", nameEn = "Customer", isDetailLoaded = true))
+                assertNull(vm.uiState.value.selectedCustomerId)
+                assertTrue(vm.uiState.value.customers.none { it.id == companyB.value })
+            } finally { repo.close() }
+        }
+    }
+
+    @Test
+    fun reviewRegisteredCustomerIsRetainedAndGatedBeforeCash() = withFixture { server, file ->
+        withDatabase(file) { db ->
+            val store = SqliteOfflineLeaseStore(crypto, bootIdentity = { "test-boot" }) { db.openHelper.writableDatabase }
+            val repo = repository(server, outbox(db), leaseStore = store,
+                permissions = setOf("pos.sale", "customers.view"))
             val vm = TraderViewModel(repo)
             try {
                 await(vm) { !it.isPaymentUnverifiedHold }

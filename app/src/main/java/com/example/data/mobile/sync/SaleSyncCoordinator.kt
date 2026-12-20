@@ -37,6 +37,7 @@ object SyncDiagnostics {
     const val BUSINESS_CONFLICT = "BUSINESS_CONFLICT"
     const val AUTH_DENIED = "AUTH_DENIED"
     const val MEMBERSHIP_DENIED = "MEMBERSHIP_DENIED"
+    const val SALE_PERMISSION_DENIED = "SALE_PERMISSION_DENIED"
     const val TRANSIENT_TIMEOUT = "TRANSIENT_TIMEOUT"
     const val TRANSIENT_ERROR = "TRANSIENT_ERROR"
     const val CANCELLED_IN_FLIGHT = "CANCELLED_IN_FLIGHT"
@@ -92,6 +93,8 @@ interface SaleSyncCoordinator {
         leaseDurationMillis: Long = 30_000L,
         onlyEventId: ClientUuid? = null,
         offlineOnly: Boolean = false,
+        // An operator retry requires fresh verified absence and renewed authority at each dispatch.
+        guardOnlineRetry: ((OutboxRecord) -> Unit)? = null,
         // Deliver verified receipt identifiers in memory, separately from diagnostic counts.
         onConfirmed: (ServerSaleAck) -> Unit = {}
     ): SyncBatchResult
@@ -153,6 +156,7 @@ class SaleSyncCoordinatorImpl(
         leaseDurationMillis: Long,
         onlyEventId: ClientUuid?,
         offlineOnly: Boolean,
+        guardOnlineRetry: ((OutboxRecord) -> Unit)?,
         onConfirmed: (ServerSaleAck) -> Unit
     ): SyncBatchResult {
         require(batchSize in 1..OutboxRepository.MAX_BATCH_SIZE) {
@@ -162,6 +166,7 @@ class SaleSyncCoordinatorImpl(
             "leaseDurationMillis must be between 1,000 and ${OutboxRepository.MAX_LEASE_DURATION_MILLIS} ms (was $leaseDurationMillis)"
         }
 
+        require(guardOnlineRetry == null || (onlyEventId != null && batchSize == 1 && !offlineOnly))
         val receipts = mutableListOf<ServerSaleAck>()
 
         // 1. Guard against executing if scope is already locked due to auth denial
@@ -326,9 +331,32 @@ class SaleSyncCoordinatorImpl(
                 null
             }
 
+            fun stopForDenial(membershipRevoked: Boolean) {
+                membershipDenied = true
+                stoppedEarly = true
+                if (membershipRevoked) {
+                    outboxRepository.lockQueueOnAuthDenied(companyId, actorId, deviceId, SyncDiagnostics.MEMBERSHIP_DENIED)
+                    authBlocked = true
+                } else if (guardOnlineRetry != null) {
+                    // A denied online POST or status read (even after POST) proves no terminal outcome.
+                    // Release only our claim. Recovery still requires a new check and operator choice.
+                    if (isClaimValidAndUnexpired(companyId, actorId, deviceId, clientEventId, batch.claimToken)) {
+                        outboxRepository.recordTimeout(companyId, actorId, deviceId, clientEventId, batch.claimToken,
+                            SyncDiagnostics.SALE_PERMISSION_DENIED)
+                    }
+                } else if (outboxRepository.markClaimConflict(companyId, actorId, deviceId, clientEventId,
+                        batch.claimToken, SyncDiagnostics.MEMBERSHIP_DENIED)) {
+                    conflictCount++
+                }
+            }
+
             // Invariant: Reconcile gateway status BEFORE any submit (including UNKNOWN_ACK)
             val statusOutcome = try {
-                gateway.checkStatus(
+                if (guardOnlineRetry != null) {
+                    check(clientEventId == onlyEventId && expectedIntent != null && event.deviceLeaseId == null)
+                    guardOnlineRetry(record)
+                }
+                val status = gateway.checkStatus(
                     companyId = companyId,
                     actorId = actorId,
                     deviceId = deviceId,
@@ -336,6 +364,12 @@ class SaleSyncCoordinatorImpl(
                     payloadDigest = payloadDigest,
                     expectedIntent = expectedIntent
                 )
+                if (status is SyncStatusOutcome.Posted || status is SyncStatusOutcome.Rejected) {
+                    guardOnlineRetry?.invoke(record)
+                }
+                if (guardOnlineRetry != null && status is SyncStatusOutcome.NotFound) {
+                    SyncStatusOutcome.TransientUnknown()
+                } else status
             } catch (denied: SaleWorkspaceLocked) {
                 throw denied
             } catch (e: CancellationException) {
@@ -427,7 +461,7 @@ class SaleSyncCoordinatorImpl(
                     }
                 }
 
-                is SyncStatusOutcome.NotFound -> {
+                SyncStatusOutcome.VerifiedOnlineAbsence, SyncStatusOutcome.NotFound -> {
                     // Server does not have this record: submit original canonical bare event bytes.
                     // Guard: re-read scoped record immediately BEFORE submit to prevent stale dispatch.
                     if (!isClaimValidAndUnexpired(companyId, actorId, deviceId, clientEventId, batch.claimToken)) {
@@ -437,6 +471,7 @@ class SaleSyncCoordinatorImpl(
 
                     val canonicalBytesCopy = event.payloadBytes.clone()
                     val submitOutcome = try {
+                        guardOnlineRetry?.invoke(record)
                         gateway.submitSale(
                             companyId = companyId,
                             actorId = actorId,
@@ -560,25 +595,7 @@ class SaleSyncCoordinatorImpl(
                         }
 
                         is SyncSubmitOutcome.MembershipDenied -> {
-                            if (submitOutcome.membershipRevoked) {
-                                outboxRepository.lockQueueOnAuthDenied(companyId, actorId, deviceId, SyncDiagnostics.MEMBERSHIP_DENIED)
-                                authBlocked = true
-                                membershipDenied = true
-                                stoppedEarly = true
-                                break
-                            }
-                            // 403 Membership denial: fail closed, mark conflict, no retry loops
-                            val updated = outboxRepository.markClaimConflict(
-                                companyId = companyId,
-                                actorId = actorId,
-                                deviceId = deviceId,
-                                clientEventId = clientEventId,
-                                claimToken = batch.claimToken,
-                                reason = SyncDiagnostics.MEMBERSHIP_DENIED
-                            )
-                            if (updated) conflictCount++
-                            membershipDenied = true
-                            stoppedEarly = true
+                            stopForDenial(submitOutcome.membershipRevoked)
                             break
                         }
 
@@ -625,24 +642,7 @@ class SaleSyncCoordinatorImpl(
                 }
 
                 is SyncStatusOutcome.MembershipDenied -> {
-                    if (statusOutcome.membershipRevoked) {
-                        outboxRepository.lockQueueOnAuthDenied(companyId, actorId, deviceId, SyncDiagnostics.MEMBERSHIP_DENIED)
-                        authBlocked = true
-                        membershipDenied = true
-                        stoppedEarly = true
-                        break
-                    }
-                    val updated = outboxRepository.markClaimConflict(
-                        companyId = companyId,
-                        actorId = actorId,
-                        deviceId = deviceId,
-                        clientEventId = clientEventId,
-                        claimToken = batch.claimToken,
-                        reason = SyncDiagnostics.MEMBERSHIP_DENIED
-                    )
-                    if (updated) conflictCount++
-                    membershipDenied = true
-                    stoppedEarly = true
+                    stopForDenial(statusOutcome.membershipRevoked)
                     break
                 }
 

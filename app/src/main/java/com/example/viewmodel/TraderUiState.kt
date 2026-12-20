@@ -72,6 +72,10 @@ data class PaymentCheckMessage(val ar: String, val en: String) {
     fun text(lang: AppLanguage) = if (lang == AppLanguage.AR) ar else en
 }
 
+internal val InvoiceRecord.isServerInvoice: Boolean
+    get() = serverInvoiceUlid != null || serverLifecycleStatus != null || serverPaymentStatus != null ||
+        outboxStatus.equals("confirmed", ignoreCase = true)
+
 data class TraderUiState(
     // Mobile V1 Merchant Live Read Authoritative Projections
     val liveHomeMetrics: com.example.data.mobile.merchantread.LiveHomeMetrics? = null,
@@ -173,6 +177,9 @@ data class TraderUiState(
     val isShiftCloseRecovering: Boolean = false,
     val activeShiftCloseDraft: com.example.data.mobile.contract.StrictJsonObject? = null,
     val isPaymentUnverifiedHold: Boolean = false,
+    val heldSaleRetry: com.example.data.HeldSaleRetry? = null,
+    val isSaleQueueLocked: Boolean = false,
+    val isSaleRetryDenied: Boolean = false,
     val checkoutErrorAr: String? = null,
     val checkoutErrorEn: String? = null,
 
@@ -296,6 +303,15 @@ data class TraderUiState(
     val printProgressFraction: Float = 0f,
     val receiptPaperWidthMm: Int = 58
 ) {
+    internal val invoiceHistoryRestricted: Boolean
+        get() = invoiceAccessDenied || (currentSession.permissions != null && !currentSession.canReadInvoices())
+
+    // A just-completed checkout and a local pending sale have their own evidence.
+    // History denial must not turn either into a failed sale or a fresh draft.
+    internal fun canReviewReceipt(receipt: InvoiceRecord): Boolean =
+        !isScopeInvalidated && (!invoiceHistoryRestricted || !receipt.isServerInvoice ||
+            (isNewlyCompletedSale && receipt === activeReceipt))
+
     fun readStatusFor(screen: TraderScreen): ReadStatus =
         readStatus[screen] ?: if (currentSession.isDemoSession) ReadStatus.READY else ReadStatus.LOADING
 
@@ -639,6 +655,11 @@ data class TraderUiState(
 
     val creditCeilingExcessIls: Double
         get() = creditCeilingExcessExact.toDouble()
+
+    internal fun saleLockMessage(lang: AppLanguage) = lang.tr(
+        "المبيعات مقفلة. لا تقبض أي مبلغ. اطلب من المدير مراجعة المبيعات على هذا الجهاز.",
+        "Sales are locked. Do not collect cash. Ask your manager to review sales on this device."
+    )
 
     val checkoutErrorMessage: String?
         get() = language.tr(checkoutErrorAr ?: "", checkoutErrorEn ?: "").takeIf { it.isNotBlank() }

@@ -2395,6 +2395,9 @@ private fun ReviewCheckoutDock(
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
+            if (state.isSaleQueueLocked) {
+                Text(state.saleLockMessage(lang), color = MaterialTheme.colorScheme.error)
+            }
             val offlineCustomerUnsupported = state.isNetworkOffline && state.selectedCustomerId != null &&
                 state.selectedCustomerId != state.activeOfflineSaleLease?.walkInCustomerId?.value
             if (offlineCustomerUnsupported) Text(lang.tr(
@@ -2497,6 +2500,7 @@ private fun ReviewCheckoutDock(
                         }
                     },
                     enabled = state.basket.isNotEmpty() &&
+                        !state.isSaleQueueLocked &&
                         !state.needsCustomerDecision &&
                         !offlineCustomerUnsupported &&
                         !hasUnsupportedDiscount &&

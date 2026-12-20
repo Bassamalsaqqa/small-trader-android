@@ -9,6 +9,7 @@ import com.example.data.mobile.readclient.HttpMethod
 import com.example.data.mobile.readclient.ReadClientTransport
 import com.example.data.mobile.readclient.TransportRequest
 import com.example.data.mobile.readclient.TransportResponse
+import com.example.data.mobile.readclient.http.HttpTransportException
 import java.util.concurrent.CancellationException
 
 /**
@@ -199,7 +200,7 @@ class MerchantReadClient(
             headers = buildHeaders(resolvedToken)
         )
 
-        return executeRequest(request, companyId, retainedGeneration, resolvedToken) { obj ->
+        return executeRequest(request, companyId, retainedGeneration, resolvedToken, invoiceRead = true) { obj ->
             val response = SalesInvoiceListResponse.fromStrictJson(obj)
             if (response.companyId != companyId) {
                 throw CanonicalSerializationException("Tenant mismatch: response company_id does not match requested companyId")
@@ -229,7 +230,7 @@ class MerchantReadClient(
             headers = buildHeaders(resolvedToken)
         )
 
-        return executeRequest(request, companyId, retainedGeneration, resolvedToken) { obj ->
+        return executeRequest(request, companyId, retainedGeneration, resolvedToken, invoiceRead = true) { obj ->
             val response = SalesInvoiceDetailResponse.fromStrictJson(obj)
             if (response.companyId != companyId) {
                 throw CanonicalSerializationException("Tenant mismatch: response company_id does not match requested companyId")
@@ -479,11 +480,20 @@ class MerchantReadClient(
         companyId: ServerUlid,
         retainedGeneration: Long?,
         tokenBefore: String,
+        invoiceRead: Boolean = false,
         parser: (StrictJsonObject) -> T
     ): MerchantReadResult<T> {
         return try {
             EndpointSecurity.validateMethodAndPath(request.method, request.path)
-            val response = transport.execute(request)
+            val response = try {
+                transport.execute(request)
+            } catch (error: HttpTransportException) {
+                // An unreadable error body can still carry an authoritative HTTP status.
+                // Keep the normal post-request scope check and typed denial mapping.
+                val status = error.httpStatusCode ?: throw error
+                if (!invoiceRead || (status != 401 && status != 403)) throw error
+                TransportResponse(status, body = "")
+            }
 
             // Re-validate authoritative token provider scope after HTTP GET response
             if (tokenProvider != null) {

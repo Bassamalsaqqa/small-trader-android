@@ -460,7 +460,15 @@ class AuthDenialOutboxLockIntegrationTest {
     @Test fun customerPost401PersistsUnknownAckBeforeTeardownWithoutReplay() = customerPost(baseOrigin)
     @Test fun trailingSlashPost401PreservesPendingCommand() = customerPost("$baseOrigin/")
 
-    private fun customerPost(baseOrigin: String) = runBlocking(Dispatchers.IO) {
+    @Test fun customerPostTenantMismatchPersistsUnknownAckBeforeTeardownWithoutReplay() =
+        customerPost(baseOrigin, TransportResponse(403, body = membershipError))
+
+    private val membershipError =
+        """{"error":{"code":"FORBIDDEN_TENANT_MISMATCH","message":"Membership revoked","details":{"requested_company_id":"${testCompanyUlid.value}"}}}"""
+
+    private fun customerPost(
+        baseOrigin: String, denial: TransportResponse = TransportResponse(401, body = "malformed")
+    ) = runBlocking(Dispatchers.IO) {
         persistValidSession()
         val coordinator = createCoordinator()
         assertTrue(coordinator.restoreSession() is CoordinatorResult.Success)
@@ -485,7 +493,7 @@ class AuthDenialOutboxLockIntegrationTest {
                 assertEquals(CommandStatus.SUBMITTED, record(commands).status)
                 digest = record(commands).payloadDigest
                 posts++
-                return TransportResponse(401, body = "malformed")
+                return denial
             }
         }
         val guarded = scope.guardMerchantRequests(delegate, baseOrigin, commands) {
@@ -525,7 +533,25 @@ class AuthDenialOutboxLockIntegrationTest {
     @Test fun trailingSlashProducts401LocksWorkspace() = merchantRead(route = "products", baseOrigin = "$baseOrigin/")
     @Test fun trailingSlash503KeepsWorkspace() = merchantRead(readStatus = 503, baseOrigin = "$baseOrigin/")
 
-    private fun merchantRead(settingsStatus: Int = 200, readStatus: Int = 401, replace: Boolean = false, route: String = "sales/invoices", baseOrigin: String = this.baseOrigin) =
+    @Test fun customerTenantMismatchLocksWorkspaceAndRetainsPendingSale() = merchantRead(
+        route = "customers", readStatus = 403, readBody = membershipError, expectMembershipDenial = true
+    )
+    @Test fun delayedCustomerTenantMismatchPreservesReplacement() = merchantRead(
+        route = "customers", readStatus = 403, readBody = membershipError, replace = true
+    )
+    @Test fun customerActionForbiddenKeepsWorkspace() = merchantRead(
+        route = "customers", readStatus = 403,
+        readBody = """{"error":{"code":"FORBIDDEN","message":"Missing required permission"}}"""
+    )
+    @Test fun maskedTenantMismatchKeepsWorkspace() = merchantRead(
+        route = "customers", readStatus = 404, readBody = membershipError
+    )
+
+    private fun merchantRead(
+        settingsStatus: Int = 200, readStatus: Int = 401, replace: Boolean = false,
+        route: String = "sales/invoices", baseOrigin: String = this.baseOrigin,
+        readBody: String = "{}", expectMembershipDenial: Boolean = false
+    ) =
         runBlocking(Dispatchers.IO) {
             var invalidations = 0
             val coordinator = DefaultStaffSessionCoordinator(
@@ -557,7 +583,7 @@ class AuthDenialOutboxLockIntegrationTest {
                         persistValidSession(token = "synthetic-replacement")
                         assertTrue(coordinator.restoreSession() is CoordinatorResult.Success)
                     }
-                    return TransportResponse(readStatus, body = "{}")
+                    return TransportResponse(readStatus, body = readBody)
                 }
             }, baseOrigin, RoomMerchantCommandStore(database, cryptoEngine)) { notifications++ }
             val settings = MobileMerchantApiClient(guarded, baseOrigin) { ready.session.token }
@@ -572,8 +598,15 @@ class AuthDenialOutboxLockIntegrationTest {
                     else -> MerchantReadClient(guarded, baseOrigin).getSalesInvoices(testCompanyUlid, token = ready.session.token)
                 }
             }
-            val denied = !replace && (settingsStatus == 401 || settingsStatus == 200 && readStatus == 401)
+            val denied = expectMembershipDenial ||
+                (!replace && (settingsStatus == 401 || settingsStatus == 200 && readStatus == 401))
             assertEquals(denied, coordinator.authState is StaffAuthState.Locked)
+            if (denied) {
+                val reason = (coordinator.authState as StaffAuthState.Locked).reason
+                assertTrue(if (expectMembershipDenial) reason is LockReason.MembershipDenied else reason is LockReason.AuthDenied)
+            } else if (!replace) {
+                assertTrue(coordinator.authState === ready)
+            }
             assertEquals(if (denied) 1 else 0, notifications)
             assertEquals(notifications, invalidations)
             assertEquals(denied, outboxRepository.isQueueLocked(testCompanyUlid, testActorUlid, device))

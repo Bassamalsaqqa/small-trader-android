@@ -129,6 +129,13 @@ import java.util.Date
 import java.util.Locale
 import java.util.UUID
 
+/** A one-use UI choice. The repository retains the actual authorization and delivery snapshot. */
+class HeldSaleRetry internal constructor(val eventId: String, val digest: String)
+
+internal data class SaleCheckout(val held: InvoiceRecord?, val queueLocked: Boolean)
+
+internal data class HeldSaleCheck(val invoice: InvoiceRecord, val retry: HeldSaleRetry? = null)
+
 enum class PurchaseHistoryStatus { LOADING, INCOMPLETE, FAILED, COMPLETE }
 
 data class CurrentAuthScope(
@@ -2086,6 +2093,21 @@ class ProductionTraderRepository(
     val supportsSaleRecovery: Boolean get() = outboxRepository != null
     private val saleMutex = Mutex()
 
+    // Accessed only under saleMutex. No authorization survives process death or workspace replacement.
+    private class RetryReview(
+        val choice: HeldSaleRetry,
+        val scope: CurrentAuthScope,
+        val delivery: com.example.data.mobile.outbox.OutboxDeliveryStateEntity,
+        val tender: Pair<String, String>
+    )
+    private var retryReview: RetryReview? = null
+
+    // Bootstrap grants are fixed for this workspace. A successful own-event lookup cannot
+    // restore a denied execution grant. A newly authenticated workspace checks its own grants.
+    @Volatile
+    internal var deniedSaleRetryEventId: String? = null
+        private set
+
     private fun heldOnlineSale(): OutboxRecord? {
         requireActiveScope()
         return checkNotNull(outboxRepository).oldestHeldOnlineSale(companyId, actorId, deviceId)
@@ -2508,10 +2530,15 @@ class ProductionTraderRepository(
         }
     }
 
-    suspend fun restoreHeldSale(): Result<InvoiceRecord?> = withContext(ioDispatcher) {
+    suspend fun restoreHeldSale(): Result<InvoiceRecord?> = restoreSaleCheckout().map { it.held }
+
+    internal suspend fun restoreSaleCheckout(): Result<SaleCheckout> = withContext(ioDispatcher) {
         saleMutex.withLock {
             runCatching {
-                heldOnlineSale()?.let { publishSale(heldInvoice(it).withOutboxState(it)) }
+                val held = heldOnlineSale()?.let { publishSale(heldInvoice(it).withOutboxState(it)) }
+                val locked = checkNotNull(outboxRepository).isQueueLocked(companyId, actorId, deviceId)
+                requireActiveScope()
+                SaleCheckout(held, locked)
             }
         }
     }
@@ -2533,25 +2560,113 @@ class ProductionTraderRepository(
         }
     }
 
-    suspend fun checkHeldSaleStatus(expectedEventId: String): Result<InvoiceRecord> = withContext(ioDispatcher) {
+    suspend fun checkHeldSaleStatus(expectedEventId: String): Result<InvoiceRecord> =
+        checkHeldSaleForRecovery(expectedEventId).map { it.invoice }
+
+    private fun retryable(record: OutboxRecord): Boolean {
+        val state = record.deliveryState
+        if (state.invoiceUlid != null || state.paymentUlid != null || state.serverUlid != null ||
+            state.serverAcknowledgedAt != null) return false
+        return when (record.status) {
+            OutboxStatus.PENDING, OutboxStatus.UNKNOWN_ACK -> state.claimToken == null && state.claimExpiresAt == null
+            OutboxStatus.IN_FLIGHT -> state.claimToken != null && state.claimExpiresAt?.let { it < clock() } == true
+            else -> false
+        }
+    }
+
+    // Own-event status permission alone never authorizes execution. The server checks live grants
+    // again under lock on POST. No offline lease, replacement cash account or new intent is used.
+    private fun canRetryOnline(scope: CurrentAuthScope, intent: OnlineSaleIntentProfile): Boolean =
+        deniedSaleRetryEventId != intent.clientEventId.value &&
+            repositoryJob.isActive && requireActiveScope() == scope && scope.expiresAtEpochMs?.let { clock() >= it } != true &&
+            !isNetworkOffline && partialPaymentOnline() &&
+            intent.currency == baseCurrency && intent.currencyMinorUnits == currencyMinorUnits &&
+            intent.warehouseId == defaultWarehouse.id &&
+            "sales.invoice.create" in permissions && "sales.invoice.post" in permissions &&
+            (intent.payment.settlementMode == "unpaid" ||
+                (intent.payment.cashAccountId == approvedCashAccount.id && approvedCashAccount.currency == intent.currency &&
+                    "money.receipt.create" in permissions && "money.receipt.allocate" in permissions))
+
+    internal suspend fun checkHeldSaleForRecovery(expectedEventId: String): Result<HeldSaleCheck> = withContext(ioDispatcher) {
         saleMutex.withLock {
+            retryReview = null
             runCatching {
-                requireActiveScope()
+                val scope = requireActiveScope()
                 val outbox = checkNotNull(outboxRepository)
                 val eventId = ClientUuid.parse(expectedEventId)
                 val record = checkNotNull(outbox.getRecord(companyId, actorId, deviceId, eventId))
                 val intent = retainedSaleIntent(record)
                 val invoice = heldInvoice(record)
-                if (outbox.isQueueLocked(companyId, actorId, deviceId)) return@runCatching publishSale(invoice.withOutboxState(record))
+                if (outbox.isQueueLocked(companyId, actorId, deviceId))
+                    return@runCatching HeldSaleCheck(publishSale(invoice.withOutboxState(record)))
                 val coordinator = syncCoordinator ?: SaleSyncCoordinatorImpl(outbox, checkNotNull(saleSyncGateway))
-                val outcome = coordinator.reconcileOnlineSaleStatus(record, intent) { requireActiveScope() }
+                val outcome = coordinator.reconcileOnlineSaleStatus(record, intent) { check(requireActiveScope() == scope) }
                 val current = checkNotNull(outbox.getRecord(companyId, actorId, deviceId, eventId))
+                check(current.payloadDigest == record.payloadDigest)
                 val receipt = invoice.withOutboxState(current, (outcome as? SyncStatusOutcome.Posted)?.ack)
-                if (outcome is SyncStatusOutcome.Posted) publishSale(receipt) else {
-                    // A check can clear a hold only when its own authenticated lookup verifies the result.
-                    require(current.status != OutboxStatus.CONFIRMED) { "Could not verify the held sale" }
-                    publishSale(receipt)
+                // A check can clear a hold only when its own authenticated lookup verifies the result.
+                require(outcome is SyncStatusOutcome.Posted || current.status != OutboxStatus.CONFIRMED)
+                if (outcome is SyncStatusOutcome.VerifiedOnlineAbsence && retryable(current) &&
+                    current.deliveryState == record.deliveryState && heldOnlineSale()?.clientEventId == expectedEventId &&
+                    !outbox.isQueueLocked(companyId, actorId, deviceId) && canRetryOnline(scope, intent)
+                ) {
+                    val tender = outbox.loadLocalTender(companyId, actorId, deviceId, eventId, record.payloadDigest)
+                    if (tender != null && invoice.hasLocalTenderDetails &&
+                        tender.first.toBigDecimal().compareTo(invoice.cashReceivedExact) == 0 &&
+                        tender.second.toBigDecimal().compareTo(invoice.changeReturnedExact) == 0 &&
+                        (invoice.cashReceivedExact - invoice.changeReturnedExact).compareTo(intent.payment.amount.value) == 0
+                    ) retryReview = RetryReview(HeldSaleRetry(expectedEventId, record.payloadDigest), scope, current.deliveryState, tender)
                 }
+                HeldSaleCheck(publishSale(receipt), retryReview?.choice)
+            }
+        }
+    }
+
+    internal suspend fun retryHeldSale(choice: HeldSaleRetry): Result<InvoiceRecord> = withContext(ioDispatcher) {
+        saleMutex.withLock {
+            runCatching {
+                val review = checkNotNull(retryReview)
+                check(review.choice === choice)
+                retryReview = null
+                val outbox = checkNotNull(outboxRepository)
+                val record = checkNotNull(heldOnlineSale())
+                check(record.clientEventId == choice.eventId && record.payloadDigest == choice.digest &&
+                    record.deliveryState == review.delivery && retryable(record))
+                val intent = retainedSaleIntent(record)
+                val eventId = intent.clientEventId
+                val context = currentCoroutineContext()
+                fun guard() {
+                    context.ensureActive()
+                    check(!outbox.isQueueLocked(companyId, actorId, deviceId))
+                    check(outbox.loadLocalTender(companyId, actorId, deviceId, eventId, choice.digest) == review.tender)
+                    check(canRetryOnline(review.scope, intent))
+                }
+                guard()
+                val invoice = recoverInvoice(record, intent)
+                val coordinator = syncCoordinator ?: SaleSyncCoordinatorImpl(outbox, checkNotNull(saleSyncGateway))
+                var confirmation: ServerSaleAck? = null
+                val result = coordinator.synchronizeScope(companyId, actorId, deviceId, batchSize = 1, onlyEventId = eventId,
+                    guardOnlineRetry = { claimed ->
+                        check(claimed.deliveryState.attemptCount == review.delivery.attemptCount + 1 &&
+                            claimed.clientEventId == choice.eventId && claimed.payloadDigest == choice.digest &&
+                            claimed.payloadBytes.contentEquals(record.payloadBytes))
+                        val live = checkNotNull(heldOnlineSale())
+                        check(live.deliveryState == claimed.deliveryState && live.payloadDigest == choice.digest &&
+                            live.clientEventId == choice.eventId && live.payloadBytes.contentEquals(record.payloadBytes))
+                        guard()
+                        check((live.deliveryState.claimExpiresAt ?: 0L) > clock())
+                    }
+                ) { confirmation = it }
+                if (result.membershipDenied && !result.authBlocked) deniedSaleRetryEventId = choice.eventId
+                check(requireActiveScope() == review.scope)
+                val current = checkNotNull(outbox.getRecord(companyId, actorId, deviceId, eventId))
+                check(current.payloadDigest == choice.digest)
+                if (current.status == OutboxStatus.CONFIRMED) {
+                    val ack = checkNotNull(confirmation)
+                    check(ack.companyId == companyId && ack.clientEventId == eventId && ack.payloadDigest.value == choice.digest &&
+                        ack.invoiceUlid.value == current.deliveryState.invoiceUlid && ack.paymentUlid?.value == current.deliveryState.paymentUlid)
+                }
+                publishSale(invoice.withOutboxState(current, confirmation))
             }
         }
     }
@@ -2855,7 +2970,7 @@ class ProductionTraderRepository(
             val outbox = outboxRepository ?: return@withContext Result.failure(IllegalStateException("OutboxRepository not configured"))
             val gateway = saleSyncGateway ?: return@withContext Result.failure(IllegalStateException("SaleSyncGateway not configured"))
             val coordinator = syncCoordinator ?: SaleSyncCoordinatorImpl(outbox, gateway)
-            // An uncertain online checkout is recoverable by status lookup only.
+            // The offline queue never owns a held online checkout, even after a verified absence.
             // Constrain claims before the batch limit and publish only this batch's verified receipts.
             val result = coordinator.synchronizeScope(
                 companyId, actorId, deviceId, batchSize = batchSize, offlineOnly = true

@@ -23,11 +23,14 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.onNodeWithText
+import com.example.data.CurrentAuthScope
 import com.example.data.OfflineDemoTraderRepository
 import com.example.data.ProductionTraderRepository
 import com.example.data.mobile.client.MobileMerchantApiClient
 import com.example.data.mobile.contract.ClientUuid
 import com.example.data.mobile.merchantread.MerchantReadClient
+import com.example.data.mobile.merchantread.SalesInvoicesQuery
+import com.example.data.mobile.readclient.http.HttpTransportException
 import com.example.data.mobile.readclient.ReadClientTransport
 import com.example.data.mobile.readclient.TransportRequest
 import com.example.data.mobile.readclient.TransportResponse
@@ -37,11 +40,14 @@ import com.example.data.SampleCatalog
 import com.example.data.TraderRepository
 import com.example.data.mobile.merchantread.LiveCustomerStatement
 import com.example.model.Customer
+import com.example.model.InvoiceRecord
 import com.example.model.TraderScreen
 import com.example.ui.screens.CustomerDetailScreen
 import com.example.ui.screens.matchingReceiptDetail
 import com.example.data.mobile.contract.ServerUlid
+import com.example.data.mobile.merchantread.HomeBusinessInfo
 import com.example.data.mobile.merchantread.HomeRecentInvoice
+import com.example.data.mobile.merchantread.HomeResponse
 import com.example.data.mobile.merchantread.MerchantReadAdapter
 import com.example.data.mobile.merchantread.SalesInvoiceDetailLine
 import com.example.data.mobile.merchantread.SalesInvoiceDetailResponse
@@ -220,6 +226,74 @@ class InvoiceDraftPresentationTest {
         compose.onNodeWithTag("copy_receipt_text_button").performScrollTo().performClick()
         feedback.assertTextEquals(lang.tr("تم نسخ نص الوثيقة للحافظة", "Document text copied to clipboard"))
         assertEquals(text, clipboard.primaryClip!!.getItemAt(0).text.toString())
+    }
+
+    @Test
+    fun explicitHeldRetryIsSeparateFromCheckAndBoundToTheReviewedSale() {
+        val choice = com.example.data.HeldSaleRetry("9759ad10-2d71-4a6b-849b-167aaa51ca09", "reviewed")
+        val receipt = MerchantReadAdapter.toDomainInvoiceRecord(item("11.60", "posted")).copy(
+            serverInvoiceUlid = null, serverInvoiceNumber = null, serverLifecycleStatus = null,
+            serverPaymentStatus = null, outboxStatus = "pending", clientEventId = choice.eventId,
+            salePayloadDigest = choice.digest, hasLocalTenderDetails = true
+        )
+        val state = mutableStateOf(TraderUiState(activeReceipt = receipt, isPaymentUnverifiedHold = true,
+            currentSaleClientEventId = choice.eventId))
+        var checks = 0
+        var retries = 0
+        compose.setContent {
+            SmallTraderTheme(isRtl = state.value.language.isRtl) {
+                com.example.ui.screens.SaleRecoveryScreen(state.value, { checks++ }, {}, { reviewed ->
+                    assertTrue(reviewed === choice)
+                    retries++
+                })
+            }
+        }
+        val retry = compose.onNodeWithTag("retry_held_sale_button")
+        for (lang in AppLanguage.entries) {
+            compose.runOnIdle { state.value = state.value.copy(language = lang, heldSaleRetry = null, activeReceipt = receipt) }
+            retry.assertDoesNotExist()
+            compose.onNodeWithTag("check_held_status_button").performScrollTo().performClick()
+            compose.runOnIdle { state.value = state.value.copy(heldSaleRetry = choice) }
+            retry.assertTextEquals(lang.tr("إعادة إرسال البيع نفسه", "Retry original sale")).performScrollTo().performClick()
+            compose.runOnIdle { state.value = state.value.copy(isSubmittingSale = true) }
+            retry.assertIsNotEnabled()
+            compose.runOnIdle { state.value = state.value.copy(isSubmittingSale = false, isNetworkOffline = true) }
+            retry.assertDoesNotExist()
+            compose.runOnIdle { state.value = state.value.copy(isNetworkOffline = false, activeReceipt = receipt.copy(salePayloadDigest = "changed")) }
+            retry.assertDoesNotExist()
+            compose.runOnIdle { state.value = state.value.copy(activeReceipt = receipt.copy(outboxStatus = "rejected")) }
+            retry.assertDoesNotExist()
+        }
+        compose.runOnIdle {
+            assertEquals(2, checks)
+            assertEquals(2, retries)
+        }
+    }
+
+    @Test
+    fun lockedSaleShowsManagerGuidanceAndNoIneffectiveActions() {
+        val choice = com.example.data.HeldSaleRetry("9759ad10-2d71-4a6b-849b-167aaa51ca09", "held")
+        val receipt = MerchantReadAdapter.toDomainInvoiceRecord(item("11.60", "posted")).copy(
+            serverInvoiceUlid = null, serverInvoiceNumber = null, serverLifecycleStatus = null,
+            serverPaymentStatus = null, outboxStatus = "auth_blocked", clientEventId = choice.eventId,
+            salePayloadDigest = choice.digest
+        )
+        val state = mutableStateOf(TraderUiState(activeReceipt = receipt, isPaymentUnverifiedHold = true,
+            currentSaleClientEventId = choice.eventId, heldSaleRetry = choice))
+        compose.setContent {
+            SmallTraderTheme(isRtl = state.value.language.isRtl) {
+                com.example.ui.screens.SaleRecoveryScreen(state.value, {}, {}, {})
+            }
+        }
+        for (lang in AppLanguage.entries) {
+            compose.runOnIdle { state.value = state.value.copy(language = lang) }
+            compose.onNodeWithTag("held_sale_reference").assertTextEquals("\u2066${choice.eventId}\u2069")
+            compose.onNodeWithText(lang.tr("اطلب من المدير", "Ask your manager"), substring = true).assertExists()
+            compose.onNodeWithText(lang.tr("لا تقبض المبلغ مرة أخرى", "Do not collect cash again"), substring = true).assertExists()
+            compose.onNodeWithTag("check_held_status_button").assertDoesNotExist()
+            compose.onNodeWithTag("retry_held_sale_button").assertDoesNotExist()
+            compose.onNodeWithTag("acknowledge_rejected_cash").assertDoesNotExist()
+        }
     }
 
     @Test
@@ -434,6 +508,187 @@ class InvoiceDraftPresentationTest {
             compose.onNodeWithTag("open_sales_return_preview_button").assertDoesNotExist()
             compose.onNodeWithTag("print_bluetooth_receipt_button").assertDoesNotExist()
         }
+    }
+
+    private fun awaitReceiptRead(done: () -> Boolean) = compose.waitUntil(5_000) {
+        org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        done()
+    }
+
+    @Test fun cachedReceiptForbidden() = verifyReceiptDenial(403)
+
+    @Test fun cachedReceiptUnauthenticated() = verifyReceiptDenial(401)
+
+    @Test fun cachedReceiptForbiddenWithUnreadableBody() = verifyReceiptDenial(403, unreadable = true)
+
+    private fun verifyReceiptDenial(status: Int, unreadable: Boolean = false) {
+        val company = ServerUlid("01JCV8X9M2NQW3TYZ4R5S6789B")
+        val actor = ServerUlid("01JCV8X9M2NQW3TYZ4R5S6789C")
+        val device = ClientUuid("3fa85f64-5717-4562-b3fc-2c963f66afa6")
+        val scope = CurrentAuthScope(company, actor, device, "synthetic-invoice-read-credential", 1L, Long.MAX_VALUE)
+        val page = """{"company_id":"${company.value}","count":1,"has_more":false,"next_cursor":null,
+            "invoices":[{"id":"01JCV8X9M2NQW3TYZ4R5S67801","invoice_number":"INV-801",
+            "status":"posted","customer_id":"01JCV8X9M2NQW3TYZ4R5S67802","customer_name":"Draft Customer",
+            "date":"2026-12-03","subtotal":"12.346","discount":"0","tax":"0","total":"12.346","paid":"0",
+            "remaining":"12.346","currency":"JOD","currency_minor_units":3,"payment_status":"ON_CREDIT","created_at":null}]}"""
+        var historyOnline = true
+        val attempts = java.util.concurrent.atomic.AtomicInteger()
+        val wire = object : ReadClientTransport {
+            override fun execute(request: TransportRequest): TransportResponse {
+                if (request.path.endsWith("/sales/invoices")) {
+                    if (!historyOnline) throw java.io.IOException("Interrupted")
+                    return TransportResponse(200, body = page)
+                }
+                check(request.path.endsWith("/sales/invoices/01JCV8X9M2NQW3TYZ4R5S67801"))
+                if (attempts.incrementAndGet() == 1) {
+                    throw HttpTransportException(HttpTransportException.CATEGORY_TIMEOUT, "No response (403 in text only)")
+                }
+                if (unreadable) throw HttpTransportException(HttpTransportException.CATEGORY_TIMEOUT,
+                    "Unreadable response", httpStatusCode = status)
+                return TransportResponse(status, body = "{}")
+            }
+        }
+        val origin = "https://shop.example"
+        val repo = ProductionTraderRepository.forTesting(
+            MobileMerchantApiClient(wire, origin) { scope.token }, company, actor, device,
+            permissions = setOf("sales.invoice.view"), authScopeProvider = { scope },
+            ioDispatcher = kotlinx.coroutines.Dispatchers.Unconfined,
+            merchantReadClient = MerchantReadClient(wire, origin, tokenProvider = { _, _ -> scope.token })
+        )
+        try {
+            val vm = TraderViewModel(repo, AppLanguage.EN)
+            val history = TraderScreen.INVOICES_HISTORY
+            vm.navigateTo(history)
+            vm.loadScreen(history)
+            awaitReceiptRead { vm.uiState.value.invoices.isNotEmpty() }
+            val row = vm.uiState.value.invoices.single()
+            vm.openInvoiceReceipt(row)
+            awaitReceiptRead { !vm.uiState.value.isLoadingInvoiceDetail }
+            assertTrue(vm.canExportDocument(vm.uiState.value, TraderScreen.RECEIPT))
+            assertTrue(vm.recordReceiptCopy().contains("INV-801"))
+            val reviewed = vm.uiState.value
+            vm.retryReceiptDetail(reviewed)
+            awaitReceiptRead { !vm.uiState.value.isLoadingInvoiceDetail }
+            vm.syncFromRepository()
+            val denied = vm.uiState.value
+            assertTrue(denied.invoiceAccessDenied)
+            assertEquals(ReadStatus.FAILED, denied.readStatus[history])
+            assertTrue(denied.invoices.isEmpty())
+            assertNull(denied.activeReceipt)
+            assertNull(denied.selectedInvoiceDetail)
+            assertNull(denied.lastSharedReceiptText)
+            assertEquals(0, denied.receiptCopyCount)
+            assertFalse(vm.canExportDocument(reviewed, TraderScreen.RECEIPT))
+            assertFalse(vm.canExportDocument(denied, TraderScreen.RECEIPT))
+            assertEquals("", vm.recordReceiptShare(row))
+            assertEquals("", vm.recordReceiptCopy(row))
+            vm.openInvoiceReceipt(row)
+            assertNull(vm.uiState.value.activeReceipt)
+            assertEquals(2, attempts.get())
+
+            compose.setContent {
+                val state = vm.uiState.collectAsState().value
+                SmallTraderTheme(isRtl = state.language == AppLanguage.AR) {
+                    ReceiptScreen(state, {}, onStartNewSale = {}, onBackToHome = { vm.navigateBack() })
+                }
+            }
+            compose.onNodeWithText("You don’t have access to invoices.").assertExists()
+            compose.onNodeWithTag("share_receipt_button").assertDoesNotExist()
+            compose.onNodeWithTag("copy_receipt_text_button").assertDoesNotExist()
+            compose.onNodeWithTag("toggle_invoice_details_button").assertDoesNotExist()
+            compose.runOnIdle { vm.toggleLanguage() }
+            compose.onNodeWithText("لا تملك صلاحية عرض الفواتير.").assertExists()
+            compose.onNodeWithTag("receipt_home_button").performClick()
+            assertEquals(history, vm.uiState.value.currentScreen)
+            historyOnline = false
+            vm.loadScreen(history, retry = true)
+            awaitReceiptRead { vm.uiState.value.readStatus[history] == ReadStatus.FAILED }
+            assertTrue(vm.uiState.value.invoiceAccessDenied)
+            assertEquals("", vm.formatReceiptShareText(row))
+            historyOnline = true
+            vm.loadScreen(history, retry = true)
+            awaitReceiptRead { vm.uiState.value.readStatus[history] == ReadStatus.READY }
+            assertFalse(vm.uiState.value.invoiceAccessDenied)
+            assertEquals(row, vm.uiState.value.invoices.single())
+            assertNull(vm.uiState.value.activeReceipt)
+        } finally {
+            repo.close()
+        }
+    }
+
+    @Test
+    fun staleHistoryAndDetailCannotReopenDeniedReceiptOrErasePendingSale() {
+        val sale = item("12.346", "posted")
+        val row = MerchantReadAdapter.toDomainInvoiceRecord(sale)
+        val pending = row.copy(id = "pending", localReceiptNumber = "LOCAL-9", outboxStatus = "pending",
+            serverInvoiceUlid = null, serverInvoiceNumber = null, serverLifecycleStatus = null, serverPaymentStatus = null)
+        val rows = kotlinx.coroutines.flow.MutableStateFlow(listOf(row, pending))
+        val recent = HomeRecentInvoice(sale.id, sale.invoiceNumber, "Customer", sale.date, sale.total,
+            sale.paid, sale.remaining, sale.currency, sale.paymentStatus)
+        val business = HomeBusinessInfo("محل", "Shop", "", "", "", "", "JOD", 3)
+        val home = kotlinx.coroutines.flow.MutableStateFlow<HomeResponse?>(HomeResponse(
+            ServerUlid("01JCV8X9M2NQW3TYZ4R5S6789B"), sale.date, 1, sale.total, null, 2, null, null,
+            listOf(recent), business))
+        val demo = OfflineDemoTraderRepository()
+        val page = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val detail = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val attempts = java.util.concurrent.atomic.AtomicInteger()
+        val repository = object : TraderRepository by demo {
+            override fun getCurrentSession() = demo.getCurrentSession().copy(
+                isDemoSession = false, permissions = setOf("sales.invoice.view"))
+            override val invoicesFlow = rows
+            override val homeMetricsFlow = home
+            override fun getInvoices() = rows.value
+            override suspend fun refreshInvoices(query: SalesInvoicesQuery): Result<List<InvoiceRecord>> {
+                page.await()
+                rows.value = listOf(pending, row)
+                return Result.success(rows.value)
+            }
+            override suspend fun getSalesInvoiceDetail(invoicePublicId: String): Result<SalesInvoiceDetailResponse> {
+                when (attempts.incrementAndGet()) {
+                    2 -> detail.await()
+                    3 -> return Result.failure(SecurityException("Denied"))
+                }
+                return Result.success(detailResponse(sale, settled = true))
+            }
+        }
+        val vm = TraderViewModel(repository)
+        val history = TraderScreen.INVOICES_HISTORY
+        vm.loadScreen(history)
+        vm.openInvoiceReceipt(row)
+        awaitReceiptRead { vm.uiState.value.selectedInvoiceDetail != null }
+        assertEquals(1, vm.uiState.value.liveHomeMetrics?.recentInvoices?.size)
+        val oldDetail = vm.uiState.value.selectedInvoiceDetail
+        var completed: Boolean? = null
+        try {
+            vm.loadInvoiceDetail(row.id) { completed = it }
+            awaitReceiptRead { attempts.get() == 2 }
+            assertEquals("", vm.recordReceiptCopy(row))
+            vm.openInvoiceReceipt(row)
+            awaitReceiptRead { !vm.uiState.value.isLoadingInvoiceDetail }
+            assertTrue(vm.uiState.value.invoiceAccessDenied)
+        } finally {
+            detail.complete(Unit)
+            page.complete(Unit)
+        }
+        awaitReceiptRead { completed != null && rows.value.first() == pending }
+        assertEquals(false, completed)
+        vm.syncFromRepository()
+        assertTrue(vm.uiState.value.invoiceAccessDenied)
+        assertNull(vm.uiState.value.selectedInvoiceDetail)
+        assertEquals("", vm.formatReceiptShareText(row, oldDetail))
+        assertEquals(listOf(pending), vm.uiState.value.invoices)
+        assertEquals("", vm.recordReceiptCopy())
+        val redacted = requireNotNull(vm.uiState.value.liveHomeMetrics)
+        assertTrue(redacted.recentInvoices.isEmpty())
+        assertNull(redacted.salesTodayTotal)
+        assertEquals(2, redacted.lowStockCount)
+        vm.openInvoiceReceipt(MerchantReadAdapter.toDomainInvoiceRecord(recent))
+        assertNull(vm.uiState.value.activeReceipt)
+        vm.openInvoiceReceipt(pending)
+        assertEquals(pending, vm.uiState.value.activeReceipt)
+        assertTrue(vm.recordReceiptCopy().contains("LOCAL-9"))
+        assertEquals("", vm.recordReceiptShare(row))
     }
 
     @Test
