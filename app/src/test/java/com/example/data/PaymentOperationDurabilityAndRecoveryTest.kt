@@ -1099,11 +1099,14 @@ class PaymentOperationDurabilityAndRecoveryTest {
         val posts = AtomicInteger()
         val details = AtomicInteger()
         val pages = AtomicInteger()
+        val submitSuspended = CountDownLatch(1)
         val store = InMemoryMerchantCommandStore()
         val repo = newRepo(store, object : ReadClientTransport {
             override fun execute(request: TransportRequest): TransportResponse {
                 calls.incrementAndGet()
                 if (request.method == HttpMethod.POST && request.path.endsWith("/${party}s/$id/payments")) {
+                    // Force a real suspension before the in-memory response can complete inline.
+                    check(submitSuspended.await(5, TimeUnit.SECONDS)) { "$form $change submit did not suspend" }
                     posts.incrementAndGet()
                     val old = if (supplier) """"balance_owed":"235.00","advances":"15.00"""" else """"balance":"220.00""""
                     return TransportResponse(201, emptyMap(),
@@ -1154,7 +1157,11 @@ class PaymentOperationDurabilityAndRecoveryTest {
                 completed++
             }
             val (paymentJob, submit) = next()
-            submit.run()
+            try {
+                submit.run()
+            } finally {
+                submitSuspended.countDown()
+            }
             var resume = next()
             while (resume.first !== paymentJob) {
                 resume.second.run()
