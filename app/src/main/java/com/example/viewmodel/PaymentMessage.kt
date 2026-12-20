@@ -70,10 +70,11 @@ internal fun TraderUiState.afterCustomerCollection(tx: CustomerTransaction): Pay
 internal fun TraderUiState.afterSupplierPayment(payment: SupplierPayment, directory: List<Supplier>): PaymentUpdate<Supplier> {
     val current = directory.firstOrNull { it.id == payment.supplierId }
     fun refreshed(party: Supplier) = if (party.id != payment.supplierId) party
-        else current ?: party.copy(balanceOwedExact = null, advancesExact = null)
+        else current ?: party.withBalance(payment.refreshedBalance)
     val sameParty = selectedSupplierForDetail == null || selectedSupplierForDetail.id == payment.supplierId
     val message = if (sameParty && currentSession.canReadVendorBalances()) {
-        paymentConfirmation(true, payment.amountExact, payment.allocatedAmountExact, current?.netBalanceExact, businessInfo.defaultCurrency)
+        paymentConfirmation(true, payment.amountExact, payment.allocatedAmountExact,
+            if (current == null) payment.refreshedBalance?.net else current.netBalanceExact, businessInfo.defaultCurrency)
     } else null
     return PaymentUpdate(selectedSupplierForDetail?.let(::refreshed), supplierSearchResults?.map(::refreshed), message)
 }

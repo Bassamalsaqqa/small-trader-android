@@ -93,6 +93,7 @@ import com.example.model.purchaseMoneyMax
 import com.example.model.ServerExpenseCategory
 import com.example.model.StockMovement
 import com.example.model.Supplier
+import com.example.model.SupplierBalance
 import com.example.model.SupplierPayment
 import com.example.model.UserRole
 import com.example.model.UserSession
@@ -235,6 +236,9 @@ class ProductionTraderRepository(
     }
 
     internal class PurchaseRejected(val operationId: String, cause: Throwable) :
+        RuntimeException(cause.message, cause)
+
+    internal class PaymentRejected(val operationId: String, cause: Throwable) :
         RuntimeException(cause.message, cause)
 
     private suspend fun executeDurableCommand(
@@ -385,6 +389,9 @@ class ProductionTraderRepository(
 
             if (isDefinitiveFailure) {
                 val failed = commandStore.markFailed(scopeAfter.companyId.value, commandId, errMsg)
+                if (failed && paymentFormType(commandType) != null) {
+                    return Result.failure(PaymentRejected(commandId, checkNotNull(err)))
+                }
                 if (failed && commandType == "purchase.bill") {
                     return Result.failure(PurchaseRejected(commandId, checkNotNull(err)))
                 }
@@ -4687,24 +4694,17 @@ class ProductionTraderRepository(
             val authoritativeAdvancesExact: BigDecimal? = snapshotAdvances
                 ?: serverSupplierObj?.properties?.get("advances").toNullableBigDecimal()
 
-            synchronized(getSupplierLock(supplierId)) {
+            val refreshed = synchronized(getSupplierLock(supplierId)) {
                 val currentRevision = getSupplierRevision(supplierId)
                 val isLatest = (currentRevision == postPaymentRevision) || (inFlightCounter.get() == 1 && currentRevision <= postPaymentRevision)
                 if (isLatest) {
                     incrementSupplierRevision(supplierId)
-                    val publishedBalanceOwed = if (refreshFailed) null else authoritativeBalanceExact
-                    val publishedAdvances = if (refreshFailed) null else authoritativeAdvancesExact
+                    val observed = if (refreshFailed) null else SupplierBalance(authoritativeBalanceExact, authoritativeAdvancesExact)
                     _suppliersFlow.update { list ->
-                        list.map { s ->
-                            if (s.id == supplierId) {
-                                s.copy(
-                                    balanceOwedExact = publishedBalanceOwed,
-                                    advancesExact = publishedAdvances
-                                )
-                            } else s
-                        }
+                        list.map { if (it.id == supplierId) it.withBalance(observed) else it }
                     }
-                }
+                    observed
+                } else null
             }
 
             val payment = SupplierPayment(
@@ -4722,7 +4722,9 @@ class ProductionTraderRepository(
             _supplierPaymentsFlow.update { history ->
                 if (history.any { it.id == payment.id }) history else listOf(payment) + history
             }
-            Result.success(payment)
+            // A search can return a party outside the loaded page. Only the caller
+            // needs this fresh observation. Keep the immutable history entry as-is.
+            Result.success(payment.copy(refreshedBalance = refreshed))
         } finally {
             inFlightCounter.decrementAndGet()
         }

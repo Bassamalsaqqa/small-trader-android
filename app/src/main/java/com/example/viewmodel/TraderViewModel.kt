@@ -2978,14 +2978,13 @@ class TraderViewModel(
     // Customer Ledger & Debt Collections
     fun selectCustomerForDetail(customer: Customer) {
         if (!ensureActiveScope()) return
-        val freshCustomer = _uiState.value.customers.firstOrNull { it.id == customer.id } ?: customer
         val isLive = repository !is OfflineDemoTraderRepository
         customerDetailJob?.cancel()
         customerStatementJob?.cancel()
         val detailGen = ++customerDetailGeneration
         _uiState.update { state ->
             state.copy(
-                selectedCustomerForDetail = freshCustomer,
+                selectedCustomerForDetail = customer,
                 selectedCustomerStatement = null,
                 isLoadingCustomerStatement = isLive,
                 customerStatementError = null,
@@ -2996,16 +2995,16 @@ class TraderViewModel(
             )
         }
         if (isLive) {
-            loadCustomerStatement(freshCustomer.id)
+            loadCustomerStatement(customer.id)
             customerDetailJob = viewModelScope.launch {
                 try {
-                    val detailRes = repository.getCustomerDetail(freshCustomer.id)
+                    val detailRes = repository.getCustomerDetail(customer.id)
                     if (!ensureActiveScope()) return@launch
                     if (detailGen == customerDetailGeneration && detailRes.isSuccess) {
                         val detail = detailRes.getOrNull()
                         if (detail != null) {
                             _uiState.update { current ->
-                                if (current.selectedCustomerForDetail?.id == freshCustomer.id) {
+                                if (current.selectedCustomerForDetail?.id == customer.id) {
                                     current.copy(selectedCustomerForDetail = detail)
                                 } else current
                             }
@@ -3060,9 +3059,8 @@ class TraderViewModel(
         val draftPayload = repository.getActiveDraftPayload("customer_payment")
         val recovering = repository.isDraftRecovering("customer_payment")
         _uiState.update { state ->
-            val freshCustomer = state.customers.firstOrNull { it.id == customer.id } ?: customer
             state.copy(
-                selectedCustomerForDetail = freshCustomer,
+                selectedCustomerForDetail = customer,
                 isPaymentCollectionDialogOpen = true,
                 customerPaymentCheck = null,
                 draftCustomerPaymentOperationId = draftId,
@@ -3198,7 +3196,7 @@ class TraderViewModel(
                         draftCustomerPaymentOperationId = persistedDraftId,
                         activeCustomerPaymentDraft = repository.getActiveDraftPayload("customer_payment"),
                         isCustomerPaymentRecovering = repository.isDraftRecovering("customer_payment"),
-                        customerPaymentError = localized
+                        customerPaymentError = PaymentFormError(customerId, localized)
                     )
                 }
                 showBanner(errAr, errEn, isError = true)
@@ -3217,7 +3215,7 @@ class TraderViewModel(
             val errAr = "دقة المبلغ تتجاوز الحد المسموح ($currencyMinorUnits خانات)"
             val errEn = "Amount precision exceeds allowed limit ($currencyMinorUnits decimals)"
             val localized = _uiState.value.language.tr(errAr, errEn)
-            _uiState.update { it.copy(customerPaymentError = localized) }
+            _uiState.update { it.copy(customerPaymentError = PaymentFormError(customerId, localized)) }
             showBanner(errAr, errEn, isError = true)
             val err = Result.failure<CustomerTransaction>(IllegalArgumentException(errEn))
             onComplete(err)
@@ -3255,7 +3253,7 @@ class TraderViewModel(
                     }
                 } else {
                     val err = result.exceptionOrNull()?.message.orEmpty()
-                    _uiState.update { it.copy(isCustomerPaymentSubmitting = false, customerPaymentError = paymentProblem(err, it.language)) }
+                    _uiState.update { it.copy(isCustomerPaymentSubmitting = false, customerPaymentError = PaymentFormError(customerId, paymentProblem(err, it.language))) }
                     showBanner(paymentProblem(err, AppLanguage.AR), paymentProblem(err, AppLanguage.EN), isError = true)
                 }
                 onComplete(result)
@@ -3323,7 +3321,8 @@ class TraderViewModel(
                             activeCustomerPaymentDraft = activeDraft,
                             isCustomerPaymentRecovering = stillRecovering,
                             isCustomerPaymentSubmitting = false,
-                            customerPaymentError = paymentProblem(err, it.language)
+                            customerPaymentError = PaymentFormError(customerId, paymentProblem(err, it.language),
+                                (result.exceptionOrNull() as? ProductionTraderRepository.PaymentRejected)?.operationId)
                         )
                     }
                     showBanner(paymentProblem(err, AppLanguage.AR), paymentProblem(err, AppLanguage.EN), isError = true)
@@ -3341,7 +3340,7 @@ class TraderViewModel(
                         activeCustomerPaymentDraft = activeDraft,
                         isCustomerPaymentRecovering = stillRecovering,
                         isCustomerPaymentSubmitting = false,
-                        customerPaymentError = paymentProblem(err, it.language)
+                        customerPaymentError = PaymentFormError(customerId, paymentProblem(err, it.language))
                     )
                 }
                 showBanner(paymentProblem(err, AppLanguage.AR), paymentProblem(err, AppLanguage.EN), isError = true)
@@ -3374,6 +3373,7 @@ class TraderViewModel(
                             isAddCustomerDialogOpen = false,
                             activeCustomerCreateDraft = null,
                             isCustomerCreateRecovering = false,
+                            customerPaymentCheck = null,
                             lastCustomerPaymentMessageAr = if (created != null) "تمت إضافة الزبون «${created.nameAr}» إلى دفتر الحسابات" else null,
                             lastCustomerPaymentMessageEn = if (created != null) "Added customer \"${created.nameEn}\" to ledger" else null
                         )
@@ -3406,6 +3406,7 @@ class TraderViewModel(
                             isAddCustomerDialogOpen = false,
                             activeCustomerCreateDraft = null,
                             isCustomerCreateRecovering = false,
+                            customerPaymentCheck = null,
                             lastCustomerPaymentMessageAr = if (created != null) "تمت إضافة الزبون «${created.nameAr}» إلى دفتر الحسابات" else null,
                             lastCustomerPaymentMessageEn = if (created != null) "Added customer \"${created.nameEn}\" to ledger" else null
                         )
@@ -3501,9 +3502,14 @@ class TraderViewModel(
                 val reads = if (confirmed) it.readStatus - screen else it.readStatus
                 if (supplier) it.copy(
                     readStatus = reads,
+                    lastSupplierActionMessageAr = null,
+                    lastSupplierActionMessageEn = null,
+                    isSupplierActionError = false,
                     supplierPaymentCheck = PaymentCheckMessage(ar, en)
                 ) else it.copy(
                     readStatus = reads,
+                    lastCustomerPaymentMessageAr = null,
+                    lastCustomerPaymentMessageEn = null,
                     customerPaymentCheck = PaymentCheckMessage(ar, en)
                 )
             }
@@ -3570,9 +3576,8 @@ class TraderViewModel(
         if (!ensureActiveScope()) return
         if (!_uiState.value.currentSession.canManageSuppliers()) return
         _uiState.update { state ->
-            val freshSupplier = state.suppliers.firstOrNull { it.id == supplier.id } ?: supplier
             state.copy(
-                selectedSupplierForDetail = freshSupplier,
+                selectedSupplierForDetail = supplier,
                 lastSupplierActionMessageAr = null,
                 lastSupplierActionMessageEn = null,
                 isSupplierActionError = false,
@@ -3976,7 +3981,7 @@ class TraderViewModel(
                         draftSupplierPaymentOperationId = persistedDraftId,
                         activeSupplierPaymentDraft = repository.getActiveDraftPayload("supplier_payment"),
                         isSupplierPaymentRecovering = repository.isDraftRecovering("supplier_payment"),
-                        supplierPaymentError = localized
+                        supplierPaymentError = PaymentFormError(supplierId, localized)
                     )
                 }
                 showBanner(errAr, errEn, isError = true)
@@ -3997,7 +4002,7 @@ class TraderViewModel(
             val errAr = "دقة المبلغ تتجاوز الحد المسموح ($currencyMinorUnits خانات)"
             val errEn = "Amount precision exceeds allowed limit ($currencyMinorUnits decimals)"
             val localized = _uiState.value.language.tr(errAr, errEn)
-            _uiState.update { it.copy(supplierPaymentError = localized) }
+            _uiState.update { it.copy(supplierPaymentError = PaymentFormError(supplierId, localized)) }
             showBanner(errAr, errEn, isError = true)
             val err = Result.failure<SupplierPayment>(IllegalArgumentException(errEn))
             onComplete(err)
@@ -4046,7 +4051,7 @@ class TraderViewModel(
                     _uiState.update {
                         it.copy(
                             isSupplierPaymentSubmitting = false,
-                            supplierPaymentError = it.language.tr(errAr, errEn),
+                            supplierPaymentError = PaymentFormError(supplierId, it.language.tr(errAr, errEn)),
                             lastSupplierActionMessageAr = errAr,
                             lastSupplierActionMessageEn = errEn,
                             isSupplierActionError = true
@@ -4130,7 +4135,8 @@ class TraderViewModel(
                             activeSupplierPaymentDraft = activeDraft,
                             isSupplierPaymentRecovering = stillRecovering,
                             isSupplierPaymentSubmitting = false,
-                            supplierPaymentError = it.language.tr(errAr, errEn),
+                            supplierPaymentError = PaymentFormError(supplierId, it.language.tr(errAr, errEn),
+                                (result.exceptionOrNull() as? ProductionTraderRepository.PaymentRejected)?.operationId),
                             lastSupplierActionMessageAr = errAr,
                             lastSupplierActionMessageEn = errEn,
                             isSupplierActionError = true
@@ -4152,7 +4158,7 @@ class TraderViewModel(
                         activeSupplierPaymentDraft = activeDraft,
                         isSupplierPaymentRecovering = stillRecovering,
                         isSupplierPaymentSubmitting = false,
-                        supplierPaymentError = paymentProblem(msg, it.language)
+                        supplierPaymentError = PaymentFormError(supplierId, paymentProblem(msg, it.language))
                     )
                 }
                 showBanner(paymentProblem(msg, AppLanguage.AR), paymentProblem(msg, AppLanguage.EN), isError = true)

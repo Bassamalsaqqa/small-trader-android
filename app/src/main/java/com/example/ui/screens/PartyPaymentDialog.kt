@@ -24,6 +24,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.data.mobile.contract.StrictJsonObject
 import com.example.model.*
+import com.example.viewmodel.PaymentFormError
 import com.example.viewmodel.paymentProblem
 import com.example.ui.components.SelectAllNumericOutlinedTextField
 import com.example.ui.components.StitchBidiUtils
@@ -64,7 +65,7 @@ private fun PaymentDialog(
     initialDraft: StrictJsonObject?,
     isRecovering: Boolean,
     isSubmitting: Boolean,
-    inlineError: String?,
+    inlineError: PaymentFormError?,
     canSubmit: Boolean,
     supportsLinks: Boolean,
     onPayment: SubmitPayment
@@ -81,27 +82,32 @@ private fun PaymentDialog(
     val operation = operationId?.takeIf { it.isNotBlank() } ?: fallback
     // A rejected payment gets a fresh idempotency key. Keep the merchant's correction in place.
     key(party, id, currency, minorUnits) {
-        var edit by rememberSaveable(stateSaver = entrySaver) { mutableStateOf(PaymentEntry(if (isRecovering) "" else full.orEmpty())) }
+        var edit by rememberSaveable(stateSaver = entrySaver) { mutableStateOf(PaymentEntry("")) }
+        var suggestBalance by rememberSaveable { mutableStateOf(!isRecovering) }
         var submittedAs by rememberSaveable { mutableStateOf<String?>(null) }
-        // A 422 replaces the key but leaves a correction on screen. A receipt
-        // confirmed while this dialog was closed must never restore as a new payment.
+        val failureForParty = inlineError?.takeIf { it.partyId == id }
+        // Only a definitive rejection of this submission can keep its input under a new key.
         val rotated = submittedAs != null && submittedAs != operation
-        val clearCompleted = rotated && (inlineError == null || isRecovering)
+        val clearCompleted = rotated && (isRecovering || failureForParty?.rejectedOperationId != submittedAs)
         if (rotated) SideEffect {
-            if (clearCompleted) edit = PaymentEntry("")
+            if (clearCompleted) {
+                edit = PaymentEntry("")
+                suggestBalance = false
+            }
             submittedAs = null
         }
         // Never save decrypted recovery content as editable UI state.
         val entry = when {
             isRecovering -> recovered ?: PaymentEntry("")
             clearCompleted -> PaymentEntry("")
+            suggestBalance -> edit.copy(amount = full.orEmpty())
             else -> edit
         }
         val review = remember(entry, byId, isRecovering) { entry.review(party, byId, currency, minorUnits, isRecovering) }
         var waiting by remember { mutableStateOf(false) }
         var error by remember { mutableStateOf<String?>(null) }
         var editedAfterError by remember(inlineError) { mutableStateOf(false) }
-        val problem = error ?: inlineError?.takeUnless { editedAfterError }
+        val problem = error ?: failureForParty?.message?.takeUnless { editedAfterError }
         val busy = isSubmitting || waiting
         val editable = !busy && !isRecovering
         val valid = !busy && !blocked && canSubmit && review.ready &&
@@ -112,6 +118,7 @@ private fun PaymentDialog(
         else StitchBidiUtils.formatHumanMoney2dp(n, currency, lang)
         fun update(next: PaymentEntry) {
             if (editable) {
+                if (next.amountEdited || next.links != edit.links) suggestBalance = false
                 edit = next
                 editedAfterError = true
                 error = null
@@ -133,6 +140,8 @@ private fun PaymentDialog(
             if (!valid || waiting || review.total == null) return
             waiting = true
             submittedAs = operation
+            suggestBalance = false
+            if (!isRecovering) edit = entry
             error = null
             onPayment(review.total, entry.note, operation, review.requested) { failure ->
                 waiting = false
@@ -494,7 +503,7 @@ fun CustomerPaymentCollectionDialog(
     initialDraft: StrictJsonObject? = null,
     isRecovering: Boolean = false,
     isSubmitting: Boolean = false,
-    inlineError: String? = null
+    inlineError: PaymentFormError? = null
 ) {
     val supportsLinks = onConfirmPaymentExactWithResult != null || onConfirmPaymentExact != null
     PaymentDialog(
@@ -538,7 +547,7 @@ fun PaySupplierDialog(
     initialDraft: StrictJsonObject? = null,
     isRecovering: Boolean = false,
     isSubmitting: Boolean = false,
-    inlineError: String? = null
+    inlineError: PaymentFormError? = null
 ) {
     PaymentDialog(
         TradeParty.Supplier, supplier.id, supplier.name(lang), supplier.netBalanceExact, lang, onDismiss,

@@ -681,6 +681,12 @@ data class CustomerTransaction(
     fun type(lang: AppLanguage): String = lang.tr(typeAr, typeEn)
 }
 
+data class SupplierBalance(val owed: BigDecimal?, val advances: BigDecimal?) {
+    // Legacy negative payables already include their advance.
+    val net: BigDecimal?
+        get() = owed?.let { if (it.signum() < 0) it else it - (advances ?: BigDecimal.ZERO) }
+}
+
 data class Supplier(
     val id: String,
     val nameAr: String,
@@ -692,9 +698,11 @@ data class Supplier(
     val advancesExact: BigDecimal? = null,
     val code: String? = null
 ) {
-    // Current responses split advances from the payable. Legacy signed balances already include them.
     val netBalanceExact: BigDecimal?
-        get() = balanceOwedExact?.let { if (it.signum() < 0) it else it - (advancesExact ?: BigDecimal.ZERO) }
+        get() = SupplierBalance(balanceOwedExact, advancesExact).net
+
+    fun withBalance(balance: SupplierBalance?): Supplier =
+        copy(balanceOwedExact = balance?.owed, advancesExact = balance?.advances)
 
     constructor(
         id: String,
@@ -968,7 +976,8 @@ data class SupplierPayment(
     val allocatedAmountExact: BigDecimal = BigDecimal.ZERO,
     val unallocatedAmountExact: BigDecimal = BigDecimal.ZERO,
     val allocations: List<PaymentAllocationResult> = emptyList(),
-    val currency: String = "ILS"
+    val currency: String = "ILS",
+    val refreshedBalance: SupplierBalance? = null
 ) {
     constructor(
         id: String,

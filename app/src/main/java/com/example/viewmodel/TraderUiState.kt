@@ -55,6 +55,8 @@ enum class MissingProductEditStatus { CONFIRMED, UNCONFIRMED }
 
 enum class ReadStatus { LOADING, FAILED, READY }
 
+data class PaymentFormError(val partyId: String, val message: String, val rejectedOperationId: String? = null)
+
 /** Directory checks can finish after navigation, including for inactive parties. */
 data class PaymentCheckMessage(val ar: String, val en: String) {
     fun text(lang: AppLanguage) = if (lang == AppLanguage.AR) ar else en
@@ -208,7 +210,7 @@ data class TraderUiState(
     val isCustomerPaymentRecovering: Boolean = false,
     val isCustomerPaymentSubmitting: Boolean = false,
     val customerPaymentCheck: PaymentCheckMessage? = null,
-    val customerPaymentError: String? = null,
+    val customerPaymentError: PaymentFormError? = null,
     val customerSettlementTargets: List<SettlementTarget> = emptyList(),
     val isLoadingCustomerSettlementTargets: Boolean = false,
     val customerSettlementTargetsError: String? = null,
@@ -228,7 +230,7 @@ data class TraderUiState(
     val isSupplierPaymentRecovering: Boolean = false,
     val isSupplierPaymentSubmitting: Boolean = false,
     val supplierPaymentCheck: PaymentCheckMessage? = null,
-    val supplierPaymentError: String? = null,
+    val supplierPaymentError: PaymentFormError? = null,
     val supplierSettlementTargets: List<SettlementTarget> = emptyList(),
     val isLoadingSupplierSettlementTargets: Boolean = false,
     val supplierSettlementTargetsError: String? = null,
