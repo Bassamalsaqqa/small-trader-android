@@ -6,6 +6,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -857,15 +858,15 @@ class ShiftCloseRealOkHttpSecurityTest {
         // The server acknowledged a count and left the shift open.
         composeTestRule.onNodeWithTag("financial_reports_screen").performScrollToNode(hasTestTag("shift_close_status_text"))
         composeTestRule.onNodeWithTag("shift_close_status_text").assertIsDisplayed()
-        composeTestRule.onAllNodesWithText("EXACT", substring = true)[0].assertIsDisplayed()
+        composeTestRule.onNodeWithText("مطابق للرصيد الدفتري", substring = true).assertIsDisplayed()
         composeTestRule.onNodeWithTag("shift_cash_variance_text").assertIsDisplayed()
 
-        composeTestRule.onNodeWithText("تم تسجيل جرد النقد").assertExists()
-        composeTestRule.onNodeWithText("حالة الوردية: مفتوحة", substring = true).assertExists()
+        composeTestRule.onNodeWithText("تم حفظ العدّ. الوردية ما زالت مفتوحة.").assertExists()
+        composeTestRule.onNodeWithText("العدّ لا يغيّر رصيد الصندوق.").assertExists()
         testUiState.value = closedState.copy(language = AppLanguage.EN)
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText("Cash count recorded").assertExists()
-        composeTestRule.onNodeWithText("Shift Status: Open", substring = true).assertExists()
+        composeTestRule.onNodeWithText("Count saved. The shift is still open.").assertExists()
+        composeTestRule.onNodeWithText("A count doesn’t change the drawer balance.").assertExists()
         composeTestRule.onNodeWithText("shift close recorded", substring = true).assertDoesNotExist()
 
         // Local fake toggle button must NOT exist in live mode
@@ -1009,7 +1010,7 @@ class ShiftCloseRealOkHttpSecurityTest {
         // 6. Verify UI renders count observation state, and shift remains open per server is_shift_closed=false
         composeTestRule.onNodeWithTag("financial_reports_screen").performScrollToNode(hasTestTag("shift_close_status_text"))
         composeTestRule.onNodeWithTag("shift_close_status_text").assertIsDisplayed()
-        composeTestRule.onAllNodesWithText("EXACT", substring = true)[0].assertIsDisplayed()
+        composeTestRule.onNodeWithText("مطابق للرصيد الدفتري", substring = true).assertIsDisplayed()
         assertFalse(viewModel.uiState.value.isShiftClosedPreview)
         assertFalse("Option A: server returned is_shift_closed=false, so shift remains active", viewModel.uiState.value.isShiftClosed)
         assertNotNull(viewModel.uiState.value.shiftCloseSuccessSnapshot)
@@ -1588,10 +1589,12 @@ class ShiftCloseRealOkHttpSecurityTest {
             }
         }
 
-        // Truthfully displays open status
+        // A past observation cannot close the new business day or stand in for a new count.
         composeTestRule.onNodeWithTag("financial_reports_screen").performScrollToNode(hasTestTag("shift_close_status_text"))
         composeTestRule.onNodeWithTag("shift_close_status_text").assertIsDisplayed()
-        composeTestRule.onNodeWithText("حالة الوردية: مفتوحة وتستقبل العمليات").assertIsDisplayed()
+            .assertTextEquals("لا يوجد عدّ مؤكّد لهذه الوردية.")
+        assertNull(vm2.uiState.value.shiftCloseSuccessSnapshot)
+        assertFalse(vm2.uiState.value.isShiftCloseRecovering)
 
         db2.close()
     }

@@ -20,7 +20,6 @@ import com.example.data.mobile.contract.v2.OfflineSaleLease
 import com.example.data.mobile.offline.PendingCashSale
 import com.example.data.mobile.offline.RestrictedOfflineBootstrapStore
 import com.example.model.AppLanguage
-import com.example.model.WesternFormatters
 import com.example.ui.screens.saleDeliveryLabel
 import com.example.viewmodel.TraderViewModel
 import java.text.SimpleDateFormat
@@ -66,10 +65,14 @@ internal fun OfflinePilotControls(repository: ProductionTraderRepository, viewMo
     ) { Text("$connection · $label", style = MaterialTheme.typography.labelLarge) }
     if (!open) return
 
+    fun dismiss() {
+        open = false
+        viewModel.clearOfflineSyncMessage()
+    }
     val busy = preparing || state.isOfflineSyncing || state.isSubmittingSale
     val lease = state.activeOfflineSaleLease
     AlertDialog(
-        onDismissRequest = { open = false },
+        onDismissRequest = ::dismiss,
         title = { Text(lang.tr("المبيعات دون اتصال", "Offline sales")) },
         text = {
             LazyColumn(
@@ -79,7 +82,7 @@ internal fun OfflinePilotControls(repository: ProductionTraderRepository, viewMo
                 item {
                     Text("$connection · $label", style = MaterialTheme.typography.titleMedium)
                     queue?.totals?.forEach { (currency, amount) ->
-                        Text(WesternFormatters.formatReceiptMoneyBidi(amount, currency, lang),
+                        Text(offlineCashAmount(amount, currency, lang),
                             style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold)
                     }
                 }
@@ -109,6 +112,12 @@ internal fun OfflinePilotControls(repository: ProductionTraderRepository, viewMo
                         Text(lang.tr("اتّصل بالإنترنت ثم أرسل المبيعات المحفوظة.", "Reconnect, then send your saved sales."))
                     }
                 }
+                if (state.offlineConfirmedCount > 0 && queue != null && !busy) item {
+                    Text(lang.tr(
+                        "تأكّد تسجيل ⁦${state.offlineConfirmedCount}⁩ من المبيعات. راجع الفواتير في المبيعات.",
+                        "Sales confirmed: ${state.offlineConfirmedCount}. Review the invoices in Sales."
+                    ), modifier = Modifier.testTag("offline_confirmed"))
+                }
                 items(queue?.sales.orEmpty()) { sale -> PendingSaleRow(sale, lang) }
                 if (!configured) item {
                     Text(lang.tr("تجهيز الأصناف غير متاح.", "Catalog preparation is unavailable."))
@@ -120,6 +129,7 @@ internal fun OfflinePilotControls(repository: ProductionTraderRepository, viewMo
                         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("offline_prepare"),
                         onClick = {
                             if (preparing) return@OutlinedButton
+                            viewModel.clearOfflineSyncMessage()
                             preparing = true
                             setupFailed = false
                             scope.launch {
@@ -146,7 +156,7 @@ internal fun OfflinePilotControls(repository: ProductionTraderRepository, viewMo
                 }
             }
         },
-        confirmButton = { TextButton(onClick = { open = false }) { Text(lang.tr("إغلاق", "Close")) } }
+        confirmButton = { TextButton(onClick = ::dismiss) { Text(lang.tr("إغلاق", "Close")) } }
     )
 }
 
@@ -155,8 +165,15 @@ internal fun PendingSaleRow(sale: PendingCashSale, lang: AppLanguage) {
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         HorizontalDivider()
         Text(saleDeliveryLabel(lang, sale.status.wireValue, local = true).orEmpty(), fontWeight = FontWeight.Bold)
-        Text(WesternFormatters.formatReceiptMoneyBidi(sale.settled, sale.currency, lang))
+        Text(offlineCashAmount(sale.settled, sale.currency, lang))
         Text("\u2066${sale.reference}\u2069", style = MaterialTheme.typography.bodyMedium)
+        if (sale.status == com.example.data.mobile.outbox.OutboxStatus.CONFLICT ||
+            sale.status == com.example.data.mobile.outbox.OutboxStatus.AUTH_BLOCKED) {
+            Text(lang.tr(
+                "لا تكرّر البيع. أعطِ المسؤول هذا المرجع لمراجعة البيع والنقد قبل تجديد الإذن.",
+                "Do not repeat the sale. Ask the manager to check this reference and the cash before renewing access."
+            ))
+        }
     }
 }
 

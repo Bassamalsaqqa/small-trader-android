@@ -82,7 +82,9 @@ class ProductionTraderRepositoryReadWireTest {
         transport: ReadClientTransport,
         generation: Long = 1L,
         editPermissions: Set<String>? = null,
-        dispatcher: kotlinx.coroutines.CoroutineDispatcher = Dispatchers.IO
+        dispatcher: kotlinx.coroutines.CoroutineDispatcher = Dispatchers.IO,
+        commands: InMemoryMerchantCommandStore = InMemoryMerchantCommandStore(),
+        units: List<com.example.data.mobile.readclient.BootstrapUnit> = emptyList()
     ): Pair<ProductionTraderRepository, MerchantReadClient> {
         val tokenProvider = MerchantReadTokenProvider { reqComp, reqGen ->
             if (reqComp == companyId && (reqGen == null || reqGen == generation)) validToken else null
@@ -115,6 +117,8 @@ class ProductionTraderRepositoryReadWireTest {
                 )
             },
             ioDispatcher = dispatcher,
+            commandStore = commands,
+            bootstrapUnits = units,
             permissions = editPermissions ?: setOf("pos.sale", "purchases.manage", "purchasing.purchase.create",
                 "purchasing.purchase.post", "purchasing.purchase.view", "purchasing.cost.view", "money.expense.view", "money.expense.manage", "reports.financial.view"),
             merchantReadClient = readClient
@@ -166,6 +170,58 @@ class ProductionTraderRepositoryReadWireTest {
     }
 
     @Test
+    fun creationReusesReviewedPayloadAcrossRestartWithoutInventingStockOrUnitIdentity() = runBlocking {
+        val wire = QueueMockTransport()
+        val store = InMemoryMerchantCommandStore()
+        val kg = com.example.data.mobile.readclient.BootstrapUnit(actorId, "kg", "Kilogram", "kg", true, 3)
+        val box = com.example.data.mobile.readclient.BootstrapUnit(customerId, "box", "Box", null, false, 0)
+        val grants = setOf("inventory.product.manage", "inventory.cost.view")
+        fun open(generation: Long, permissions: Set<String> = grants) = createRepository(
+            wire, generation, permissions, commands = store, units = listOf(kg, box)
+        ).first
+        val draft = CatalogCreation("زيت", "Oil", "001234", box.id, BigDecimal("19.90"), BigDecimal("8.75"))
+        val first = open(1L)
+        try {
+            assertTrue(runCatching { first.createCatalogProduct(draft.copy(price = BigDecimal("1.234"))) }.isFailure)
+            assertTrue(runCatching { first.createCatalogProduct(draft.copy(unitId = productId)) }.isFailure)
+            assertTrue(wire.requests.isEmpty())
+            wire.defaultResponse = TransportResponse(201, body = """{"price_ils":"19.90","name":"Oil"}""")
+            assertTrue(runCatching { first.createCatalogProduct(draft) }.isFailure)
+            assertTrue(first.getProducts().isEmpty())
+            val fields = StrictJsonParser.parseObject(wire.requests.single().body!!).properties
+            assertEquals(box.id.value, fields.getValue("base_unit_id").asString())
+            assertEquals("001234", fields.getValue("barcode").asString())
+            assertEquals("19.90", fields.getValue("price_ils").asString())
+            assertFalse(fields.containsKey("stock_count"))
+        } finally { first.close() }
+        val restricted = open(2L, grants - "inventory.cost.view")
+        try {
+            assertTrue(runCatching { restricted.pendingCatalogCreation() }.isFailure)
+            assertTrue(runCatching { restricted.createCatalogProduct(draft) }.isFailure)
+            assertTrue(runCatching { restricted.createCatalogProduct(draft.copy(cost = null)) }.isFailure)
+            assertEquals(1, wire.requests.size)
+        } finally { restricted.close() }
+        val next = open(3L)
+        try {
+            assertEquals(draft, next.pendingCatalogCreation())
+            assertTrue(runCatching { next.createCatalogProduct(draft.copy(nameAr = "مختلف")) }.isFailure)
+            assertEquals(1, wire.requests.size)
+            wire.responseQueue += TransportResponse(201, body =
+                """{"id":"${productId.value}","name":"Oil","sku":"M-32","price_ils":"19.90","stock_count":"0.0000"}""")
+            wire.defaultResponse = TransportResponse(503, body = "{}")
+            val created = next.createCatalogProduct(draft)
+            assertEquals(productId, created.id)
+            assertFalse(created.inCatalog)
+            assertTrue(next.getProducts().isEmpty())
+            val requests = wire.requests.filter { it.method == HttpMethod.POST }
+            assertEquals(2, requests.size)
+            assertEquals(requests[0].headers.getValue("Idempotency-Key"), requests[1].headers.getValue("Idempotency-Key"))
+            assertEquals(requests[0].body, requests[1].body)
+            assertNull(next.pendingCatalogCreation())
+        } finally { next.close() }
+    }
+
+    @Test
     fun catalogRetryUsesDetailAndRequiresAcknowledgmentWithoutCachedProduct() = runBlocking {
         val transport = QueueMockTransport()
         val (repo, _) = createRepository(transport, editPermissions = setOf("inventory.product.manage", "inventory.cost.view"))
@@ -209,6 +265,107 @@ class ProductionTraderRepositoryReadWireTest {
         assertEquals(3, writes.size)
         assertTrue(writes.all { it.headers["Idempotency-Key"] == key && it.body == first.body })
         assertNull(repo.findProductById(productId.value))
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun reportsRequestTheirOwnFreshDataOnlyForAuthorizedSessions() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val screen = TraderScreen.FINANCIAL_REPORTS
+        Dispatchers.setMain(dispatcher)
+        try {
+            for (allowed in listOf(false, true)) {
+                val wire = QueueMockTransport()
+                val permissions = if (allowed) setOf("reports.financial.view") else setOf("money.cash.view")
+                val (repo, _) = createRepository(wire, editPermissions = permissions, dispatcher = dispatcher)
+                val vm = TraderViewModel(repo)
+                try {
+                    wire.defaultResponse = TransportResponse(503, body = "{}")
+                    vm.navigateTo(screen)
+                    vm.loadScreen(screen)
+                    vm.loadScreen(screen)
+                    advanceUntilIdle()
+                    if (!allowed) {
+                        assertTrue(wire.requests.isEmpty())
+                        continue
+                    }
+                    val paths = listOf("/home", "/reports/shift-summary", "/reports/treasury")
+                    assertEquals(ReadStatus.FAILED, vm.uiState.value.readStatus[screen])
+                    assertEquals(3, wire.requests.size)
+                    assertTrue(paths.all { path -> wire.requests.count { it.path.endsWith(path) } == 1 })
+                    vm.loadScreen(screen, retry = true)
+                    advanceUntilIdle()
+                    assertEquals(6, wire.requests.size)
+                    assertTrue(wire.requests.all { it.method == HttpMethod.GET })
+                } finally {
+                    repo.close()
+                }
+            }
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun historyLoadsOnEntryAndRetriesWithoutEverReadingForARestrictedCashier() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val screen = TraderScreen.INVOICES_HISTORY
+        Dispatchers.setMain(dispatcher)
+        try {
+            for (allowed in listOf(false, true)) {
+                val wire = QueueMockTransport()
+                val permissions = if (allowed) setOf("sales.invoice.view") else setOf("sales.invoice.create")
+                val (repo, _) = createRepository(wire, editPermissions = permissions, dispatcher = dispatcher)
+                val vm = TraderViewModel(repo)
+                try {
+                    vm.navigateTo(screen)
+                    wire.defaultResponse = TransportResponse(503, body = "{}")
+                    vm.loadScreen(screen)
+                    vm.loadScreen(screen)
+                    advanceUntilIdle()
+                    if (!allowed) {
+                        vm.loadScreen(screen, retry = true)
+                        vm.loadMoreInvoices()
+                        advanceUntilIdle()
+                        assertTrue(wire.requests.isEmpty())
+                        assertTrue(vm.uiState.value.invoices.isEmpty())
+                        continue
+                    }
+                    assertEquals(ReadStatus.FAILED, vm.uiState.value.readStatus[screen])
+                    assertEquals(1, wire.requests.size)
+                    wire.defaultResponse = TransportResponse(200, body = """
+                        {"company_id":"${companyId.value}","count":1,"has_more":false,"next_cursor":null,
+                         "invoices":[{"id":"01JCV8X9M2NQW3TYZ4R5S6789E","invoice_number":"INV-2026-0001",
+                         "status":"posted","customer_id":"${customerId.value}","customer_name":"Customer",
+                         "date":"2026-12-20","subtotal":"10.00","discount":"0.00","tax":"1.60",
+                         "total":"11.60","paid":"11.60","remaining":"0.00","currency":"ILS",
+                         "currency_minor_units":2,"payment_status":"PAID_CASH","created_at":"2026-12-20T10:47:54Z"}]}
+                    """.trimIndent())
+                    vm.loadScreen(screen, retry = true)
+                    advanceUntilIdle()
+                    val history = vm.uiState.value
+                    assertEquals(ReadStatus.READY, history.readStatus[screen])
+                    val row = history.invoices.single()
+                    assertEquals("INV-2026-0001", row.serverInvoiceNumber)
+                    assertEquals(0, BigDecimal("11.60").compareTo(row.settledPaidExact))
+                    assertEquals(2, wire.requests.size)
+                    assertTrue(wire.requests.all { it.method == HttpMethod.GET && it.path.endsWith("/sales/invoices") })
+                    vm.navigateTo(TraderScreen.HOME)
+                    vm.navigateTo(screen)
+                    wire.defaultResponse = TransportResponse(403, body = "{}")
+                    vm.loadScreen(screen)
+                    advanceUntilIdle()
+                    assertEquals(ReadStatus.FAILED, vm.uiState.value.readStatus[screen])
+                    assertEquals(3, wire.requests.size)
+                } finally {
+                    vm.viewModelScope.cancel()
+                    repo.close()
+                }
+            }
+        } finally {
+            Dispatchers.resetMain()
+        }
     }
 
     private fun editable(cost: Boolean = true) = TransportResponse(200, body = """
@@ -549,7 +706,7 @@ class ProductionTraderRepositoryReadWireTest {
         assertFalse(serverInv2.isPaidInFull)
 
         // Verify bounded paging gap status
-        assertFalse(repo.invoicesHasMoreGapFlow.value)
+        assertFalse(repo.invoicesHasMoreFlow.value)
     }
 
     // ------------------------------------------------------------------------
@@ -600,7 +757,6 @@ class ProductionTraderRepositoryReadWireTest {
         assertTrue(result.exceptionOrNull()?.toString() ?: "Expected success", result.isSuccess)
         // has_more and next_cursor are surfaced faithfully
         assertTrue(repo.invoicesHasMoreFlow.value)
-        assertTrue(repo.invoicesHasMoreGapFlow.value)
         assertEquals(nextCursorToken, repo.invoicesNextCursorFlow.value)
 
         // Ensure request did not invent offset or page parameter
@@ -1047,7 +1203,6 @@ class ProductionTraderRepositoryReadWireTest {
 
         // Exhaustion reached
         assertFalse(repo.invoicesHasMoreFlow.value)
-        assertFalse(repo.invoicesHasMoreGapFlow.value)
         assertNull(repo.invoicesNextCursorFlow.value)
 
         // Verify that the second request sent cursorPage1

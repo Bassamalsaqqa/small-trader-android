@@ -14,6 +14,7 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -51,9 +52,9 @@ import com.example.model.WesternFormatters
 import com.example.ui.screens.InvoicesHistoryScreen
 import com.example.ui.screens.ReceiptScreen
 import com.example.ui.screens.RecentInvoiceRow
-import com.example.ui.screens.RecentLiveInvoiceRow
 import com.example.ui.screens.resolveReceiptAmounts
 import com.example.ui.theme.SmallTraderTheme
+import com.example.viewmodel.ReadStatus
 import com.example.viewmodel.TraderUiState
 import com.example.viewmodel.TraderViewModel
 import java.math.BigDecimal
@@ -76,11 +77,67 @@ class InvoiceDraftPresentationTest {
         customerName = "Draft Customer", date = "2026-12-03",
         subtotal = BigDecimal(total).setScale(3, java.math.RoundingMode.HALF_UP), discount = BigDecimal.ZERO, tax = BigDecimal.ZERO,
         total = BigDecimal(total).setScale(3, java.math.RoundingMode.HALF_UP), paid = BigDecimal.ZERO,
-        remaining = BigDecimal(total).setScale(3, java.math.RoundingMode.HALF_UP),
+        remaining = if (status == "void") BigDecimal.ZERO else BigDecimal(total).setScale(3, java.math.RoundingMode.HALF_UP),
         currency = "JOD", currencyMinorUnits = 3, paymentStatus = "ON_CREDIT", createdAt = null,
         returned = BigDecimal.ZERO, totalExact = BigDecimal(total), paidExact = BigDecimal.ZERO,
-        returnedExact = BigDecimal.ZERO, remainingExact = BigDecimal(total)
+        returnedExact = BigDecimal.ZERO, remainingExact = if (status == "void") BigDecimal.ZERO else BigDecimal(total)
     )
+
+    @Test
+    fun historyDoesNotPublishAnEmptyDayWhileLoadingOrShowRowsAfterAccessLoss() {
+        val seed = TraderUiState(language = AppLanguage.EN)
+        val session = seed.currentSession.copy(isDemoSession = false, permissions = setOf("sales.invoice.view"))
+        val screen = TraderScreen.INVOICES_HISTORY
+        val history = mutableStateOf(seed.copy(currentSession = session))
+        compose.setContent {
+            SmallTraderTheme {
+                InvoicesHistoryScreen(history.value, {}, {})
+            }
+        }
+        compose.onNodeWithText("No invoices recorded").assertDoesNotExist()
+        compose.onNodeWithText("0.00", substring = true).assertDoesNotExist()
+        compose.onNodeWithTag("invoice_history_loading").assertExists()
+        compose.runOnIdle {
+            history.value = history.value.copy(
+                readStatus = mapOf(screen to ReadStatus.FAILED),
+                invoices = listOf(MerchantReadAdapter.toDomainInvoiceRecord(item("12.34", "posted")))
+            )
+        }
+        compose.onNodeWithTag("invoice_history_retry").assertExists()
+        compose.onNodeWithText("INV-801", substring = true).assertDoesNotExist()
+        compose.runOnIdle {
+            history.value = history.value.copy(readStatus = mapOf(screen to ReadStatus.READY))
+        }
+        compose.onNodeWithText("INV-801", substring = true).assertExists()
+        compose.onNodeWithText("Today's Sales:", substring = true).assertDoesNotExist()
+        compose.runOnIdle {
+            history.value = history.value.copy(currentSession = session.copy(permissions = emptySet()))
+        }
+        compose.onNodeWithText("INV-801", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("12.34", substring = true).assertDoesNotExist()
+        compose.onNodeWithTag("invoice_history_restricted").assertExists()
+    }
+
+    @Test
+    fun pendingVoidAndDraftAmountsStayOutOfPostedHistoryTotals() {
+        val seed = TraderUiState(language = AppLanguage.EN)
+        val session = seed.currentSession.copy(isDemoSession = false, permissions = setOf("sales.invoice.view", "reports.financial.view"))
+        val rows = listOf(
+            MerchantReadAdapter.toDomainInvoiceRecord(item("12.345678", "posted")),
+            MerchantReadAdapter.toDomainInvoiceRecord(item("18.30")).copy(id = "different-draft"),
+            MerchantReadAdapter.toDomainInvoiceRecord(item("100", "void")).copy(id = "different-void"),
+            MerchantReadAdapter.toDomainInvoiceRecord(item("99", "posted")).copy(
+                id = "cash-pending", outboxStatus = "PENDING_SYNC", localReceiptNumber = "LOCAL-001",
+                serverLifecycleStatus = null, serverInvoiceUlid = null, serverPaymentStatus = null,
+                serverInvoiceNumber = null, clientEventId = "pending-one"
+            )
+        )
+        val state = seed.copy(currentSession = session, invoices = rows,
+            readStatus = mapOf(TraderScreen.INVOICES_HISTORY to ReadStatus.READY))
+        compose.setContent { SmallTraderTheme { InvoicesHistoryScreen(state, {}, {}) } }
+        compose.onNodeWithTag("invoice_history_posted_total").assertTextContains("12.35 JOD", substring = true)
+        compose.onNodeWithText("0 invoices recorded today", substring = true).assertDoesNotExist()
+    }
 
     @Test
     fun liveSessionCannotOpenOrRecordSimulatedPrinting() {
@@ -287,6 +344,35 @@ class InvoiceDraftPresentationTest {
         assertEquals("Draft Customer", receipt.customerNote)
     }
 
+    @Test
+    fun serverReceiptDoesNotInventMissingContactOrTender() {
+        val invoice = MerchantReadAdapter.toDomainInvoiceRecord(item("12.345678", "posted")).copy(
+            customerNote = "", timestamp = "2026-12-20T10:47:54.604Z"
+        )
+        val state = TraderUiState(language = AppLanguage.EN)
+        val session = state.currentSession.copy(isDemoSession = false)
+        val current = state.copy(currentSession = session, activeReceipt = invoice,
+            businessInfo = state.businessInfo.copy(phone = "", cityAr = "", cityEn = "", taxNumber = ""))
+        val app = org.robolectric.RuntimeEnvironment.getApplication()
+        val clipboard = app.getSystemService(ClipboardManager::class.java)!!
+        compose.setContent {
+            SmallTraderTheme {
+                ReceiptScreen(current, onPrintReceipt = {}, onStartNewSale = {}, onBackToHome = {},
+                    canExportReceipt = { true })
+            }
+        }
+        compose.onNodeWithTag("copy_receipt_text_button").performScrollTo().performClick()
+        compose.waitForIdle()
+        val text = clipboard.primaryClip!!.getItemAt(0).text.toString()
+        assertTrue(text.contains("2026-12-20 10:47:54 UTC"))
+        assertFalse(text.contains("•"))
+        assertFalse(text.lineSequence().any { it.endsWith(": ") })
+        assertFalse(text.contains("Cash Tendered: 0.00"))
+        assertTrue(text.contains("12.35 JOD"))
+        compose.onNodeWithTag("print_bluetooth_receipt_button").assertDoesNotExist()
+        compose.onNodeWithTag("open_sales_return_preview_button").assertDoesNotExist()
+    }
+
     @Test fun receiptRechecksExpiryBeforeBothActions() = checkDocumentExpiry(statement = false)
 
     @Test
@@ -344,6 +430,9 @@ class InvoiceDraftPresentationTest {
             val complete = export(summary = false)
             assertFalse(complete.contains(label))
             assertTrue(complete.contains("History line"))
+            assertTrue(complete.contains("box"))
+            compose.onNodeWithTag("open_sales_return_preview_button").assertDoesNotExist()
+            compose.onNodeWithTag("print_bluetooth_receipt_button").assertDoesNotExist()
         }
     }
 
@@ -916,7 +1005,7 @@ class InvoiceDraftPresentationTest {
             BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal.ZERO, "JOD", "ON_CREDIT")
         compose.setContent {
             SmallTraderTheme(isRtl = lang.value == AppLanguage.AR) {
-                RecentLiveInvoiceRow(summary, lang.value, onClick = {})
+                RecentInvoiceRow(MerchantReadAdapter.toDomainInvoiceRecord(summary), lang.value, onClick = {}, demo = false)
             }
         }
         val fallback = MerchantReadAdapter.toDomainInvoiceRecord(summary)

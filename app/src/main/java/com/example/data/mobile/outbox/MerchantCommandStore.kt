@@ -363,7 +363,7 @@ internal class MerchantCommandCipher internal constructor(private val engine: Se
 }
 
 internal fun singleDraftFormGroup(commandType: String): String? {
-    if (commandType.startsWith("product.edit.")) return commandType
+    if (commandType == "product_create" || commandType.startsWith("product.edit.")) return commandType
     return when (commandType) {
         "purchase", "purchase.bill" -> "purchase"
         "customer_payment", "customer.payment" -> "customer_payment"

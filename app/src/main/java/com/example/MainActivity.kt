@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.key
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import com.example.ui.navigation.*
@@ -122,6 +123,9 @@ fun SmallTraderApp(
 private fun TraderContent(traderViewModel: TraderViewModel) {
     val state by traderViewModel.uiState.collectAsStateWithLifecycle()
 
+    val historyControls = androidx.compose.runtime.remember(traderViewModel, state.currentSession) {
+        com.example.ui.screens.InvoiceHistoryControls()
+    }
     val screenStates = rememberSaveableStateHolder()
     val purchaseStates = key(state.purchaseFormId) { rememberSaveableStateHolder() }
     val saleScreenStates = key(state.saleSessionId) { rememberSaveableStateHolder() }
@@ -236,7 +240,7 @@ private fun TraderContent(traderViewModel: TraderViewModel) {
                                 },
                                 onOpenPrinter = { traderViewModel.setPrinterSheetOpen(true) },
                                 onOpenCustomItem = {
-                                    traderViewModel.navigateTo(TraderScreen.NEW_SALE)
+                                    if (state.currentSession.isDemoSession) traderViewModel.navigateTo(TraderScreen.NEW_SALE)
                                     traderViewModel.openCustomItemDialog(true)
                                 },
                                 onReviewBasket = { traderViewModel.navigateTo(TraderScreen.NEW_SALE) },
@@ -368,6 +372,9 @@ private fun TraderContent(traderViewModel: TraderViewModel) {
                         }
 
                         TraderScreen.INVOICES_HISTORY -> {
+                            androidx.compose.runtime.LaunchedEffect(traderViewModel, state.currentSession) {
+                                traderViewModel.loadScreen(screen)
+                            }
                             InvoicesHistoryScreen(
                                 state = state,
                                 onOpenInvoice = traderViewModel::openInvoiceReceipt,
@@ -378,7 +385,9 @@ private fun TraderContent(traderViewModel: TraderViewModel) {
                                         traderViewModel.startFreshSale()
                                     }
                                 },
-                                onLoadMore = { traderViewModel.loadMoreInvoices() }
+                                onLoadMore = { traderViewModel.loadMoreInvoices() },
+                                onRetry = { traderViewModel.loadScreen(screen, retry = true) },
+                                controls = historyControls
                             )
                         }
 
@@ -395,6 +404,7 @@ private fun TraderContent(traderViewModel: TraderViewModel) {
                                 },
                                 onQuickRestock = { prod -> traderViewModel.restockProduct(prod.id, 10) },
                                 launchCreate = state.pendingAction == MerchantAction.PRODUCT,
+                                onCreateLive = { traderViewModel.openCustomItemDialog(true) },
                                 onLaunchConsumed = traderViewModel::consumeAction,
                                 onOpenPurchases = { traderViewModel.navigateTo(TraderScreen.PURCHASES) },
                                 launchLowStock = state.inventoryLowStockRequested,
@@ -583,7 +593,11 @@ private fun TraderContent(traderViewModel: TraderViewModel) {
                         }
 
                         TraderScreen.FINANCIAL_REPORTS -> {
+                            LaunchedEffect(traderViewModel, state.currentSession) {
+                                traderViewModel.loadScreen(TraderScreen.FINANCIAL_REPORTS)
+                            }
                             FinancialReportsScreen(
+                                onRetry = { traderViewModel.loadScreen(TraderScreen.FINANCIAL_REPORTS, retry = true) },
                                 state = state,
                                 onUpdateOpeningCash = traderViewModel::updateStartingDrawerCash,
                                 onUpdateCountedCashText = traderViewModel::updateCountedPhysicalCashText,
@@ -687,9 +701,15 @@ private fun TraderContent(traderViewModel: TraderViewModel) {
                     )
                 }
 
-                // Custom Quick Item Dialog
-                if (state.isCustomItemDialogOpen) {
-                    CustomQuickItemDialog(
+                if (state.isCustomItemDialogOpen && !state.isScopeInvalidated) {
+                    if (!state.currentSession.isDemoSession) {
+                        com.example.ui.screens.CreateCatalogProductDialog(
+                            state.language, state.currentSession, state.businessInfo.defaultCurrency,
+                            traderViewModel.catalogUnits, state.isActionBusy,
+                            traderViewModel::pendingCatalogCreation, traderViewModel::createCatalogProduct,
+                            onDismiss = { traderViewModel.openCustomItemDialog(false) }
+                        )
+                    } else CustomQuickItemDialog(
                         language = state.language,
                         onDismiss = { traderViewModel.openCustomItemDialog(false) },
                         onConfirm = { name, price ->

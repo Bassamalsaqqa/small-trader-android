@@ -1,0 +1,218 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import com.example.model.AppLanguage
+import com.example.model.InvoicePaymentStatus
+import com.example.model.InvoiceRecord
+import com.example.model.TraderScreen
+import com.example.model.WesternFormatters
+import com.example.ui.navigation.MerchantAction
+import com.example.ui.navigation.allowed
+import com.example.viewmodel.ReadStatus
+import com.example.viewmodel.TraderUiState
+import java.math.BigDecimal
+
+internal enum class InvoiceFilter(val ar: String, val en: String) {
+    ALL("الكل", "All"), PAID("مدفوعة", "Paid"), PARTIAL("دفع جزئي", "Partial"),
+    CREDIT("آجلة", "On credit"), SETTLED("مسوّاة", "Settled")
+}
+
+/** Kept only in the active workspace, including while reviewing an invoice. */
+internal class InvoiceHistoryControls {
+    var query by mutableStateOf("")
+    var filter by mutableStateOf(InvoiceFilter.ALL)
+    val scroll = LazyListState()
+    fun select(value: InvoiceFilter, text: String = query) {
+        filter = value
+        query = text
+        scroll.requestScrollToItem(0)
+    }
+}
+
+private fun InvoiceRecord.posted(demo: Boolean): Boolean =
+    serverLifecycleStatus == "posted" ||
+        (demo && serverLifecycleStatus == null && serverInvoiceUlid == null && outboxStatus == null && localReceiptNumber == null)
+
+private fun InvoiceRecord.filterGroup(): InvoiceFilter = when (paymentStatus) {
+    InvoicePaymentStatus.PAID_CASH, InvoicePaymentStatus.PAID -> InvoiceFilter.PAID
+    InvoicePaymentStatus.PARTIAL -> InvoiceFilter.PARTIAL
+    InvoicePaymentStatus.ON_CREDIT -> InvoiceFilter.CREDIT
+    InvoicePaymentStatus.SETTLED -> InvoiceFilter.SETTLED
+}
+
+private fun normalized(text: String) =
+    TraderUiState.normalizeForSearch(WesternFormatters.sanitizeWesternDigits(text.trim()))
+
+private fun InvoiceRecord.matches(query: String, lang: AppLanguage, demo: Boolean): Boolean =
+    query.isEmpty() || normalized(documentReference(lang, demo)).contains(query) ||
+        normalized(customerNote).contains(query) || normalized(timestamp).contains(query) ||
+        items.any { normalized(it.product.nameAr).contains(query) || normalized(it.product.nameEn).contains(query) }
+
+@Composable
+internal fun InvoicesHistoryScreen(
+    state: TraderUiState,
+    onOpenInvoice: (InvoiceRecord) -> Unit,
+    onStartNewSale: () -> Unit,
+    onLoadMore: () -> Unit = {},
+    onRetry: () -> Unit = {},
+    controls: InvoiceHistoryControls = remember(state.currentSession) { InvoiceHistoryControls() }
+) {
+    val lang = state.language
+    val session = state.currentSession
+    val demo = session.isDemoSession
+    val allowed = session.canReadInvoices() && !state.isScopeInvalidated && !state.invoiceAccessDenied
+    val status = state.readStatusFor(TraderScreen.INVOICES_HISTORY)
+    val records = if (allowed && status == ReadStatus.READY) state.invoices else emptyList()
+    val filtered = remember(records, controls.query, controls.filter, lang, demo) {
+        val query = normalized(controls.query)
+        records.filter {
+            (controls.filter == InvoiceFilter.ALL || it.posted(demo) && it.filterGroup() == controls.filter) &&
+                it.matches(query, lang, demo)
+        }
+    }
+    val posted = remember(filtered, demo) { filtered.filter { it.posted(demo) } }
+    val counts = remember(records, demo) {
+        records.asSequence().filter { it.posted(demo) }.groupingBy { it.filterGroup() }.eachCount()
+    }
+    val more = state.liveInvoicesHasMore
+    LazyColumn(
+        modifier = Modifier.fillMaxSize().testTag("invoices_history_screen"),
+        state = controls.scroll,
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        item("header") {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(lang.tr("فواتير البيع", "Sales invoices"), style = MaterialTheme.typography.titleLarge,
+                    modifier = Modifier.weight(1f), fontWeight = FontWeight.Bold)
+                if (MerchantAction.SALE.allowed(session)) {
+                    Button(onClick = onStartNewSale, modifier = Modifier.heightIn(min = 48.dp)) {
+                        Text(lang.tr("بيع جديد", "New sale"))
+                    }
+                }
+            }
+        }
+        if (!allowed) {
+            item { Text(lang.tr("لا تملك صلاحية عرض الفواتير.", "You don’t have access to invoices."),
+                Modifier.testTag("invoice_history_restricted")) }
+            return@LazyColumn
+        }
+        when (status) {
+            ReadStatus.LOADING -> {
+                item { LinearProgressIndicator(Modifier.fillMaxWidth().testTag("invoice_history_loading")) }
+                return@LazyColumn
+            }
+            ReadStatus.FAILED -> {
+                item {
+                    Text(lang.tr("تعذّر تحميل الفواتير.", "Couldn’t load invoices."))
+                    OutlinedButton(onClick = onRetry, modifier = Modifier.heightIn(min = 48.dp).testTag("invoice_history_retry")) {
+                        Text(lang.tr("أعد المحاولة", "Try again"))
+                    }
+                }
+                return@LazyColumn
+            }
+            ReadStatus.READY -> Unit
+        }
+        item("search") {
+            OutlinedTextField(
+                value = controls.query,
+                onValueChange = { controls.select(controls.filter, it) },
+                modifier = Modifier.fillMaxWidth().testTag("invoice_search_input"),
+                label = { Text(lang.tr("رقم الفاتورة أو الزبون", "Invoice or customer")) },
+                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                trailingIcon = if (controls.query.isNotEmpty()) ({
+                    IconButton(onClick = { controls.select(controls.filter, "") }) {
+                        Icon(Icons.Default.Clear, lang.tr("مسح البحث", "Clear search"))
+                    }
+                }) else null,
+                singleLine = true
+            )
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                for (filter in InvoiceFilter.entries) {
+                    val count = if (filter == InvoiceFilter.ALL) records.size else counts[filter] ?: 0
+                    if (count == 0 && filter != controls.filter && filter != InvoiceFilter.ALL) continue
+                    FilterChip(
+                        selected = controls.filter == filter,
+                        onClick = { controls.select(filter) },
+                        label = { Text(lang.tr(filter.ar, filter.en) + " (⁦$count⁩)") },
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("invoice_filter_${filter.name}")
+                    )
+                }
+            }
+            if (more) Text(lang.tr("البحث والمبالغ ضمن الفواتير المحمّلة فقط.",
+                "Search and totals cover loaded invoices only."), style = MaterialTheme.typography.bodyMedium)
+            if (posted.isNotEmpty()) PostedTotals(posted, lang)
+        }
+        if (filtered.isEmpty()) item {
+            val searching = controls.query.isNotEmpty() || controls.filter != InvoiceFilter.ALL
+            Text(when {
+                searching || more -> lang.tr("لا تطابق في الفواتير المحمّلة.", "No match in loaded invoices.")
+                else -> lang.tr("لا توجد فواتير مسجلة", "No invoices recorded")
+            }, Modifier.padding(vertical = 12.dp))
+            if (searching) TextButton(onClick = { controls.select(InvoiceFilter.ALL, "") }) {
+                Text(lang.tr("عرض الكل", "Show all"))
+            }
+        }
+        items(filtered, key = { "invoice-${it.id}" }) { invoice ->
+            RecentInvoiceRow(invoice, lang, onClick = { onOpenInvoice(invoice) }, demo = demo)
+            HorizontalDivider()
+        }
+        if (more) item("next") {
+            if (state.invoicePageFailed) Text(lang.tr("تعذّر تحميل بقية الفواتير.", "Couldn’t load more invoices."))
+            OutlinedButton(
+                onClick = onLoadMore, enabled = !state.isLiveInvoicesLoading,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("invoice_history_load_more_button")
+            ) {
+                Text(if (state.isLiveInvoicesLoading) lang.tr("جارٍ التحميل…", "Loading…")
+                    else lang.tr("تحميل المزيد من الفواتير", "Load more invoices"))
+            }
+        }
+    }
+}
+
+@Composable
+private fun PostedTotals(invoices: List<InvoiceRecord>, lang: AppLanguage) {
+    val currency = remember(invoices) { invoices.map { it.normalizedCurrency }.distinct().singleOrNull() }
+    if (currency == null) {
+        Text(lang.tr("لم نجمع المبالغ لأن العملات مختلفة أو غير محددة.",
+            "Totals are unavailable for mixed or missing currencies."))
+        return
+    }
+    val totals = remember(invoices) { InvoiceViewTotals(invoices) }
+    fun money(value: BigDecimal) = WesternFormatters.formatReceiptMoneyBidi(value, currency, lang)
+    Column(Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite }.padding(vertical = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Text(lang.tr("إجمالي الفواتير المرحّلة المعروضة", "Posted invoices in view"), style = MaterialTheme.typography.bodyMedium)
+        Text(money(totals.gross), modifier = Modifier.testTag("invoice_history_posted_total"),
+            style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+        Text(lang.tr("المسدّد", "Paid in View") + ": " + money(totals.paid))
+        totals.due.takeIf { it.signum() > 0 }?.let { Text(lang.tr("المتبقي", "Unpaid in View") + ": " + money(it)) }
+        totals.returned?.takeIf { it.signum() > 0 }?.let { Text(lang.tr("المرتجع", "Returned in View") + ": " + money(it)) }
+    }
+}
+
+internal class InvoiceViewTotals(invoices: List<InvoiceRecord>) {
+    val gross = invoices.sumOf { it.netTotalExact }
+    val paid = invoices.sumOf { it.settledPaidExact }
+    val due = invoices.sumOf { it.remainingDebitExact }
+    val returned = invoices.takeIf { rows -> rows.all { it.serverReturnedExact != null } }
+        ?.sumOf { requireNotNull(it.serverReturnedExact) }
+}

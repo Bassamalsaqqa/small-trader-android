@@ -1,0 +1,173 @@
+package com.example.ui.screens
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import com.example.data.CatalogCreation
+import com.example.data.mobile.readclient.BootstrapUnit
+import com.example.model.*
+import java.math.BigDecimal
+import kotlinx.coroutines.CancellationException
+
+@Composable
+internal fun CreateCatalogProductDialog(
+    lang: AppLanguage,
+    session: UserSession,
+    currency: String,
+    units: List<BootstrapUnit>,
+    busy: Boolean,
+    loadPending: suspend () -> CatalogCreation?,
+    submit: (CatalogCreation, (Boolean) -> Unit) -> Unit,
+    onDismiss: () -> Unit
+) {
+    if (session.isDemoSession || !session.canEditProducts()) return
+    var pending by remember(session) { mutableStateOf<CatalogCreation?>(null) }
+    var checking by remember(session) { mutableStateOf(true) }
+    var unavailable by remember(session) { mutableStateOf(false) }
+    var retry by remember(session) { mutableIntStateOf(0) }
+    var error by remember(session) { mutableStateOf(false) }
+    var validate by remember(session) { mutableStateOf(false) }
+    var ar by remember(session) { mutableStateOf("") }
+    var en by remember(session) { mutableStateOf("") }
+    var selected by remember(session) { mutableStateOf(units.singleOrNull()) }
+    var picker by remember(session) { mutableStateOf(false) }
+    var priceText by remember(session) { mutableStateOf("") }
+    var costText by remember(session) { mutableStateOf("") }
+    var barcode by remember(session) { mutableStateOf("") }
+    LaunchedEffect(session, retry) {
+        checking = true
+        unavailable = false
+        try {
+            pending = loadPending()
+            pending?.let { saved ->
+                ar = saved.nameAr
+                en = saved.nameEn
+                selected = units.singleOrNull { it.id == saved.unitId }
+                priceText = saved.price.toPlainString()
+                costText = saved.cost?.toPlainString().orEmpty()
+                barcode = saved.barcode
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            unavailable = true
+        } finally {
+            checking = false
+        }
+    }
+    val editable = !checking && !busy && pending == null && !unavailable
+    val price = catalogAmount(priceText)
+    val cost = costText.takeIf { session.canViewCost() }?.let(::catalogAmount)
+    val badCost = session.canViewCost() && costText.isNotBlank() && cost == null
+    val missingName = ar.isBlank() && en.isBlank()
+    val missingUnit = units.isEmpty() || (pending != null && selected == null)
+    val amountHint = lang.tr("أدخل مبلغاً موجباً أو صفراً بمنزلتين عشريتين كحد أقصى", "Enter zero or more, with up to two decimal places")
+    AlertDialog(
+        onDismissRequest = { if (!busy) onDismiss() },
+        modifier = Modifier.imePadding().testTag("catalog_create"),
+        title = { Text(if (pending != null) lang.tr("راجع الصنف المحفوظ", "Review saved product")
+            else lang.tr("إضافة صنف", "Add product")) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (checking) LinearProgressIndicator(Modifier.fillMaxWidth())
+                else if (unavailable || missingUnit) {
+                    Text(if (unavailable) lang.tr("تعذّر فتح الطلب السابق. تحقّق من الصلاحيات وأعد المحاولة.",
+                        "Couldn’t open the previous request. Check access and try again.")
+                        else lang.tr("وحدة البيع غير متاحة. حدّث دليل الوحدات أولاً.",
+                            "Sale unit unavailable. Refresh the units first."))
+                } else {
+                    if (pending != null) Text(lang.tr(
+                        "لم نتأكد من الحفظ. سنعيد الطلب نفسه بالمرجع نفسه.",
+                        "Saving is unconfirmed. Retry uses the same details and reference."
+                    ), Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                    else if (error) Text(lang.tr("تعذّر الحفظ. راجع الاسم والباركود وأعد المحاولة.",
+                        "Couldn’t save. Check the name and barcode, then try again."),
+                        Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = MaterialTheme.colorScheme.error)
+                    val arabic = lang == AppLanguage.AR
+                    OutlinedTextField(
+                        if (arabic) ar else en,
+                        { if (it.length <= 255) { if (arabic) ar = it else en = it } },
+                        Modifier.fillMaxWidth().testTag("catalog_create_name"), enabled = editable,
+                        label = { Text(lang.tr("اسم الصنف", "Product name")) }, singleLine = true,
+                        isError = validate && missingName
+                    )
+                    if (validate && missingName) Text(lang.tr("أدخل اسماً", "Enter a name"), color = MaterialTheme.colorScheme.error)
+                    Box {
+                        OutlinedButton(onClick = { picker = true }, enabled = editable && units.size > 1,
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("catalog_create_unit")) {
+                            Text(selected?.let { it.name + " · ⁦" + it.code + "⁩" }
+                                ?: lang.tr("اختر وحدة البيع", "Choose sale unit"))
+                        }
+                        DropdownMenu(expanded = picker, onDismissRequest = { picker = false }) {
+                            units.forEach { unit ->
+                                DropdownMenuItem(text = { Text(unit.name + " · ⁦" + unit.code + "⁩") },
+                                    onClick = { selected = unit; picker = false })
+                            }
+                        }
+                    }
+                    if (validate && selected == null) Text(lang.tr("اختر الوحدة", "Select a unit"), color = MaterialTheme.colorScheme.error)
+                    OutlinedTextField(priceText, { priceText = it }, Modifier.fillMaxWidth().testTag("catalog_create_price"),
+                        enabled = editable, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true,
+                        label = { Text(lang.tr("سعر البيع", "Sale price") + " ⁦$currency⁩") }, isError = validate && price == null)
+                    if (validate && price == null) Text(amountHint, color = MaterialTheme.colorScheme.error)
+                    OutlinedTextField(barcode, { if (it.length <= 128) barcode = it }, Modifier.fillMaxWidth().testTag("catalog_create_barcode"),
+                        enabled = editable, label = { Text(lang.tr("الباركود (اختياري)", "Barcode (optional)")) }, singleLine = true)
+                    if (session.canViewCost()) {
+                        OutlinedTextField(costText, { costText = it }, Modifier.fillMaxWidth().testTag("catalog_create_cost"),
+                            enabled = editable, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true,
+                            label = { Text(lang.tr("التكلفة (اختياري)", "Cost (optional)") + " ⁦$currency⁩") }, isError = validate && badCost)
+                        if (validate && badCost) Text(amountHint, color = MaterialTheme.colorScheme.error)
+                    }
+                    OutlinedTextField(if (arabic) en else ar,
+                        { if (it.length <= 255) { if (arabic) en = it else ar = it } },
+                        Modifier.fillMaxWidth(), enabled = editable, singleLine = true,
+                        label = { Text(lang.tr("الاسم بالإنجليزية (اختياري)", "Arabic name (optional)")) })
+                    Text(lang.tr("يُحفظ الصنف بلا مخزون. سجّل البضاعة عند استلامها.",
+                        "Starts with no stock. Record goods when you receive them."))
+                }
+            }
+        },
+        confirmButton = {
+            if (unavailable) TextButton(onClick = { retry++ }) { Text(lang.tr("أعد المحاولة", "Try again")) }
+            else if (!missingUnit && !checking) Button(
+                onClick = {
+                    validate = true
+                    val unit = selected
+                    if (unit != null && !missingName && price != null && !badCost) {
+                        val draft = pending ?: CatalogCreation(ar, en, barcode, unit.id, price, cost)
+                        submit(draft) { success ->
+                            if (!success) {
+                                error = true
+                                checking = true
+                                retry++
+                            }
+                        }
+                    }
+                }, enabled = !busy, modifier = Modifier.heightIn(min = 48.dp).testTag("catalog_create_confirm")
+            ) {
+                Text(when {
+                    busy -> lang.tr("جارٍ الحفظ…", "Saving…")
+                    pending != null -> lang.tr("أعد الطلب", "Retry request")
+                    else -> lang.tr("احفظ الصنف", "Save product")
+                })
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss, enabled = !busy) { Text(lang.tr("رجوع", "Back")) } }
+    )
+}
+
+private val catalogPricePattern = Regex("""[0-9]{1,14}(?:[.][0-9]{1,2})?""")
+
+private fun catalogAmount(text: String): BigDecimal? =
+    text.trim().takeUnless { '٬' in it }?.let(WesternFormatters::sanitizeWesternDigits)
+        ?.takeIf { catalogPricePattern.matches(it) }?.toBigDecimalOrNull()

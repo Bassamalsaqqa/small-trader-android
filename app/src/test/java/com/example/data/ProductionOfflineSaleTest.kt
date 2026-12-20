@@ -143,7 +143,7 @@ class ProductionOfflineSaleTest {
 
                 // Assert outbox durability
                 assertEquals(1, repo.getPendingOfflineSalesCount())
-                assertEquals(BigDecimal("10.00"), repo.getPendingOfflineSalesTotal())
+                assertEquals(0, BigDecimal("10.00").compareTo(runBlocking { repo.offlineQueueSummary() }.totals.getValue("JOD")))
                 val counter = await(vm) { it.offlineQueue?.count == 1 }
                 assertEquals(0, BigDecimal("10.00").compareTo(counter.offlineQueue!!.totals.getValue(lease.currency)))
                 assertEquals(2, server.requestCount)
@@ -209,7 +209,7 @@ class ProductionOfflineSaleTest {
 
                 // Assert exactly 3 queued sales in outbox
                 assertEquals(3, repo.getPendingOfflineSalesCount())
-                assertEquals(BigDecimal("30.00"), repo.getPendingOfflineSalesTotal())
+                assertEquals(0, BigDecimal("30.00").compareTo(runBlocking { repo.offlineQueueSummary() }.totals.getValue("JOD")))
                 assertEquals(3, db.outboxDao().scopedEventCount(companyA.value, actor.value, device.value))
             } finally {
                 repo.close()
@@ -261,7 +261,7 @@ class ProductionOfflineSaleTest {
             val persistedInProc1Second = checkNotNull(outbox1.getRecord(companyA, actor, device, eventId2))
 
             assertEquals(2, repo1.getPendingOfflineSalesCount())
-            assertEquals(BigDecimal("20.00"), repo1.getPendingOfflineSalesTotal())
+            assertEquals(0, BigDecimal("20.00").compareTo(runBlocking { repo1.offlineQueueSummary() }.totals.getValue("JOD")))
             repo1.close()
 
             Pair(persistedInProc1First, persistedInProc1Second)
@@ -283,7 +283,7 @@ class ProductionOfflineSaleTest {
 
                     // Budget and pending sales survived process restart
                     assertEquals(2, repo2.getPendingOfflineSalesCount())
-                    assertEquals(BigDecimal("20.00"), repo2.getPendingOfflineSalesTotal())
+                    assertEquals(0, BigDecimal("20.00").compareTo(runBlocking { repo2.offlineQueueSummary() }.totals.getValue("JOD")))
 
                     // getPendingOfflineSales() exposes an unordered keyset-paginated queue list (client_event_id order);
                     // verify durable restoration by receipt identity, sequence, amounts, digest, and immutable bytes.
@@ -370,6 +370,11 @@ class ProductionOfflineSaleTest {
                 // Assert record transitioned to unknown_ack (NEVER confirmed on timeout!)
                 val recordAfterTimeout = outbox.getRecord(companyA, actor, device, ClientUuid.parse(eventId))!!
                 assertEquals(OutboxStatus.UNKNOWN_ACK, recordAfterTimeout.status)
+                val retained = repo.getInvoices().single { it.clientEventId == eventId }
+                assertEquals(OutboxStatus.UNKNOWN_ACK.wireValue, retained.outboxStatus)
+                assertEquals(captured.localReceiptNumber, retained.localReceiptNumber)
+                assertEquals(captured.netTotalExact, retained.netTotalExact)
+                assertNull(retained.serverInvoiceNumber)
 
                 // 2. Second sync attempt: checkStatus GET /offline-events/{eventId}/status finds POSTED on server!
                 server.enqueue(json(status(eventId, digest)))
@@ -561,6 +566,10 @@ class ProductionOfflineSaleTest {
                 val record = outbox.getRecord(companyA, actor, device, eventId)!!
                 assertEquals(OutboxStatus.CONFLICT, record.status)
                 assertEquals(1, repo.getRejectedCashSales().size)
+                val retained = repo.getInvoices().single { it.clientEventId == eventId.value }
+                assertEquals(OutboxStatus.CONFLICT.wireValue, retained.outboxStatus)
+                assertEquals(captured.localReceiptNumber, retained.localReceiptNumber)
+                assertNull(retained.serverInvoiceNumber)
             } finally {
                 repo.close()
             }
@@ -724,7 +733,7 @@ class ProductionOfflineSaleTest {
 
                 // Company B must NOT see Company A's pending sales
                 assertEquals(0, repoB.getPendingOfflineSalesCount())
-                assertEquals(BigDecimal.ZERO, repoB.getPendingOfflineSalesTotal())
+                assertTrue(runBlocking { repoB.offlineQueueSummary() }.totals.isEmpty())
                 assertTrue(repoB.getPendingOfflineSales().isEmpty())
             } finally {
                 repoA.close()
@@ -888,6 +897,24 @@ class ProductionOfflineSaleTest {
                 assertTrue(runBlocking { repo.recordOfflineSale(invoice) }.isFailure)
                 assertEquals(1, storage.getRecordsByScope(companyA, actor, device).size)
             } finally { repo.close() }
+        }
+    }
+
+    @Test
+    fun restrictedCashKeepsExactJodChangeSeparateFromTwoPlaceCashInput() {
+        val total = BigDecimal("0.145000")
+        val cash = requireNotNull(com.example.ui.offlineDecimal("0.15", cash = true))
+        val change = cash.subtract(total)
+        assertTrue(com.example.ui.offlineSettlementFits(total, 3))
+        assertFalse(com.example.ui.offlineSettlementFits(total, 2))
+        assertFalse(com.example.ui.offlineSettlementFits(total, 7))
+        assertFalse(com.example.ui.offlineSettlementFits(BigDecimal.ZERO, 3))
+        assertNull(com.example.ui.offlineDecimal("0.145", cash = true))
+        for (lang in com.example.model.AppLanguage.entries) {
+            val summary = com.example.ui.offlineCashAmount(total, "JOD", lang)
+            assertTrue(summary.contains("\u20660.145 JOD\u2069"))
+            assertTrue(com.example.ui.offlineCashAmount(change, "JOD", lang).contains("\u20660.005 JOD\u2069"))
+            assertEquals("\u20660.15 JOD\u2069", com.example.ui.offlineCashAmount(cash, "JOD", lang))
         }
     }
 

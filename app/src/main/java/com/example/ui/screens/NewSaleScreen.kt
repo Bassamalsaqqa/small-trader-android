@@ -322,6 +322,8 @@ private fun PosCatalogResultsBody(
         val effectiveSelectedCategory = state.effectiveSelectedCategory
         ZeroResultCatalogState(
             searchQuery = state.searchQuery,
+            demo = state.currentSession.isDemoSession,
+            canAdd = state.currentSession.isDemoSession || state.currentSession.canEditProducts() && !state.isNetworkOffline,
             selectedCategory = effectiveSelectedCategory,
             allCategoriesMatchCount = if (effectiveSelectedCategory != ProductCategory.ALL) state.allCategoriesMatchCount else 0,
             lang = lang,
@@ -651,8 +653,7 @@ private fun PosSearchAndCategoryHeader(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Pinned Quick Custom Item Chip
-                item {
+                if (state.currentSession.isDemoSession || state.currentSession.canEditProducts() && !state.isNetworkOffline) item {
                     Surface(
                         onClick = onOpenCustomItem,
                         shape = RoundedCornerShape(9999.dp),
@@ -674,7 +675,8 @@ private fun PosSearchAndCategoryHeader(
                                 modifier = Modifier.size(16.dp)
                             )
                             Text(
-                                text = lang.tr("صنف حر", "Custom"),
+                                text = if (state.currentSession.isDemoSession) lang.tr("صنف حر", "Custom")
+                                    else lang.tr("إضافة صنف", "Add product"),
                                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                                 color = MaterialTheme.colorScheme.primary
                             )
@@ -789,6 +791,8 @@ private fun PosSearchAndCategoryHeader(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ZeroResultCatalogState(
+    demo: Boolean,
+    canAdd: Boolean,
     searchQuery: String,
     selectedCategory: ProductCategory,
     allCategoriesMatchCount: Int,
@@ -870,7 +874,7 @@ private fun ZeroResultCatalogState(
                     }
                 }
 
-                FilledTonalButton(
+                if (canAdd) FilledTonalButton(
                     onClick = onOpenCustomItem,
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier
@@ -883,7 +887,7 @@ private fun ZeroResultCatalogState(
                         modifier = Modifier.size(16.dp)
                     )
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text(lang.tr("مادة حرة بالسعر", "Custom Item"))
+                    Text(if (demo) lang.tr("مادة حرة بالسعر", "Custom Item") else lang.tr("إضافة صنف", "Add product"))
                 }
             }
         }

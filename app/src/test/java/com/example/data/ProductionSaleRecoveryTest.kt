@@ -63,6 +63,23 @@ class ProductionSaleRecoveryTest {
     private val crypto = JvmAesGcmCryptoEngine()
 
     @Test
+    fun liveCatalogCannotSellAnUnregisteredDemoItem() = withFixture { server, file ->
+        withDatabase(file) { db ->
+            val repo = repository(server, outbox(db))
+            try {
+                val unsupported = com.example.data.OfflineDemoTraderRepository().getProducts().first()
+                    .copy(id = "custom_1", productUnitId = null)
+                assertTrue(runBlocking { repo.addCustomProduct(unsupported) }.isFailure)
+                assertNull(repo.findProductById(unsupported.id))
+                assertEquals(0, db.outboxDao().eventCount())
+                assertEquals(0, server.requestCount)
+            } finally {
+                repo.close()
+            }
+        }
+    }
+
+    @Test
     fun partialRequiresConnectivityAndRefreshesCreditAfterLostReply() = withFixture { server, file ->
         withDatabase(file) { db ->
             val outbox = outbox(db)
@@ -295,6 +312,11 @@ class ProductionSaleRecoveryTest {
                 server.enqueue(json(status(eventId.value)))
                 server.enqueue(MockResponse().setResponseCode(500))
                 val explicitZero = sale.copy(items = listOf(BasketItem(priced, 1), BasketItem(priced.copy(priceExact = BigDecimal.ZERO), 1)))
+                // An explicit invalid party must never post to the walk-in account.
+                val invalidParty = explicitZero.copy(customerId = "unavailable", clientEventId = ClientUuid.random().value)
+                assertTrue(runBlocking { repo.recordSale(invalidParty) }.isFailure)
+                assertEquals(0, db.outboxDao().eventCount())
+                assertEquals(1, server.requestCount)
                 assertTrue(runBlocking { repo.recordSale(explicitZero) }.isSuccess)
                 assertEquals(1, db.outboxDao().eventCount())
                 assertEquals(3, server.requestCount)

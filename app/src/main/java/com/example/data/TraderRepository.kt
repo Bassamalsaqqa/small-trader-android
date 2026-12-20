@@ -316,7 +316,6 @@ interface TraderRepository {
     val invoicesHasMoreFlow: StateFlow<Boolean> get() = MutableStateFlow(false)
     val invoicesNextCursorFlow: StateFlow<String?> get() = MutableStateFlow(null)
     val isInvoicesLoadingFlow: StateFlow<Boolean> get() = MutableStateFlow(false)
-    val invoicesHasMoreGapFlow: StateFlow<Boolean> get() = invoicesHasMoreFlow
     suspend fun refreshProducts(): Result<Unit> = Result.success(Unit)
     suspend fun refreshCustomers(): Result<Unit> = Result.success(Unit)
     suspend fun refreshHomeMetrics(): Result<HomeResponse?> = Result.success(null)

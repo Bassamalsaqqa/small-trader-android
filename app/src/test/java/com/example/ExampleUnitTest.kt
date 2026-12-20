@@ -1,7 +1,5 @@
 package com.example
 
-import com.example.ui.screens.computeInvoiceSettledPaidPortion
-import com.example.ui.screens.calculateFilteredInvoicesPaidTotalIls
 
 import com.example.data.OfflineDemoTraderRepository
 import com.example.data.SampleCatalog
@@ -2119,36 +2117,18 @@ class ExampleUnitTest {
         assertEquals(0.0, fullCredit.cashReceivedIls, 0.001)
         assertEquals(90.00, fullCredit.remainingDebitIls, 0.001)
 
-        // Exercises actual production settlement helpers extracted from ReceiptScreen.kt:
         // Verify per-invoice settlement vs cash tender:
         // For #1042: settled amount is 85.00 (not tender 100.00 including change!)
-        assertEquals(85.00, computeInvoiceSettledPaidPortion(paidCash), 0.001)
+        assertEquals(0, java.math.BigDecimal("85.00").compareTo(paidCash.settledPaidExact))
         // For #1036: settled amount is 58.00 (158 - 100 debt)
-        assertEquals(58.00, computeInvoiceSettledPaidPortion(partial), 0.001)
+        assertEquals(0, java.math.BigDecimal("58.00").compareTo(partial.settledPaidExact))
         // For #1038: settled amount is 0.00 (90 - 90 debt)
-        assertEquals(0.00, computeInvoiceSettledPaidPortion(fullCredit), 0.001)
+        assertEquals(0, java.math.BigDecimal("0.00").compareTo(fullCredit.settledPaidExact))
 
-        // Across all seeded invoices in view using actual production calculateFilteredInvoicesPaidTotalIls:
-        val totalNet = invoices.fold(java.math.BigDecimal.ZERO) { acc, inv ->
-            acc.add(java.math.BigDecimal(inv.netTotalIls.toString()))
-        }.setScale(2, java.math.RoundingMode.HALF_UP).toDouble()
-
-        val totalPaidInView = calculateFilteredInvoicesPaidTotalIls(invoices)
-
-        val totalCreditInView = invoices.filter { !it.isPaidInFull && it.remainingDebitIls > 0.005 }
-            .fold(java.math.BigDecimal.ZERO) { acc, inv ->
-                acc.add(java.math.BigDecimal(inv.remainingDebitIls.toString()))
-            }.setScale(2, java.math.RoundingMode.HALF_UP).toDouble()
-
-        // Conservation invariant: Paid in View + Unpaid in View MUST strictly equal Total in View
-        assertEquals(
-            "Paid in view ($totalPaidInView) + Credit in view ($totalCreditInView) must equal total net ($totalNet)",
-            totalNet,
-            totalPaidInView + totalCreditInView,
-            0.001
-        )
-
-        // Partial invoice paid portion (58.00) is included in totalPaidInView
-        assertTrue(totalPaidInView >= 58.00)
+        val totals = com.example.ui.screens.InvoiceViewTotals(invoices)
+        assertEquals(0, totals.gross.compareTo(totals.paid.add(totals.due)))
+        assertEquals(0, invoices.sumOf { it.netTotalExact }.compareTo(totals.gross))
+        assertEquals(0, invoices.sumOf { it.remainingDebitExact }.compareTo(totals.due))
+        assertTrue(totals.paid >= java.math.BigDecimal("58.00"))
     }
 }

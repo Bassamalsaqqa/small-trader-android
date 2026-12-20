@@ -119,7 +119,8 @@ fun ProductsCatalogScreen(
     launchLowStock: Boolean = false,
     onLowStockConsumed: () -> Unit = {},
     onSaveProduct: ((productId: String?, nameAr: String, category: ProductCategory, unitAr: String, barcode: String, priceIls: BigDecimal, costIls: BigDecimal?, minStockThreshold: Int, initialStock: Int, warehouseAr: String, lotBatchCode: String, expiryDate: String?, isWeightedDisplayOnly: Boolean) -> Unit)? = null,
-    onRetryRefresh: (() -> Unit)? = null
+    onRetryRefresh: (() -> Unit)? = null,
+    onCreateLive: (() -> Unit)? = null
 ) {
     val createDraft = rememberSaveableStateHolder()
     val readStatus = state.readStatusFor(TraderScreen.PRODUCTS_CATALOG)
@@ -138,8 +139,14 @@ fun ProductsCatalogScreen(
             isStockTransferPreviewOpen = false
         }
     }
+    fun create() {
+        if (isDemo) isCreateProductOpen = true else onCreateLive?.invoke()
+    }
     LaunchedEffect(launchCreate) {
-        if (launchCreate && canEditProducts) { isCreateProductOpen = true; onLaunchConsumed() }
+        if (launchCreate && canEditProducts) {
+            create()
+            onLaunchConsumed()
+        }
     }
     LaunchedEffect(launchLowStock) {
         if (launchLowStock) {
@@ -246,9 +253,9 @@ fun ProductsCatalogScreen(
                     }
                 }
 
-                if (canEditProducts && onSaveProduct != null) {
+                if (canEditProducts && (if (isDemo) onSaveProduct != null else onCreateLive != null)) {
                     Button(
-                        onClick = { isCreateProductOpen = true },
+                        onClick = ::create,
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier
                             .heightIn(min = 48.dp)
@@ -654,7 +661,7 @@ fun ProductsCatalogScreen(
         }
     }
 
-    if (canEditProducts && isCreateProductOpen && onSaveProduct != null) {
+    if (isDemo && canEditProducts && isCreateProductOpen && onSaveProduct != null) {
         createDraft.SaveableStateProvider("product_${state.products.size}") {
             ProductEditorDialog(
                 initialProduct = null,

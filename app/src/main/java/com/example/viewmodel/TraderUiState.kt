@@ -59,9 +59,9 @@ data class TraderUiState(
     val liveHomeMetrics: com.example.data.mobile.merchantread.LiveHomeMetrics? = null,
     val liveShiftSummary: com.example.data.mobile.merchantread.LiveShiftSummary? = null,
     val liveTreasurySummary: com.example.data.mobile.merchantread.LiveTreasurySummary? = null,
-    val liveInvoicesHasMoreGap: Boolean = false,
+    val invoiceAccessDenied: Boolean = false,
+    val invoicePageFailed: Boolean = false,
     val liveInvoicesHasMore: Boolean = false,
-    val liveInvoicesNextCursor: String? = null,
     val isLiveInvoicesLoading: Boolean = false,
     val selectedCustomerStatement: com.example.data.mobile.merchantread.LiveCustomerStatement? = null,
     val isLoadingCustomerStatement: Boolean = false,
@@ -164,6 +164,7 @@ data class TraderUiState(
     val offlineQueueUnavailable: Boolean = false,
     val isOfflineSyncing: Boolean = false,
     val offlineSyncFailed: Boolean = false,
+    val offlineConfirmedCount: Int = 0,
 
     // Invoices, Cash Shift & Accounting
     val invoices: List<InvoiceRecord> = emptyList(),

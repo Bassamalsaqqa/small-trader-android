@@ -1363,1123 +1363,268 @@ fun ShiftCloseDialog(
     )
 }
 
-// ============================================================================
-// 2. FINANCIAL REPORTS & RECONCILIATION HUB (ST-41, ST-42, ST-43 v02)
-// ============================================================================
-
 @Composable
-fun FinancialReportsScreen(
+internal fun DemoReports(
     state: TraderUiState,
-    onUpdateOpeningCash: (Double) -> Unit = {},
-    onUpdateCountedCashText: (String) -> Unit = {},
-    onToggleShiftClose: (Boolean) -> Unit = {},
-    onOpenShiftCloseDialog: (Boolean) -> Unit = {}
+    onUpdateOpeningCash: (Double) -> Unit,
+    onUpdateCountedCashText: (String) -> Unit,
+    onToggleShiftClose: (Boolean) -> Unit
 ) {
     val lang = state.language
-    val session = state.currentSession
     val financial = TraderTheme.financial
-    val isDemo = session.isDemoSession
-    val liveShift = if (!isDemo) state.liveShiftSummary else null
-    val liveTreasury = if (!isDemo) state.liveTreasurySummary else null
-    val liveHome = if (!isDemo) state.liveHomeMetrics else null
-
-    // Cashier Role Access Guard
-    if (!session.canViewReports()) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(24.dp)
-                .testTag("financial_reports_screen"),
-            contentAlignment = Alignment.Center
-        ) {
-            Card(
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier.padding(24.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Lock,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.size(40.dp)
-                    )
-                    Text(
-                        text = lang.tr("غير مصرح بالدخول", "Access Restricted"),
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
-                    )
-                    Text(
-                        text = lang.tr(
-                            "هذا القسم مخصص للمالك والإدارة فقط. المستخدم الحالي (${session.role.label(lang)}) لا يملك صلاحية الاطلاع على تقارير الصندوق الشاملة والذمم التراكمية.",
-                            "This section is restricted to Owner and Management. Current role (${session.role.label(lang)}) cannot view cash drawer totals and cumulative debt ledgers."
-                        ),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-        }
-        return
-    }
-
-
     LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            .testTag("financial_reports_screen"),
+        Modifier.fillMaxSize().testTag("financial_reports_screen"),
         contentPadding = PaddingValues(16.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // ST-41 v02 Header & Period Selector (Card-Contained Hero)
         item {
-            Card(
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Text(
-                            text = "${state.businessInfo.name(lang)} • ${session.role.label(lang)}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Text(
-                            text = lang.tr("التقارير وسجلات النشاط", "Reports & Activity Hub"),
-                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer
-                    ) {
-                        Text(
-                            text = lang.tr("اليوم", "Today"),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.Medium,
-                            maxLines = 1,
-                            softWrap = false,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                        )
-                    }
-                }
+            ReportSection(lang.tr("تقرير تجريبي", "Demo report"), state.todayDate) {
+                ReportLine(lang.tr("مبيعات اليوم", "Today’s sales"), StitchBidiUtils.formatIls(state.todaySalesTotalIls), "reports_today_sales_total")
+                ReportLine(lang.tr("فواتير اليوم", "Invoices today"), state.todayInvoiceCount.toString())
+                ReportLine(lang.tr("مبيعات نقدية", "Cash sales"), StitchBidiUtils.formatIls(state.shiftCashSalesIls))
+                ReportLine(lang.tr("قبض من زبائن", "Customer collections"), StitchBidiUtils.formatIls(state.shiftCustomerCollectionsIls))
+                ReportLine(lang.tr("دفع لمورّدين", "Supplier payments"), StitchBidiUtils.formatIls(state.shiftSupplierDisbursementsIls))
+                ReportLine(lang.tr("الرصيد الدفتري للصندوق", "Expected cash in drawer"), StitchBidiUtils.formatIls(state.expectedBookCashIls), "expected_drawer_cash_value")
             }
         }
-
-        // ST-41 High Signal Operational Summary Metrics
         item {
-            Card(
-                shape = RoundedCornerShape(12.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = lang.tr("حركة الأعمال اللحظية", "Live Business Operations"),
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
-                        )
-                        StitchBadge(
-                            text = lang.tr("وردية اليوم", "Today's Shift"),
-                            tone = StitchBadgeTone.NEUTRAL
-                        )
-                    }
-
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        // Total Sales Card
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Column(modifier = Modifier.padding(12.dp)) {
-                                Text(
-                                    text = lang.tr("مبيعات مسجلة", "Recorded Sales"),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                val salesDisplay = when {
-                                    !isDemo -> liveHome?.salesTodayTotal?.toPlainString()
-                                        ?: liveShift?.let { "${WesternFormatters.formatNumber(it.cashSales)} ${it.currency}" }
-                                        ?: "—"
-                                    else -> StitchBidiUtils.formatIls(state.todaySalesTotalIls)
-                                }
-                                Text(
-                                    text = salesDisplay,
-                                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-                                    color = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.testTag("reports_today_sales_total")
-                                )
-                                val countDisplay = when {
-                                    !isDemo -> liveHome?.salesTodayCount?.let { "$it ${lang.tr("فواتير", "invoices")}" }
-                                        ?: liveShift?.let { "${it.salesCount} ${lang.tr("فواتير", "invoices")}" }
-                                        ?: "—"
-                                    else -> lang.tr(
-                                        "${state.todayInvoiceCount} فواتير",
-                                        "${state.todayInvoiceCount} invoices"
-                                    )
-                                }
-                                Text(
-                                    text = countDisplay,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-
-                        // Book Cash in Drawer Card
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = financial.incomeContainer.copy(alpha = 0.6f),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Column(modifier = Modifier.padding(12.dp)) {
-                                Text(
-                                    text = lang.tr("النقد بالدرج (دفتري)", "Book Cash in Drawer"),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                val cashDrawerDisplay = when {
-                                    !isDemo -> liveShift?.expectedCash?.let { "${WesternFormatters.formatNumber(it)} ${liveShift.currency}" }
-                                        ?: liveHome?.cashInDrawer?.toPlainString()
-                                        ?: "—"
-                                    else -> StitchBidiUtils.formatIls(state.expectedBookCashIls)
-                                }
-                                Text(
-                                    text = cashDrawerDisplay,
-                                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-                                    color = financial.income,
-                                    modifier = Modifier.testTag("reports_cash_in_drawer")
-                                )
-                                Text(
-                                    text = if (isDemo && state.shiftCashVarianceIls != null && abs(state.shiftCashVarianceIls!!) < 0.005) {
-                                        lang.tr("مطابق للجرد الفعلي", "Matches Count")
-                                    } else {
-                                        lang.tr("رصيد دفتري مسجل", "Recorded Book Cash")
-                                    },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = financial.income
-                                )
-                            }
-                        }
-                    }
-
-                    // Receivables & Payables Quick Glance
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = lang.tr("ذمم الزبائن", "Customer Receivables"),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            val receivablesDisplay = when {
-                                !isDemo -> liveHome?.totalReceivables?.toPlainString() ?: "—"
-                                else -> StitchBidiUtils.formatIls(state.totalCustomerDebtsIls)
-                            }
-                            Text(
-                                text = receivablesDisplay,
-                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.testTag("reports_customer_receivables")
-                            )
-                        }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = lang.tr("مستحقات الموردين", "Supplier Payables"),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            val payablesDisplay = when {
-                                !isDemo -> liveHome?.totalPayables?.toPlainString() ?: "—"
-                                else -> StitchBidiUtils.formatIls(state.totalSupplierPayablesIls)
-                            }
-                            Text(
-                                text = payablesDisplay,
-                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                color = financial.warning,
-                                modifier = Modifier.testTag("reports_supplier_payables")
-                            )
-                        }
-                        Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.End) {
-                            Text(
-                                text = lang.tr("صافي الذمم", "Net Position"),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            val (netText, netColor) = when {
-                                !isDemo -> {
-                                    if (liveHome?.totalReceivables != null && liveHome.totalPayables != null) {
-                                        val net = liveHome.totalReceivables - liveHome.totalPayables
-                                        val sign = if (net >= BigDecimal.ZERO) "+ " else ""
-                                        Pair("$sign${WesternFormatters.formatNumber(net)} ${liveHome.businessInfo.defaultCurrency}", if (net >= BigDecimal.ZERO) financial.income else financial.debit)
-                                    } else {
-                                        Pair("—", MaterialTheme.colorScheme.onSurface)
-                                    }
-                                }
-                                else -> {
-                                    val netReceivable = state.totalCustomerDebtsIls - state.totalSupplierPayablesIls
-                                    val sign = if (netReceivable >= 0) "+ " else ""
-                                    Pair(sign + StitchBidiUtils.formatIls(netReceivable), if (netReceivable >= 0) financial.income else financial.debit)
-                                }
-                            }
-                            Text(
-                                text = netText,
-                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                color = netColor,
-                                modifier = Modifier.testTag("reports_net_position")
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        // ST-42: Expected Cash in Drawer & Shift Breakdown (Reconciliation Card)
-        item {
+            val variance = state.shiftCashVarianceIls
             Card(
                 shape = RoundedCornerShape(12.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .testTag("cash_drawer_reconciliation_card")
+                    .testTag("shift_physical_count_variance_card")
             ) {
                 Column(
                     modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
+                    Text(
+                        text = lang.tr(
+                            "جرد الصندوق الفعلي ومطابقة الوردية",
+                            "Physical Cash Count & Shift Reconciliation"
+                        ),
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                    )
+                    Text(
+                        text = lang.tr(
+                            "أدخل النقد الموجود فعلياً بالدرج للتحقق من تطابق الرصيد الدفتري مع الأوراق النقدية قبل تسليم الوردية.",
+                            "Enter the actual physically counted cash in the drawer to verify against book cash before shift handover."
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+                    // Opening Float Preset Chips (ST-42)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = lang.tr("الصندوق والوردية الحالية", "Cash Drawer & Shift Ledger"),
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
-                            )
-                            val shiftDateText = if (!isDemo && liveShift != null) liveShift.shiftDate else state.todayDate
-                            Text(
-                                text = lang.tr(
-                                    "تاريخ الوردية: $shiftDateText • رصيد دفتري من واقع القيود",
-                                    "Shift: $shiftDateText • Book balance from ledger"
-                                ),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        if (!isDemo) {
-                            StitchBadge(
-                                text = lang.tr("وردية النظام", "System Shift"),
-                                tone = StitchBadgeTone.NEUTRAL
-                            )
-                        } else {
-                            StitchBadge(
-                                text = if (state.isShiftClosedPreview) {
-                                    lang.tr("معاينة إغلاق", "Preview Closed")
-                                } else {
-                                    lang.tr("مفتوحة الآن", "Open Now")
-                                },
-                                tone = if (state.isShiftClosedPreview) StitchBadgeTone.WARNING else StitchBadgeTone.SUCCESS
-                            )
+                        Text(
+                            text = lang.tr("عهدة افتتاح الوردية:", "Opening Float:"),
+                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold)
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(250.0, 350.0, 500.0).forEach { floatAmt ->
+                                val isSel = abs(state.startingDrawerCashIls - floatAmt) < 0.01
+                                FilterChip(
+                                    selected = isSel,
+                                    onClick = { onUpdateOpeningCash(floatAmt) },
+                                    label = { Text("${floatAmt.toInt()} ₪") },
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("shift_opening_preset_${floatAmt.toInt()}")
+                                )
+                            }
                         }
                     }
 
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-
-                    // Inflows & Outflows Ledger
-                    val openingFloatDisplay = when {
-                        !isDemo -> liveShift?.openingFloat?.let { "${WesternFormatters.formatNumber(it)} ${liveShift.currency}" } ?: "—"
-                        else -> StitchBidiUtils.formatIls(state.startingDrawerCashIls)
-                    }
-                    ReportMetricRow(
-                        label = lang.tr("رصيد بداية الوردية (العهدة الافتتاحية)", "Opening Drawer Cash (Float)"),
-                        value = openingFloatDisplay,
-                        valueColor = MaterialTheme.colorScheme.onSurface
-                    )
-
-                    val cashSalesDisplay = when {
-                        !isDemo -> liveShift?.let { "+ ${WesternFormatters.formatNumber(it.cashSales)} ${it.currency}" } ?: "—"
-                        else -> "+ " + StitchBidiUtils.formatIls(state.shiftCashSalesIls)
-                    }
-                    ReportMetricRow(
-                        label = lang.tr("مبيعات نقدية مقبوضة بالدرج (كاش)", "Cash Sales Received in Drawer"),
-                        value = cashSalesDisplay,
-                        valueColor = financial.income
-                    )
-
-                    val customerCollectionsDisplay = when {
-                        !isDemo -> liveShift?.let { "+ ${WesternFormatters.formatNumber(it.cashCollections)} ${it.currency}" } ?: "—"
-                        else -> "+ " + StitchBidiUtils.formatIls(state.shiftCustomerCollectionsIls)
-                    }
-                    ReportMetricRow(
-                        label = lang.tr("سداد ديون زبائن مقبوض نقداً اليوم", "Customer Debt Collected (Cash)"),
-                        value = customerCollectionsDisplay,
-                        valueColor = if (!isDemo || state.shiftCustomerCollectionsIls > 0.0) financial.income else MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-
-                    val supplierDisbursementsDisplay = when {
-                        !isDemo -> liveShift?.let { "- ${WesternFormatters.formatNumber(it.cashDisbursements)} ${it.currency}" } ?: "—"
-                        else -> "- " + StitchBidiUtils.formatIls(state.shiftSupplierDisbursementsIls)
-                    }
-                    ReportMetricRow(
-                        label = lang.tr("دفعات نقدية للموردين من الدرج", "Supplier Payments from Drawer"),
-                        value = supplierDisbursementsDisplay,
-                        valueColor = if (!isDemo || state.shiftSupplierDisbursementsIls > 0.0) financial.debit else MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-
-                    val shiftExpensesDisplay = when {
-                        !isDemo -> liveShift?.let { "- ${WesternFormatters.formatNumber(it.operatingExpenses)} ${it.currency}" } ?: "—"
-                        else -> "- " + StitchBidiUtils.formatIls(state.shiftExpensesIls)
-                    }
-                    ReportMetricRow(
-                        label = lang.tr("مصاريف ونثريات مدفوعة نقداً", "Shift Cash Expenses Paid"),
-                        value = shiftExpensesDisplay,
-                        valueColor = if (!isDemo || state.shiftExpensesIls > 0.0) financial.debit else MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-                    // Grand Book Total
+                    // Physical Cash Count Input Field (ST-43)
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 4.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = lang.tr("النقد المتوقع دفترياً بالدرج", "Expected Book Cash in Drawer"),
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                text = lang.tr(
-                                    "المعادلة: العهدة + المقبوضات - المدفوعات",
-                                    "Formula: Float + Inflows - Outflows"
-                                ),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        val expectedTotalDisplay = when {
-                            !isDemo -> liveShift?.expectedCash?.let { "${WesternFormatters.formatNumber(it)} ${liveShift.currency}" } ?: "—"
-                            else -> StitchBidiUtils.formatIls(state.expectedBookCashIls)
-                        }
-                        Text(
-                            text = expectedTotalDisplay,
-                            style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.testTag("expected_drawer_cash_value")
+                        SelectAllNumericOutlinedTextField(
+                            value = state.countedPhysicalCashText,
+                            onValueChange = onUpdateCountedCashText,
+                            label = {
+                                Text(
+                                    lang.tr(
+                                        "الجرد الفعلي النقدي بالدرج (₪)",
+                                        "Actual Counted Cash in Drawer (₪)"
+                                    )
+                                )
+                            },
+                            placeholder = { Text(WesternFormatters.formatNumber(state.expectedBookCashIls)) },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            singleLine = true,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("shift_counted_cash_input")
                         )
+                        OutlinedButton(
+                            onClick = {
+                                onUpdateCountedCashText(
+                                    WesternFormatters.formatNumber(state.expectedBookCashIls).removeSuffix(".00")
+                                )
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("match_expected_cash_button")
+                        ) {
+                            Text(
+                                text = lang.tr("مطابق للدفتري", "Match Book"),
+                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold)
+                            )
+                        }
                     }
-                }
-            }
-        }
 
-        // ST-43: Treasury & Shift Status Card
-        if (!isDemo) {
-            // Live Mode: Real GET Treasury Accounts (if available) & Read-Only Notice
-            if (liveTreasury != null) {
-                item {
-                    Card(
-                        shape = RoundedCornerShape(12.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    // Quick Cash Addition Chips (ST-43)
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .testTag("treasury_accounts_card")
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Column(
-                            modifier = Modifier.padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = lang.tr("أرصدة الخزينة والحسابات", "Treasury & Account Balances"),
-                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
-                                )
-                                StitchBadge(
-                                    text = lang.tr("بيانات حقيقية", "Live GET Data"),
-                                    tone = StitchBadgeTone.PRIMARY
-                                )
-                            }
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-
-                            if (liveTreasury.cashAccounts.isNotEmpty()) {
-                                Text(
-                                    text = lang.tr("حسابات النقدية والدرج", "Cash & Drawer Accounts"),
-                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                liveTreasury.cashAccounts.forEach { acc ->
-                                    ReportMetricRow(
-                                        label = acc.name,
-                                        value = "${WesternFormatters.formatNumber(acc.balanceBase)} ${acc.baseCurrencyCode}",
-                                        valueColor = MaterialTheme.colorScheme.onSurface
-                                    )
-                                }
-                            }
-
-                            if (liveTreasury.bankAccounts.isNotEmpty()) {
-                                Text(
-                                    text = lang.tr("الحسابات البنكية", "Bank Accounts"),
-                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                liveTreasury.bankAccounts.forEach { acc ->
-                                    val label = if (!acc.bankName.isNullOrBlank()) "${acc.name} (${acc.bankName})" else acc.name
-                                    ReportMetricRow(
-                                        label = label,
-                                        value = "${WesternFormatters.formatNumber(acc.balanceBase)} ${acc.baseCurrencyCode}",
-                                        valueColor = MaterialTheme.colorScheme.onSurface
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            item {
-                val closeSnap = state.shiftCloseSuccessSnapshot
-                Card(
-                    shape = RoundedCornerShape(12.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("live_shift_close_card")
-                ) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = lang.tr(
-                                        "جرد الصندوق",
-                                        "Cash Count"
-                                    ),
-                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
-                                )
-                                Text(
-                                    text = if (closeSnap != null) {
-                                        lang.tr(
-                                            "تم تسجيل جرد النقد",
-                                            "Cash count recorded"
-                                        )
-                                    } else {
-                                        lang.tr(
-                                            "تسجيل الجرد الفعلي ومطابقته بالرصيد الدفتري للوردية",
-                                            "Record physical cash count and reconcile with book drawer"
-                                        )
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            if (closeSnap != null) {
-                                val badgeTone = when (closeSnap.varianceStatus) {
-                                    "EXACT" -> StitchBadgeTone.SUCCESS
-                                    "OVERAGE" -> StitchBadgeTone.WARNING
-                                    else -> StitchBadgeTone.DANGER
-                                }
-                                StitchBadge(
-                                    text = closeSnap.varianceStatus,
-                                    tone = badgeTone
-                                )
-                            }
-                        }
-
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-
-                        if (closeSnap != null) {
-                            val timeLabel = closeSnap.observedAt ?: closeSnap.closedAt ?: ""
-                            ReportMetricRow(
-                                label = lang.tr("وقت التسجيل:", "Recorded At:"),
-                                value = timeLabel,
-                                valueColor = MaterialTheme.colorScheme.onSurface
-                            )
-                            ReportMetricRow(
-                                label = lang.tr("المبلغ المتوقع دفترياً:", "Expected Book Cash:"),
-                                value = "${WesternFormatters.formatNumber(closeSnap.expectedCash)} ${closeSnap.currency}",
-                                valueColor = financial.income
-                            )
-                            ReportMetricRow(
-                                label = lang.tr("المبلغ الفعلي المعدود:", "Actual Counted Cash:"),
-                                value = "${WesternFormatters.formatNumber(closeSnap.countedCash)} ${closeSnap.currency}",
-                                valueColor = MaterialTheme.colorScheme.primary
-                            )
-                            ReportMetricRow(
-                                label = lang.tr("الفارق (الفعلي - الدفتري):", "Variance:"),
-                                value = "${if (closeSnap.variance > java.math.BigDecimal.ZERO) "+ " else ""}${WesternFormatters.formatNumber(closeSnap.variance)} ${closeSnap.currency}",
-                                valueColor = when (closeSnap.varianceStatus) {
-                                    "EXACT" -> financial.income
-                                    "OVERAGE" -> financial.warning
-                                    else -> financial.debit
-                                }
-                            )
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = if (closeSnap.isShiftClosed) {
-                                        lang.tr(
-                                            "حالة الوردية: مغلقة ($timeLabel)",
-                                            "Shift Status: Closed ($timeLabel)"
-                                        )
-                                    } else {
-                                        lang.tr(
-                                            "حالة الوردية: مفتوحة (تم تسجيل الجرد: $timeLabel)",
-                                            "Shift Status: Open (Count recorded: $timeLabel)"
-                                        )
-                                    },
-                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-                                    color = financial.income,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("shift_close_status_text")
-                                )
-                                if (!closeSnap.isShiftClosed) {
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Button(
-                                        onClick = { onOpenShiftCloseDialog(true) },
-                                        shape = RoundedCornerShape(10.dp),
-                                        colors = ButtonDefaults.buttonColors(
-                                            containerColor = MaterialTheme.colorScheme.primary,
-                                            contentColor = MaterialTheme.colorScheme.onPrimary
-                                        ),
-                                        modifier = Modifier
-                                            .heightIn(min = 44.dp)
-                                            .testTag("open_shift_close_dialog_button")
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.Lock,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(16.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text(
-                                            text = lang.tr("تسجيل جرد النقد", "Record Cash Count"),
-                                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold)
-                                        )
-                                    }
-                                }
-                            }
-                            if (!closeSnap.isShiftClosed) {
-                                Text(
-                                    text = lang.tr(
-                                        "الوردية ما زالت مفتوحة. لم يُسجّل قيد تسوية.",
-                                        "The shift is still open. No adjustment was posted."
-                                    ),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Text(
-                                text = "${closeSnap.varianceStatus}: ${WesternFormatters.formatNumber(closeSnap.variance)} ${closeSnap.currency}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.testTag("shift_cash_variance_text")
-                            )
-                        } else {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = lang.tr("حالة الوردية: مفتوحة وتستقبل العمليات", "Shift Status: Open and active"),
-                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-                                    color = financial.income,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("shift_close_status_text")
-                                )
-                                Button(
-                                    onClick = { onOpenShiftCloseDialog(true) },
-                                    shape = RoundedCornerShape(10.dp),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = MaterialTheme.colorScheme.primary,
-                                        contentColor = MaterialTheme.colorScheme.onPrimary
-                                    ),
-                                    modifier = Modifier
-                                        .heightIn(min = 44.dp)
-                                        .testTag("open_shift_close_dialog_button")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Lock,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(
-                                        text = lang.tr("تسجيل جرد النقد", "Record Cash Count"),
-                                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold)
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            item {
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("shift_read_only_notice")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Info,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Text(
-                            text = lang.tr(
-                                "بيانات الوردية والخزينة معروضة للقراءة ومستقاة من الخادم المركزي مباشرة.",
-                                "Shift and treasury metrics are read-only and sourced directly from the server."
-                            ),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-            }
-        } else {
-            // Demo Mode: Interactive Physical Count, Variance & Shift Closing Card
-            item {
-                val variance = state.shiftCashVarianceIls
-                Card(
-                    shape = RoundedCornerShape(12.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("shift_physical_count_variance_card")
-                ) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Text(
-                            text = lang.tr(
-                                "جرد الصندوق الفعلي ومطابقة الوردية",
-                                "Physical Cash Count & Shift Reconciliation"
-                            ),
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
-                        )
-                        Text(
-                            text = lang.tr(
-                                "أدخل النقد الموجود فعلياً بالدرج للتحقق من تطابق الرصيد الدفتري مع الأوراق النقدية قبل تسليم الوردية.",
-                                "Enter the actual physically counted cash in the drawer to verify against book cash before shift handover."
-                            ),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-
-                        // Opening Float Preset Chips (ST-42)
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = lang.tr("عهدة افتتاح الوردية:", "Opening Float:"),
-                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold)
-                            )
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                listOf(250.0, 350.0, 500.0).forEach { floatAmt ->
-                                    val isSel = abs(state.startingDrawerCashIls - floatAmt) < 0.01
-                                    FilterChip(
-                                        selected = isSel,
-                                        onClick = { onUpdateOpeningCash(floatAmt) },
-                                        label = { Text("${floatAmt.toInt()} ₪") },
-                                        modifier = Modifier
-                                            .heightIn(min = 48.dp)
-                                            .testTag("shift_opening_preset_${floatAmt.toInt()}")
-                                    )
-                                }
-                            }
-                        }
-
-                        // Physical Cash Count Input Field (ST-43)
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            SelectAllNumericOutlinedTextField(
-                                value = state.countedPhysicalCashText,
-                                onValueChange = onUpdateCountedCashText,
-                                label = {
-                                    Text(
-                                        lang.tr(
-                                            "الجرد الفعلي النقدي بالدرج (₪)",
-                                            "Actual Counted Cash in Drawer (₪)"
-                                        )
-                                    )
-                                },
-                                placeholder = { Text(WesternFormatters.formatNumber(state.expectedBookCashIls)) },
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                                singleLine = true,
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("shift_counted_cash_input")
-                            )
-                            OutlinedButton(
+                        listOf(20, 50, 100, 200).forEach { bill ->
+                            FilterChip(
+                                selected = false,
                                 onClick = {
-                                    onUpdateCountedCashText(
-                                        WesternFormatters.formatNumber(state.expectedBookCashIls).removeSuffix(".00")
-                                    )
+                                    val current = state.countedPhysicalCashIls ?: 0.0
+                                    val next = current + bill
+                                    onUpdateCountedCashText(WesternFormatters.formatNumber(next).removeSuffix(".00"))
                                 },
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .testTag("match_expected_cash_button")
-                            ) {
-                                Text(
-                                    text = lang.tr("مطابق للدفتري", "Match Book"),
-                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold)
-                                )
-                            }
+                                label = { Text("+$bill ₪") },
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            )
                         }
+                    }
 
-                        // Quick Cash Addition Chips (ST-43)
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    // Variance Banner (ST-43 v02: مطابق تماماً / عجز / فائض)
+                    if (variance != null) {
+                        val isExact = abs(variance) < 0.005
+                        val isSurplus = variance > 0.005
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = when {
+                                isExact -> financial.incomeContainer
+                                isSurplus -> financial.warningContainer
+                                else -> financial.debitContainer
+                            },
+                            border = BorderStroke(
+                                1.dp,
+                                when {
+                                    isExact -> financial.income.copy(alpha = 0.35f)
+                                    isSurplus -> financial.warning.copy(alpha = 0.35f)
+                                    else -> financial.debit.copy(alpha = 0.35f)
+                                }
+                            ),
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            listOf(20, 50, 100, 200).forEach { bill ->
-                                FilterChip(
-                                    selected = false,
-                                    onClick = {
-                                        val current = state.countedPhysicalCashIls ?: 0.0
-                                        val next = current + bill
-                                        onUpdateCountedCashText(WesternFormatters.formatNumber(next).removeSuffix(".00"))
-                                    },
-                                    label = { Text("+$bill ₪") },
-                                    modifier = Modifier.heightIn(min = 48.dp)
-                                )
-                            }
-                        }
-
-                        // Variance Banner (ST-43 v02: مطابق تماماً / عجز / فائض)
-                        if (variance != null) {
-                            val isExact = abs(variance) < 0.005
-                            val isSurplus = variance > 0.005
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = when {
-                                    isExact -> financial.incomeContainer
-                                    isSurplus -> financial.warningContainer
-                                    else -> financial.debitContainer
-                                },
-                                border = BorderStroke(
-                                    1.dp,
-                                    when {
-                                        isExact -> financial.income.copy(alpha = 0.35f)
-                                        isSurplus -> financial.warning.copy(alpha = 0.35f)
-                                        else -> financial.debit.copy(alpha = 0.35f)
-                                    }
-                                ),
-                                modifier = Modifier.fillMaxWidth()
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = if (isExact) Icons.Default.CheckCircle else Icons.Default.WarningAmber,
-                                            contentDescription = null,
-                                            tint = when {
-                                                isExact -> financial.income
-                                                isSurplus -> financial.warning
-                                                else -> financial.debit
-                                            },
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                        Text(
-                                            text = lang.tr(
-                                                "الفارق (الفعلي - الدفتري):",
-                                                "Variance (Counted - Book):"
-                                            ),
-                                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold)
-                                        )
-                                    }
-                                    Text(
-                                        text = when {
-                                            isExact -> lang.tr("مطابق تماماً (0.00 ₪)", "Exact Match (0.00 ₪)")
-                                            isSurplus -> "+ " + StitchBidiUtils.formatIls(variance)
-                                            else -> StitchBidiUtils.formatIls(variance)
-                                        },
-                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                        color = when {
+                                    Icon(
+                                        imageVector = if (isExact) Icons.Default.CheckCircle else Icons.Default.WarningAmber,
+                                        contentDescription = null,
+                                        tint = when {
                                             isExact -> financial.income
                                             isSurplus -> financial.warning
                                             else -> financial.debit
                                         },
-                                        modifier = Modifier.testTag("shift_cash_variance_text")
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = lang.tr(
+                                            "الفارق (الفعلي - الدفتري):",
+                                            "Variance (Counted - Book):"
+                                        ),
+                                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold)
                                     )
                                 }
-                            }
-                        }
-
-                        // Shift Closing Action
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = if (state.isShiftClosedPreview) {
-                                        lang.tr(
-                                            "حالة الوردية: مغلقة مؤقتاً (${state.shiftClosedTimestamp ?: ""})",
-                                            "Shift Status: Closed (${state.shiftClosedTimestamp ?: ""})"
-                                        )
-                                    } else {
-                                        lang.tr(
-                                            "حالة الوردية: مفتوحة وتستقبل العمليات",
-                                            "Shift Status: Open and active"
-                                        )
+                                    text = when {
+                                        isExact -> lang.tr("مطابق تماماً (0.00 ₪)", "Exact Match (0.00 ₪)")
+                                        isSurplus -> "+ " + StitchBidiUtils.formatIls(variance)
+                                        else -> StitchBidiUtils.formatIls(variance)
                                     },
-                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-                                    color = if (state.isShiftClosedPreview) financial.warning else financial.income,
-                                    modifier = Modifier.testTag("shift_close_status_text")
-                                )
-                            }
-                            Spacer(modifier = Modifier.width(8.dp))
-                            OutlinedButton(
-                                onClick = { onToggleShiftClose(!state.isShiftClosedPreview) },
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .testTag("toggle_shift_close_button")
-                            ) {
-                                Text(
-                                    text = if (state.isShiftClosedPreview) {
-                                        lang.tr("إعادة فتح المعاينة", "Reopen Shift")
-                                    } else {
-                                        lang.tr("معاينة إغلاق الوردية", "Preview Shift Close")
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = when {
+                                        isExact -> financial.income
+                                        isSurplus -> financial.warning
+                                        else -> financial.debit
                                     },
-                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold)
+                                    modifier = Modifier.testTag("shift_cash_variance_text")
                                 )
                             }
                         }
                     }
-                }
-            }
-        }
 
-        // ST-41 Detailed Reports & Insights (Sales, Receivables, Payables, Stock)
-        item {
-            Card(
-                shape = RoundedCornerShape(12.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Text(
-                        text = lang.tr("سجلات التقارير الميدانية", "Operational Ledger Reports"),
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
-                    )
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-
-                    // 1. Sales & Invoices
-                    ReportMetricRow(
-                        label = lang.tr("إجمالي مبيعات اليوم", "Today's Gross Sales"),
-                        value = StitchBidiUtils.formatIls(state.todaySalesTotalIls),
-                        valueColor = MaterialTheme.colorScheme.onSurface,
-                        boldValue = true
-                    )
-                    ReportMetricRow(
-                        label = lang.tr("عدد الفواتير المنفذة", "Invoices Issued"),
-                        value = "${state.todayInvoiceCount} " + lang.tr("فاتورة", "invoices"),
-                        valueColor = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    ReportMetricRow(
-                        label = lang.tr("متوسط قيمة السلة (الفاتورة)", "Average Basket Value"),
-                        value = StitchBidiUtils.formatIls(state.averageBasketIls),
-                        valueColor = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-
-                    // 2. Receivables & Payables
-                    ReportMetricRow(
-                        label = lang.tr("ديون الزبائن المستحقة للمحل (لنا)", "Customer Debts (Receivables)"),
-                        value = StitchBidiUtils.formatIls(state.totalCustomerDebtsIls),
-                        valueColor = MaterialTheme.colorScheme.onSurface,
-                        boldValue = true
-                    )
-                    ReportMetricRow(
-                        label = lang.tr("أرصدة أمانات الزبائن (لهم)", "Customer Advance Balances"),
-                        value = StitchBidiUtils.formatIls(state.totalCustomerAdvancesIls),
-                        valueColor = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    ReportMetricRow(
-                        label = lang.tr("مستحقات الموردين القائمة (علينا)", "Supplier Payables"),
-                        value = StitchBidiUtils.formatIls(state.totalSupplierPayablesIls),
-                        valueColor = financial.warning,
-                        boldValue = true
-                    )
-
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-
-                    // 3. Operating Expenses Breakdown
-                    ReportMetricRow(
-                        label = lang.tr("مصاريف وردية اليوم", "Today's Shift Expenses"),
-                        value = StitchBidiUtils.formatIls(state.shiftExpensesIls),
-                        valueColor = financial.debit,
-                        boldValue = true
-                    )
-                    ReportMetricRow(
-                        label = lang.tr("مصاريف الأيام السابقة (المثبتة)", "Prior Days' Expenses"),
-                        value = StitchBidiUtils.formatIls(state.historicalExpensesIls),
-                        valueColor = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    ReportMetricRow(
-                        label = lang.tr("إجمالي المصاريف التراكمية", "Total Cumulative Expenses"),
-                        value = StitchBidiUtils.formatIls(state.totalExpensesIls),
-                        valueColor = MaterialTheme.colorScheme.onSurface
-                    )
-
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-
-                    // 4. Critical Inventory Alerts
-                    val lowStock = if (isDemo) state.lowStockProducts.size else state.liveLowStockCount
+                    // Shift Closing Action
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = lang.tr("نواقص المخزون والكميات الحرجة", "Low Stock & Reorder Alerts"),
-                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        StitchBadge(
-                            text = when (lowStock) {
-                                null -> "—"
-                                0 -> if (isDemo) lang.tr("المخزون كافٍ", "Stock OK") else "0"
-                                else -> "$lowStock " + lang.tr("أصناف حرجة", "critical")
-                            },
-                            tone = when (lowStock) {
-                                null -> StitchBadgeTone.NEUTRAL
-                                0 -> StitchBadgeTone.SUCCESS
-                                else -> StitchBadgeTone.WARNING
-                            }
-                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (state.isShiftClosedPreview) {
+                                    lang.tr(
+                                        "حالة الوردية: مغلقة مؤقتاً (${state.shiftClosedTimestamp ?: ""})",
+                                        "Shift Status: Closed (${state.shiftClosedTimestamp ?: ""})"
+                                    )
+                                } else {
+                                    lang.tr(
+                                        "حالة الوردية: مفتوحة وتستقبل العمليات",
+                                        "Shift Status: Open and active"
+                                    )
+                                },
+                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = if (state.isShiftClosedPreview) financial.warning else financial.income,
+                                modifier = Modifier.testTag("shift_close_status_text")
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        OutlinedButton(
+                            onClick = { onToggleShiftClose(!state.isShiftClosedPreview) },
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("toggle_shift_close_button")
+                        ) {
+                            Text(
+                                text = if (state.isShiftClosedPreview) {
+                                    lang.tr("إعادة فتح المعاينة", "Reopen Shift")
+                                } else {
+                                    lang.tr("معاينة إغلاق الوردية", "Preview Shift Close")
+                                },
+                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold)
+                            )
+                        }
                     }
                 }
             }
         }
-
-        // Treasury & Extended Reports Shallow Preview Card (ST-41)
         item {
-            Card(
-                shape = RoundedCornerShape(12.dp),
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
-                ),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("shallow_treasury_reports_card")
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = lang.tr(
-                            "معاينة الصناديق والبنوك والشيكات والتقارير التفصيلية",
-                            "Cash/Bank Accounts, Cheques & Extended Reports"
-                        ),
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
-                    )
-                    Text(
-                        text = lang.tr(
-                            "• الصناديق والبنوك: صندوق الكاشير الرئيسي (${StitchBidiUtils.formatIls(state.drawerTotalCashIls)}) • الخزنة الرئيسية الخلفية (4,200.00 ₪ مرجعي) • حساب بنك فلسطين التجاري (12,500.00 ₪ مرجعي)\n• التحويلات والشيكات: توريد نقدي من الدرج للخزنة • حافظة شيكات زبائن آجلة برسم التحصيل (2 شيكات بقيمة 1,450.00 ₪)\n• تقارير موسعة: أعمار ديون الزبائن • حركة الأصناف الأكثر مبيعاً • كشف الضريبة المجمّع",
-                            "• Cash & Bank Accounts: Main POS Drawer (${StitchBidiUtils.formatIls(state.drawerTotalCashIls)}) • Back-office Safe (4,200.00 ₪ sample) • Bank of Palestine Current Account (12,500.00 ₪ sample)\n• Transfers & Cheques: Drawer-to-Safe cash drop • Post-dated customer cheques portfolio (2 cheques totaling 1,450.00 ₪)\n• Extended Reports: Receivables Aging • Top-Moving SKUs • Tax Summary"
-                        ),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
+            ReportSection(lang.tr("الذمم القائمة", "Outstanding balances")) {
+                ReportLine(lang.tr("لنا على الزبائن", "Customers owe us"), StitchBidiUtils.formatIls(state.totalCustomerDebtsIls), "reports_customer_receivables")
+                ReportLine(lang.tr("علينا للمورّدين", "We owe suppliers"), StitchBidiUtils.formatIls(state.totalSupplierPayablesIls), "reports_supplier_payables")
             }
         }
     }

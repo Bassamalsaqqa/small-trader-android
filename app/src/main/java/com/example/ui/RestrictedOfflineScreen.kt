@@ -27,6 +27,18 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+internal fun offlineSettlementFits(amount: BigDecimal, precision: Int): Boolean =
+    amount.signum() > 0 &&
+        PaymentDecimalConsistency.parseAndValidateMonetaryAmount(amount.toPlainString(), precision) != null
+
+/** Cash input stays at two places. A computed fraction must remain visible exactly. */
+internal fun offlineCashAmount(amount: BigDecimal, currency: String, lang: AppLanguage): String {
+    val exact = amount.stripTrailingZeros()
+    if (exact.scale() <= 2) return WesternFormatters.formatReceiptMoneyBidi(amount, currency, lang)
+    val value = "\u2066${exact.toPlainString()} ${WesternFormatters.formatReceiptCurrencyTag(currency, lang)}\u2069"
+    return value + lang.tr(" بالضبط", " exact")
+}
+
 private val quantityPattern = Regex("[0-9]{1,14}(\\.[0-9]{1,6})?")
 private val cashPattern = Regex("[0-9]{1,14}(\\.[0-9]{1,2})?")
 
@@ -158,8 +170,8 @@ private fun RestrictedCashSale(
     }
     val total = amounts?.fold(BigDecimal.ZERO) { sum, line -> sum.add(line.lineTotal.value) }
     val cash = offlineDecimal(tender, cash = true)?.takeIf { PaymentDecimalConsistency.fitsCashEntry(it, lease.currencyMinorUnits) }
-    val payable = total != null && total.signum() > 0 && PaymentDecimalConsistency.fitsCashEntry(total, lease.currencyMinorUnits)
-    fun money(value: BigDecimal) = WesternFormatters.formatReceiptMoneyBidi(value, lease.currency, lang)
+    val payable = total != null && offlineSettlementFits(total, lease.currencyMinorUnits)
+    fun money(value: BigDecimal) = offlineCashAmount(value, lease.currency, lang)
 
     LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(vertical = 12.dp)) {
         item {

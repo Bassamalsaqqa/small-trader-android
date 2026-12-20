@@ -10,10 +10,10 @@ import java.math.BigDecimal
 
 /** Resolve the same historical identity and exact lines for both previews, Copy and Share. */
 internal class ReviewedReceipt(
-    receipt: InvoiceRecord,
+    private val receipt: InvoiceRecord,
     detail: LiveInvoiceRecord?,
     business: BusinessInfo,
-    lang: AppLanguage,
+    private val lang: AppLanguage,
     demo: Boolean
 ) {
     private val thermal = detail?.thermalReceipt
@@ -27,12 +27,18 @@ internal class ReviewedReceipt(
     ) else null
     val number = detail?.invoiceNumber.nonBlank() ?: receipt.documentReference(lang, demo)
     val storeName = localized(lang, thermal?.storeNameAr, thermal?.storeNameEn) ?: business.name(lang)
-    val city = localized(lang, thermal?.cityAr, thermal?.cityEn) ?: business.city(lang)
-    val phone = thermal?.phone.nonBlank() ?: business.phone
-    val taxNumber = thermal?.taxNumber.nonBlank() ?: business.taxNumber
+    val city = localized(lang, thermal?.cityAr, thermal?.cityEn) ?: if (thermal == null) business.city(lang) else ""
+    val phone = thermal?.phone.nonBlank() ?: if (thermal == null) business.phone else ""
+    val taxNumber = thermal?.taxNumber.nonBlank() ?: if (thermal == null) business.taxNumber else ""
     val cashier = thermal?.cashier.nonBlank() ?: lang.tr(receipt.cashierNameAr, receipt.cashierNameEn)
     val customer = thermal?.customerName.nonBlank() ?: detail?.customerName.nonBlank() ?: receipt.customerNote
-    val date = thermal?.dateTime.nonBlank() ?: detail?.date.nonBlank() ?: receipt.timestamp
+    val date = displayDocumentDate(thermal?.dateTime.nonBlank() ?: detail?.date.nonBlank() ?: receipt.timestamp)
+    val contact = listOf(city, phone).filter { it.isNotBlank() }.joinToString(" • ")
+    val delivery = if (!provisional) null else when (receipt.outboxStatus?.lowercase()) {
+        "pending" -> lang.tr("محفوظ على الجهاز، بانتظار الإرسال", "Saved on this device, waiting to send")
+        null -> lang.tr("حالة الإرسال غير معروفة", "Sale status unavailable")
+        else -> saleDeliveryLabel(lang, receipt.outboxStatus, local = true)
+    }
     val lines = (thermal?.lines?.takeIf { it.isNotEmpty() } ?: detail?.lines)
         ?.takeIf { it.isNotEmpty() }?.map {
             Line(it.productName, it.quantity, it.unit, it.unitPrice, it.lineTotal)
@@ -45,6 +51,156 @@ internal class ReviewedReceipt(
         "ملخّص الفاتورة فقط. تفاصيل الأصناف غير متاحة.",
         "Invoice summary only. Item details unavailable."
     ) else null
+
+    val title: String = when {
+        warning != null -> warning
+        amounts.isPaidInFull && amounts.isCashFull && !amounts.hasReturns -> lang.tr("إيصال قبض وفاتورة مبيعات نقدية", "Cash Sales Invoice & Receipt")
+        amounts.isPaidInFull && amounts.isCashFull -> lang.tr("فاتورة مبيعات نقدية (مع مرتجع)", "Cash Sales Invoice (With Return)")
+        amounts.isPaidInFull && amounts.hasReturns -> lang.tr("فاتورة مبيعات مدفوعة (مع مرتجع)", "Paid Sales Invoice (With Return)")
+        amounts.isPaidInFull -> lang.tr("فاتورة مبيعات مدفوعة", "Paid Sales Invoice")
+        amounts.settlementKind == ReceiptSettlementKind.SETTLED_BY_RETURN -> lang.tr("فاتورة مبيعات — مرتجع بالكامل (غير مدفوعة)", "Sales Invoice — Returned in Full (Unpaid)")
+        amounts.settlementKind == ReceiptSettlementKind.SETTLED_NO_PAYMENT -> lang.tr("فاتورة مبيعات — مسواة دون سداد", "Sales Invoice — Settled Without Payment")
+        amounts.isVoid -> lang.tr("فاتورة مبيعات ملغاة", "Voided Sales Invoice")
+        amounts.isPartial -> lang.tr("فاتورة مبيعات بسداد جزئي", "Partial-Payment Sales Invoice")
+        else -> lang.tr("فاتورة مبيعات آجلة (ذمة على الحساب)", "Credit Sales Invoice (On Account)")
+    }
+
+    // One reviewed snapshot drives preview, clipboard and chooser, including
+    // the same historical party, units, amounts and delivery state.
+    val text by lazy { buildText() }
+    val footer by lazy { buildFooter() }
+
+    private fun fmtMoney(amount: BigDecimal?): String = WesternFormatters.formatReceiptMoney(
+        amount, amounts.txCurrency, lang.tr("العملة غير متاحة", "Currency unavailable")
+    )
+
+    private fun buildText(): String {
+        if (!amounts.canIssueDocument) return ""
+        val sb = StringBuilder()
+        summaryNotice?.let { sb.appendLine(it) }
+        if (storeName.isNotBlank()) sb.appendLine(storeName)
+        if (contact.isNotBlank()) sb.appendLine(contact)
+        if (taxNumber.isNotBlank()) sb.appendLine("${lang.tr("الرقم الضريبي", "Tax number")}: $taxNumber")
+        sb.appendLine("--------------------------------")
+        sb.appendLine("$title: $number")
+        delivery?.let { sb.appendLine(it) }
+        if (date.isNotBlank()) sb.appendLine("${lang.tr("التاريخ", "Date")}: $date")
+        if (customer.isNotBlank()) sb.appendLine("${lang.tr("الزبون", "Customer")}: $customer")
+        if (cashier.isNotBlank()) sb.appendLine("${lang.tr("الكاشير", "Cashier")}: $cashier")
+        sb.appendLine("--------------------------------")
+        lines.forEachIndexed { index, line ->
+            sb.appendLine("${index + 1}. ${line.productName} (${WesternFormatters.formatQuantity(line.quantity)} × ${fmtMoney(line.unitPrice)}) = ${fmtMoney(line.lineTotal)}${line.unitSuffix}")
+        }
+        if (lines.isNotEmpty()) sb.appendLine("--------------------------------")
+        sb.append(footer)
+        return sb.toString().trim()
+    }
+
+    private fun buildFooter(): String {
+        if (!amounts.canIssueDocument) return ""
+        val sb = StringBuilder()
+        val settledPaid = amounts.paidExact
+        val remainingDue = amounts.remainingDueExact
+        val isPaidFull = amounts.isPaidInFull
+        val isCashFull = amounts.isCashFull
+        val isPartial = amounts.isPartial
+        val isNeutralSettled = amounts.settlementKind == ReceiptSettlementKind.SETTLED_BY_RETURN ||
+            amounts.settlementKind == ReceiptSettlementKind.SETTLED_NO_PAYMENT ||
+            amounts.isVoid
+
+        val subtotal = amounts.subtotalExact
+        val discount = amounts.discountExact
+        val tax = amounts.taxExact
+        val netTotal = amounts.netTotalExact
+        val hasDiscount = discount.signum() > 0
+        val hasTax = tax != null && tax.signum() > 0
+        if (hasDiscount || hasTax) {
+            sb.appendLine("${lang.tr("المجموع الفرعي", "Subtotal")}: ${fmtMoney(subtotal)}")
+            if (hasTax) {
+                sb.appendLine("${lang.tr("الضريبة", "Tax")}: ${fmtMoney(tax)}")
+            }
+            if (hasDiscount) {
+                sb.appendLine("${lang.tr("الخصم", "Discount")}: -${fmtMoney(discount)}")
+            }
+        }
+        sb.appendLine("${lang.tr("الصافي المطلوب", "Net Total")}: ${fmtMoney(netTotal)}")
+
+        val directLocalCash = canShowDirectLocalCashTender(receipt, amounts)
+        val isFullAmountPaid = settledPaid.compareTo(netTotal) >= 0
+        if (isPaidFull) {
+            val statusStr = when {
+                isCashFull && amounts.hasReturns -> lang.tr("مدفوع نقداً ومرتجع (مسواة)", "Paid Cash & Returned (Settled)")
+                isCashFull && !isFullAmountPaid && amounts.returnedExact == null -> lang.tr("مدفوع نقداً (مسواة)", "Paid Cash (Settled)")
+                isCashFull -> lang.tr("مدفوع نقداً بالكامل", "Paid in Full (Cash)")
+                amounts.hasReturns -> lang.tr("مدفوع ومرتجع (مسواة)", "Paid & Returned (Settled)")
+                !isFullAmountPaid && amounts.returnedExact == null -> lang.tr("مدفوع (مسواة)", "Paid (Settled)")
+                else -> lang.tr("مدفوع بالكامل", "Paid in Full")
+            }
+            if (!provisional) sb.appendLine("${lang.tr("الحالة", "Status")}: $statusStr")
+            if (directLocalCash) {
+                sb.appendLine("${lang.tr("المقبوض نقداً", "Cash Tendered")}: ${fmtMoney(receipt.cashReceivedExact)}")
+                if (receipt.changeReturnedExact.signum() > 0) {
+                    sb.appendLine("${lang.tr("الباقي للزبون", "Change Returned")}: ${fmtMoney(receipt.changeReturnedExact)}")
+                }
+            } else {
+                sb.appendLine("${lang.tr("المدفوع", "Paid")}: ${fmtMoney(settledPaid)}")
+                if (amounts.hasReturns && amounts.returnedExact != null) {
+                    sb.appendLine("${lang.tr("المرتجع", "Returned")}: ${fmtMoney(amounts.returnedExact)}")
+                } else if (amounts.returnedExact == null && !isFullAmountPaid) {
+                    sb.appendLine("${lang.tr("المرتجع", "Returned")}: ${lang.tr("غير متاح", "Unavailable")}")
+                }
+                if (receipt.hasLocalTenderDetails && isCashFull && receipt.cashReceivedExact.signum() > 0) {
+                    sb.appendLine("${lang.tr("المقبوض نقداً عند الإصدار", "Cash Tendered at Issue")}: ${fmtMoney(receipt.cashReceivedExact)}")
+                    if (receipt.changeReturnedExact.signum() > 0) {
+                        sb.appendLine("${lang.tr("الباقي للزبون عند الإصدار", "Change Returned at Issue")}: ${fmtMoney(receipt.changeReturnedExact)}")
+                    }
+                } else {
+                    sb.appendLine("${lang.tr("المقبوض نقداً", "Cash Tendered")}: ${lang.tr("غير متاح", "Unavailable")}")
+                    sb.appendLine("${lang.tr("الباقي للزبون", "Change Returned")}: ${lang.tr("غير متاح", "Unavailable")}")
+                }
+            }
+        } else if (isNeutralSettled) {
+            val statusStr = when {
+                amounts.settlementKind == ReceiptSettlementKind.SETTLED_BY_RETURN ->
+                    lang.tr("مرتجع بالكامل (غير مدفوع)", "Returned in Full (Unpaid)")
+                amounts.isVoid -> lang.tr("فاتورة ملغاة", "Voided Invoice")
+                else -> lang.tr("مسواة دون سداد", "Settled Without Payment")
+            }
+            if (!provisional) sb.appendLine("${lang.tr("الحالة", "Status")}: $statusStr")
+            sb.appendLine("${lang.tr("المدفوع", "Paid")}: ${fmtMoney(settledPaid)}")
+            sb.appendLine("${lang.tr("المرتجع", "Returned")}: ${if (amounts.returnedExact != null) fmtMoney(amounts.returnedExact) else lang.tr("غير متاح", "Unavailable")}")
+            sb.appendLine("${lang.tr("المتبقي بالذمة", "Balance Due on Account")}: ${fmtMoney(remainingDue)}")
+        } else {
+            val statusStr = when {
+                isPartial && amounts.hasReturns -> lang.tr("سداد جزئي ومرتجع على حساب الزبون", "Partial Payment & Return — Balance on Account")
+                isPartial -> lang.tr("سداد جزئي على حساب الزبون", "Partial Payment — Balance on Account")
+                amounts.hasReturns -> lang.tr("ذمة آجلة مع مرتجع على حساب الزبون", "On Account — With Return")
+                else -> lang.tr("ذمة آجلة على حساب الزبون", "Unpaid — On Customer Account")
+            }
+            if (!provisional) sb.appendLine("${lang.tr("الحالة", "Status")}: $statusStr")
+            val localCashMatchesPaid = receipt.hasLocalTenderDetails &&
+                settledPaid.compareTo(receipt.cashReceivedExact) == 0
+            if (localCashMatchesPaid) {
+                if (receipt.cashReceivedExact.signum() > 0) {
+                    sb.appendLine("${lang.tr("المدفوع عند الإصدار", "Cash Paid at Issue")}: ${fmtMoney(receipt.cashReceivedExact)}")
+                }
+            } else {
+                if (settledPaid.signum() > 0) {
+                    sb.appendLine("${lang.tr("المدفوع", "Paid")}: ${fmtMoney(settledPaid)}")
+                }
+                if (receipt.hasLocalTenderDetails && receipt.cashReceivedExact.signum() > 0) {
+                    sb.appendLine("${lang.tr("المدفوع عند الإصدار", "Cash Paid at Issue")}: ${fmtMoney(receipt.cashReceivedExact)}")
+                } else if (!receipt.hasLocalTenderDetails) {
+                    sb.appendLine("${lang.tr("تفاصيل المقبوض والباقي", "Tender & Change")}: ${lang.tr("غير متاح", "Unavailable")}")
+                }
+            }
+            if (amounts.hasReturns && amounts.returnedExact != null) {
+                sb.appendLine("${lang.tr("المرتجع", "Returned")}: ${fmtMoney(amounts.returnedExact)}")
+            }
+            sb.appendLine("${lang.tr("المتبقي بالذمة", "Balance Due on Account")}: ${fmtMoney(remainingDue)}")
+        }
+        return sb.toString().trim()
+    }
 
     class Line(
         val productName: String,
@@ -60,6 +216,18 @@ internal class ReviewedReceipt(
 
     private fun localized(lang: AppLanguage, ar: String?, en: String?): String? =
         lang.tr(ar.orEmpty(), en.orEmpty()).nonBlank() ?: ar.nonBlank() ?: en.nonBlank()
+}
+
+/** Keep the source offset explicit. A device zone must never change the posting day. */
+internal fun displayDocumentDate(value: String): String {
+    if ('T' !in value) return value
+    return try {
+        val time = java.time.OffsetDateTime.parse(value)
+        val zone = if (time.offset.totalSeconds == 0) "UTC" else time.offset.id
+        "${time.toLocalDate()} ${time.toLocalTime().withNano(0)} $zone"
+    } catch (_: java.time.format.DateTimeParseException) {
+        value
+    }
 }
 
 // Only demo invoices have locally assigned invoice numbers. Never upgrade a

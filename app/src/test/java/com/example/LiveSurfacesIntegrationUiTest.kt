@@ -10,6 +10,7 @@ import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.junit4.StateRestorationTester
@@ -54,7 +55,6 @@ import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.InvoicesHistoryScreen
 import com.example.ui.screens.ProductDetailScreen
 import com.example.ui.screens.ReceiptScreen
-import com.example.ui.screens.computeInvoiceSettledPaidPortion
 import com.example.ui.theme.SmallTraderTheme
 import com.example.viewmodel.TraderUiState
 import com.example.viewmodel.TraderViewModel
@@ -124,7 +124,7 @@ class LiveSurfacesIntegrationUiTest {
 
         composeTestRule.onNodeWithText("EN").performClick()
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText("Start New Sale").performClick()
+        composeTestRule.onNode(hasTestTag("hero_new_sale_button") and hasText("New sale")).assertIsDisplayed().performClick()
         composeTestRule.waitForIdle()
 
         assertEquals(com.example.model.TraderScreen.NEW_SALE, vm.uiState.value.currentScreen)
@@ -192,6 +192,40 @@ class LiveSurfacesIntegrationUiTest {
     // -------------------------------------------------------------------------
 
     @Test
+    fun aReadOnlyClerkNeverSeesCachedMoneyOrAnUnpostableCustomItem() {
+        val session = TraderUiState().currentSession.copy(
+            isDemoSession = false, permissions = emptySet(), role = UserRole.CASHIER
+        )
+        val home = LiveHomeMetrics(
+            "2026-12-20", 4, BigDecimal("999.99"), BigDecimal("876.54"), 7,
+            BigDecimal("765.43"), BigDecimal("654.32"), emptyList(),
+            HomeBusinessInfo("متجر", "Market", "", "", "", "", "USD", 2)
+        )
+        val state = mutableStateOf(TraderUiState(
+            currentSession = session, language = AppLanguage.EN, liveHomeMetrics = home,
+            readStatus = mapOf(com.example.model.TraderScreen.HOME to com.example.viewmodel.ReadStatus.READY)
+        ))
+        composeTestRule.setContent {
+            SmallTraderTheme {
+                HomeScreen(state.value, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})
+            }
+        }
+        for (tag in listOf("hero_new_sale_button", "home_reports_button", "hero_scan_barcode_button",
+            "home_quick_custom_item_button", "view_all_invoices_button", "home_live_low_stock")) {
+            composeTestRule.onNodeWithTag(tag).assertDoesNotExist()
+        }
+        composeTestRule.runOnIdle {
+            state.value = state.value.copy(currentSession = session.copy(permissions = setOf("sales.invoice.create")))
+        }
+        composeTestRule.onNodeWithTag("hero_new_sale_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("hero_scan_barcode_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("home_quick_custom_item_button").assertDoesNotExist()
+        for (value in listOf("999.99", "876.54", "765.43", "654.32")) {
+            composeTestRule.onNodeWithText(value, substring = true).assertDoesNotExist()
+        }
+    }
+
+    @Test
     fun homeScreen_usesAuthoritativeHomeValuesInLive_notLocalStats() {
         val businessInfo = HomeBusinessInfo(
             nameAr = "متجر الزيتون",
@@ -222,6 +256,8 @@ class LiveSurfacesIntegrationUiTest {
             role = UserRole.MANAGER,
             branchNameAr = "الفرع الرئيسي",
             branchNameEn = "Main Branch",
+            permissions = setOf("reports.financial.view", "sales.invoice.create", "sales.invoice.view",
+                "customers.view", "inventory.stock.view", "money.cash.view"),
             isDemoSession = false
         )
 
@@ -261,15 +297,16 @@ class LiveSurfacesIntegrationUiTest {
         }
 
         // Authoritative live numbers are displayed in the KPI summary
-        composeTestRule.onNodeWithText("4500.50 JOD • 28 invoices", substring = true).assertIsDisplayed()
+        composeTestRule.onNodeWithText("\u20664,500.50 JOD\u2069").assertIsDisplayed()
+        composeTestRule.onNodeWithText("28 invoices", substring = true).assertIsDisplayed()
 
         // Expand Bento split cards
         composeTestRule.onNodeWithTag("home_summary_toggle").performClick()
 
         // Authoritative sales, drawer cash, and receivables appear
-        composeTestRule.onNodeWithText("4500.50 JOD", substring = true).assertIsDisplayed()
-        composeTestRule.onNodeWithText("1250.00 JOD", substring = true).assertIsDisplayed()
-        composeTestRule.onNodeWithText("3200.00 JOD", substring = true).assertIsDisplayed()
+        composeTestRule.onNodeWithText("4,500.50 JOD", substring = true).assertIsDisplayed()
+        composeTestRule.onNodeWithText("1,250.00 JOD", substring = true).assertIsDisplayed()
+        composeTestRule.onNodeWithText("3,200.00 JOD", substring = true).assertIsDisplayed()
 
         // Local placeholder stats must NOT be displayed
         composeTestRule.onNodeWithText("999.00 ₪").assertDoesNotExist()
@@ -332,6 +369,8 @@ class LiveSurfacesIntegrationUiTest {
             role = UserRole.MANAGER,
             branchNameAr = "الفرع الرئيسي",
             branchNameEn = "Main Branch",
+            permissions = setOf("reports.financial.view", "sales.invoice.create", "sales.invoice.view",
+                "customers.view", "inventory.stock.view", "money.cash.view"),
             isDemoSession = false
         )
 
@@ -370,7 +409,8 @@ class LiveSurfacesIntegrationUiTest {
         }
 
         // Summary must display dash and never invent zero
-        composeTestRule.onNodeWithText("— • — invoices", substring = true).assertIsDisplayed()
+        composeTestRule.onNodeWithText("—").assertIsDisplayed()
+        composeTestRule.onNodeWithText("— invoices").assertDoesNotExist()
         composeTestRule.onNodeWithText("0.00 ₪").assertDoesNotExist()
         composeTestRule.onNodeWithText("0.00 ILS").assertDoesNotExist()
         composeTestRule.onNodeWithText("0.00 JOD").assertDoesNotExist()
@@ -599,6 +639,8 @@ class LiveSurfacesIntegrationUiTest {
         assertEquals(text, send.getStringExtra(android.content.Intent.EXTRA_TEXT))
         composeTestRule.onNodeWithText("Document text prepared for sharing (INV-2026-0099)").assertExists()
         composeTestRule.onNodeWithText("Pending Sync").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Provisional receipt awaiting sale confirmation").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("open_sales_return_preview_button").assertDoesNotExist()
     }
 
     // -------------------------------------------------------------------------
@@ -759,8 +801,11 @@ class LiveSurfacesIntegrationUiTest {
             }
         }
 
-        // Pending Sync badge must be displayed
-        composeTestRule.onNodeWithText("Pending Sync", substring = true).assertIsDisplayed()
+        // No queue record means delivery is unknown. Never promise a send.
+        composeTestRule.onNodeWithText("Provisional receipt awaiting sale confirmation").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Sale status unavailable").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Paid Cash", substring = true).assertDoesNotExist()
+        composeTestRule.onNodeWithTag("open_sales_return_preview_button").assertDoesNotExist()
     }
 
     // -------------------------------------------------------------------------
@@ -776,6 +821,7 @@ class LiveSurfacesIntegrationUiTest {
             role = UserRole.MANAGER,
             branchNameAr = "الفرع الرئيسي",
             branchNameEn = "Main Branch",
+            permissions = setOf("sales.invoice.view"),
             isDemoSession = false
         )
 
@@ -783,7 +829,7 @@ class LiveSurfacesIntegrationUiTest {
             currentSession = session,
             invoices = emptyList(),
             liveInvoicesHasMore = true,
-            liveInvoicesHasMoreGap = true,
+            readStatus = mapOf(com.example.model.TraderScreen.INVOICES_HISTORY to com.example.viewmodel.ReadStatus.READY),
             language = AppLanguage.EN
         )
 
@@ -1143,6 +1189,23 @@ class LiveSurfacesIntegrationUiTest {
     // -------------------------------------------------------------------------
 
     @Test
+    fun missingSalesOrPayablesAreNeverInferredFromShiftCashOrLocalSampleData() {
+        val session = TraderUiState().currentSession.copy(isDemoSession = false,
+            permissions = setOf("reports.financial.view", "customers.view"))
+        val home = LiveHomeMetrics("2026-12-20", null, null, null, null, BigDecimal("88.75"), null, emptyList(),
+            HomeBusinessInfo("محل", "Shop", "", "", "", "", "JOD", 3))
+        val state = TraderUiState(language = AppLanguage.EN, currentSession = session,
+            liveHomeMetrics = home, liveShiftSummary = null, liveTreasurySummary = null,
+            readStatus = mapOf(com.example.model.TraderScreen.FINANCIAL_REPORTS to com.example.viewmodel.ReadStatus.READY))
+        composeTestRule.setContent { SmallTraderTheme { FinancialReportsScreen(state) } }
+        composeTestRule.onNodeWithTag("reports_customer_receivables").assertTextContains("88.75 JOD", substring = true)
+        composeTestRule.onNodeWithTag("reports_net_position").assertDoesNotExist()
+        composeTestRule.onNodeWithText("0.00", substring = true).assertDoesNotExist()
+        composeTestRule.onNodeWithTag("shallow_treasury_reports_card").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Shift Status: Open", substring = true).assertDoesNotExist()
+    }
+
+    @Test
     fun financialReports_liveMode_rendersTypedReadOnlyData_andHidesShiftCloseButton() {
         val shiftSummary = LiveShiftSummary(
             shiftDate = "2026-11-19",
@@ -1302,7 +1365,9 @@ class LiveSurfacesIntegrationUiTest {
             }
         }
 
-        composeTestRule.onNodeWithText("Pending Sync", substring = true).assertIsDisplayed()
+        composeTestRule.onNodeWithText("Saved on this device, waiting to send").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Provisional receipt awaiting sale confirmation").assertIsDisplayed()
+        composeTestRule.onNodeWithText("LOCAL-JOD-1", substring = true).assertIsDisplayed()
         assertTrue(composeTestRule.onAllNodesWithText("9.83 JOD", substring = true).fetchSemanticsNodes().isNotEmpty())
         assertTrue(composeTestRule.onAllNodesWithText("₪", substring = true).fetchSemanticsNodes().isEmpty())
         assertTrue(composeTestRule.onAllNodesWithText("ILS", substring = true).fetchSemanticsNodes().isEmpty())
@@ -2055,7 +2120,7 @@ class LiveSurfacesIntegrationUiTest {
         assertTrue(composeTestRule.onAllNodesWithText("Credit Sales", substring = true).fetchSemanticsNodes().isEmpty())
         composeTestRule.onNodeWithTag("toggle_invoice_details_button").performScrollTo().performClick()
         composeTestRule.waitForIdle()
-        assertTrue(composeTestRule.onAllNodesWithText("Credit Sales Invoice — On Account", substring = true).fetchSemanticsNodes().isNotEmpty())
+        assertTrue(composeTestRule.onAllNodesWithText("Credit Sales Invoice (On Account)", substring = true).fetchSemanticsNodes().isNotEmpty())
         assertTrue(composeTestRule.onAllNodesWithText("9.83 JOD", substring = true).fetchSemanticsNodes().isNotEmpty())
         assertTrue(composeTestRule.onAllNodesWithText("0.00 JOD", substring = true).fetchSemanticsNodes().isNotEmpty())
     }
@@ -2104,7 +2169,7 @@ class LiveSurfacesIntegrationUiTest {
             serverPaymentStatus = "PARTIAL"
         )
         assertEquals(BigDecimal("40.004000"), partialReturned.settledPaidExact)
-        assertEquals(40.00, computeInvoiceSettledPaidPortion(partialReturned), 0.001)
+        assertEquals(0, BigDecimal("40.00").compareTo(partialReturned.settledPaidExact.setScale(2, java.math.RoundingMode.HALF_UP)))
 
         val ownerSession = UserSession(
             id = "usr_owner_ret1",
@@ -2202,7 +2267,7 @@ class LiveSurfacesIntegrationUiTest {
         )
         assertEquals(BigDecimal.ZERO, fullyReturnedUnpaid.settledPaidExact)
         assertEquals(InvoicePaymentStatus.SETTLED, fullyReturnedUnpaid.paymentStatus)
-        assertEquals(0.0, computeInvoiceSettledPaidPortion(fullyReturnedUnpaid), 0.001)
+        assertEquals(0, java.math.BigDecimal("0.0").compareTo(fullyReturnedUnpaid.settledPaidExact))
 
         val liveReturnedDetail = LiveInvoiceRecord(
             id = "01JCV8X9M2NQW3TYZ4R5S67802",
@@ -2407,7 +2472,7 @@ class LiveSurfacesIntegrationUiTest {
         val overTenderShare = vm.formatReceiptShareText(localOverTenderMerged)
         assertTrue(overTenderShare.contains("Cash Tendered: 100.00 JOD"))
         assertTrue(overTenderShare.contains("Change Returned: 50.00 JOD"))
-        assertEquals(50.00, computeInvoiceSettledPaidPortion(localOverTenderMerged), 0.001)
+        assertEquals(0, java.math.BigDecimal("50.00").compareTo(localOverTenderMerged.settledPaidExact))
 
         // Intermediate server with returned == null preserves Paid: 20.00 and Remaining: 50.00 without inventing 30.00 or 0.00 return
         val intermediateShare = vm.formatReceiptShareText(intermediatePartialNoReturn)
@@ -2441,10 +2506,12 @@ class LiveSurfacesIntegrationUiTest {
                 role = UserRole.CASHIER,
                 branchNameAr = "الفرع",
                 branchNameEn = "Main",
+                permissions = setOf("sales.invoice.view"),
                 isDemoSession = false
             ),
             businessInfo = BusinessInfo(defaultCurrency = "JOD", defaultCurrencyMinorUnits = 3),
             invoices = listOf(paidNonCash, localOverTenderMerged, intermediatePartialNoReturn, fullyReturned),
+            readStatus = mapOf(com.example.model.TraderScreen.INVOICES_HISTORY to com.example.viewmodel.ReadStatus.READY),
             language = AppLanguage.EN
         )
         composeTestRule.setContent {

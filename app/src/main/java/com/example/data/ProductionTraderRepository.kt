@@ -710,8 +710,6 @@ class ProductionTraderRepository(
     private fun getSupplierRevision(supplierId: String): Long = supplierRevisions.computeIfAbsent(supplierId) { AtomicLong(0L) }.get()
     private fun incrementSupplierRevision(supplierId: String): Long = supplierRevisions.computeIfAbsent(supplierId) { AtomicLong(0L) }.incrementAndGet()
 
-    private val _invoicesHasMoreGapFlow = MutableStateFlow<Boolean>(false)
-    override val invoicesHasMoreGapFlow: StateFlow<Boolean> = _invoicesHasMoreGapFlow.asStateFlow()
 
     private var activeInvoicesQuery: SalesInvoicesQuery = SalesInvoicesQuery()
     private var activeInvoicesGeneration: Long? = null
@@ -759,10 +757,8 @@ class ProductionTraderRepository(
             refreshPurchases()
             refreshExpenses()
             loadExpenseCategories()
-            refreshInvoices()
-            refreshHomeMetrics()
-            refreshShiftSummary()
-            refreshTreasuryReport()
+            if (currentSession.canReadInvoices()) refreshInvoices()
+            // Home and financial reports refresh on entry under the current grants.
         }
     }
 
@@ -1789,10 +1785,8 @@ class ProductionTraderRepository(
         }
     }
 
-    override suspend fun addCustomProduct(product: Product): Result<Product> {
-        _productsFlow.update { listOf(product) + it }
-        return Result.success(product)
-    }
+    override suspend fun addCustomProduct(product: Product): Result<Product> =
+        Result.failure(IllegalArgumentException("اختر صنفاً مسجّلاً | Choose a saved catalog product."))
 
     fun seedProduct(product: Product) {
         _productsFlow.update { listOf(product) + it.filter { p -> p.id != product.id } }
@@ -1845,58 +1839,45 @@ class ProductionTraderRepository(
         expiryDate: String?,
         isWeightedDisplayOnly: Boolean,
         operator: UserSession
-    ): Result<Product> = withContext(ioDispatcher) {
-        // Until guarded catalog metadata is available, never acknowledge a barcode edit.
-        if (productId != null && findProductById(productId)?.barcode != barcode) {
-            return@withContext Result.failure(IllegalArgumentException("Barcode changes are unavailable / تعديل الباركود غير متاح"))
-        }
-        val currentScope = authScopeProvider?.invoke()
-        if (authScopeProvider != null && (currentScope == null || currentScope.companyId != companyId || currentScope.actorId != actorId || currentScope.deviceId != deviceId)) {
-            return@withContext Result.failure(SecurityException("Scope validation failed: current session is superseded or revoked."))
-        }
-        val costExact = costIls
+    ): Result<Product> = Result.failure(IllegalArgumentException(
+        "استخدم نموذج الصنف الحالي | Open the current catalog form."
+    ))
 
-        if (productId != null) {
-            Result.failure(IllegalStateException("أعد تحميل الصنف | Reload the product"))
+    internal suspend fun pendingCatalogCreation(): CatalogCreation? = withContext(ioDispatcher) {
+        val scope = requireActiveScope()
+        check(currentSession.canEditProducts())
+        val record = commandStore.getActiveDraftRecord(companyId.value, actorId.value, deviceId.value, CatalogCreation.TYPE)
+            ?: return@withContext null
+        val draft = CatalogCreation.read(commandStore.decryptPayload(record), currentSession.canViewCost())
+        check(scope == requireActiveScope())
+        draft
+    }
+
+    internal suspend fun createCatalogProduct(input: CatalogCreation): CreatedCatalogProduct = withContext(ioDispatcher) {
+        val scope = requireActiveScope()
+        check(currentSession.canEditProducts() && (input.cost == null || currentSession.canViewCost()))
+        check(!isNetworkOffline)
+        val type = CatalogCreation.TYPE
+        val bytes = input.bytes()
+        val pending = commandStore.getActiveDraftRecord(companyId.value, actorId.value, deviceId.value, type)
+        if (pending != null) {
+            // An acknowledged retry must replay the reviewed command, even if the unit was later retired.
+            check(commandStore.decryptPayload(pending).contentEquals(bytes))
         } else {
-            val priceExact = priceIls
-            val baseUnitId = bootstrapUnits.firstOrNull()?.id
-            val res = apiClient.createProduct(
-                companyId = companyId,
-                nameAr = nameAr,
-                nameEn = nameEn,
-                barcode = barcode,
-                priceIls = priceExact,
-                costIls = costExact,
-                unitId = baseUnitId
-            )
-            if (res.isSuccess) {
-                val createdUlid = res.getOrNull()?.properties?.get("id")?.asString() ?: UUID.randomUUID().toString()
-                val created = Product(
-                    id = createdUlid,
-                    nameAr = nameAr,
-                    nameEn = nameEn,
-                    category = category,
-                    barcode = barcode,
-                    priceExact = priceExact,
-                    costExact = costExact,
-                    unitAr = unitAr,
-                    unitEn = unitEn,
-                    stockCount = initialStock,
-                    minStockThreshold = null,
-                    accentHex = 0xFF2E7D32,
-                    isStockTracked = true,
-                    warehouseName = warehouseAr,
-                    lotBatchCode = lotBatchCode,
-                    expiryDate = expiryDate,
-                    isWeightedDisplayOnly = isWeightedDisplayOnly
-                )
-                _productsFlow.update { listOf(created) + it }
-                Result.success(created)
-            } else {
-                Result.failure(res.exceptionOrNull() ?: RuntimeException("Product creation failed"))
-            }
+            require(bootstrapUnits.any { it.id == input.unitId })
         }
+        val key = pending?.idempotencyKey ?: UUID.randomUUID().toString()
+        check(scope == requireActiveScope())
+        val response = executeDurableCommand(type, pending?.commandId ?: key, key, bytes,
+            validateResponse = { result -> runCatching { input.validateReceipt(result) } }
+        ) { originalKey ->
+            apiClient.createProduct(companyId, bytes.decodeToString(), originalKey)
+        }.getOrThrow()
+        val id = ServerUlid.parse(response.properties.getValue("id").asString())
+        check(scope == requireActiveScope())
+        // The receipt proves creation. Only the warehouse read can supply stock and a sale unit.
+        refreshEditedProduct(id.value, scope)
+        CreatedCatalogProduct(id, findProductById(id.value)?.productUnitId != null)
     }
 
     // -------------------------------------------------------------------------
@@ -2460,11 +2441,14 @@ class ProductionTraderRepository(
             )
         }
 
-        val targetCustomerId = if (invoice.customerId != null && ServerUlid.isValid(invoice.customerId)) {
-            ServerUlid.parse(invoice.customerId)
-        } else {
-            lease.walkInCustomerId
-        }
+        val targetCustomerId = invoice.customerId?.let {
+            if (!ServerUlid.isValid(it)) {
+                return@withContext Result.failure(IllegalArgumentException(
+                    "اختر الزبون من جديد | Select the customer again."
+                ))
+            }
+            ServerUlid.parse(it)
+        } ?: lease.walkInCustomerId
 
         val leasedProducts = try {
             offlineLeaseStore.getCatalogPages(companyId, actorId, deviceId).flatMap { bytes ->
@@ -2667,26 +2651,6 @@ class ProductionTraderRepository(
         return records.count { it.event.deviceLeaseId != null && it.status != OutboxStatus.CONFIRMED }
     }
 
-    fun getPendingOfflineSalesTotal(): BigDecimal {
-        val outbox = outboxRepository ?: return BigDecimal.ZERO
-        val records = outbox.getOfflineQueueRecords(companyId, actorId, deviceId)
-        val raw = records.filter { it.event.deviceLeaseId != null && it.status != OutboxStatus.CONFIRMED }
-            .fold(BigDecimal.ZERO) { acc, record ->
-                try {
-                    val root = StrictJsonParser.parseObject(String(record.payloadBytes, StandardCharsets.UTF_8))
-                    val event = OfflineSaleEventV2.fromStrictJson(root)
-                    acc.add(event.payment.amountSettled.value)
-                } catch (_: Exception) {
-                    acc
-                }
-            }
-        return if (raw.signum() == 0) {
-            BigDecimal.ZERO
-        } else {
-            raw.setScale(currencyMinorUnits, RoundingMode.HALF_UP)
-        }
-    }
-
     suspend fun syncOfflineSales(batchSize: Int = 10): Result<SyncBatchResult> = withContext(ioDispatcher) {
         try {
             requireActiveScope()
@@ -2701,6 +2665,21 @@ class ProductionTraderRepository(
                 val record = outbox.getRecord(companyId, actorId, deviceId, receipt.clientEventId)
                 if (record != null && record.event.deviceLeaseId != null && record.status == OutboxStatus.CONFIRMED) {
                     publishSale(heldInvoice(record).withOutboxState(record, receipt))
+                }
+            }
+            requireActiveScope()
+            // A failed delivery changes the same provisional document the
+            // cashier may still be reading. Never touch an online hold here.
+            val unresolved = outbox.getOfflineQueueRecords(companyId, actorId, deviceId)
+                .filter { it.event.deviceLeaseId != null && it.status != OutboxStatus.CONFIRMED }
+                .associateBy { it.clientEventId }
+            requireActiveScope()
+            _invoicesFlow.update { invoices ->
+                invoices.map { invoice ->
+                    val entry = unresolved[invoice.clientEventId]
+                    if (entry == null || invoice.salePayloadDigest != entry.payloadDigest ||
+                        invoice.serverInvoiceUlid != null || invoice.localReceiptNumber == null) invoice
+                    else invoice.copy(outboxStatus = entry.status.wireValue)
                 }
             }
             Result.success(result)
@@ -2783,11 +2762,14 @@ class ProductionTraderRepository(
             ClientUuid.random()
         }
 
-        val targetCustomerId = if (invoice.customerId != null && ServerUlid.isValid(invoice.customerId)) {
-            ServerUlid.parse(invoice.customerId)
-        } else {
-            walkInCustomerId
-        }
+        val targetCustomerId = invoice.customerId?.let {
+            if (!ServerUlid.isValid(it)) {
+                return@withContext Result.failure(IllegalArgumentException(
+                    "اختر الزبون من جديد | Select the customer again."
+                ))
+            }
+            ServerUlid.parse(it)
+        } ?: walkInCustomerId
 
         val lines = ArrayList<OnlineSaleIntentLine>(invoice.items.size)
         for (basketItem in invoice.items) {
@@ -2989,7 +2971,6 @@ class ProductionTraderRepository(
                     _serverInvoicesFlow.value = serverList
                     _invoicesNextCursorFlow.value = res.value.nextCursor
                     _invoicesHasMoreFlow.value = res.value.hasMore
-                    _invoicesHasMoreGapFlow.value = res.value.hasMore
 
                     saleMutex.withLock {
                         val currentLocal = _invoicesFlow.value
@@ -3064,7 +3045,6 @@ class ProductionTraderRepository(
 
                     _invoicesNextCursorFlow.value = res.value.nextCursor
                     _invoicesHasMoreFlow.value = res.value.hasMore
-                    _invoicesHasMoreGapFlow.value = res.value.hasMore
 
                     saleMutex.withLock {
                         val currentLocal = _invoicesFlow.value

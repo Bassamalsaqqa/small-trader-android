@@ -1,142 +1,35 @@
 package com.example.ui.screens
 
-import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.liveRegion
-import androidx.compose.ui.semantics.semantics
-import com.example.data.mobile.merchantread.LiveInvoiceRecord
-import java.math.BigDecimal
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.sizeIn
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ReceiptLong
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Schedule
-import androidx.compose.material.icons.filled.Clear
-import androidx.compose.material.icons.filled.ContentCopy
-import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowUp
-import androidx.compose.material.icons.filled.PointOfSale
-import androidx.compose.material.icons.filled.Print
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.SettingsBluetooth
-import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilledTonalIconButton
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import com.example.model.AppLanguage
-import com.example.model.Customer
-import com.example.model.InvoicePaymentStatus
-import com.example.model.InvoiceRecord
-import com.example.model.PrinterStatus
-import com.example.model.WesternFormatters
-import com.example.ui.components.StitchBadge
-import com.example.ui.components.StitchBadgeTone
-import com.example.ui.components.StitchBidiUtils
-import com.example.ui.components.StitchCard
-import com.example.ui.theme.MonoFontFamily
+import com.example.model.*
+import com.example.ui.navigation.MerchantAction
+import com.example.ui.navigation.allowed
 import com.example.ui.theme.TraderTheme
 import com.example.viewmodel.TraderUiState
-import java.math.RoundingMode
+import java.math.BigDecimal
 
-private enum class InvoiceHistoryFilter {
-    ALL,
-    PAID,
-    PARTIAL,
-    ON_CREDIT,
-    SETTLED
-}
-
-/**
- * Native Material3 Receipt & Invoice Detail Screen (Stage 3 Checkout).
- *
- * Grounded in Stitch Project 15641450350510420845 / ST-13 (Receipt / Success):
- * 1. Centered Confident Success Hero (Newly Completed Sale):
- *    - Circular success badge (#14804A on #E8F5E9) with CheckCircle icon.
- *    - Dominant "تم تسجيل البيع بنجاح" headline.
- *    - Isolated bidi-safe invoice code and payment status pill.
- * 2. Historical Document State:
- *    - Clean archived banner (receipt_historical_banner) with zero completion celebration.
- *    - Detailed payment settlement status (Paid in full, Partial, or On Credit).
- * 3. Tasteful Compact Digital Paper Receipt Card (ST-13 Section 3):
- *    - Store identity header, timestamp, cashier attribution.
- *    - Compact itemized lines with Western digits and bidi-safe ₪.
- *    - Subtotal, discounts, and dominant net total (24sp bold).
- *    - Cash / Credit tender breakdown box.
- * 4. Collapsible Detailed Thermal Paper Preview (toggle_invoice_details_button).
- * 5. Secondary Actions Row (ST-13 Section 4, 48dp height buttons):
- *    - Simulated thermal bluetooth printing, paper width settings, Android system text share, copy text.
- *    - Sales return / credit note preview.
- * 6. Primary Next Action Dock (ST-13 Section 5):
- *    - Fixed prominent CTA "بدء بيع جديد" (receipt_new_sale_button).
- *    - Clean secondary "العودة للرئيسية" (receipt_home_button).
- */
 @Composable
 fun ReceiptScreen(
     state: TraderUiState,
@@ -149,1352 +42,307 @@ fun ReceiptScreen(
     canExportReceipt: () -> Boolean = { state.currentSession.isDemoSession && !state.isScopeInvalidated }
 ) {
     val lang = state.language
-    val receipt = state.activeReceipt ?: state.invoices.firstOrNull()
-    val scrollState = rememberScrollState()
-    val clipboardManager = LocalClipboardManager.current
-    val context = LocalContext.current
-    var shareFailed by remember(receipt?.id, lang) { mutableStateOf(false) }
-    var localActionFeedback by remember(receipt?.id, lang) { mutableStateOf<String?>(null) }
-    fun exportAllowed(): Boolean {
-        if (canExportReceipt()) return true
-        shareFailed = true
-        localActionFeedback = lang.documentReviewRequired()
-        return false
-    }
-    var isSalesReturnPreviewOpen by remember(receipt?.id) { mutableStateOf(false) }
-    var isInvoiceDetailsExpanded by rememberSaveable(receipt?.id) { mutableStateOf(false) }
-
-    if (receipt == null) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(MaterialTheme.colorScheme.background)
-                .testTag("receipt_screen"),
-            contentAlignment = Alignment.Center
-        ) {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.ReceiptLong,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(48.dp)
-                )
-                Text(
-                    text = lang.tr("لا توجد وثيقة محددة", "No document selected"),
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
+    val demo = state.currentSession.isDemoSession
+    val receipt = state.activeReceipt
+    if (receipt == null || state.isScopeInvalidated) {
+        Box(Modifier.fillMaxSize().testTag("receipt_screen"), contentAlignment = Alignment.Center) {
+            Text(lang.tr("لا توجد وثيقة محددة", "No document selected"))
         }
         return
     }
 
-    val liveDetail = matchingReceiptDetail(receipt, state.selectedInvoiceDetail)
-    val document = remember(receipt, liveDetail, state.businessInfo, lang, state.currentSession.isDemoSession) {
-        ReviewedReceipt(receipt, liveDetail, state.businessInfo, lang, state.currentSession.isDemoSession)
+    val detail = matchingReceiptDetail(receipt, state.selectedInvoiceDetail)
+    val doc = remember(receipt, detail, state.businessInfo, lang, demo) {
+        ReviewedReceipt(receipt, detail, state.businessInfo, lang, demo)
     }
-    val customerId = liveDetail?.customerId ?: receipt.customerId
-    val linkedCustomer = remember(customerId, state.customers) {
-        state.customers.firstOrNull { it.id == customerId }
-    }
-    val amounts = document.amounts
-    val displayCurrency = amounts.txCurrency
-    val displayNetTotal = WesternFormatters.formatReceiptMoneyBidi(amounts.netTotalExact, displayCurrency, lang)
-    val displayRemainingDebit = WesternFormatters.formatReceiptMoneyBidi(amounts.remainingDueExact, displayCurrency, lang)
+    val totals = doc.amounts
+    val history = !state.isNewlyCompletedSale && state.screenHistory.isNotEmpty()
+    val backLabel = if (history) lang.tr("رجوع", "Back") else lang.tr("الرئيسية", "Home")
+    val retry = onRetryReceiptDetail?.takeIf { !demo && receipt.serverInvoiceUlid != null }
+    val scroll = rememberScrollState()
+    var expanded by rememberSaveable(receipt.id) { mutableStateOf(false) }
+    var previewReturn by remember(receipt.id) { mutableStateOf(false) }
 
-    val retryDetail = onRetryReceiptDetail?.takeIf {
-        !state.currentSession.isDemoSession && receipt.serverInvoiceUlid != null && !state.isScopeInvalidated
-    }
-    if (!amounts.canIssueDocument) {
+    if (!totals.canIssueDocument) {
         Column(
-            modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)
-                .verticalScroll(scrollState).padding(16.dp).testTag("receipt_unissued_document"),
+            Modifier.fillMaxSize().verticalScroll(scroll).padding(16.dp).testTag("receipt_unissued_document"),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Text(
-                text = amounts.unissuedLabel(lang).orEmpty(),
-                style = MaterialTheme.typography.titleLarge,
-                modifier = Modifier.testTag("receipt_lifecycle_status")
-            )
-            Text(document.number)
-            Text("${lang.tr("الإجمالي", "Total")}: $displayNetTotal")
-            Text(lang.tr("الإيصال والمشاركة والطباعة غير متاحة قبل تأكيد الترحيل.",
-                "Receipt, sharing and printing are unavailable until posting is confirmed."))
-            if (amounts.documentLifecycle == ReceiptDocumentLifecycle.UNKNOWN && retryDetail != null) {
-                ReceiptDetailRetry(lang, state.isLoadingInvoiceDetail, retryDetail)
+            Text(totals.unissuedLabel(lang).orEmpty(), Modifier.testTag("receipt_lifecycle_status"),
+                style = MaterialTheme.typography.titleLarge)
+            Text(doc.number)
+            Text(lang.tr("الإجمالي", "Total") + ": " +
+                WesternFormatters.formatReceiptMoneyBidi(totals.netTotalExact, totals.txCurrency, lang))
+            Text(lang.tr("يمكن مشاركة الإيصال بعد تأكيد ترحيل الفاتورة.",
+                "You can share a receipt once the invoice is confirmed."))
+            if (totals.documentLifecycle == ReceiptDocumentLifecycle.UNKNOWN && retry != null) {
+                ReceiptDetailRetry(lang, state.isLoadingInvoiceDetail, retry)
             }
-            OutlinedButton(onClick = onBackToHome, modifier = Modifier.heightIn(min = 48.dp)) {
-                Text(lang.tr("العودة للرئيسية", "Back to Home"))
-            }
+            OutlinedButton(onClick = onBackToHome, modifier = Modifier.heightIn(min = 48.dp)) { Text(backLabel) }
         }
         return
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            .testTag("receipt_screen")
-    ) {
+    Column(Modifier.fillMaxSize().testTag("receipt_screen")) {
         Column(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .verticalScroll(scrollState)
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll).padding(horizontal = 16.dp, vertical = 12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // 1. Quiet Outcome Hero (Newly Completed Sale vs Historical Document)
-            if (state.isNewlyCompletedSale) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("receipt_completion_banner")
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 14.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Surface(
-                            shape = CircleShape,
-                            color = if (document.provisional) MaterialTheme.colorScheme.surfaceVariant else TraderTheme.financial.incomeContainer,
-                            modifier = Modifier.size(48.dp)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = if (document.provisional) Icons.Default.Schedule else Icons.Default.CheckCircle,
-                                    contentDescription = null,
-                                    tint = if (document.provisional) MaterialTheme.colorScheme.onSurfaceVariant else TraderTheme.financial.income,
-                                    modifier = Modifier.size(32.dp)
-                                )
-                            }
-                        }
-
-                        Text(
-                            text = when {
-                                document.warning != null -> document.warning
-                                amounts.settlementKind == ReceiptSettlementKind.PAID_CASH && !amounts.hasReturns -> lang.tr("تم تسجيل البيع بنجاح", "Sale Completed Successfully")
-                                amounts.isPaidInFull && amounts.hasReturns -> lang.tr("تم تسجيل الفاتورة (سداد مع مرتجع)", "Invoice Settled (Paid & Returned)")
-                                amounts.isPaidInFull -> lang.tr("تم تسجيل البيع وتحصيله بالكامل", "Sale Recorded — Paid in Full")
-                                amounts.settlementKind == ReceiptSettlementKind.SETTLED_BY_RETURN -> lang.tr("فاتورة مرتجعة بالكامل (غير مدفوعة)", "Invoice Returned in Full (Unpaid)")
-                                amounts.settlementKind == ReceiptSettlementKind.SETTLED_NO_PAYMENT -> lang.tr("فاتورة مسواة دون سداد نقدي", "Invoice Settled Without Payment")
-                                amounts.isVoid -> lang.tr("فاتورة ملغاة", "Voided Invoice")
-                                amounts.isPartial -> lang.tr("تم تسجيل البيع بسداد جزئي", "Partial-Payment Sale Posted")
-                                else -> lang.tr("تم تسجيل البيع الآجل بالذمة", "Credit Invoice Posted")
-                            },
-                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-                            color = MaterialTheme.colorScheme.onSurface,
-                            textAlign = TextAlign.Center
-                        )
-
-                        if (document.provisional) {
-                            Text(
-                                if (receipt.outboxStatus == "pending") lang.tr(
-                                    "محفوظ على الجهاز، بانتظار الإرسال",
-                                    "Saved on this device, waiting to send"
-                                ) else saleDeliveryLabel(lang, receipt.outboxStatus, local = true).orEmpty(),
-                                style = MaterialTheme.typography.bodyLarge,
-                                textAlign = TextAlign.Center
-                            )
-                            Text("\u2066${document.number}\u2069", style = MaterialTheme.typography.bodyMedium,
-                                modifier = Modifier.testTag("provisional_sale_reference"))
-                        } else {
-                            Text(text = document.number, style = MaterialTheme.typography.titleMedium)
-                            StitchBadge(
-                                text = when {
-                                    amounts.settlementKind == ReceiptSettlementKind.PAID_CASH && !amounts.hasReturns -> lang.tr("نقداً", "Cash")
-                                    amounts.settlementKind == ReceiptSettlementKind.PAID_CASH -> lang.tr("نقداً ومرتجع", "Cash & Return")
-                                    amounts.settlementKind == ReceiptSettlementKind.PAID_NON_CASH && amounts.hasReturns -> lang.tr("مدفوع ومرتجع", "Paid & Return")
-                                    amounts.isPaidInFull -> lang.tr("مدفوع بالكامل", "Paid in Full")
-                                    amounts.settlementKind == ReceiptSettlementKind.SETTLED_BY_RETURN -> lang.tr("مرتجع بالكامل", "Returned in Full")
-                                    amounts.settlementKind == ReceiptSettlementKind.SETTLED_NO_PAYMENT -> lang.tr("مسواة", "Settled")
-                                    amounts.isVoid -> lang.tr("ملغاة", "Void")
-                                    amounts.isPartial -> lang.tr("سداد جزئي", "Partial")
-                                    else -> lang.tr("ذمة آجلة", "On Credit")
-                                },
-                                tone = when {
-                                    amounts.isPaidInFull -> StitchBadgeTone.SUCCESS
-                                    amounts.isPartial -> StitchBadgeTone.WARNING
-                                    amounts.settlementKind == ReceiptSettlementKind.SETTLED_BY_RETURN ||
-                                        amounts.settlementKind == ReceiptSettlementKind.SETTLED_NO_PAYMENT ||
-                                        amounts.isVoid -> StitchBadgeTone.NEUTRAL
-                                    else -> StitchBadgeTone.DANGER
-                                }
-                            )
-                        }
-                    }
+            Column(Modifier.widthIn(max = 560.dp).fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                ReceiptSummary(state, doc, receipt)
+                doc.summaryNotice?.let {
+                    Text(it, Modifier.testTag("receipt_summary_notice"), style = MaterialTheme.typography.bodyMedium)
                 }
-            } else {
-                // Historical Document Banner (NO completion celebration)
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("receipt_historical_banner")
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text(
-                                    text = document.number,
-                                    style = MaterialTheme.typography.labelLarge.copy(
-                                        fontFamily = MonoFontFamily,
-                                        fontWeight = FontWeight.Bold
-                                    ),
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                if (!document.provisional) StitchBadge(
-                                    text = when {
-                                        amounts.settlementKind == ReceiptSettlementKind.PAID_CASH && !amounts.hasReturns -> lang.tr("مدفوع نقداً", "Paid Cash")
-                                        amounts.settlementKind == ReceiptSettlementKind.PAID_CASH -> lang.tr("نقداً ومرتجع", "Paid Cash & Returned")
-                                        amounts.settlementKind == ReceiptSettlementKind.PAID_NON_CASH && amounts.hasReturns -> lang.tr("مدفوع ومرتجع", "Paid & Returned")
-                                        amounts.isPaidInFull -> lang.tr("مدفوع بالكامل", "Paid in Full")
-                                        amounts.settlementKind == ReceiptSettlementKind.SETTLED_BY_RETURN -> lang.tr("مرتجع بالكامل", "Returned in Full")
-                                        amounts.settlementKind == ReceiptSettlementKind.SETTLED_NO_PAYMENT -> lang.tr("مسواة (دون سداد)", "Settled (Unpaid)")
-                                        amounts.isVoid -> lang.tr("ملغاة", "Void")
-                                        amounts.isPartial -> lang.tr("سداد جزئي", "Partial Payment")
-                                        else -> lang.tr("ذمة آجلة", "On Credit")
-                                    },
-                                    tone = when {
-                                        amounts.isPaidInFull -> StitchBadgeTone.SUCCESS
-                                        amounts.isPartial -> StitchBadgeTone.WARNING
-                                        amounts.settlementKind == ReceiptSettlementKind.SETTLED_BY_RETURN ||
-                                            amounts.settlementKind == ReceiptSettlementKind.SETTLED_NO_PAYMENT ||
-                                            amounts.isVoid -> StitchBadgeTone.NEUTRAL
-                                        else -> StitchBadgeTone.DANGER
-                                    }
-                                )
-                                if (document.provisional) {
-                                    Text(document.warning.orEmpty(), style = MaterialTheme.typography.titleMedium)
-                                }
-                            }
-                            val settledPaidLabel = WesternFormatters.formatReceiptMoneyBidi(amounts.paidExact, displayCurrency, lang)
-                            val returnedLabel = amounts.returnedExact?.let {
-                                WesternFormatters.formatReceiptMoneyBidi(it, displayCurrency, lang)
-                            }
-                            val isFullAmountPaid = amounts.paidExact.compareTo(amounts.netTotalExact) >= 0
-                            Text(
-                                text = when {
-                                    document.provisional -> saleDeliveryLabel(lang, receipt.outboxStatus, local = true).orEmpty()
-                                    amounts.settlementKind == ReceiptSettlementKind.PAID_CASH && !amounts.hasReturns && isFullAmountPaid -> lang.tr(
-                                        "مسددة نقداً بالكامل ($displayNetTotal) بتاريخ ${document.date}",
-                                        "Paid in full (Cash $displayNetTotal) on ${document.date}"
-                                    )
-                                    amounts.isPaidInFull && amounts.hasReturns -> lang.tr(
-                                        "مسدد $settledPaidLabel • مرتجع ${returnedLabel.orEmpty()} (الإجمالي $displayNetTotal) بتاريخ ${document.date}",
-                                        "Paid $settledPaidLabel • Returned ${returnedLabel.orEmpty()} (Total $displayNetTotal) on ${document.date}"
-                                    )
-                                    amounts.isPaidInFull && !isFullAmountPaid && amounts.returnedExact == null -> lang.tr(
-                                        "مدفوع $settledPaidLabel (الإجمالي $displayNetTotal) • المرتجع غير متاح بتاريخ ${document.date}",
-                                        "Paid $settledPaidLabel (Total $displayNetTotal) • Returned Unavailable on ${document.date}"
-                                    )
-                                    amounts.isPaidInFull -> lang.tr(
-                                        "مسددة بالكامل ($displayNetTotal) بتاريخ ${document.date}",
-                                        "Paid in full ($displayNetTotal) on ${document.date}"
-                                    )
-                                    amounts.settlementKind == ReceiptSettlementKind.SETTLED_BY_RETURN -> lang.tr(
-                                        "مرتجع بالكامل (${returnedLabel.orEmpty()} من $displayNetTotal) • مدفوع $settledPaidLabel بتاريخ ${document.date}",
-                                        "Returned in full (${returnedLabel.orEmpty()} of $displayNetTotal) • Paid $settledPaidLabel on ${document.date}"
-                                    )
-                                    amounts.settlementKind == ReceiptSettlementKind.SETTLED_NO_PAYMENT -> lang.tr(
-                                        "مسواة دون سداد • مدفوع $settledPaidLabel (الإجمالي $displayNetTotal) بتاريخ ${document.date}",
-                                        "Settled without payment • Paid $settledPaidLabel (Total $displayNetTotal) on ${document.date}"
-                                    )
-                                    amounts.isVoid -> lang.tr(
-                                        "فاتورة ملغاة ($displayNetTotal) بتاريخ ${document.date}",
-                                        "Voided invoice ($displayNetTotal) on ${document.date}"
-                                    )
-                                    amounts.isPartial && amounts.hasReturns -> lang.tr(
-                                        "سداد جزئي: مسدد $settledPaidLabel • مرتجع ${returnedLabel.orEmpty()} • متبقي $displayRemainingDebit (الإجمالي $displayNetTotal)",
-                                        "Partial: Paid $settledPaidLabel • Returned ${returnedLabel.orEmpty()} • Remaining $displayRemainingDebit (Total $displayNetTotal)"
-                                    )
-                                    amounts.isPartial -> lang.tr(
-                                        "سداد جزئي: مسدد $settledPaidLabel • متبقي $displayRemainingDebit (الإجمالي $displayNetTotal)",
-                                        "Partial: Paid $settledPaidLabel • Remaining $displayRemainingDebit (Total $displayNetTotal)"
-                                    )
-                                    amounts.hasReturns -> lang.tr(
-                                        "ذمة آجلة: مرتجع ${returnedLabel.orEmpty()} • متبقي $displayRemainingDebit (الإجمالي $displayNetTotal)",
-                                        "On credit: Returned ${returnedLabel.orEmpty()} • Remaining $displayRemainingDebit (Total $displayNetTotal)"
-                                    )
-                                    else -> lang.tr(
-                                        "فاتورة آجلة بقيمة $displayRemainingDebit بتاريخ ${document.date}",
-                                        "Credit invoice of $displayRemainingDebit issued on ${document.date}"
-                                    )
-                                },
-                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-
-                        if (linkedCustomer != null && onOpenCustomerAccount != null) {
-                            TextButton(
-                                onClick = { onOpenCustomerAccount(linkedCustomer) },
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .testTag("receipt_open_customer_button")
-                            ) {
-                                Text(
-                                    text = lang.tr("دفتر الزبون", "Customer Account"),
-                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
-                                )
-                            }
-                        }
-                    }
+                if (retry != null && (state.isLoadingInvoiceDetail || doc.summaryNotice != null)) {
+                    ReceiptDetailRetry(lang, state.isLoadingInvoiceDetail, retry)
                 }
-            }
-
-            // 2. Tasteful Compact Digital Paper Receipt Card (ST-13 Section 3)
-            StitchCard(
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    // Receipt Store Header
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Text(
-                            text = document.storeName,
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(
-                            text = "${document.date} • ${lang.tr("الكاشير:", "Cashier:")} ${document.cashier}",
-                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        if (document.customer.isNotBlank() || linkedCustomer != null) {
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Text(
-                                    text = "${lang.tr("الزبون:", "Customer:")} ${document.customer.ifBlank { "—" }}",
-                                    modifier = Modifier.weight(1f, fill = false),
-                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                                if (linkedCustomer != null && onOpenCustomerAccount != null && state.isNewlyCompletedSale) {
-                                    TextButton(
-                                        onClick = { onOpenCustomerAccount(linkedCustomer) },
-                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
-                                        modifier = Modifier
-                                            .heightIn(min = 48.dp)
-                                            .testTag("receipt_open_customer_button")
-                                    ) {
-                                        Text(
-                                            text = lang.tr("دفتر الحساب", "Ledger"),
-                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold)
-                                        )
-                                    }
-                                }
-                            }
-                        }
+                if (!expanded) {
+                    doc.lines.take(3).forEach {
+                        Text("${it.productName} (${WesternFormatters.formatQuantity(it.quantity)}×)",
+                            style = MaterialTheme.typography.bodyMedium)
                     }
-
-                    HorizontalDivider(
-                        color = MaterialTheme.colorScheme.outlineVariant,
-                        thickness = 1.dp
-                    )
-
-                    // Itemized lines list
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        document.summaryNotice?.let { notice ->
-                            Text(
-                                text = notice,
-                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                                modifier = Modifier.testTag("receipt_summary_notice")
-                            )
-                            if (retryDetail != null) ReceiptDetailRetry(lang, state.isLoadingInvoiceDetail, retryDetail)
-                        }
-                        document.lines.forEach { line ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = "${line.productName} (${WesternFormatters.formatQuantity(line.quantity)}×)",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.weight(1f),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = WesternFormatters.formatReceiptMoneyBidi(line.lineTotal, displayCurrency, lang),
-                                    style = MaterialTheme.typography.bodyMedium.copy(
-                                        fontWeight = FontWeight.SemiBold,
-                                        fontFamily = MonoFontFamily
-                                    ),
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                            }
-                        }
-                    }
-
-                    HorizontalDivider(
-                        color = MaterialTheme.colorScheme.outlineVariant,
-                        thickness = 1.dp
-                    )
-
-                    // Financial Summary
-                    val summaryHasDiscount = amounts.discountExact.signum() > 0
-                    val summaryHasTax = amounts.taxExact != null && amounts.taxExact.signum() > 0
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        if (summaryHasDiscount || summaryHasTax) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(
-                                    text = lang.tr("المجموع الفرعي", "Subtotal"),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Text(
-                                    text = WesternFormatters.formatReceiptMoneyBidi(amounts.subtotalExact, displayCurrency, lang),
-                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoFontFamily),
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                            }
-                            if (summaryHasTax) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Text(
-                                        text = lang.tr("الضريبة", "Tax"),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    Text(
-                                        text = WesternFormatters.formatReceiptMoneyBidi(amounts.taxExact, displayCurrency, lang),
-                                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoFontFamily),
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                }
-                            }
-                            if (summaryHasDiscount) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Text(
-                                        text = lang.tr("خصم", "Discount"),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = TraderTheme.financial.income
-                                    )
-                                    Text(
-                                        text = "-${WesternFormatters.formatReceiptMoneyBidi(amounts.discountExact, displayCurrency, lang)}",
-                                        style = MaterialTheme.typography.bodySmall.copy(
-                                            fontWeight = FontWeight.SemiBold,
-                                            fontFamily = MonoFontFamily
-                                        ),
-                                        color = TraderTheme.financial.income
-                                    )
-                                }
-                            }
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.Bottom
-                        ) {
-                            Text(
-                                text = if (amounts.isPaidInFull && !amounts.hasReturns && amounts.paidExact.compareTo(amounts.netTotalExact) >= 0) {
-                                    lang.tr("صافي الفاتورة المدفوع", "Total Net Paid")
-                                } else {
-                                    lang.tr("صافي الفاتورة", "Net Invoice Total")
-                                },
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                text = displayNetTotal,
-                                style = MaterialTheme.typography.headlineMedium.copy(
-                                    fontSize = 24.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    fontFamily = MonoFontFamily
-                                ),
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                        }
-                    }
-
-                    // Cash / Credit Tender Breakdown Box (ST-13)
-                    val directLocalCash = canShowDirectLocalCashTender(receipt, amounts)
-                    val returnedDisplay = amounts.returnedExact?.let {
-                        WesternFormatters.formatReceiptMoneyBidi(it, displayCurrency, lang)
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            when {
-                                amounts.isPaidInFull -> {
-                                    if (directLocalCash) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween
-                                        ) {
-                                            Text(
-                                                text = lang.tr("المقبوض نقداً", "Cash Tendered"),
-                                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                            Text(
-                                                text = WesternFormatters.formatReceiptMoneyBidi(receipt.cashReceivedExact, displayCurrency, lang),
-                                                style = MaterialTheme.typography.bodySmall.copy(
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    fontFamily = MonoFontFamily
-                                                ),
-                                                color = MaterialTheme.colorScheme.onSurface
-                                            )
-                                        }
-                                        if (receipt.changeReturnedExact.signum() > 0) {
-                                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.SpaceBetween,
-                                                verticalAlignment = Alignment.CenterVertically
-                                            ) {
-                                                Text(
-                                                    text = lang.tr("الباقي (الفكة المسترجعة)", "Change Returned"),
-                                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
-                                                    color = TraderTheme.financial.income
-                                                )
-                                                Text(
-                                                    text = WesternFormatters.formatReceiptMoneyBidi(receipt.changeReturnedExact, displayCurrency, lang),
-                                                    style = MaterialTheme.typography.titleMedium.copy(
-                                                        fontWeight = FontWeight.Bold,
-                                                        fontFamily = MonoFontFamily
-                                                    ),
-                                                    color = TraderTheme.financial.income
-                                                )
-                                            }
-                                        }
-                                    } else {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween
-                                        ) {
-                                            Text(
-                                                text = if (amounts.isCashFull) lang.tr("المدفوع نقداً", "Cash Paid")
-                                                else lang.tr("المدفوع", "Paid"),
-                                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                            Text(
-                                                text = WesternFormatters.formatReceiptMoneyBidi(amounts.paidExact, displayCurrency, lang),
-                                                style = MaterialTheme.typography.bodySmall.copy(
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    fontFamily = MonoFontFamily
-                                                ),
-                                                color = MaterialTheme.colorScheme.onSurface
-                                            )
-                                        }
-                                        if (amounts.hasReturns && returnedDisplay != null) {
-                                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.SpaceBetween
-                                            ) {
-                                                Text(
-                                                    text = lang.tr("المرتجع", "Returned"),
-                                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                )
-                                                Text(
-                                                    text = returnedDisplay,
-                                                    style = MaterialTheme.typography.bodySmall.copy(
-                                                        fontWeight = FontWeight.SemiBold,
-                                                        fontFamily = MonoFontFamily
-                                                    ),
-                                                    color = MaterialTheme.colorScheme.onSurface
-                                                )
-                                            }
-                                        } else if (amounts.returnedExact == null && amounts.paidExact.compareTo(amounts.netTotalExact) < 0) {
-                                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.SpaceBetween
-                                            ) {
-                                                Text(
-                                                    text = lang.tr("المرتجع", "Returned"),
-                                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                )
-                                                Text(
-                                                    text = lang.tr("غير متاح", "Unavailable"),
-                                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                )
-                                            }
-                                        }
-                                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-                                        if (receipt.hasLocalTenderDetails && amounts.isCashFull && receipt.cashReceivedExact.signum() > 0) {
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.SpaceBetween
-                                            ) {
-                                                Text(
-                                                    text = lang.tr("المقبوض نقداً عند الإصدار", "Cash Tendered at Issue"),
-                                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                )
-                                                Text(
-                                                    text = WesternFormatters.formatReceiptMoneyBidi(receipt.cashReceivedExact, displayCurrency, lang),
-                                                    style = MaterialTheme.typography.bodySmall.copy(
-                                                        fontWeight = FontWeight.SemiBold,
-                                                        fontFamily = MonoFontFamily
-                                                    ),
-                                                    color = MaterialTheme.colorScheme.onSurface
-                                                )
-                                            }
-                                            if (receipt.changeReturnedExact.signum() > 0) {
-                                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-                                                Row(
-                                                    modifier = Modifier.fillMaxWidth(),
-                                                    horizontalArrangement = Arrangement.SpaceBetween
-                                                ) {
-                                                    Text(
-                                                        text = lang.tr("الباقي للزبون عند الإصدار", "Change Returned at Issue"),
-                                                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                    )
-                                                    Text(
-                                                        text = WesternFormatters.formatReceiptMoneyBidi(receipt.changeReturnedExact, displayCurrency, lang),
-                                                        style = MaterialTheme.typography.bodySmall.copy(
-                                                            fontWeight = FontWeight.SemiBold,
-                                                            fontFamily = MonoFontFamily
-                                                        ),
-                                                        color = MaterialTheme.colorScheme.onSurface
-                                                    )
-                                                }
-                                            }
-                                        } else {
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.SpaceBetween
-                                            ) {
-                                                Text(
-                                                    text = lang.tr("المقبوض والباقي", "Cash Tendered & Change"),
-                                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                )
-                                                Text(
-                                                    text = lang.tr("غير متاح", "Unavailable"),
-                                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                                amounts.settlementKind == ReceiptSettlementKind.SETTLED_BY_RETURN ||
-                                    amounts.settlementKind == ReceiptSettlementKind.SETTLED_NO_PAYMENT ||
-                                    amounts.isVoid -> {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween
-                                    ) {
-                                        Text(
-                                            text = lang.tr("المدفوع", "Paid"),
-                                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                        Text(
-                                            text = WesternFormatters.formatReceiptMoneyBidi(amounts.paidExact, displayCurrency, lang),
-                                            style = MaterialTheme.typography.bodySmall.copy(
-                                                fontWeight = FontWeight.SemiBold,
-                                                fontFamily = MonoFontFamily
-                                            ),
-                                            color = MaterialTheme.colorScheme.onSurface
-                                        )
-                                    }
-                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween
-                                    ) {
-                                        Text(
-                                            text = lang.tr("المرتجع", "Returned"),
-                                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                        Text(
-                                            text = returnedDisplay ?: lang.tr("غير متاح", "Unavailable"),
-                                            style = MaterialTheme.typography.bodySmall.copy(
-                                                fontWeight = FontWeight.SemiBold,
-                                                fontFamily = if (returnedDisplay != null) MonoFontFamily else MaterialTheme.typography.bodySmall.fontFamily
-                                            ),
-                                            color = MaterialTheme.colorScheme.onSurface
-                                        )
-                                    }
-                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(
-                                            text = lang.tr("المتبقي بالذمة", "Remaining Due"),
-                                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                        Text(
-                                            text = displayRemainingDebit,
-                                            style = MaterialTheme.typography.titleMedium.copy(
-                                                fontWeight = FontWeight.Bold,
-                                                fontFamily = MonoFontFamily
-                                            ),
-                                            color = MaterialTheme.colorScheme.onSurface
-                                        )
-                                    }
-                                }
-                                amounts.isPartial -> {
-                                    val localCashMatchesPaid = receipt.hasLocalTenderDetails &&
-                                        amounts.paidExact.compareTo(receipt.cashReceivedExact) == 0
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween
-                                    ) {
-                                        Text(
-                                            text = if (localCashMatchesPaid) lang.tr("المقبوض نقداً", "Cash Paid")
-                                            else lang.tr("المدفوع", "Paid"),
-                                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                        Text(
-                                            text = WesternFormatters.formatReceiptMoneyBidi(
-                                                if (localCashMatchesPaid) receipt.cashReceivedExact else amounts.paidExact,
-                                                displayCurrency,
-                                                lang
-                                            ),
-                                            style = MaterialTheme.typography.bodySmall.copy(
-                                                fontWeight = FontWeight.SemiBold,
-                                                fontFamily = MonoFontFamily
-                                            ),
-                                            color = MaterialTheme.colorScheme.onSurface
-                                        )
-                                    }
-                                    if (receipt.hasLocalTenderDetails && !localCashMatchesPaid && receipt.cashReceivedExact.signum() > 0) {
-                                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween
-                                        ) {
-                                            Text(
-                                                text = lang.tr("المقبوض نقداً عند الإصدار", "Cash Paid at Issue"),
-                                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                            Text(
-                                                text = WesternFormatters.formatReceiptMoneyBidi(receipt.cashReceivedExact, displayCurrency, lang),
-                                                style = MaterialTheme.typography.bodySmall.copy(
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    fontFamily = MonoFontFamily
-                                                ),
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
-                                    }
-                                    if (amounts.hasReturns && returnedDisplay != null) {
-                                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween
-                                        ) {
-                                            Text(
-                                                text = lang.tr("المرتجع", "Returned"),
-                                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                            Text(
-                                                text = returnedDisplay,
-                                                style = MaterialTheme.typography.bodySmall.copy(
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    fontFamily = MonoFontFamily
-                                                ),
-                                                color = MaterialTheme.colorScheme.onSurface
-                                            )
-                                        }
-                                    }
-                                    if (!receipt.hasLocalTenderDetails) {
-                                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween
-                                        ) {
-                                            Text(
-                                                text = lang.tr("المقبوض والباقي", "Cash Tendered & Change"),
-                                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                            Text(
-                                                text = lang.tr("غير متاح", "Unavailable"),
-                                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
-                                    }
-                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(
-                                            text = lang.tr("المتبقي بالذمة الآجلة", "Remaining Due (Credit)"),
-                                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
-                                            color = TraderTheme.financial.warning
-                                        )
-                                        Text(
-                                            text = displayRemainingDebit,
-                                            style = MaterialTheme.typography.titleMedium.copy(
-                                                fontWeight = FontWeight.Bold,
-                                                fontFamily = MonoFontFamily
-                                            ),
-                                            color = TraderTheme.financial.warning
-                                        )
-                                    }
-                                }
-                                else -> {
-                                    val upfrontPaid = if (receipt.hasLocalTenderDetails && amounts.paidExact.compareTo(receipt.cashReceivedExact) == 0) {
-                                        receipt.cashReceivedExact
-                                    } else {
-                                        amounts.paidExact
-                                    }
-                                    if (upfrontPaid.signum() > 0) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween
-                                        ) {
-                                            Text(
-                                                text = if (receipt.hasLocalTenderDetails) lang.tr("المقبوض نقداً", "Cash Paid")
-                                                else lang.tr("المدفوع", "Paid"),
-                                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                            Text(
-                                                text = WesternFormatters.formatReceiptMoneyBidi(upfrontPaid, displayCurrency, lang),
-                                                style = MaterialTheme.typography.bodySmall.copy(
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    fontFamily = MonoFontFamily
-                                                ),
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
-                                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-                                    }
-                                    if (amounts.hasReturns && returnedDisplay != null) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween
-                                        ) {
-                                            Text(
-                                                text = lang.tr("المرتجع", "Returned"),
-                                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                            Text(
-                                                text = returnedDisplay,
-                                                style = MaterialTheme.typography.bodySmall.copy(
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    fontFamily = MonoFontFamily
-                                                ),
-                                                color = MaterialTheme.colorScheme.onSurface
-                                            )
-                                        }
-                                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-                                    }
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(
-                                            text = lang.tr("المسجل كذمة مستحقة على الزبون", "Debited to Customer"),
-                                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
-                                            color = TraderTheme.financial.debit
-                                        )
-                                        Text(
-                                            text = displayRemainingDebit,
-                                            style = MaterialTheme.typography.titleMedium.copy(
-                                                fontWeight = FontWeight.Bold,
-                                                fontFamily = MonoFontFamily
-                                            ),
-                                            color = TraderTheme.financial.debit
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    if (doc.lines.size > 3) Text(lang.tr("و⁦${doc.lines.size - 3}⁩ أصناف أخرى", "And ${doc.lines.size - 3} more items"))
                 }
-            }
-
-            // 3. Collapsible Detailed Thermal Paper Content (ST-13 Paper Preview)
-            val maxDocWidth = if (state.receiptPaperWidthMm == 58) 380.dp else 480.dp
-            val totalLineCount = document.lines.size
-            Card(
-                shape = RoundedCornerShape(12.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { isInvoiceDetailsExpanded = !isInvoiceDetailsExpanded }
-                            .padding(horizontal = 14.dp, vertical = 12.dp)
-                            .testTag("toggle_invoice_details_button"),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.ReceiptLong,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Column {
-                                Text(
-                                    text = lang.tr("معاينة الورقة الحرارية للطابعة", "Thermal Paper Preview"),
-                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                Text(
-                                    text = if (document.summaryNotice != null) lang.tr(
-                                        "ملخّص الفاتورة", "Invoice summary"
-                                    ) else lang.tr(
-                                        "${WesternFormatters.formatInt(totalLineCount)} أصناف • عرض الورقة ${state.receiptPaperWidthMm} مم",
-                                        "${WesternFormatters.formatInt(totalLineCount)} items • ${state.receiptPaperWidthMm}mm paper"
-                                    ),
-                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-
-                        IconButton(
-                            onClick = { isInvoiceDetailsExpanded = !isInvoiceDetailsExpanded },
-                            modifier = Modifier.size(48.dp)
-                        ) {
-                            Icon(
-                                imageVector = if (isInvoiceDetailsExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
-                                contentDescription = if (isInvoiceDetailsExpanded) lang.tr("طي", "Collapse") else lang.tr("توسيع", "Expand"),
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-
-                    AnimatedVisibility(
-                        visible = isInvoiceDetailsExpanded,
-                        enter = fadeIn() + expandVertically(),
-                        exit = fadeOut() + shrinkVertically()
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 8.dp, vertical = 6.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            InvoiceReceiptDocumentCard(
-                                receipt = receipt,
-                                document = document,
-                                lang = lang,
-                                paperWidthMm = state.receiptPaperWidthMm,
-                                modifier = Modifier
-                                    .widthIn(max = maxDocWidth)
-                                    .fillMaxWidth()
-                            )
-                        }
-                    }
-                }
-            }
-
-            // 4. Secondary Actions Card: Print (Simulated), Share & Return Preview (ST-13 Section 4)
-            Card(
-                shape = RoundedCornerShape(12.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    val demo = state.currentSession.isDemoSession
-                    val printer = state.connectedPrinter.takeIf { demo }
-                    val isPrinterErrorOrDisconnected =
-                        state.printerStatus == PrinterStatus.ERROR ||
-                            state.printerStatus == PrinterStatus.DISCONNECTED ||
-                            printer == null ||
-                            !printer.isPaired
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column {
-                            Text(
-                                text = if (document.summaryNotice != null) lang.tr("مشاركة الملخّص", "Share summary")
-                                    else lang.tr("مشاركة الإيصال", "Share receipt"),
-                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            if (demo) Text(
-                                text = lang.tr("الطباعة للتجربة فقط", "Printing is simulated"),
-                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-
-                        if (printer != null && printer.isPaired) {
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant,
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-                            ) {
-                                Text(
-                                    text = "${printer.name} (${state.receiptPaperWidthMm}mm)",
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontFamily = MonoFontFamily,
-                                        fontWeight = FontWeight.SemiBold
-                                    ),
-                                    color = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                )
-                            }
-                        }
-                    }
-
-                    if (demo && isPrinterErrorOrDisconnected) {
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = TraderTheme.financial.warningContainer,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("printer_unavailable_banner")
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Warning,
-                                    contentDescription = null,
-                                    tint = TraderTheme.financial.warning,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Text(
-                                    text = when {
-                                        state.printerStatus == PrinterStatus.ERROR ->
-                                            lang.tr(
-                                                "تعذرت محاكاة الطباعة — اضغط زر الطباعة أدناه لإعادة المحاولة",
-                                                "Thermal print simulation failed — tap print button below to retry"
-                                            )
-                                        printer == null ->
-                                            lang.tr(
-                                                "لا توجد طابعة مقترنة (يتم ضبط الطابعة حصرياً من شاشة الإعدادات)",
-                                                "No printer paired (configure printer exclusively in Settings)"
-                                            )
-                                        else ->
-                                            lang.tr(
-                                                "طابعة المحاكاة غير متصلة (يتم ضبط الطابعة من شاشة الإعدادات)",
-                                                "Simulated printer disconnected (configure in Settings)"
-                                            )
-                                    },
-                                    style = MaterialTheme.typography.bodySmall.copy(
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.SemiBold
-                                    ),
-                                    color = TraderTheme.financial.warning
-                                )
-                            }
-                        }
-                    } else if (demo && state.printerStatus == PrinterStatus.PRINTED_SUCCESS) {
-                        Text(
-                            text = lang.tr(state.printProgressStepAr, state.printProgressStepEn),
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = TraderTheme.financial.income
-                        )
-                    }
-
-                    localActionFeedback?.let { feedback ->
-                        Text(
-                            text = feedback,
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = if (shareFailed) MaterialTheme.colorScheme.error else TraderTheme.financial.income,
-                            modifier = Modifier.testTag("receipt_share_feedback")
-                                .semantics { liveRegion = LiveRegionMode.Polite }
-                        )
-                    }
-
-                    // Secondary Action Buttons (Accessible >= 48dp touch targets, icon-only print to prevent text wrapping)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        // Simulated Bluetooth Print (Icon-only >= 48dp, retaining print semantics & testTag)
-                        val printContentDesc = when {
-                            state.printerStatus == PrinterStatus.ERROR -> lang.tr("إعادة محاولة الطباعة", "Retry Print")
-                            receipt.printCount == 0 -> lang.tr("طباعة إيصال", "Print Receipt")
-                            else -> lang.tr("إعادة طباعة", "Reprint")
-                        }
-
-                        if (demo) Button(
-                            onClick = onPrintReceipt,
-                            shape = RoundedCornerShape(10.dp),
-                            contentPadding = PaddingValues(0.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 48.dp)
-                                .testTag("print_bluetooth_receipt_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Print,
-                                contentDescription = printContentDesc,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-
-                        // System Share (WhatsApp / Native Chooser)
-                        OutlinedButton(
-                            onClick = {
-                                val shareText = buildPlainTextDocument(receipt, document, lang)
-                                if (!exportAllowed()) return@OutlinedButton
-                                shareFailed = !context.openTextChooser(
-                                    if (document.summaryNotice != null) lang.tr("مشاركة الملخّص", "Share summary")
-                                    else lang.tr("مشاركة الفاتورة / الإيصال", "Share Invoice / Receipt"), shareText
-                                )
-                                localActionFeedback = if (shareFailed) {
-                                    lang.tr(
-                                        "تعذّر فتح خيارات المشاركة. حاول مجدداً أو اختر «نسخ».",
-                                        "Couldn’t open sharing options. Try again or choose Copy."
-                                    )
-                                } else {
-                                    lang.tr(
-                                        "تم تجهيز نص الوثيقة للمشاركة (${document.number})",
-                                        "Document text prepared for sharing (${document.number})"
-                                    )
-                                }
-                            },
-                            shape = RoundedCornerShape(10.dp),
-                            contentPadding = PaddingValues(0.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 48.dp)
-                                .testTag("share_receipt_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Share,
-                                contentDescription = null,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text(lang.tr("مشاركة", "Share"))
-                        }
-
-                        // Copy Text to Clipboard
-                        OutlinedButton(
-                            onClick = {
-                                val copyText = buildPlainTextDocument(receipt, document, lang)
-                                if (!exportAllowed()) return@OutlinedButton
-                                try {
-                                    clipboardManager.setText(AnnotatedString(copyText))
-                                } catch (_: RuntimeException) {
-                                    shareFailed = true
-                                    localActionFeedback = lang.tr(
-                                        "تعذّر النسخ. حاول مجدداً أو اختر «مشاركة».",
-                                        "Couldn’t copy. Try again or choose Share."
-                                    )
-                                    return@OutlinedButton
-                                }
-                                shareFailed = false
-                                val count = state.receiptCopyCount + 1
-                                localActionFeedback = if (count > 1) {
-                                    lang.tr(
-                                        "تم نسخ نص الوثيقة للحافظة مجدداً (${count}×)",
-                                        "Document text copied to clipboard again (${count}×)"
-                                    )
-                                } else {
-                                    lang.tr(
-                                        "تم نسخ نص الوثيقة للحافظة",
-                                        "Document text copied to clipboard"
-                                    )
-                                }
-                            },
-                            shape = RoundedCornerShape(10.dp),
-                            contentPadding = PaddingValues(0.dp),
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 48.dp)
-                                .testTag("copy_receipt_text_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.ContentCopy,
-                                contentDescription = null,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text(lang.tr("نسخ", "Copy"))
-                        }
-                    }
-
-                    // Sales Return / Credit Note Preview Button
-                    OutlinedButton(
-                        onClick = { isSalesReturnPreviewOpen = true },
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .testTag("open_sales_return_preview_button")
-                    ) {
-                        Text(
-                            text = lang.tr(
-                                "معاينة مرتجع مبيعات / إشعار دائن",
-                                "Sales Return / Credit Note Preview"
-                            ),
-                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
-                        )
-                    }
-                }
-            }
-        }
-
-        // 5. Fixed Primary Next Action Dock (ST-13 Section 5)
-        Surface(
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 4.dp,
-            shadowElevation = 8.dp,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
                 OutlinedButton(
-                    onClick = onBackToHome,
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 48.dp)
-                        .testTag("receipt_home_button")
+                    onClick = { expanded = !expanded },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("toggle_invoice_details_button")
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Home,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        if (state.isNewlyCompletedSale) {
-                            lang.tr("الرئيسية", "Home")
-                        } else {
-                            lang.tr("رجوع", "Back")
-                        }
-                    )
+                    Text(when {
+                        expanded -> lang.tr("إخفاء التفاصيل", "Hide details")
+                        doc.summaryNotice != null -> lang.tr("مراجعة الملخّص", "Review summary")
+                        else -> lang.tr("مراجعة الإيصال", "Review receipt")
+                    })
                 }
-
-                Button(
-                    onClick = onStartNewSale,
-                    shape = RoundedCornerShape(10.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.primary,
-                        contentColor = MaterialTheme.colorScheme.onPrimary
-                    ),
-                    modifier = Modifier
-                        .weight(1.5f)
-                        .heightIn(min = 52.dp)
-                        .testTag("receipt_new_sale_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.PointOfSale,
-                        contentDescription = null,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = if (state.basketItemCountExact > BigDecimal.ZERO) {
-                            lang.tr(
-                                "متابعة السلة (${WesternFormatters.formatQuantity(state.basketItemCountExact)})",
-                                "Resume Sale (${WesternFormatters.formatQuantity(state.basketItemCountExact)})"
-                            )
-                        } else {
-                            lang.tr("بدء بيع جديد", "Start New Sale")
-                        },
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
-                    )
+                if (expanded) ReceiptPaper(doc, lang, state.receiptPaperWidthMm)
+                ReceiptActions(doc, lang, canExportReceipt)
+                val customerId = detail?.customerId ?: receipt.customerId
+                if (onOpenCustomerAccount != null && customerId != null &&
+                    (demo || state.currentSession.permissions?.contains("customers.view") == true)) {
+                    state.customers.firstOrNull { it.id == customerId }?.let { customer ->
+                        TextButton(onClick = { onOpenCustomerAccount(customer) },
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("receipt_open_customer_button")) {
+                            Text(lang.tr("حساب الزبون", "Customer account"))
+                        }
+                    }
+                }
+                if (demo) {
+                    DemoReceiptControls(state, onPrintReceipt, onOpenPrinterSettings) { previewReturn = true }
+                }
+            }
+        }
+        Surface(tonalElevation = 2.dp) {
+            Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                OutlinedButton(onClick = onBackToHome,
+                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("receipt_home_button")) { Text(backLabel) }
+                if (MerchantAction.SALE.allowed(state.currentSession)) {
+                    Button(onClick = onStartNewSale,
+                        modifier = Modifier.weight(1.25f).heightIn(min = 48.dp).testTag("receipt_new_sale_button")) {
+                        Text(if (state.basket.isNotEmpty()) lang.tr("متابعة البيع", "Resume sale")
+                            else lang.tr("بيع جديد", "New sale"))
+                    }
                 }
             }
         }
     }
+    if (demo && previewReturn) SalesReturnPreviewDialog(receipt, doc.number, lang) { previewReturn = false }
+}
 
-    if (isSalesReturnPreviewOpen) {
-        SalesReturnPreviewDialog(
-            receipt = receipt,
-            documentNumber = document.number,
-            lang = lang,
-            onDismiss = { isSalesReturnPreviewOpen = false }
-        )
+@Composable
+private fun ReceiptSummary(state: TraderUiState, doc: ReviewedReceipt, receipt: InvoiceRecord) {
+    val lang = state.language
+    val a = doc.amounts
+    val fresh = state.isNewlyCompletedSale
+    val status = when {
+        doc.warning != null -> doc.warning
+        a.isVoid -> lang.tr("فاتورة ملغاة", "Voided Invoice")
+        a.settlementKind == ReceiptSettlementKind.SETTLED_BY_RETURN ->
+            lang.tr("مرتجع بالكامل دون سداد", "Returned in Full (Unpaid)")
+        a.settlementKind == ReceiptSettlementKind.SETTLED_NO_PAYMENT ->
+            lang.tr("مسوّاة دون سداد", "Settled Without Payment")
+        a.hasReturns && a.isPaidInFull -> lang.tr("مسوّاة مع مرتجع", "Settled with a return")
+        a.isPaidInFull && a.paidExact < a.netTotalExact -> lang.tr("فاتورة مسوّاة", "Settled invoice")
+        a.isCashFull -> lang.tr("مدفوعة نقداً", "Paid Cash")
+        a.isPaidInFull -> lang.tr("مدفوعة بالكامل", "Paid in Full")
+        a.isPartial -> lang.tr("دفع جزئي والباقي على الحساب", "Partial Payment & Credit")
+        fresh -> lang.tr("تم تسجيل البيع الآجل بالذمة", "Credit Invoice Posted")
+        else -> lang.tr("على حساب الزبون", "On Credit")
+    }
+    val confirmed = !doc.provisional && !a.isVoid && a.isPaidInFull
+    val direct = canShowDirectLocalCashTender(receipt, a)
+    val change = direct && receipt.changeReturnedExact.signum() > 0
+    val due = !a.isVoid && a.remainingDueExact.signum() > 0
+    val code = if (fresh) "receipt_completion_banner" else "receipt_historical_banner"
+    Surface(shape = MaterialTheme.shapes.medium, modifier = Modifier.fillMaxWidth().testTag(code)) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(status, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge,
+                color = if (confirmed) TraderTheme.financial.income else MaterialTheme.colorScheme.onSurface,
+                fontWeight = FontWeight.Bold)
+            doc.delivery?.let { Text(it, style = MaterialTheme.typography.bodyLarge) }
+            Text(doc.number, modifier = Modifier.testTag(if (doc.provisional) "provisional_sale_reference" else "receipt_number"),
+                style = MaterialTheme.typography.titleMedium)
+            if (doc.customer.isNotBlank()) Text(lang.tr("الزبون", "Customer") + ": " + doc.customer)
+            if (doc.date.isNotBlank()) Text("⁦${doc.date}⁩", style = MaterialTheme.typography.bodyMedium)
+            HorizontalDivider(Modifier.padding(vertical = 4.dp))
+            @Composable fun line(label: String, value: BigDecimal, key: Boolean = false, total: Boolean = false) {
+                ReceiptAmount(label, WesternFormatters.formatReceiptMoneyBidi(value, a.txCurrency, lang), key, total)
+            }
+            line(lang.tr("إجمالي الفاتورة", "Net Invoice Total"), a.netTotalExact, !change && !due, true)
+            if (!a.isVoid) {
+                if (direct) {
+                    line(lang.tr("استلمت نقداً", "Cash Tendered"), receipt.cashReceivedExact)
+                    if (change) line(lang.tr("أرجع للزبون", "Change Returned"), receipt.changeReturnedExact, true)
+                } else {
+                    if (a.paidExact.signum() > 0 || a.hasReturns) line(lang.tr("المسدّد", "Paid"), a.paidExact)
+                    if (a.hasReturns) line(lang.tr("المرتجع", "Returned"), requireNotNull(a.returnedExact))
+                    if (a.isCashFull && !receipt.hasLocalTenderDetails) {
+                        Text(lang.tr("تفاصيل المقبوض والباقي غير متاحة", "Tender & Change: Unavailable"))
+                    } else if (receipt.hasLocalTenderDetails && receipt.cashReceivedExact.signum() > 0 && a.isCashFull) {
+                        line(lang.tr("المقبوض عند الإصدار", "Cash Tendered at Issue"), receipt.cashReceivedExact)
+                        if (receipt.changeReturnedExact.signum() > 0)
+                            line(lang.tr("الباقي عند الإصدار", "Change Returned at Issue"), receipt.changeReturnedExact)
+                    }
+                }
+                if (due) line(lang.tr("المتبقي على هذه الفاتورة", "Debited to Customer · This invoice"), a.remainingDueExact, true)
+            }
+            if (a.taxExact != null && a.taxExact.signum() > 0) line(lang.tr("الضريبة", "Tax"), a.taxExact)
+            if (a.discountExact.signum() > 0) line(lang.tr("الخصم", "Discount"), a.discountExact.negate())
+        }
+    }
+}
+
+@Composable
+private fun ReceiptAmount(label: String, value: String, key: Boolean, total: Boolean) {
+    val tag = if (total) Modifier.testTag("receipt_net_total_value") else Modifier
+    val largeText = LocalDensity.current.fontScale >= 1.25f
+    if (key || largeText || value.length > 17) {
+        Column(Modifier.fillMaxWidth()) {
+            Text(label, style = MaterialTheme.typography.bodyLarge)
+            Text(value, tag, style = if (key) MaterialTheme.typography.headlineLarge else MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold)
+        }
+    } else {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+            Text(value, tag, style = MaterialTheme.typography.titleMedium)
+        }
+    }
+}
+
+@Composable
+private fun ReceiptPaper(doc: ReviewedReceipt, lang: AppLanguage, widthMm: Int) {
+    val currency = WesternFormatters.formatReceiptCurrencyTag(doc.amounts.txCurrency, lang)
+    Surface(modifier = Modifier.widthIn(max = if (widthMm == 58) 380.dp else 480.dp)
+        .fillMaxWidth().testTag("thermal_receipt_paper"), shape = MaterialTheme.shapes.medium) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            doc.summaryNotice?.let { Text(it, Modifier.testTag("paper_summary_notice")) }
+            if (doc.storeName.isNotBlank()) Text(doc.storeName, style = MaterialTheme.typography.titleLarge)
+            if (doc.contact.isNotBlank()) Text(doc.contact)
+            if (doc.taxNumber.isNotBlank()) Text(lang.tr("الرقم الضريبي", "Tax number") + ": ⁦${doc.taxNumber}⁩")
+            HorizontalDivider()
+            Text(doc.title, style = MaterialTheme.typography.titleMedium)
+            Text(doc.number)
+            doc.delivery?.let { Text(it) }
+            if (doc.date.isNotBlank()) Text("⁦${doc.date}⁩")
+            if (doc.customer.isNotBlank()) Text(doc.customer)
+            if (doc.cashier.isNotBlank()) Text(lang.tr("الكاشير", "Cashier") + ": " + doc.cashier)
+            HorizontalDivider()
+            Text(lang.tr("المبلغ ($currency)", "Amount ($currency)"), style = MaterialTheme.typography.labelLarge)
+            doc.lines.forEachIndexed { index, row ->
+                Text("${index + 1}. ${row.productName}", fontWeight = FontWeight.SemiBold)
+                val price = WesternFormatters.formatReceiptMoneyBidi(row.unitPrice, doc.amounts.txCurrency, lang)
+                val amount = WesternFormatters.formatReceiptMoneyBidi(row.lineTotal, doc.amounts.txCurrency, lang)
+                Text("⁦${WesternFormatters.formatQuantity(row.quantity)}⁩${row.unitSuffix} × $price = $amount")
+            }
+            if (doc.lines.isNotEmpty()) HorizontalDivider()
+            doc.footer.lineSequence().filter { it.isNotBlank() }.forEach { line ->
+                val label = line.substringBefore(": ")
+                val value = line.substringAfter(": ")
+                Text("$label: ⁨$value⁩")
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun ReceiptActions(document: ReviewedReceipt, lang: AppLanguage, canExport: () -> Boolean) {
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    var feedback by remember(document) { mutableStateOf<String?>(null) }
+    fun deliver(share: Boolean) {
+        val reviewed = document.text
+        if (reviewed.isBlank() || !canExport()) {
+            feedback = lang.documentReviewRequired()
+            return
+        }
+        feedback = if (share) {
+            val title = if (document.summaryNotice != null) lang.tr("مشاركة الملخّص", "Share summary")
+                else lang.tr("مشاركة الفاتورة / الإيصال", "Share Invoice / Receipt")
+            if (context.openTextChooser(title, reviewed)) {
+                lang.tr("تم تجهيز نص الوثيقة للمشاركة (${document.number})",
+                    "Document text prepared for sharing (${document.number})")
+            } else {
+                lang.tr("تعذّر فتح خيارات المشاركة. حاول مجدداً أو اختر «نسخ».",
+                    "Couldn’t open sharing options. Try again or choose Copy.")
+            }
+        } else try {
+            clipboard.setText(AnnotatedString(reviewed))
+            lang.tr("تم نسخ نص الوثيقة للحافظة", "Document text copied to clipboard")
+        } catch (_: RuntimeException) {
+            lang.tr("تعذّر النسخ. حاول مجدداً أو اختر «مشاركة».", "Couldn’t copy. Try again or choose Share.")
+        }
+    }
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        OutlinedButton(onClick = { deliver(true) },
+            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("share_receipt_button")) {
+            Text(lang.tr("مشاركة", "Share"))
+        }
+        OutlinedButton(onClick = { deliver(false) },
+            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("copy_receipt_text_button")) {
+            Text(lang.tr("نسخ", "Copy"))
+        }
+    }
+    feedback?.let {
+        val requester = remember { BringIntoViewRequester() }
+        Text(it, Modifier.bringIntoViewRequester(requester).testTag("receipt_share_feedback")
+            .semantics { liveRegion = LiveRegionMode.Polite })
+        LaunchedEffect(it) { requester.bringIntoView() }
+    }
+}
+
+@Composable
+private fun DemoReceiptControls(
+    state: TraderUiState, print: () -> Unit, settings: () -> Unit, previewReturn: () -> Unit
+) {
+    val lang = state.language
+    val error = state.printerStatus == PrinterStatus.ERROR || state.printerStatus == PrinterStatus.DISCONNECTED || state.connectedPrinter == null
+    if (error) Text(lang.tr("طابعة العرض غير متصلة", "Demo printer disconnected"),
+        Modifier.testTag("printer_unavailable_banner"))
+    if (state.printerStatus == PrinterStatus.PRINTED_SUCCESS)
+        Text(lang.tr("اكتملت محاكاة الطباعة", "Print simulation complete"))
+    TextButton(onClick = print, enabled = !error,
+        modifier = Modifier.heightIn(min = 48.dp).testTag("print_bluetooth_receipt_button")) {
+        Text(lang.tr("محاكاة طباعة الإيصال", "Simulate receipt printing"))
+    }
+    TextButton(onClick = settings, modifier = Modifier.heightIn(min = 48.dp).testTag("receipt_printer_settings_button")) {
+        Text(lang.tr("إعدادات محاكاة الطباعة", "Demo printer settings"))
+    }
+    TextButton(onClick = previewReturn, modifier = Modifier.heightIn(min = 48.dp).testTag("open_sales_return_preview_button")) {
+        Text(lang.tr("معاينة مرتجع تجريبي", "Preview a sample return"))
+    }
+}
+
+@Composable
+private fun ReceiptDetailRetry(lang: AppLanguage, loading: Boolean, retry: () -> Unit) {
+    OutlinedButton(
+        onClick = retry,
+        enabled = !loading,
+        modifier = Modifier.heightIn(min = 48.dp).testTag("receipt_detail_retry")
+    ) {
+        Text(if (loading) lang.tr("جارٍ تحميل التفاصيل…", "Loading details…")
+            else lang.tr("إعادة تحميل التفاصيل", "Reload details"))
     }
 }
 
@@ -1613,1284 +461,3 @@ private fun SalesReturnPreviewDialog(
         }
     )
 }
-
-@Composable
-private fun InvoiceReceiptDocumentCard(
-    receipt: InvoiceRecord,
-    document: ReviewedReceipt,
-    lang: AppLanguage,
-    paperWidthMm: Int,
-    modifier: Modifier = Modifier
-) {
-    val amounts = document.amounts
-    if (!amounts.canIssueDocument) return
-    val txCurrency = amounts.txCurrency
-    val currTag = WesternFormatters.formatReceiptCurrencyTag(txCurrency, lang)
-    val isPaidFull = amounts.isPaidInFull
-    val isPaidCash = amounts.isCashFull && isPaidFull
-    val isPartial = amounts.isPartial
-    val totalLineCount = document.lines.size
-    val totalUnitQty = WesternFormatters.formatQuantity(
-        document.lines.fold(BigDecimal.ZERO) { quantity, line -> quantity.add(line.quantity) }
-    )
-
-    val displayNetTotal = WesternFormatters.formatReceiptMoneyBidi(amounts.netTotalExact, txCurrency, lang)
-    val displaySubtotal = WesternFormatters.formatReceiptMoneyBidi(amounts.subtotalExact, txCurrency, lang)
-    val displayTax = amounts.taxExact?.let { WesternFormatters.formatReceiptMoneyBidi(it, txCurrency, lang) }
-    val displayDiscount = WesternFormatters.formatReceiptMoneyBidi(amounts.discountExact, txCurrency, lang)
-    val hasDiscount = amounts.discountExact.signum() > 0
-    val hasTax = amounts.taxExact != null && amounts.taxExact.signum() > 0
-    val displaySettledPaid = WesternFormatters.formatReceiptMoneyBidi(amounts.paidExact, txCurrency, lang)
-    val displayReturned = amounts.returnedExact?.let { WesternFormatters.formatReceiptMoneyBidi(it, txCurrency, lang) }
-    val displayLocalCash = WesternFormatters.formatReceiptMoneyBidi(receipt.cashReceivedExact, txCurrency, lang)
-    val displayRemaining = WesternFormatters.formatReceiptMoneyBidi(amounts.remainingDueExact, txCurrency, lang)
-    val isNeutralSettled = amounts.settlementKind == ReceiptSettlementKind.SETTLED_BY_RETURN ||
-        amounts.settlementKind == ReceiptSettlementKind.SETTLED_NO_PAYMENT ||
-        amounts.isVoid
-
-    Card(
-        modifier = modifier.testTag("thermal_receipt_paper"),
-        shape = RoundedCornerShape(12.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 18.dp, vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            // 1. Store Identity Header
-            Column(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(3.dp)
-            ) {
-                Text(
-                    text = document.storeName,
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    textAlign = TextAlign.Center
-                )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center
-                ) {
-                    Text(
-                        text = document.city,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Text(
-                        text = " • ",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.outline
-                    )
-                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                        Text(
-                            text = document.phone,
-                            style = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoFontFamily),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-                Text(
-                    text = "${lang.tr("الرقم الضريبي", "Tax ID")}: ${document.taxNumber} • ${paperWidthMm}mm",
-                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-
-            // 2. Document Type & Settlement Status Badge
-            Surface(
-                shape = RoundedCornerShape(8.dp),
-                color = when {
-                    document.provisional -> MaterialTheme.colorScheme.surfaceVariant
-                    isPaidCash -> TraderTheme.financial.incomeContainer
-                    isPaidFull -> TraderTheme.financial.incomeContainer
-                    isPartial -> TraderTheme.financial.warningContainer
-                    isNeutralSettled -> MaterialTheme.colorScheme.surfaceVariant
-                    else -> TraderTheme.financial.debitContainer
-                },
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = when {
-                            document.warning != null -> document.warning
-                            isPaidCash && !amounts.hasReturns -> lang.tr("إيصال قبض وفاتورة مبيعات نقدية", "Cash Sales Invoice & Receipt")
-                            isPaidCash -> lang.tr("فاتورة مبيعات نقدية (مسواة مع مرتجع)", "Cash Sales Invoice (Settled with Return)")
-                            isPaidFull && amounts.hasReturns -> lang.tr("فاتورة مبيعات مدفوعة (مع مرتجع)", "Paid Sales Invoice (Settled with Return)")
-                            isPaidFull -> lang.tr("فاتورة مبيعات مدفوعة بالكامل", "Paid Sales Invoice — Settled in Full")
-                            amounts.settlementKind == ReceiptSettlementKind.SETTLED_BY_RETURN -> lang.tr("فاتورة مبيعات — مرتجع بالكامل (غير مدفوعة)", "Sales Invoice — Returned in Full (Unpaid)")
-                            amounts.settlementKind == ReceiptSettlementKind.SETTLED_NO_PAYMENT -> lang.tr("فاتورة مبيعات — مسواة دون سداد", "Sales Invoice — Settled Without Payment")
-                            amounts.isVoid -> lang.tr("فاتورة مبيعات ملغاة", "Voided Sales Invoice")
-                            isPartial -> lang.tr("فاتورة مبيعات — سداد جزئي والباقي بالذمة", "Sales Invoice — Partial Payment & Credit")
-                            else -> lang.tr("فاتورة مبيعات آجلة — ذمة على الحساب", "Credit Sales Invoice — On Account")
-                        },
-                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                        color = when {
-                            document.provisional -> MaterialTheme.colorScheme.onSurfaceVariant
-                            isPaidCash -> TraderTheme.financial.income
-                            isPaidFull -> TraderTheme.financial.income
-                            isPartial -> TraderTheme.financial.warning
-                            isNeutralSettled -> MaterialTheme.colorScheme.onSurfaceVariant
-                            else -> TraderTheme.financial.debit
-                        },
-                        modifier = Modifier.weight(1f)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = document.number,
-                        style = MaterialTheme.typography.labelMedium.copy(
-                            fontFamily = MonoFontFamily,
-                            fontWeight = FontWeight.Bold
-                        ),
-                        color = when {
-                            document.provisional -> MaterialTheme.colorScheme.onSurfaceVariant
-                            isPaidCash -> TraderTheme.financial.income
-                            isPaidFull -> TraderTheme.financial.income
-                            isPartial -> TraderTheme.financial.warning
-                            isNeutralSettled -> MaterialTheme.colorScheme.onSurfaceVariant
-                            else -> TraderTheme.financial.debit
-                        }
-                    )
-                }
-            }
-
-            // 3. Document Metadata
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                DocumentMetaRow(
-                    label = lang.tr("رقم الوثيقة:", "Document No:"),
-                    value = document.number,
-                    useMono = true
-                )
-                DocumentMetaRow(
-                    label = lang.tr("التاريخ والوقت:", "Date & Time:"),
-                    value = document.date,
-                    useMono = true
-                )
-                DocumentMetaRow(
-                    label = lang.tr("الزبون / البيان:", "Customer / Note:"),
-                    value = document.customer,
-                    useMono = false
-                )
-                DocumentMetaRow(
-                    label = lang.tr("المسؤول:", "Cashier:"),
-                    value = document.cashier,
-                    useMono = false
-                )
-            }
-
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-            // 4. Line Items Table Header
-            if (document.summaryNotice != null) {
-                Text(
-                    text = document.summaryNotice,
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                    modifier = Modifier.testTag("paper_summary_notice")
-                )
-            }
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                if (document.summaryNotice == null) {
-                    Text(
-                        text = lang.tr(
-                            "الأصناف (${WesternFormatters.formatInt(totalLineCount)} صنف • $totalUnitQty وحدة)",
-                            "Items (${WesternFormatters.formatInt(totalLineCount)} lines • $totalUnitQty units)"
-                        ),
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-                Text(
-                    text = lang.tr("المبلغ ($currTag)", "Amount ($currTag)"),
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-
-            // 5. Numbered Line Items
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                document.lines.forEachIndexed { index, line ->
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 2.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.Top
-                        ) {
-                            Text(
-                                text = "${index + 1}. ${line.productName}",
-                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                                color = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Text(
-                                text = WesternFormatters.formatReceiptMoneyBidi(line.lineTotal, txCurrency, lang),
-                                style = MaterialTheme.typography.bodyMedium.copy(
-                                    fontWeight = FontWeight.SemiBold
-                                ),
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                        }
-                        Text(
-                            text = "${WesternFormatters.formatQuantity(line.quantity)} × ${WesternFormatters.formatReceiptMoneyBidi(line.unitPrice, txCurrency, lang)}${line.unitSuffix}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(start = 14.dp)
-                        )
-                    }
-                }
-            }
-
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-            // 6. Totals & Settlement Breakdown
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                if (hasDiscount || hasTax) {
-                    DocumentMetaRow(
-                        label = lang.tr("المجموع الفرعي:", "Subtotal:"),
-                        value = displaySubtotal,
-                        useMono = false
-                    )
-                    if (hasTax && displayTax != null) {
-                        DocumentMetaRow(
-                            label = lang.tr("الضريبة:", "Tax:"),
-                            value = displayTax,
-                            useMono = false
-                        )
-                    }
-                    if (hasDiscount) {
-                        DocumentMetaRow(
-                            label = lang.tr("الخصم الممنوح:", "Discount:"),
-                            value = "- $displayDiscount",
-                            useMono = false,
-                            valueColor = TraderTheme.financial.income
-                        )
-                    }
-                }
-
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 4.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = lang.tr("الصافي المطلوب:", "Net Total:"),
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                        text = displayNetTotal,
-                        style = MaterialTheme.typography.titleLarge.copy(
-                            fontWeight = FontWeight.Bold
-                        ),
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.testTag("receipt_net_total_value")
-                    )
-                }
-
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
-
-                val directLocalCash = canShowDirectLocalCashTender(receipt, amounts)
-                when {
-                    amounts.isPaidInFull -> {
-                        val isFullAmountPaid = amounts.paidExact.compareTo(amounts.netTotalExact) >= 0
-                        DocumentMetaRow(
-                            label = lang.tr("طريقة السداد:", "Settlement:"),
-                            value = when {
-                                document.provisional -> saleDeliveryLabel(lang, receipt.outboxStatus, local = true).orEmpty()
-                                isPaidCash && amounts.hasReturns -> lang.tr("سداد نقدي ومرتجع (مسواة)", "Paid Cash & Returned (Settled)")
-                                isPaidCash && !isFullAmountPaid && amounts.returnedExact == null -> lang.tr("سداد نقدي (مسواة)", "Paid Cash (Settled)")
-                                isPaidCash -> lang.tr("مدفوع نقداً بالكامل", "Paid in Full (Cash)")
-                                amounts.hasReturns -> lang.tr("مدفوع ومرتجع (مسواة)", "Paid & Returned (Settled)")
-                                !isFullAmountPaid && amounts.returnedExact == null -> lang.tr("مدفوع (مسواة)", "Paid (Settled)")
-                                else -> lang.tr("مدفوع بالكامل", "Paid in Full")
-                            },
-                            useMono = false,
-                            valueColor = TraderTheme.financial.income
-                        )
-                        if (directLocalCash) {
-                            DocumentMetaRow(
-                                label = lang.tr("المبلغ المقبوض نقداً:", "Cash Tendered:"),
-                                value = displayLocalCash,
-                                useMono = false
-                            )
-                            if (receipt.changeReturnedExact.signum() > 0) {
-                                DocumentMetaRow(
-                                    label = lang.tr("الباقي المرجع للزبون:", "Change Returned:"),
-                                    value = WesternFormatters.formatReceiptMoneyBidi(receipt.changeReturnedExact, txCurrency, lang),
-                                    useMono = false
-                                )
-                            }
-                        } else {
-                            DocumentMetaRow(
-                                label = lang.tr("المدفوع:", "Paid:"),
-                                value = displaySettledPaid,
-                                useMono = false
-                            )
-                            if (amounts.hasReturns && displayReturned != null) {
-                                DocumentMetaRow(
-                                    label = lang.tr("المرتجع:", "Returned:"),
-                                    value = displayReturned,
-                                    useMono = false
-                                )
-                            } else if (amounts.returnedExact == null && !isFullAmountPaid) {
-                                DocumentMetaRow(
-                                    label = lang.tr("المرتجع:", "Returned:"),
-                                    value = lang.tr("غير متاح", "Unavailable"),
-                                    useMono = false
-                                )
-                            }
-                            if (receipt.hasLocalTenderDetails && isPaidCash && receipt.cashReceivedExact.signum() > 0) {
-                                DocumentMetaRow(
-                                    label = lang.tr("المبلغ المقبوض نقداً عند الإصدار:", "Cash Tendered at Issue:"),
-                                    value = displayLocalCash,
-                                    useMono = false
-                                )
-                                if (receipt.changeReturnedExact.signum() > 0) {
-                                    DocumentMetaRow(
-                                        label = lang.tr("الباقي المرجع عند الإصدار:", "Change Returned at Issue:"),
-                                        value = WesternFormatters.formatReceiptMoneyBidi(receipt.changeReturnedExact, txCurrency, lang),
-                                        useMono = false
-                                    )
-                                }
-                            } else {
-                                DocumentMetaRow(
-                                    label = lang.tr("المبلغ المقبوض نقداً:", "Cash Tendered:"),
-                                    value = lang.tr("غير متاح", "Unavailable"),
-                                    useMono = false
-                                )
-                                DocumentMetaRow(
-                                    label = lang.tr("الباقي المرجع للزبون:", "Change Returned:"),
-                                    value = lang.tr("غير متاح", "Unavailable"),
-                                    useMono = false
-                                )
-                            }
-                        }
-                    }
-                    isNeutralSettled -> {
-                        DocumentMetaRow(
-                            label = lang.tr("طريقة السداد:", "Settlement:"),
-                            value = when {
-                                amounts.settlementKind == ReceiptSettlementKind.SETTLED_BY_RETURN -> lang.tr("مرتجع بالكامل (غير مدفوع)", "Returned in Full (Unpaid)")
-                                amounts.isVoid -> lang.tr("ملغاة", "Voided")
-                                else -> lang.tr("مسواة دون سداد", "Settled Without Payment")
-                            },
-                            useMono = false,
-                            valueColor = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        DocumentMetaRow(
-                            label = lang.tr("المدفوع:", "Paid:"),
-                            value = displaySettledPaid,
-                            useMono = false
-                        )
-                        DocumentMetaRow(
-                            label = lang.tr("المرتجع:", "Returned:"),
-                            value = displayReturned ?: lang.tr("غير متاح", "Unavailable"),
-                            useMono = false
-                        )
-                        DocumentMetaRow(
-                            label = lang.tr("المبلغ المقيد بالذمة:", "Balance Due on Account:"),
-                            value = displayRemaining,
-                            useMono = false
-                        )
-                    }
-                    isPartial -> {
-                        val localCashMatchesPaid = receipt.hasLocalTenderDetails &&
-                            amounts.paidExact.compareTo(receipt.cashReceivedExact) == 0
-                        DocumentMetaRow(
-                            label = lang.tr("طريقة السداد:", "Settlement:"),
-                            value = if (amounts.hasReturns) {
-                                lang.tr("سداد جزئي مع مرتجع والباقي بالذمة", "Partial Payment (With Return & Balance Due)")
-                            } else {
-                                lang.tr("سداد جزئي (دفعة نقدية + باقي بالذمة)", "Partial Payment (Cash + Account Debt)")
-                            },
-                            useMono = false,
-                            valueColor = TraderTheme.financial.warning
-                        )
-                        DocumentMetaRow(
-                            label = if (localCashMatchesPaid) lang.tr("المدفوع نقداً:", "Cash Paid:")
-                            else lang.tr("المدفوع:", "Paid:"),
-                            value = if (localCashMatchesPaid) displayLocalCash else displaySettledPaid,
-                            useMono = false,
-                            valueColor = TraderTheme.financial.income
-                        )
-                        if (receipt.hasLocalTenderDetails && !localCashMatchesPaid && receipt.cashReceivedExact.signum() > 0) {
-                            DocumentMetaRow(
-                                label = lang.tr("المدفوع نقداً عند الإصدار:", "Cash Paid at Issue:"),
-                                value = displayLocalCash,
-                                useMono = false
-                            )
-                        }
-                        if (amounts.hasReturns && displayReturned != null) {
-                            DocumentMetaRow(
-                                label = lang.tr("المرتجع:", "Returned:"),
-                                value = displayReturned,
-                                useMono = false
-                            )
-                        }
-                        if (!receipt.hasLocalTenderDetails) {
-                            DocumentMetaRow(
-                                label = lang.tr("المقبوض والباقي:", "Cash Tendered & Change:"),
-                                value = lang.tr("غير متاح", "Unavailable"),
-                                useMono = false
-                            )
-                        }
-                        DocumentMetaRow(
-                            label = lang.tr("المتبقي بالذمة على الحساب:", "Remaining Due on Account:"),
-                            value = displayRemaining,
-                            useMono = false,
-                            valueColor = TraderTheme.financial.debit
-                        )
-                    }
-                    else -> {
-                        DocumentMetaRow(
-                            label = lang.tr("طريقة السداد:", "Settlement:"),
-                            value = lang.tr("ذمة آجلة على حساب الزبون", "Unpaid — On Customer Account"),
-                            useMono = false,
-                            valueColor = TraderTheme.financial.debit
-                        )
-                        val localCashMatchesPaid = receipt.hasLocalTenderDetails &&
-                            amounts.paidExact.compareTo(receipt.cashReceivedExact) == 0
-                        val upfrontPaid = if (localCashMatchesPaid) receipt.cashReceivedExact else amounts.paidExact
-                        if (upfrontPaid.signum() > 0) {
-                            DocumentMetaRow(
-                                label = if (localCashMatchesPaid) lang.tr("المدفوع نقداً عند الإصدار:", "Cash Paid at Issue:")
-                                else lang.tr("المدفوع عند الإصدار:", "Paid at Issue:"),
-                                value = if (localCashMatchesPaid) displayLocalCash else displaySettledPaid,
-                                useMono = false
-                            )
-                        }
-                        if (amounts.hasReturns && displayReturned != null) {
-                            DocumentMetaRow(
-                                label = lang.tr("المرتجع:", "Returned:"),
-                                value = displayReturned,
-                                useMono = false
-                            )
-                        }
-                        DocumentMetaRow(
-                            label = lang.tr("المبلغ المقيد بالذمة:", "Balance Due on Account:"),
-                            value = displayRemaining,
-                            useMono = false,
-                            valueColor = TraderTheme.financial.debit
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun DocumentMetaRow(
-    label: String,
-    value: String,
-    useMono: Boolean,
-    valueColor: Color = MaterialTheme.colorScheme.onSurface
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.Top
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant
-        )
-        Spacer(modifier = Modifier.width(12.dp))
-        Text(
-            text = value,
-            style = MaterialTheme.typography.bodySmall.copy(
-                fontFamily = if (useMono) MonoFontFamily else MaterialTheme.typography.bodySmall.fontFamily,
-                fontWeight = FontWeight.SemiBold
-            ),
-            color = valueColor,
-            textAlign = TextAlign.End,
-            modifier = Modifier.weight(1f, fill = false)
-        )
-    }
-}
-
-@Composable
-private fun ReceiptDetailRetry(lang: AppLanguage, loading: Boolean, retry: () -> Unit) {
-    OutlinedButton(
-        onClick = retry,
-        enabled = !loading,
-        modifier = Modifier.heightIn(min = 48.dp).testTag("receipt_detail_retry")
-    ) {
-        Text(if (loading) lang.tr("جارٍ تحميل التفاصيل…", "Loading details…")
-            else lang.tr("إعادة تحميل التفاصيل", "Reload details"))
-    }
-}
-
-private fun buildPlainTextDocument(
-    receipt: InvoiceRecord,
-    document: ReviewedReceipt,
-    lang: AppLanguage
-): String {
-    val amounts = document.amounts
-    if (!amounts.canIssueDocument) return ""
-    val txCurrency = amounts.txCurrency
-    val unavailCurrency = lang.tr("العملة غير متاحة", "Currency unavailable")
-    fun fmtMoney(amount: BigDecimal?): String = WesternFormatters.formatReceiptMoney(
-        amount = amount,
-        currency = txCurrency,
-        unavailableCurrencyLabel = unavailCurrency
-    )
-    val sb = StringBuilder()
-    val docTitle = when {
-        document.warning != null -> document.warning
-        amounts.settlementKind == ReceiptSettlementKind.PAID_CASH && !amounts.hasReturns -> lang.tr("إيصال قبض وفاتورة مبيعات نقدية", "Cash Sales Invoice & Receipt")
-        amounts.settlementKind == ReceiptSettlementKind.PAID_CASH -> lang.tr("فاتورة مبيعات نقدية (مع مرتجع)", "Cash Sales Invoice (With Return)")
-        amounts.isPaidInFull && amounts.hasReturns -> lang.tr("فاتورة مبيعات مدفوعة (مع مرتجع)", "Paid Sales Invoice (With Return)")
-        amounts.isPaidInFull -> lang.tr("فاتورة مبيعات مدفوعة", "Paid Sales Invoice")
-        amounts.settlementKind == ReceiptSettlementKind.SETTLED_BY_RETURN -> lang.tr("فاتورة مبيعات — مرتجع بالكامل (غير مدفوعة)", "Sales Invoice — Returned in Full (Unpaid)")
-        amounts.settlementKind == ReceiptSettlementKind.SETTLED_NO_PAYMENT -> lang.tr("فاتورة مبيعات — مسواة دون سداد", "Sales Invoice — Settled Without Payment")
-        amounts.isVoid -> lang.tr("فاتورة مبيعات ملغاة", "Voided Sales Invoice")
-        amounts.isPartial -> lang.tr("فاتورة مبيعات بسداد جزئي", "Partial-Payment Sales Invoice")
-        else -> lang.tr("فاتورة مبيعات آجلة (ذمة على الحساب)", "Credit Sales Invoice (On Account)")
-    }
-    document.summaryNotice?.let { sb.appendLine(it) }
-    sb.appendLine(document.storeName)
-    sb.appendLine("${document.city} • ${document.phone}")
-    sb.appendLine("--------------------------------")
-    sb.appendLine("$docTitle: ${document.number}")
-    sb.appendLine("${lang.tr("التاريخ", "Date")}: ${document.date}")
-    sb.appendLine("${lang.tr("الزبون", "Customer")}: ${document.customer}")
-    sb.appendLine("--------------------------------")
-    document.lines.forEachIndexed { idx, line ->
-        sb.appendLine("${idx + 1}. ${line.productName} (${WesternFormatters.formatQuantity(line.quantity)} × ${fmtMoney(line.unitPrice)}) = ${fmtMoney(line.lineTotal)}")
-    }
-    sb.appendLine("--------------------------------")
-    val hasDiscount = amounts.discountExact.signum() > 0
-    val hasTax = amounts.taxExact != null && amounts.taxExact.signum() > 0
-    if (hasDiscount || hasTax) {
-        sb.appendLine("${lang.tr("المجموع الفرعي", "Subtotal")}: ${fmtMoney(amounts.subtotalExact)}")
-        if (hasTax) {
-            sb.appendLine("${lang.tr("الضريبة", "Tax")}: ${fmtMoney(amounts.taxExact)}")
-        }
-        if (hasDiscount) {
-            sb.appendLine("${lang.tr("الخصم", "Discount")}: -${fmtMoney(amounts.discountExact)}")
-        }
-    }
-    sb.appendLine("${lang.tr("الصافي المطلوب", "Net Total")}: ${fmtMoney(amounts.netTotalExact)}")
-    val directLocalCash = canShowDirectLocalCashTender(receipt, amounts)
-    val isNeutralSettled = amounts.settlementKind == ReceiptSettlementKind.SETTLED_BY_RETURN ||
-        amounts.settlementKind == ReceiptSettlementKind.SETTLED_NO_PAYMENT ||
-        amounts.isVoid
-    if (amounts.isPaidInFull) {
-        if (directLocalCash) {
-            sb.appendLine("${lang.tr("المقبوض نقداً", "Cash Tendered")}: ${fmtMoney(receipt.cashReceivedExact)}")
-            if (receipt.changeReturnedExact.signum() > 0) {
-                sb.appendLine("${lang.tr("الباقي للزبون", "Change Returned")}: ${fmtMoney(receipt.changeReturnedExact)}")
-            }
-        } else {
-            sb.appendLine("${lang.tr("المدفوع", "Paid")}: ${fmtMoney(amounts.paidExact)}")
-            if (amounts.hasReturns && amounts.returnedExact != null) {
-                sb.appendLine("${lang.tr("المرتجع", "Returned")}: ${fmtMoney(amounts.returnedExact)}")
-            } else if (amounts.returnedExact == null && amounts.paidExact.compareTo(amounts.netTotalExact) < 0) {
-                sb.appendLine("${lang.tr("المرتجع", "Returned")}: ${lang.tr("غير متاح", "Unavailable")}")
-            }
-            if (receipt.hasLocalTenderDetails && amounts.isCashFull && receipt.cashReceivedExact.signum() > 0) {
-                sb.appendLine("${lang.tr("المقبوض نقداً عند الإصدار", "Cash Tendered at Issue")}: ${fmtMoney(receipt.cashReceivedExact)}")
-                if (receipt.changeReturnedExact.signum() > 0) {
-                    sb.appendLine("${lang.tr("الباقي للزبون عند الإصدار", "Change Returned at Issue")}: ${fmtMoney(receipt.changeReturnedExact)}")
-                }
-            } else {
-                sb.appendLine("${lang.tr("المقبوض نقداً", "Cash Tendered")}: ${lang.tr("غير متاح", "Unavailable")}")
-                sb.appendLine("${lang.tr("الباقي للزبون", "Change Returned")}: ${lang.tr("غير متاح", "Unavailable")}")
-            }
-        }
-    } else if (isNeutralSettled) {
-        sb.appendLine("${lang.tr("المدفوع", "Paid")}: ${fmtMoney(amounts.paidExact)}")
-        sb.appendLine("${lang.tr("المرتجع", "Returned")}: ${if (amounts.returnedExact != null) fmtMoney(amounts.returnedExact) else lang.tr("غير متاح", "Unavailable")}")
-        sb.appendLine("${lang.tr("المتبقي بالذمة", "Balance Due on Account")}: ${fmtMoney(amounts.remainingDueExact)}")
-    } else {
-        val localCashMatchesPaid = receipt.hasLocalTenderDetails &&
-            amounts.paidExact.compareTo(receipt.cashReceivedExact) == 0
-        if (localCashMatchesPaid) {
-            if (receipt.cashReceivedExact.signum() > 0) {
-                sb.appendLine("${lang.tr("المدفوع نقداً", "Cash Paid")}: ${fmtMoney(receipt.cashReceivedExact)}")
-            }
-        } else {
-            if (amounts.paidExact.signum() > 0) {
-                sb.appendLine("${lang.tr("المدفوع", "Paid")}: ${fmtMoney(amounts.paidExact)}")
-            }
-            if (receipt.hasLocalTenderDetails && receipt.cashReceivedExact.signum() > 0) {
-                sb.appendLine("${lang.tr("المقبوض نقداً عند الإصدار", "Cash Paid at Issue")}: ${fmtMoney(receipt.cashReceivedExact)}")
-            } else if (!receipt.hasLocalTenderDetails) {
-                sb.appendLine("${lang.tr("تفاصيل المقبوض والباقي", "Tender & Change")}: ${lang.tr("غير متاح", "Unavailable")}")
-            }
-        }
-        if (amounts.hasReturns && amounts.returnedExact != null) {
-            sb.appendLine("${lang.tr("المرتجع", "Returned")}: ${fmtMoney(amounts.returnedExact)}")
-        }
-        sb.appendLine("${lang.tr("المتبقي بالذمة", "Balance Due on Account")}: ${fmtMoney(amounts.remainingDueExact)}")
-    }
-    return sb.toString().trim()
-}
-
-/**
- * Calculates the actual settled (paid) monetary portion of an invoice record.
- *
- * For server-backed records (with authoritative server paid/returned/payment_status), returns
- * the exact server-reported paid amount rounded to 2dp (never conflating returns with payments).
- * For legacy/demo invoices without server fields, uses net minus remaining debt (or net when settled).
- */
-fun computeInvoiceSettledPaidPortion(inv: InvoiceRecord): Double {
-    if (inv.serverPaidExact != null || inv.serverReturnedExact != null || inv.serverPaymentStatus != null) {
-        return inv.settledPaidExact.setScale(2, RoundingMode.HALF_UP).toDouble()
-    }
-    val net = BigDecimal(inv.netTotalIls.toString())
-    val debt = if (inv.isPaidInFull || inv.remainingDebitIls <= 0.005) {
-        BigDecimal.ZERO
-    } else {
-        BigDecimal(inv.remainingDebitIls.toString())
-    }
-    return net.subtract(debt).max(BigDecimal.ZERO).setScale(2, RoundingMode.HALF_UP).toDouble()
-}
-
-/**
- * Calculates the total settled paid amount for a list of invoice records.
- */
-fun calculateFilteredInvoicesPaidTotalIls(invoices: List<InvoiceRecord>): Double {
-    return invoices.fold(BigDecimal.ZERO) { acc, inv ->
-        acc.add(BigDecimal(computeInvoiceSettledPaidPortion(inv).toString()))
-    }.setScale(2, RoundingMode.HALF_UP).toDouble()
-}
-
-@Composable
-fun InvoicesHistoryScreen(
-    state: TraderUiState,
-    onOpenInvoice: (InvoiceRecord) -> Unit,
-    onStartNewSale: () -> Unit,
-    onLoadMore: () -> Unit = {}
-) {
-    val lang = state.language
-    var searchQuery by remember { mutableStateOf("") }
-    var selectedFilter by remember { mutableStateOf(InvoiceHistoryFilter.ALL) }
-
-    val paidCount = remember(state.invoices) {
-        state.invoices.count {
-            it.paymentStatus == InvoicePaymentStatus.PAID_CASH ||
-                it.paymentStatus == InvoicePaymentStatus.PAID
-        }
-    }
-    val partialCount = remember(state.invoices) {
-        state.invoices.count { it.paymentStatus == InvoicePaymentStatus.PARTIAL }
-    }
-    val creditCount = remember(state.invoices) {
-        state.invoices.count { it.paymentStatus == InvoicePaymentStatus.ON_CREDIT }
-    }
-    val settledCount = remember(state.invoices) {
-        state.invoices.count { it.paymentStatus == InvoicePaymentStatus.SETTLED }
-    }
-
-    val filteredInvoices = remember(state.invoices, searchQuery, selectedFilter, lang, state.currentSession.isDemoSession) {
-        val q = TraderUiState.normalizeForSearch(WesternFormatters.sanitizeWesternDigits(searchQuery.trim()))
-        state.invoices.filter { inv ->
-            val matchesStatus = when (selectedFilter) {
-                InvoiceHistoryFilter.ALL -> true
-                InvoiceHistoryFilter.PAID -> inv.paymentStatus == InvoicePaymentStatus.PAID_CASH ||
-                    inv.paymentStatus == InvoicePaymentStatus.PAID
-                InvoiceHistoryFilter.PARTIAL -> inv.paymentStatus == InvoicePaymentStatus.PARTIAL
-                InvoiceHistoryFilter.ON_CREDIT -> inv.paymentStatus == InvoicePaymentStatus.ON_CREDIT
-                InvoiceHistoryFilter.SETTLED -> inv.paymentStatus == InvoicePaymentStatus.SETTLED
-            }
-            if (!matchesStatus) return@filter false
-            if (q.isEmpty()) return@filter true
-
-            val invCodeStr = TraderUiState.normalizeForSearch(inv.documentReference(lang, state.currentSession.isDemoSession))
-            val noteNorm = TraderUiState.normalizeForSearch(inv.customerNote)
-            val hasMatchingItem = inv.items.any { item ->
-                TraderUiState.normalizeForSearch(item.product.nameAr).contains(q) ||
-                    TraderUiState.normalizeForSearch(item.product.nameEn).contains(q)
-            }
-            invCodeStr.contains(q) ||
-                noteNorm.contains(q) ||
-                inv.timestamp.contains(q) ||
-                hasMatchingItem
-        }
-    }
-
-    val filteredPaidTotalExact = remember(filteredInvoices) {
-        filteredInvoices.fold(BigDecimal.ZERO) { acc, inv -> acc.add(inv.settledPaidExact) }
-    }
-
-    val allReturnsKnown = remember(filteredInvoices) {
-        filteredInvoices.isNotEmpty() && filteredInvoices.all { it.serverReturnedExact != null }
-    }
-
-    val filteredReturnedTotalExact = remember(filteredInvoices, allReturnsKnown) {
-        if (!allReturnsKnown) BigDecimal.ZERO
-        else filteredInvoices.fold(BigDecimal.ZERO) { acc, inv ->
-            acc.add(inv.serverReturnedExact ?: BigDecimal.ZERO)
-        }
-    }
-
-    val filteredCreditTotalExact = remember(filteredInvoices) {
-        filteredInvoices.filter {
-            (!it.isPaidInFull || it.serverPaymentStatus == "PARTIAL" || it.serverPaymentStatus == "ON_CREDIT") &&
-                it.remainingDebitExact.signum() > 0
-        }.fold(BigDecimal.ZERO) { acc, inv -> acc.add(inv.remainingDebitExact) }
-    }
-
-    val filteredTotalExact = remember(filteredInvoices) {
-        filteredInvoices.fold(BigDecimal.ZERO) { acc, inv -> acc.add(inv.netTotalExact) }
-    }
-
-    val singleViewCurrency = remember(filteredInvoices, state.businessInfo.defaultCurrency) {
-        if (filteredInvoices.isEmpty()) {
-            state.businessInfo.defaultCurrency.trim().takeIf { it.isNotEmpty() }
-        } else {
-            val currencies = filteredInvoices.mapNotNull { it.normalizedCurrency }.distinct()
-            val hasMissing = filteredInvoices.any { it.normalizedCurrency == null }
-            if (!hasMissing && currencies.size == 1) currencies.single() else null
-        }
-    }
-
-    val shiftCurrency = state.liveShiftSummary?.currency?.trim()?.takeIf { it.isNotEmpty() }
-        ?: state.businessInfo.defaultCurrency.trim().takeIf { it.isNotEmpty() }
-
-    val unavailableMultiOrMissingLabel = lang.tr(
-        "غير متاح (عملة غير محددة أو متعددة)",
-        "Unavailable (missing/mixed currency)"
-    )
-
-    val canViewReports = state.currentSession.canViewReports()
-    val isFiltered = selectedFilter != InvoiceHistoryFilter.ALL || searchQuery.isNotBlank()
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            .testTag("invoices_history_screen")
-    ) {
-        // Generous Attractive Card Hero (R2-SALES-HISTORY Canonical Pattern)
-        Surface(
-            shape = RoundedCornerShape(14.dp),
-            color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-            shadowElevation = 1.dp,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 8.dp)
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                // Header Top Row: Title, Store Identity & New Sale Action
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(
-                        modifier = Modifier.weight(1f),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = MaterialTheme.colorScheme.primaryContainer,
-                            modifier = Modifier.size(40.dp)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.ReceiptLong,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(24.dp)
-                                )
-                            }
-                        }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = lang.tr("سجل فواتير البيع", "Sales Invoices"),
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = "${state.businessInfo.name(lang)} • ${lang.tr("الوردية الحالية", "Current Shift")}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-
-                    FilledTonalButton(
-                        onClick = onStartNewSale,
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.heightIn(min = 48.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Add,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = lang.tr("بيع جديد", "New Sale"),
-                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
-                        )
-                    }
-                }
-
-                // Shift & Sales Summary Box (Tonal well with filter-responsive & permission-guarded totals)
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        // Row 1: Invoice Count (Truthfully scoped) & Sales/View Total
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            val countText = if (isFiltered) {
-                                lang.tr(
-                                    "${WesternFormatters.formatInt(filteredInvoices.size)} فاتورة بالعرض",
-                                    "${WesternFormatters.formatInt(filteredInvoices.size)} invoices in view"
-                                )
-                            } else if (canViewReports) {
-                                lang.tr(
-                                    "${WesternFormatters.formatInt(state.todayInvoiceCount)} فواتير مسجلة اليوم",
-                                    "${WesternFormatters.formatInt(state.todayInvoiceCount)} invoices recorded today"
-                                )
-                            } else {
-                                lang.tr(
-                                    "${WesternFormatters.formatInt(state.invoices.size)} فاتورة مسجلة",
-                                    "${WesternFormatters.formatInt(state.invoices.size)} invoices recorded"
-                                )
-                            }
-
-                            Text(
-                                text = countText,
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                val totalLabel = if (isFiltered) {
-                                    lang.tr("إجمالي المعروض: ", "Total in View: ")
-                                } else if (canViewReports) {
-                                    lang.tr("مبيعات اليوم: ", "Today's Sales: ")
-                                } else {
-                                    lang.tr("الإجمالي: ", "Total: ")
-                                }
-                                val totalValue = if (isFiltered || !canViewReports) {
-                                    if (filteredInvoices.isNotEmpty() && singleViewCurrency == null) {
-                                        unavailableMultiOrMissingLabel
-                                    } else {
-                                        WesternFormatters.formatReceiptMoneyBidi(filteredTotalExact, singleViewCurrency, lang)
-                                    }
-                                } else {
-                                    WesternFormatters.formatReceiptMoneyBidi(BigDecimal.valueOf(state.todaySalesTotalIls), shiftCurrency, lang)
-                                }
-
-                                Text(
-                                    text = totalLabel,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Text(
-                                    text = totalValue,
-                                    style = MaterialTheme.typography.titleMedium.copy(
-                                        fontWeight = FontWeight.Bold,
-                                        fontFamily = MonoFontFamily
-                                    ),
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                            }
-                        }
-
-                        // Row 2: Financial Breakdown (Truthful labels, responsive to filter or shift scope, guarded by permission)
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            if (isFiltered || !canViewReports) {
-                                // Filter-responsive ledger totals (Operational scope visible to all roles)
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Surface(
-                                        shape = CircleShape,
-                                        color = TraderTheme.financial.income,
-                                        modifier = Modifier.size(8.dp)
-                                    ) {}
-                                    val paidInViewValue = if (filteredInvoices.isNotEmpty() && singleViewCurrency == null) {
-                                        unavailableMultiOrMissingLabel
-                                    } else {
-                                        WesternFormatters.formatReceiptMoneyBidi(filteredPaidTotalExact, singleViewCurrency, lang)
-                                    }
-                                    Text(
-                                        text = "${lang.tr("مسدد بالعرض:", "Paid in View:")} $paidInViewValue",
-                                        style = MaterialTheme.typography.bodySmall.copy(
-                                            fontFamily = MonoFontFamily,
-                                            fontWeight = FontWeight.SemiBold
-                                        ),
-                                        color = TraderTheme.financial.income
-                                    )
-                                }
-
-                                if (filteredCreditTotalExact.signum() > 0) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        Surface(
-                                            shape = CircleShape,
-                                            color = TraderTheme.financial.warning,
-                                            modifier = Modifier.size(8.dp)
-                                        ) {}
-                                        val unpaidInViewValue = if (singleViewCurrency == null) {
-                                            unavailableMultiOrMissingLabel
-                                        } else {
-                                            WesternFormatters.formatReceiptMoneyBidi(filteredCreditTotalExact, singleViewCurrency, lang)
-                                        }
-                                        Text(
-                                            text = "${lang.tr("متبقي ذمم بالعرض:", "Unpaid in View:")} $unpaidInViewValue",
-                                            style = MaterialTheme.typography.bodySmall.copy(
-                                                fontFamily = MonoFontFamily,
-                                                fontWeight = FontWeight.SemiBold
-                                            ),
-                                            color = TraderTheme.financial.warning
-                                        )
-                                    }
-                                }
-                            } else {
-                                // Owner / Manager Default Unfiltered View: Real shift sales properties (truthfully labeled)
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Surface(
-                                        shape = CircleShape,
-                                        color = TraderTheme.financial.income,
-                                        modifier = Modifier.size(8.dp)
-                                    ) {}
-                                    val shiftCashExact = state.liveShiftSummary?.cashSales ?: BigDecimal.valueOf(state.shiftCashSalesIls)
-                                    Text(
-                                        text = "${lang.tr("مبيعات نقدية (وردية):", "Shift Cash Sales:")} ${WesternFormatters.formatReceiptMoneyBidi(shiftCashExact, shiftCurrency, lang)}",
-                                        style = MaterialTheme.typography.bodySmall.copy(
-                                            fontFamily = MonoFontFamily,
-                                            fontWeight = FontWeight.SemiBold
-                                        ),
-                                        color = TraderTheme.financial.income
-                                    )
-                                }
-
-                                val shiftCreditExact = BigDecimal.valueOf(state.shiftCreditSalesIls)
-                                if (shiftCreditExact.signum() > 0) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        Surface(
-                                            shape = CircleShape,
-                                            color = TraderTheme.financial.warning,
-                                            modifier = Modifier.size(8.dp)
-                                        ) {}
-                                        Text(
-                                            text = "${lang.tr("ذمم آجلة (وردية):", "Shift Credit Sales:")} ${WesternFormatters.formatReceiptMoneyBidi(shiftCreditExact, shiftCurrency, lang)}",
-                                            style = MaterialTheme.typography.bodySmall.copy(
-                                                fontFamily = MonoFontFamily,
-                                                fontWeight = FontWeight.SemiBold
-                                            ),
-                                            color = TraderTheme.financial.warning
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        if ((isFiltered || !canViewReports) && allReturnsKnown && filteredReturnedTotalExact.signum() > 0) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Surface(
-                                    shape = CircleShape,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(8.dp)
-                                ) {}
-                                val returnedInViewValue = if (singleViewCurrency == null) {
-                                    unavailableMultiOrMissingLabel
-                                } else {
-                                    WesternFormatters.formatReceiptMoneyBidi(filteredReturnedTotalExact, singleViewCurrency, lang)
-                                }
-                                Text(
-                                    text = "${lang.tr("مرتجع بالعرض:", "Returned in View:")} $returnedInViewValue",
-                                    style = MaterialTheme.typography.bodySmall.copy(
-                                        fontFamily = MonoFontFamily,
-                                        fontWeight = FontWeight.SemiBold
-                                    ),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // Search by invoice #, customer name, item name, or date
-                OutlinedTextField(
-                    value = searchQuery,
-                    onValueChange = { searchQuery = it },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("invoice_search_input"),
-                    placeholder = {
-                        Text(
-                            text = lang.tr(
-                                "ابحث برقم الفاتورة، اسم الزبون، الصنف أو التاريخ...",
-                                "Search invoice #, customer, item, or date..."
-                            ),
-                            style = MaterialTheme.typography.bodyMedium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    },
-                    leadingIcon = {
-                        Icon(
-                            imageVector = Icons.Default.Search,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                    },
-                    trailingIcon = {
-                        if (searchQuery.isNotEmpty()) {
-                            IconButton(onClick = { searchQuery = "" }) {
-                                Icon(
-                                    imageVector = Icons.Default.Clear,
-                                    contentDescription = lang.tr("مسح", "Clear")
-                                )
-                            }
-                        }
-                    },
-                    singleLine = true,
-                    shape = RoundedCornerShape(10.dp)
-                )
-
-                // Status Filter Chips (All / Paid Cash / Partial / On Credit)
-                LazyRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    item {
-                        FilterChip(
-                            selected = selectedFilter == InvoiceHistoryFilter.ALL,
-                            onClick = { selectedFilter = InvoiceHistoryFilter.ALL },
-                            label = {
-                                Text(
-                                    lang.tr(
-                                        "الكل (${WesternFormatters.formatInt(state.invoices.size)})",
-                                        "All (${WesternFormatters.formatInt(state.invoices.size)})"
-                                    )
-                                )
-                            },
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .testTag("invoice_filter_ALL")
-                        )
-                    }
-                    item {
-                        FilterChip(
-                            selected = selectedFilter == InvoiceHistoryFilter.PAID,
-                            onClick = { selectedFilter = InvoiceHistoryFilter.PAID },
-                            label = {
-                                Text(
-                                    lang.tr(
-                                        "مدفوع (${WesternFormatters.formatInt(paidCount)})",
-                                        "Paid (${WesternFormatters.formatInt(paidCount)})"
-                                    )
-                                )
-                            },
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .testTag("invoice_filter_PAID")
-                        )
-                    }
-                    item {
-                        FilterChip(
-                            selected = selectedFilter == InvoiceHistoryFilter.PARTIAL,
-                            onClick = { selectedFilter = InvoiceHistoryFilter.PARTIAL },
-                            label = {
-                                Text(
-                                    lang.tr(
-                                        "سداد جزئي (${WesternFormatters.formatInt(partialCount)})",
-                                        "Partial (${WesternFormatters.formatInt(partialCount)})"
-                                    )
-                                )
-                            },
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .testTag("invoice_filter_PARTIAL")
-                        )
-                    }
-                    item {
-                        FilterChip(
-                            selected = selectedFilter == InvoiceHistoryFilter.ON_CREDIT,
-                            onClick = { selectedFilter = InvoiceHistoryFilter.ON_CREDIT },
-                            label = {
-                                Text(
-                                    lang.tr(
-                                        "ذمة آجلة (${WesternFormatters.formatInt(creditCount)})",
-                                        "On Credit (${WesternFormatters.formatInt(creditCount)})"
-                                    )
-                                )
-                            },
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .testTag("invoice_filter_CREDIT")
-                        )
-                    }
-                    if (settledCount > 0 || selectedFilter == InvoiceHistoryFilter.SETTLED) {
-                        item {
-                            FilterChip(
-                                selected = selectedFilter == InvoiceHistoryFilter.SETTLED,
-                                onClick = { selectedFilter = InvoiceHistoryFilter.SETTLED },
-                                label = {
-                                    Text(
-                                        lang.tr(
-                                            "مرتجع / مسواة (${WesternFormatters.formatInt(settledCount)})",
-                                            "Returned / Settled (${WesternFormatters.formatInt(settledCount)})"
-                                        )
-                                    )
-                                },
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .testTag("invoice_filter_SETTLED")
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        // Invoices List
-        LazyColumn(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth(),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            if (filteredInvoices.isEmpty()) {
-                item {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 32.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Text(
-                                text = if (searchQuery.isNotBlank() || selectedFilter != InvoiceHistoryFilter.ALL) {
-                                    lang.tr("لا توجد فواتير مطابقة للبحث أو التصنيف", "No matching invoices found")
-                                } else {
-                                    lang.tr("لا توجد فواتير مسجلة", "No invoices recorded")
-                                },
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            if (searchQuery.isNotBlank() || selectedFilter != InvoiceHistoryFilter.ALL) {
-                                TextButton(
-                                    onClick = {
-                                        searchQuery = ""
-                                        selectedFilter = InvoiceHistoryFilter.ALL
-                                    }
-                                ) {
-                                    Text(lang.tr("عرض كل الفواتير", "Show All Invoices"))
-                                }
-                            }
-                        }
-                    }
-                }
-            } else {
-                items(filteredInvoices, key = { it.id }) { invoice ->
-                    RecentInvoiceCard(
-                        invoice = invoice,
-                        lang = lang,
-                        onClick = { onOpenInvoice(invoice) }
-                    )
-                }
-            }
-            if (state.liveInvoicesHasMore || state.liveInvoicesHasMoreGap) {
-                item {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 8.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        FilledTonalIconButton(
-                            onClick = onLoadMore,
-                            enabled = !state.isLiveInvoicesLoading,
-                            modifier = Modifier
-                                .sizeIn(minWidth = 48.dp, minHeight = 48.dp)
-                                .testTag("invoice_history_load_more_button"),
-                            shape = RoundedCornerShape(12.dp)
-                        ) {
-                            if (state.isLiveInvoicesLoading) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(24.dp),
-                                    strokeWidth = 2.dp,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                            } else {
-                                Icon(
-                                    imageVector = Icons.Default.ExpandMore,
-                                    contentDescription = lang.tr("تحميل المزيد من الفواتير", "Load more invoices"),
-                                    modifier = Modifier.size(24.dp)
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-

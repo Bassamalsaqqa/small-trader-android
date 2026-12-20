@@ -304,32 +304,8 @@ class MobileMerchantApiClient(
         }
     }
 
-    fun createProduct(
-        companyId: ServerUlid,
-        nameAr: String,
-        nameEn: String,
-        barcode: String,
-        priceIls: BigDecimal,
-        costIls: BigDecimal?,
-        unitId: ServerUlid?
-    ): Result<StrictJsonObject> {
-        val path = "/api/mobile/v1/companies/${companyId.value}/products"
-        val payload = buildString {
-            append("{")
-            append("\"name_ar\":\"").append(escapeJson(nameAr)).append("\",")
-            append("\"name_en\":\"").append(escapeJson(nameEn)).append("\",")
-            append("\"barcode\":\"").append(escapeJson(barcode)).append("\",")
-            append("\"price_ils\":\"").append(priceIls.setScale(2, RoundingMode.HALF_UP).toPlainString()).append("\"")
-            if (costIls != null) {
-                append(",\"cost_ils\":\"").append(costIls.setScale(2, RoundingMode.HALF_UP).toPlainString()).append("\"")
-            }
-            if (unitId != null) {
-                append(",\"base_unit_id\":\"").append(unitId.value).append("\"")
-            }
-            append("}")
-        }
-        return execute(HttpMethod.POST, path, body = payload, idempotencyKey = UUID.randomUUID().toString())
-    }
+    internal fun createProduct(companyId: ServerUlid, body: String, key: String): Result<StrictJsonObject> =
+        execute(HttpMethod.POST, "/api/mobile/v1/companies/${companyId.value}/products", body = body, idempotencyKey = key)
 
     fun changeSalePrice(
         companyId: ServerUlid,
