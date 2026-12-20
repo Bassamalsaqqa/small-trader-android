@@ -68,6 +68,24 @@ class ProductionOfflineSaleTest {
     private val fixedClockMillis = 1795600800000L
 
     @Test
+    fun offlineQueueSeparatesCurrenciesAndDoesNotSilentlyReinterpretCash() {
+        fun sale(amount: String, code: String, status: OutboxStatus) =
+            com.example.data.mobile.offline.PendingCashSale("LOCAL-1", BigDecimal(amount), code, status)
+        val summary = com.example.data.mobile.offline.OfflineQueueSummary(listOf(
+            sale("10.50", "ILS", OutboxStatus.CONFLICT),
+            sale("9.813", "JOD", OutboxStatus.AUTH_BLOCKED)
+        ))
+        assertEquals(BigDecimal("10.50"), summary.totals["ILS"])
+        assertEquals(BigDecimal("9.813"), summary.totals["JOD"])
+        assertFalse(summary.canSync)
+        assertEquals(BigDecimal("100.50"), com.example.ui.offlineDecimal("١٠٠٫٥٠", true))
+        assertEquals(BigDecimal("1.123456"), com.example.ui.offlineDecimal("1.123456", false))
+        for (raw in listOf("10,500", "١٬٢", "-2", "1.125", "1e3", "0", "1.", " ")) {
+            assertNull(com.example.ui.offlineDecimal(raw, true))
+        }
+    }
+
+    @Test
     fun test1_airplaneEquivalentNetworkOffCapture() = withFixture { server, file ->
         withDatabase(file) { db ->
             val outbox = outbox(db)
@@ -99,6 +117,7 @@ class ProductionOfflineSaleTest {
                 repo.isNetworkOffline = true
                 vm.setNetworkOffline(true)
                 vm.refreshOfflineLeaseState()
+                await(vm) { it.activeOfflineSaleLease != null && it.offlineQueue?.count == 0 }
 
                 // 4. Perform cash sale in airplane mode
                 val item = repo.getProducts().single()
@@ -125,6 +144,9 @@ class ProductionOfflineSaleTest {
                 // Assert outbox durability
                 assertEquals(1, repo.getPendingOfflineSalesCount())
                 assertEquals(BigDecimal("10.00"), repo.getPendingOfflineSalesTotal())
+                val counter = await(vm) { it.offlineQueue?.count == 1 }
+                assertEquals(0, BigDecimal("10.00").compareTo(counter.offlineQueue!!.totals.getValue(lease.currency)))
+                assertEquals(2, server.requestCount)
             } finally {
                 repo.close()
             }
@@ -895,12 +917,17 @@ class ProductionOfflineSaleTest {
                         customerNote = "", cashierNameAr = "User", cashierNameEn = "User")
                     assertTrue(runBlocking { repo.recordOfflineSale(invoice.copy(items = listOf(line.copy(taxRateExact = BigDecimal("15"))))) }.isFailure)
                     assertEquals(0, storage.getRecordsByScope(companyA, actor, device).size)
-                    runBlocking { repo.recordOfflineSale(invoice).getOrThrow() }
+                    val captured = runBlocking { repo.recordOfflineSale(invoice).getOrThrow() }
                     val record = storage.getRecordsByScope(companyA, actor, device).single()
                     val event = OfflineSaleEventV2.fromStrictJson(StrictJsonParser.parseObject(String(record.payloadBytes, Charsets.UTF_8)))
                     assertEquals(BigDecimal("0.125000"), event.lines.single().quantity.value)
                     assertEquals(BigDecimal(if (precision == 2) "0.150000" else "0.145000"), event.lines.single().lineTotal.value)
                     assertEquals(BigDecimal("0.020000"), event.lines.single().taxAmount.value)
+                    for (receipt in listOf(captured, repo.getPendingOfflineSales().single())) {
+                        val amounts = com.example.ui.screens.resolveReceiptAmounts(receipt, null)
+                        assertEquals(0, total.subtract(BigDecimal("0.02")).compareTo(amounts.subtotalExact))
+                        assertEquals(0, total.compareTo(amounts.netTotalExact))
+                    }
                 } finally { repo.close() }
             }
         }
@@ -1269,6 +1296,14 @@ class ProductionOfflineSaleTest {
                 val forwardDirectError = runCatching { storage.captureLeaseSale(lease, collidingOfflineEvent) {} }.exceptionOrNull()
                 assertTrue(forwardDirectError is IllegalArgumentException)
                 assertTrue(forwardDirectError!!.message!!.contains("conflicts with an online sale profile"))
+
+                // An offline restart uses a fresh event id. The unresolved online payment
+                // must still block this path, even if the caller bypasses the screen.
+                val fresh = ClientUuid.random()
+                val bypass = runBlocking { repo.recordOfflineSale(onlineInvoice.copy(id = fresh.value, clientEventId = fresh.value)) }
+                assertTrue("An unanswered online sale must be resolved before another sale", bypass.isFailure)
+                assertTrue(runCatching { storage.captureLeaseSale(lease, collidingOfflineEvent.copy(clientEventId = fresh)) {} }.isFailure)
+                assertNull(storage.getRecord(companyA, actor, device, fresh))
 
                 // Assert old canonical bytes, digest, and delivery state unchanged, zero lease budget charged, no new receipt.
                 val onlineAfter = checkNotNull(storage.getRecord(companyA, actor, device, sharedOnlineUuid))

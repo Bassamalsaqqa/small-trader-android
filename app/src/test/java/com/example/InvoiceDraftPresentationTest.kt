@@ -166,6 +166,45 @@ class InvoiceDraftPresentationTest {
     }
 
     @Test
+    fun uncertainPaymentShowsOriginalReferenceAndOneSafeAction() {
+        val reference = "9759ad10-2d71-4a6b-849b-167aaa51ca09"
+        val held = MerchantReadAdapter.toDomainInvoiceRecord(item("11.60", "posted")).copy(
+            serverInvoiceUlid = null, serverInvoiceNumber = null, serverLifecycleStatus = null,
+            serverPaymentStatus = null, outboxStatus = "unknown_ack", clientEventId = reference,
+            currency = "ILS", cashReceivedExact = BigDecimal("20"), changeReturnedExact = BigDecimal("8.40"),
+            hasLocalTenderDetails = true, taxExact = BigDecimal("1.60"), subtotalExact = BigDecimal("11.60"),
+            salePayloadDigest = "retained"
+        )
+        assertEquals(0, resolveReceiptAmounts(held, null).subtotalExact.compareTo(BigDecimal("10.00")))
+        val state = mutableStateOf(TraderUiState(activeReceipt = held, isPaymentUnverifiedHold = true))
+        var checks = 0
+        var acknowledgements = 0
+        compose.setContent {
+            SmallTraderTheme(isRtl = state.value.language.isRtl) {
+                com.example.ui.screens.SaleRecoveryScreen(state.value, { checks++ }, { acknowledgements++ })
+            }
+        }
+        for (lang in AppLanguage.entries) {
+            compose.runOnIdle { state.value = state.value.copy(language = lang, activeReceipt = held) }
+            compose.onNodeWithTag("held_sale_reference").assertTextEquals("\u2066$reference\u2069")
+            compose.onNodeWithTag("held_sale_amount").assertTextEquals("\u206611.60 ₪\u2069")
+            compose.onNodeWithTag("acknowledge_rejected_cash").assertDoesNotExist()
+            compose.onNodeWithTag("check_held_status_button").performScrollTo().performClick()
+            compose.runOnIdle { state.value = state.value.copy(isSubmittingSale = true) }
+            compose.onNodeWithTag("check_held_status_button").assertIsNotEnabled()
+            compose.runOnIdle {
+                state.value = state.value.copy(isSubmittingSale = false, activeReceipt = held.copy(outboxStatus = "rejected"))
+            }
+            compose.onNodeWithTag("check_held_status_button").assertDoesNotExist()
+            compose.onNodeWithTag("acknowledge_rejected_cash").performScrollTo().performClick()
+        }
+        compose.runOnIdle {
+            assertEquals(2, checks)
+            assertEquals(2, acknowledgements)
+        }
+    }
+
+    @Test
     fun provisionalReceiptsCannotBeMistakenForConfirmedSalesInEitherLanguage() {
         val posted = MerchantReadAdapter.toDomainInvoiceRecord(item("12.34", "posted"))
         val pending = posted.copy(serverInvoiceUlid = null, serverInvoiceNumber = null,

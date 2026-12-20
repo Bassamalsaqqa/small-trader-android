@@ -1564,6 +1564,12 @@ class OutboxRepositoryImpl(
             require(!requireLeaseAuthorization || leaseAuthority?.invoke(lease, event) == true) { "Offline lease authority changed during capture" }
             return@runInTransaction duplicate
         }
+        // A disconnected restart cannot clear an unanswered online checkout.
+        // Check inside the same transaction as numbering. A duplicate above
+        // remains readable without spending any more of the lease.
+        check(database.outboxDao().oldestHeldOnlineSaleId(
+            lease.companyId.value, lease.actorId.value, lease.deviceId.value
+        ) == null) { "Check the previous online payment before starting a new sale" }
         val (count, total) = getPendingOfflineSalesBudget(lease.companyId, lease.actorId, lease.deviceId, lease.leaseId)
         // Local immutable history includes confirmed and rejected cash. Sync never replenishes it.
         require(lease.postedSalesCount.toLong() + count + 1 <= lease.maxOfflineSalesCount) { "Offline sale count exhausted" }

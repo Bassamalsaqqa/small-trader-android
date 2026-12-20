@@ -377,9 +377,10 @@ class TraderViewModel(
                 checkoutErrorEn = null,
                 saleTaxOptions = emptyList(),
                 activeOfflineSaleLease = null,
-                pendingOfflineSalesCount = 0,
-                pendingOfflineSalesTotalExact = BigDecimal.ZERO,
-                rejectedCashSales = emptyList(),
+                offlineQueue = null,
+                offlineQueueUnavailable = false,
+                isOfflineSyncing = false,
+                offlineSyncFailed = false,
                 selectedCustomerId = null,
                 selectedProductForDetail = null,
                 selectedProductHistory = null,
@@ -2766,11 +2767,7 @@ class TraderViewModel(
 
     private fun showOfflineCompletedSale(receipt: InvoiceRecord) {
         commitCompletedSaleReceipt(receipt)
-        showBanner(
-            ar = "تم تسجيل البيع محلياً برقم إيصال مؤقت (${receipt.localReceiptNumber})",
-            en = "Sale recorded locally with pending receipt (${receipt.localReceiptNumber})",
-            isError = false
-        )
+        refreshOfflineLeaseState()
     }
 
     fun setOfflineSalesCapabilityEnabled(enabled: Boolean) {
@@ -2788,28 +2785,60 @@ class TraderViewModel(
         _uiState.update { it.copy(isNetworkOffline = isOffline) }
     }
 
+    private var offlineSummaryJob: Job? = null
+
     fun refreshOfflineLeaseState() {
-        if (repository !is ProductionTraderRepository) return
-        viewModelScope.launch {
-            val summary = repository.offlineQueueSummary()
-            val lease = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { repository.getActiveOfflineSaleLease() }
-            _uiState.update { current -> current.copy(
-                isOfflineSalesCapabilityEnabled = repository.isOfflineSalesCapabilityEnabled,
-                isNetworkOffline = repository.isNetworkOffline,
-                activeOfflineSaleLease = lease,
-                pendingOfflineSalesCount = summary.count,
-                pendingOfflineSalesTotalExact = summary.total,
-                rejectedCashSales = summary.rejected
-            ) }
+        if (repository !is ProductionTraderRepository || !ensureActiveScope()) return
+        val scope = repository.currentAuthScopeSnapshot()
+        offlineSummaryJob?.cancel()
+        offlineSummaryJob = viewModelScope.launch {
+            try {
+                val summary = repository.offlineQueueSummary()
+                val lease = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    repository.getActiveOfflineSaleLease()
+                }
+                if (!ensureActiveScope() || repository.currentAuthScopeSnapshot() != scope) return@launch
+                _uiState.update { current ->
+                    if (current.isScopeInvalidated) current else current.copy(
+                        isOfflineSalesCapabilityEnabled = repository.isOfflineSalesCapabilityEnabled,
+                        isNetworkOffline = repository.isNetworkOffline,
+                        activeOfflineSaleLease = lease,
+                        offlineQueue = summary,
+                        offlineQueueUnavailable = false
+                    )
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                if (ensureActiveScope() && repository.currentAuthScopeSnapshot() == scope) {
+                    _uiState.update { it.copy(offlineQueue = null, activeOfflineSaleLease = null, offlineQueueUnavailable = true) }
+                }
+            }
         }
     }
 
     fun syncOfflineSales() {
-        if (repository !is ProductionTraderRepository) return
+        if (repository !is ProductionTraderRepository || !ensureActiveScope()) return
+        val state = _uiState.value
+        if (state.isScopeInvalidated || state.isOfflineSyncing || state.isNetworkOffline ||
+            state.isSubmittingSale || state.isPaymentUnverifiedHold || state.offlineQueue?.canSync != true) return
+        val scope = repository.currentAuthScopeSnapshot()
+        if (!_uiState.compareAndSet(state, state.copy(isOfflineSyncing = true, offlineSyncFailed = false))) return
         viewModelScope.launch {
-            _uiState.update { it.copy(isOfflineSyncing = true) }
-            val res = repository.syncOfflineSales()
-            _uiState.update { it.copy(isOfflineSyncing = false, offlineSyncSummary = res.getOrNull()?.summary) }
+            val failed = try {
+                val batch = repository.syncOfflineSales().getOrThrow()
+                batch.authBlocked || batch.membershipDenied || batch.stoppedEarly || batch.timeoutCount > 0
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                true
+            }
+            if (!ensureActiveScope() || repository.currentAuthScopeSnapshot() != scope) return@launch
+            _uiState.update { current ->
+                if (current.isScopeInvalidated) current else current.copy(
+                    isOfflineSyncing = false, offlineSyncFailed = failed, offlineQueue = null
+                )
+            }
             refreshOfflineLeaseState()
         }
     }

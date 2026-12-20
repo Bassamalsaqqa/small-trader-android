@@ -11,8 +11,10 @@ import com.example.data.mobile.readclient.TransportResponse
 import com.example.data.mobile.session.CoordinatorResult
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.unit.dp
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.DisposableEffect
@@ -118,6 +120,9 @@ fun AuthenticatedTraderApp(
         Box(
             modifier = modifier
                 .fillMaxSize()
+                .then(if (com.example.BuildConfig.OFFLINE_OWNER_PILOT) {
+                    Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+                } else Modifier)
                 .background(MaterialTheme.colorScheme.background)
         ) {
             when (uiState.phase) {
@@ -141,22 +146,26 @@ fun AuthenticatedTraderApp(
                     )
                 }
                 StaffWorkspacePhase.SIGN_IN -> {
-                    if (enterRestrictedOffline) RestrictedOfflineScreen(configuredOrigin,
+                    if (enterRestrictedOffline) RestrictedOfflineScreen(configuredOrigin, uiState.language,
                         onRetry = { enterRestrictedOffline = false; staffViewModel.restoreSession() },
                         onLogout = { enterRestrictedOffline = false; staffViewModel.logout() })
-                    else androidx.compose.foundation.layout.Column {
-                        if (com.example.BuildConfig.OFFLINE_OWNER_PILOT) androidx.compose.material3.TextButton(
-                            onClick = { enterRestrictedOffline = true }) {
-                            androidx.compose.material3.Text("Restricted offline capture / البيع دون اتصال بصلاحية محدودة")
+                    else Column {
+                        if (com.example.BuildConfig.OFFLINE_OWNER_PILOT) {
+                            TextButton(
+                                onClick = { enterRestrictedOffline = true },
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                            ) {
+                                Text(uiState.language.tr("فتح المبيعات دون اتصال", "Open offline sales"))
+                            }
                         }
-                    StaffSignInScreen(
-                        uiState = uiState,
-                        onSignIn = { email, password, rememberSession ->
-                            staffViewModel.signIn(email, password, rememberSession = rememberSession)
-                        },
-                        onToggleLanguage = { staffViewModel.toggleLanguage() },
-                        onToggleTheme = { staffViewModel.toggleTheme() }
-                    )
+                        StaffSignInScreen(
+                            uiState = uiState,
+                            onSignIn = { email, password, rememberSession ->
+                                staffViewModel.signIn(email, password, rememberSession = rememberSession)
+                            },
+                            onToggleLanguage = { staffViewModel.toggleLanguage() },
+                            onToggleTheme = { staffViewModel.toggleTheme() }
+                        )
                     }
                 }
                 StaffWorkspacePhase.MFA_REQUIRED -> {
@@ -222,7 +231,7 @@ fun AuthenticatedTraderApp(
                             return@Box
                         }
 
-                        androidx.compose.foundation.layout.Column {
+                        Column {
                             if (com.example.BuildConfig.OFFLINE_OWNER_PILOT) {
                                 OfflinePilotControls(trader.repository, trader.model)
                             }
@@ -254,7 +263,7 @@ fun AuthenticatedTraderApp(
                 }
                 StaffWorkspacePhase.OFFLINE_ERROR -> {
                     if (com.example.BuildConfig.OFFLINE_OWNER_PILOT) {
-                        RestrictedOfflineScreen(configuredOrigin,
+                        RestrictedOfflineScreen(configuredOrigin, uiState.language,
                             onRetry = { staffViewModel.restoreSession() }, onLogout = { staffViewModel.logout() })
                     } else StaffOfflineScreen(
                         category = uiState.offlineErrorMessage,

@@ -39,6 +39,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ExpandMore
@@ -266,14 +267,14 @@ fun ReceiptScreen(
                     ) {
                         Surface(
                             shape = CircleShape,
-                            color = TraderTheme.financial.incomeContainer,
-                            modifier = Modifier.size(56.dp)
+                            color = if (document.provisional) MaterialTheme.colorScheme.surfaceVariant else TraderTheme.financial.incomeContainer,
+                            modifier = Modifier.size(48.dp)
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
-                                    imageVector = Icons.Default.CheckCircle,
+                                    imageVector = if (document.provisional) Icons.Default.Schedule else Icons.Default.CheckCircle,
                                     contentDescription = null,
-                                    tint = TraderTheme.financial.income,
+                                    tint = if (document.provisional) MaterialTheme.colorScheme.onSurfaceVariant else TraderTheme.financial.income,
                                     modifier = Modifier.size(32.dp)
                                 )
                             }
@@ -296,19 +297,19 @@ fun ReceiptScreen(
                             textAlign = TextAlign.Center
                         )
 
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            StitchBadge(
-                                text = document.number,
-                                tone = if (document.provisional) StitchBadgeTone.WARNING else StitchBadgeTone.PRIMARY
-                            )
+                        if (document.provisional) {
                             Text(
-                                text = "•",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                if (receipt.outboxStatus == "pending") lang.tr(
+                                    "محفوظ على الجهاز، بانتظار الإرسال",
+                                    "Saved on this device, waiting to send"
+                                ) else saleDeliveryLabel(lang, receipt.outboxStatus, local = true).orEmpty(),
+                                style = MaterialTheme.typography.bodyLarge,
+                                textAlign = TextAlign.Center
                             )
+                            Text("\u2066${document.number}\u2069", style = MaterialTheme.typography.bodyMedium,
+                                modifier = Modifier.testTag("provisional_sale_reference"))
+                        } else {
+                            Text(text = document.number, style = MaterialTheme.typography.titleMedium)
                             StitchBadge(
                                 text = when {
                                     amounts.settlementKind == ReceiptSettlementKind.PAID_CASH && !amounts.hasReturns -> lang.tr("نقداً", "Cash")
@@ -354,10 +355,7 @@ fun ReceiptScreen(
                             modifier = Modifier.weight(1f),
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Text(
                                     text = document.number,
                                     style = MaterialTheme.typography.labelLarge.copy(
@@ -366,7 +364,7 @@ fun ReceiptScreen(
                                     ),
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
-                                StitchBadge(
+                                if (!document.provisional) StitchBadge(
                                     text = when {
                                         amounts.settlementKind == ReceiptSettlementKind.PAID_CASH && !amounts.hasReturns -> lang.tr("مدفوع نقداً", "Paid Cash")
                                         amounts.settlementKind == ReceiptSettlementKind.PAID_CASH -> lang.tr("نقداً ومرتجع", "Paid Cash & Returned")
@@ -388,10 +386,7 @@ fun ReceiptScreen(
                                     }
                                 )
                                 if (document.provisional) {
-                                    StitchBadge(
-                                        text = lang.tr("قيد المزامنة", "Pending Sync"),
-                                        tone = StitchBadgeTone.WARNING
-                                    )
+                                    Text(document.warning.orEmpty(), style = MaterialTheme.typography.titleMedium)
                                 }
                             }
                             val settledPaidLabel = WesternFormatters.formatReceiptMoneyBidi(amounts.paidExact, displayCurrency, lang)
@@ -401,6 +396,7 @@ fun ReceiptScreen(
                             val isFullAmountPaid = amounts.paidExact.compareTo(amounts.netTotalExact) >= 0
                             Text(
                                 text = when {
+                                    document.provisional -> saleDeliveryLabel(lang, receipt.outboxStatus, local = true).orEmpty()
                                     amounts.settlementKind == ReceiptSettlementKind.PAID_CASH && !amounts.hasReturns && isFullAmountPaid -> lang.tr(
                                         "مسددة نقداً بالكامل ($displayNetTotal) بتاريخ ${document.date}",
                                         "Paid in full (Cash $displayNetTotal) on ${document.date}"
@@ -1710,6 +1706,7 @@ private fun InvoiceReceiptDocumentCard(
             Surface(
                 shape = RoundedCornerShape(8.dp),
                 color = when {
+                    document.provisional -> MaterialTheme.colorScheme.surfaceVariant
                     isPaidCash -> TraderTheme.financial.incomeContainer
                     isPaidFull -> TraderTheme.financial.incomeContainer
                     isPartial -> TraderTheme.financial.warningContainer
@@ -1740,6 +1737,7 @@ private fun InvoiceReceiptDocumentCard(
                         },
                         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
                         color = when {
+                            document.provisional -> MaterialTheme.colorScheme.onSurfaceVariant
                             isPaidCash -> TraderTheme.financial.income
                             isPaidFull -> TraderTheme.financial.income
                             isPartial -> TraderTheme.financial.warning
@@ -1756,6 +1754,7 @@ private fun InvoiceReceiptDocumentCard(
                             fontWeight = FontWeight.Bold
                         ),
                         color = when {
+                            document.provisional -> MaterialTheme.colorScheme.onSurfaceVariant
                             isPaidCash -> TraderTheme.financial.income
                             isPaidFull -> TraderTheme.financial.income
                             isPartial -> TraderTheme.financial.warning
@@ -1918,6 +1917,7 @@ private fun InvoiceReceiptDocumentCard(
                         DocumentMetaRow(
                             label = lang.tr("طريقة السداد:", "Settlement:"),
                             value = when {
+                                document.provisional -> saleDeliveryLabel(lang, receipt.outboxStatus, local = true).orEmpty()
                                 isPaidCash && amounts.hasReturns -> lang.tr("سداد نقدي ومرتجع (مسواة)", "Paid Cash & Returned (Settled)")
                                 isPaidCash && !isFullAmountPaid && amounts.returnedExact == null -> lang.tr("سداد نقدي (مسواة)", "Paid Cash (Settled)")
                                 isPaidCash -> lang.tr("مدفوع نقداً بالكامل", "Paid in Full (Cash)")
@@ -2131,45 +2131,6 @@ private fun DocumentMetaRow(
     }
 }
 
-internal enum class ReceiptSettlementKind {
-    PAID_CASH,
-    PAID_NON_CASH,
-    SETTLED_BY_RETURN,
-    SETTLED_NO_PAYMENT,
-    PARTIAL,
-    ON_CREDIT,
-    UNISSUED
-}
-
-internal data class ResolvedReceiptAmounts(
-    val txCurrency: String?,
-    val settlementKind: ReceiptSettlementKind,
-    val isCashFull: Boolean,
-    val isPaidInFull: Boolean,
-    val isPartial: Boolean,
-    val hasReturns: Boolean,
-    val isVoid: Boolean,
-    val documentLifecycle: ReceiptDocumentLifecycle,
-    val subtotalExact: BigDecimal,
-    val discountExact: BigDecimal,
-    val taxExact: BigDecimal?,
-    val netTotalExact: BigDecimal,
-    val paidExact: BigDecimal,
-    val returnedExact: BigDecimal?,
-    val remainingDueExact: BigDecimal
-) {
-    val canIssueDocument: Boolean get() = documentLifecycle == ReceiptDocumentLifecycle.LOCAL ||
-        documentLifecycle == ReceiptDocumentLifecycle.POSTED || documentLifecycle == ReceiptDocumentLifecycle.VOID
-
-    fun unissuedLabel(lang: AppLanguage): String? = when (documentLifecycle) {
-        ReceiptDocumentLifecycle.DRAFT -> lang.tr("مسودة فاتورة — غير مرحّلة", "Draft invoice — not posted")
-        ReceiptDocumentLifecycle.UNKNOWN -> lang.tr("حالة الفاتورة غير متاحة", "Invoice status unavailable")
-        else -> null
-    }
-}
-
-internal enum class ReceiptDocumentLifecycle { LOCAL, DRAFT, POSTED, VOID, UNKNOWN }
-
 @Composable
 private fun ReceiptDetailRetry(lang: AppLanguage, loading: Boolean, retry: () -> Unit) {
     OutlinedButton(
@@ -2180,97 +2141,6 @@ private fun ReceiptDetailRetry(lang: AppLanguage, loading: Boolean, retry: () ->
         Text(if (loading) lang.tr("جارٍ تحميل التفاصيل…", "Loading details…")
             else lang.tr("إعادة تحميل التفاصيل", "Reload details"))
     }
-}
-
-internal fun matchingReceiptDetail(receipt: InvoiceRecord, detail: LiveInvoiceRecord?): LiveInvoiceRecord? =
-    // A shared local id cannot override two conflicting server identities.
-    detail?.takeIf { (it.serverInvoiceUlid ?: it.id) == (receipt.serverInvoiceUlid ?: receipt.id) }
-
-internal fun canShowDirectLocalCashTender(
-    receipt: InvoiceRecord,
-    amounts: ResolvedReceiptAmounts
-): Boolean = receipt.hasLocalTenderDetails &&
-    amounts.isCashFull &&
-    !amounts.hasReturns &&
-    receipt.cashReceivedExact.subtract(receipt.changeReturnedExact).compareTo(amounts.paidExact) == 0
-
-internal fun resolveReceiptAmounts(
-    receipt: InvoiceRecord,
-    liveDetail: LiveInvoiceRecord?
-): ResolvedReceiptAmounts {
-    val txCurrency = liveDetail?.currency?.trim()?.takeIf { it.isNotEmpty() }
-        ?: receipt.normalizedCurrency
-    val netTotal = liveDetail?.totalExact ?: receipt.netTotalExact
-    val paid = liveDetail?.paidExact ?: receipt.settledPaidExact
-    val returned = if (liveDetail != null) liveDetail.returnedExact else receipt.serverReturnedExact
-    val remaining = liveDetail?.remainingDebitExact ?: receipt.remainingDebitExact
-    val hasReturns = returned != null && returned.signum() > 0
-    val hasRemaining = remaining.signum() > 0
-    val lifecycle = when (liveDetail?.status ?: receipt.serverLifecycleStatus) {
-        "draft" -> ReceiptDocumentLifecycle.DRAFT
-        "posted" -> ReceiptDocumentLifecycle.POSTED
-        "void" -> ReceiptDocumentLifecycle.VOID
-        else -> if (liveDetail != null || receipt.serverInvoiceUlid != null || receipt.serverPaymentStatus != null) {
-            ReceiptDocumentLifecycle.UNKNOWN
-        } else ReceiptDocumentLifecycle.LOCAL
-    }
-    val isVoid = lifecycle == ReceiptDocumentLifecycle.VOID
-
-    val settlementKind = when {
-        lifecycle == ReceiptDocumentLifecycle.DRAFT || lifecycle == ReceiptDocumentLifecycle.UNKNOWN -> ReceiptSettlementKind.UNISSUED
-        isVoid -> ReceiptSettlementKind.ON_CREDIT
-        liveDetail != null -> when {
-            !hasRemaining && liveDetail.isPaidInFull -> when {
-                paid.signum() > 0 -> if (liveDetail.isFullCashSale) ReceiptSettlementKind.PAID_CASH else ReceiptSettlementKind.PAID_NON_CASH
-                hasReturns -> ReceiptSettlementKind.SETTLED_BY_RETURN
-                netTotal.signum() <= 0 -> ReceiptSettlementKind.PAID_CASH
-                else -> ReceiptSettlementKind.SETTLED_NO_PAYMENT
-            }
-            paid.signum() > 0 || liveDetail.paymentStatus == "PARTIAL" -> ReceiptSettlementKind.PARTIAL
-            else -> ReceiptSettlementKind.ON_CREDIT
-        }
-        else -> when {
-            receipt.serverPaymentStatus == "ON_CREDIT" -> ReceiptSettlementKind.ON_CREDIT
-            receipt.serverPaymentStatus == "PARTIAL" -> ReceiptSettlementKind.PARTIAL
-            receipt.isPaidInFull || !hasRemaining -> when {
-                paid.signum() > 0 -> if (receipt.serverPaymentStatus == "PAID_CASH" ||
-                    (receipt.serverPaymentStatus == null && receipt.paymentStatus == InvoicePaymentStatus.PAID_CASH)
-                ) {
-                    ReceiptSettlementKind.PAID_CASH
-                } else {
-                    ReceiptSettlementKind.PAID_NON_CASH
-                }
-                hasReturns -> ReceiptSettlementKind.SETTLED_BY_RETURN
-                netTotal.signum() <= 0 -> ReceiptSettlementKind.PAID_CASH
-                else -> ReceiptSettlementKind.SETTLED_NO_PAYMENT
-            }
-            receipt.paymentStatus == InvoicePaymentStatus.PARTIAL -> ReceiptSettlementKind.PARTIAL
-            else -> ReceiptSettlementKind.ON_CREDIT
-        }
-    }
-
-    val isPaidFull = settlementKind == ReceiptSettlementKind.PAID_CASH ||
-        settlementKind == ReceiptSettlementKind.PAID_NON_CASH
-    val isCashFull = settlementKind == ReceiptSettlementKind.PAID_CASH
-    val isPartial = settlementKind == ReceiptSettlementKind.PARTIAL
-
-    return ResolvedReceiptAmounts(
-        txCurrency = txCurrency,
-        settlementKind = settlementKind,
-        isCashFull = isCashFull,
-        isPaidInFull = isPaidFull,
-        isPartial = isPartial,
-        hasReturns = hasReturns,
-        isVoid = isVoid,
-        documentLifecycle = lifecycle,
-        subtotalExact = liveDetail?.subtotalExact ?: receipt.subtotalExact,
-        discountExact = liveDetail?.discountExact ?: receipt.discountExact,
-        taxExact = liveDetail?.taxExact ?: receipt.taxExact,
-        netTotalExact = netTotal,
-        paidExact = paid,
-        returnedExact = returned,
-        remainingDueExact = remaining
-    )
 }
 
 private fun buildPlainTextDocument(

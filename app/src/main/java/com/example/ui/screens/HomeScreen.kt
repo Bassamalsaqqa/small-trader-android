@@ -1080,16 +1080,13 @@ fun RecentInvoiceRow(
     onClick: () -> Unit
 ) {
     val txCurrency = invoice.normalizedCurrency
-    val paidAmount = if (invoice.serverPaidExact != null || !invoice.hasLocalTenderDetails) {
-        invoice.settledPaidExact
-    } else {
-        invoice.cashReceivedExact
-    }
+    val paidAmount = invoice.settledPaidExact
     val returnedAmount = invoice.serverReturnedExact
     val hasReturns = returnedAmount != null && returnedAmount.signum() > 0
     val status = invoice.paymentStatus
     val isVoidRecord = invoice.serverLifecycleStatus == "void"
     val unissuedLabel = resolveReceiptAmounts(invoice, null).unissuedLabel(lang)
+        ?: saleDeliveryLabel(lang, invoice.outboxStatus, invoice.localReceiptNumber != null)
     val statusTone = if (unissuedLabel != null) StitchBadgeTone.NEUTRAL else when (status) {
         InvoicePaymentStatus.PAID_CASH, InvoicePaymentStatus.PAID -> StitchBadgeTone.SUCCESS
         InvoicePaymentStatus.PARTIAL -> StitchBadgeTone.WARNING

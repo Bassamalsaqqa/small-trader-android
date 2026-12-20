@@ -113,6 +113,8 @@ import com.example.model.CatalogDraft
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.example.data.mobile.outbox.OutboxStatus
+import com.example.data.mobile.offline.OfflineQueueSummary
+import com.example.data.mobile.offline.PendingCashSale
 import com.example.data.mobile.outbox.OutboxRecord
 import com.example.data.mobile.contract.PayloadDigest
 import kotlinx.coroutines.sync.Mutex
@@ -2629,23 +2631,20 @@ class ProductionTraderRepository(
         }
     }
 
-    data class OfflineQueueSummary(val count: Int, val total: BigDecimal, val rejected: List<InvoiceRecord>)
-
     @Volatile private var offlineQueueSummaryCache: Pair<List<OutboxRecord>, OfflineQueueSummary>? = null
 
     suspend fun offlineQueueSummary(): OfflineQueueSummary = withContext(ioDispatcher) {
         requireOfflineScope()
         val records = outboxRepository?.getOfflineQueueRecords(companyId, actorId, deviceId).orEmpty()
         offlineQueueSummaryCache?.takeIf { it.first === records }?.let { return@withContext it.second }
-        var total = BigDecimal.ZERO
-        val rejected = ArrayList<InvoiceRecord>()
-        for (record in records) {
-            val event = OfflineSaleEventV2.fromStrictJson(StrictJsonParser.parseObject(String(record.payloadBytes, StandardCharsets.UTF_8)))
-            total = total.add(event.payment.amountSettled.value)
-            if (record.status == OutboxStatus.CONFLICT) rejected.add(heldInvoice(record).withOutboxState(record))
+        val sales = records.map { record ->
+            val event = OfflineSaleEventV2.fromStrictJson(
+                StrictJsonParser.parseObject(String(record.payloadBytes, StandardCharsets.UTF_8))
+            )
+            PendingCashSale(event.localReceiptNumber, event.payment.amountSettled.value, event.currency, record.status)
         }
         requireOfflineScope()
-        OfflineQueueSummary(records.size, total, rejected).also { offlineQueueSummaryCache = records to it }
+        OfflineQueueSummary(sales).also { offlineQueueSummaryCache = records to it }
     }
 
     fun getPendingOfflineSales(): List<InvoiceRecord> {

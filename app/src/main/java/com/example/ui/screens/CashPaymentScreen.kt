@@ -45,7 +45,6 @@ import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PersonAddAlt1
 import androidx.compose.material.icons.filled.PersonSearch
 import androidx.compose.material.icons.filled.PriceCheck
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.AlertDialog
@@ -170,79 +169,7 @@ fun CashPaymentScreen(
     val errorMsg = state.checkoutErrorMessage
 
     if (state.isPaymentUnverifiedHold) {
-        Column(
-            modifier = Modifier.fillMaxSize().verticalScroll(scrollState)
-                .padding(horizontal = 16.dp, vertical = 12.dp).testTag("cash_payment_screen")
-        ) {
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.tertiaryContainer,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.5f)),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("held_sale_status_card")
-            ) {
-                Column(
-                    modifier = Modifier.padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Refresh,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.tertiary,
-                            modifier = Modifier.size(24.dp)
-                        )
-                        Text(
-                            text = if (state.activeReceipt?.outboxStatus == "rejected") lang.tr(
-                                "رُفض البيع — يلزم تأكيد معالجة النقد", "Sale rejected — cash handling needs acknowledgement"
-                            ) else lang.tr(
-                                "العملية قيد التحقق — يرجى الانتظار لتأكيد الدفع",
-                                "Payment pending verification — awaiting confirmation"
-                            ),
-                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
-                            color = MaterialTheme.colorScheme.onTertiaryContainer
-                        )
-                    }
-                    if (state.activeReceipt?.outboxStatus == "rejected") {
-                        Text(lang.tr(
-                            "رُفض البيع ولم تُصدر فاتورة. عالج النقد المستلم خارج التطبيق ثم أكد. هذا الإقرار لا يسجل دفعة أو استرداداً.",
-                            "Sale rejected; no invoice was issued. Handle any collected cash outside the app, then acknowledge. This records no payment or refund."
-                        ))
-                        Text(if (state.activeReceipt.hasLocalTenderDetails) lang.tr(
-                            "النقد المستلم: \u2066${state.activeReceipt.cashReceivedExact.toPlainString()}\u2069 — الباقي: \u2066${state.activeReceipt.changeReturnedExact.toPlainString()}\u2069",
-                            "Tender collected: \u2066${state.activeReceipt.cashReceivedExact.toPlainString()}\u2069 — change: \u2066${state.activeReceipt.changeReturnedExact.toPlainString()}\u2069"
-                        ) else lang.tr("تفاصيل النقد السابقة غير معروفة. تحقق منها بنفسك.", "Historical tender and change are unknown. Verify cash handling yourself."))
-                        Button(onClick = onAcknowledgeRejectedSale, enabled = !state.isSubmittingSale,
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("acknowledge_rejected_cash")) {
-                            Text(lang.tr("أؤكد معالجة النقد — العودة لتعديل البيع", "I have handled the cash — return to edit sale"))
-                        }
-                    }
-                    Button(
-                        onClick = onCheckHeldStatus,
-                        enabled = !state.isSubmittingSale,
-                        shape = RoundedCornerShape(8.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.tertiary,
-                            contentColor = MaterialTheme.colorScheme.onTertiary
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("check_held_status_button")
-                    ) {
-                        Text(
-                            text = if (state.isSubmittingSale) {
-                                lang.tr("جارٍ التحقق من الدفع…", "Checking payment status…")
-                            } else lang.tr("التحقق من حالة الدفع", "Check Payment Status"),
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
-                        )
-                    }
-                }
-            }
-        }
+        SaleRecoveryScreen(state, onCheckHeldStatus, onAcknowledgeRejectedSale)
         return
     }
 

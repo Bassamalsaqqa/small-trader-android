@@ -1,6 +1,7 @@
 package com.example.viewmodel
 
 import com.example.data.PurchaseHistoryStatus
+import com.example.data.mobile.offline.OfflineQueueSummary
 import com.example.data.mobile.contract.v2.OfflineSaleLease
 import com.example.data.mobile.contract.v2.PaymentDecimalConsistency
 import com.example.data.mobile.readclient.BootstrapTax
@@ -159,11 +160,10 @@ data class TraderUiState(
     val isOfflineSalesCapabilityEnabled: Boolean = false,
     val isNetworkOffline: Boolean = false,
     val activeOfflineSaleLease: OfflineSaleLease? = null,
-    val pendingOfflineSalesCount: Int = 0,
-    val pendingOfflineSalesTotalExact: java.math.BigDecimal = java.math.BigDecimal.ZERO,
-    val rejectedCashSales: List<InvoiceRecord> = emptyList(),
+    val offlineQueue: OfflineQueueSummary? = null,
+    val offlineQueueUnavailable: Boolean = false,
     val isOfflineSyncing: Boolean = false,
-    val offlineSyncSummary: String? = null,
+    val offlineSyncFailed: Boolean = false,
 
     // Invoices, Cash Shift & Accounting
     val invoices: List<InvoiceRecord> = emptyList(),
