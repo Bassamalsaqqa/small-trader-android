@@ -863,6 +863,50 @@ class BalanceAndCurrencyPresentationRegressionTest {
     }
 
     @Test
+    fun directoryResponseForAnotherCompanyCannotEnterPartySearchOrChangeVisibleRows() = runBlocking {
+        var foreign = false
+        val repo = partyRepo { request ->
+            val company = if (foreign) "01JCV8X9M2NQW3TYZ4R5S6789Z" else companyA.value
+            val name = if (foreign) "Wrong company" else "Local"
+            when {
+                request.path.endsWith("/customers") -> TransportResponse(200, emptyMap(),
+                    """{"company_id":"$company","generated_at":"2026-11-28T10:00:00Z","has_more":false,"next_cursor":null,"customers":[{"id":"${customerA.value}","name":"$name","phone":null,"code":"C-001","is_walk_in":false}]}""")
+                request.path.endsWith("/suppliers") -> TransportResponse(200, emptyMap(),
+                    """{"company_id":"$company","has_more":$foreign,"suppliers":[{"id":"${supplierA.value}","name":"$name","balance_owed":"25.00","advances":"0"}]}""")
+                else -> TransportResponse(404, emptyMap(), "{}")
+            }
+        }
+        repo.refreshCustomers().getOrThrow()
+        repo.refreshSuppliers().getOrThrow()
+        foreign = true
+        val failures = listOf(repo.searchSuppliers("Wrong"), repo.refreshSuppliers(),
+            repo.searchCustomers("Wrong"), repo.refreshCustomers()).map { it.isFailure }
+        assertEquals(List(4) { true }, failures)
+        assertEquals("Local", repo.getSuppliers().single().nameEn)
+        assertFalse(repo.suppliersHasMoreFlow.value)
+        assertEquals("Local", repo.getCustomers().single().nameEn)
+    }
+
+    @Test
+    fun revokingDirectoryAccessClearsCustomersAndDoesNotRestoreThemOnSync() = runBlocking {
+        val repo = partyRepo { request ->
+            if (request.path.endsWith("/customers/${customerA.value}")) TransportResponse(200, emptyMap(),
+                """{"id":"${customerA.value}","name":"Local customer","balance":"125.00"}""")
+            else TransportResponse(404, emptyMap(), "{}")
+        }
+        val vm = TraderViewModel(repo)
+        vm.switchUserSession(ownerSession)
+        val detail = repo.getCustomerDetail(customerA.value).getOrThrow()
+        awaitParty { vm.uiState.value.customers.any { it.id == customerA.value } }
+        vm.switchUserSession(ownerSession.copy(permissions = setOf("sales.invoice.create")))
+        assertTrue(vm.uiState.value.customers.isEmpty())
+        vm.syncFromRepository()
+        vm.selectCustomerForDetail(detail)
+        assertTrue(vm.uiState.value.customers.isEmpty())
+        assertNull(vm.uiState.value.selectedCustomerForDetail)
+    }
+
+    @Test
     fun collectionAfterBackUsesTheBalanceJustReadInCustomerDetail() = runBlocking {
         val id = customerA.value
         val balance = java.util.concurrent.atomic.AtomicInteger(120)

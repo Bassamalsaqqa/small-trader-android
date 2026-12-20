@@ -889,7 +889,10 @@ class PaymentOperationDurabilityAndRecoveryTest {
         deny: Boolean = false,
         rejectOther: Boolean = false,
         inspectFeedback: Boolean = false,
-        saveDuringVerification: Boolean = false
+        saveDuringVerification: Boolean = false,
+        verifyWhileOpen: Boolean = false,
+        balanceIncluded: Boolean = false,
+        finishSaveLast: Boolean = false
     ) {
         val party = if (supplierSide) "supplier" else "customer"
         val prefix = if (supplierSide) "supplier_pay" else "payment"
@@ -901,7 +904,14 @@ class PaymentOperationDurabilityAndRecoveryTest {
         val gate = CountDownLatch(1)
         val started = CountDownLatch(1)
         val verify = java.util.concurrent.atomic.AtomicBoolean(false)
-        val receipt = """{"id":"R-23","${party}_id":"$id","amount_exact":"80.000000","currency":"ILS","allocations":[]}"""
+        val saveStarted = CountDownLatch(1)
+        val saveGate = CountDownLatch(if (finishSaveLast) 1 else 0)
+        val balance = when {
+            !balanceIncluded -> ""
+            supplierSide -> ""","balance_owed":"235.00","advances":"15.00""""
+            else -> ""","balance":"220.00""""
+        }
+        val receipt = """{"id":"R-23","${party}_id":"$id","amount_exact":"80.000000","currency":"ILS","allocations":[]$balance}"""
         val transport = object : ReadClientTransport {
             override fun execute(request: TransportRequest): TransportResponse {
                 if (request.method == HttpMethod.POST && request.path.endsWith("/payments")) {
@@ -912,7 +922,14 @@ class PaymentOperationDurabilityAndRecoveryTest {
                     }
                     return TransportResponse(201, mapOf("Idempotency-Key" to "conflicting"), receipt)
                 }
+                if (request.method == HttpMethod.POST && request.path.endsWith("/customers")) {
+                    saveStarted.countDown()
+                    check(saveGate.await(15, TimeUnit.SECONDS))
+                    return TransportResponse(201, emptyMap(), """{"id":"${customerB.value}","name":"New customer","code":"C-42"}""")
+                }
                 if (request.method == HttpMethod.PUT && request.path.endsWith("/suppliers/$id")) {
+                    saveStarted.countDown()
+                    check(saveGate.await(15, TimeUnit.SECONDS))
                     return TransportResponse(200, emptyMap(), """{"id":"$id","name":"Updated vendor"}""")
                 }
                 if (!request.path.endsWith("/receipts/status")) return TransportResponse(404, emptyMap(), "{}")
@@ -929,7 +946,7 @@ class PaymentOperationDurabilityAndRecoveryTest {
         try {
             val vm = TraderViewModel(newRepo(RoomMerchantCommandStore(db, cryptoEngine), transport))
             if (saveDuringVerification) {
-                vm.switchUserSession(ownerSession.copy(permissions = ownerSession.permissions.orEmpty() + "vendors.manage"))
+                vm.switchUserSession(ownerSession.copy(permissions = ownerSession.permissions.orEmpty() + setOf("vendors.manage", "customers.manage")))
             }
             vm.setLanguage(AppLanguage.EN)
             fun open() {
@@ -966,9 +983,20 @@ class PaymentOperationDurabilityAndRecoveryTest {
             verify.set(true)
             composeTestRule.onNodeWithTag("${party}_verify_pending").performClick()
             waitFor { started.count == 0L }
+            fun saved() = if (supplierSide) vm.uiState.value.supplierFeedback?.en?.contains("Updated vendor") == true
+                else vm.uiState.value.lastCustomerPaymentMessageEn?.contains("New customer") == true
             if (saveDuringVerification) {
-                composeTestRule.runOnIdle { vm.saveSupplier(id, "Updated vendor", "", "") }
-                waitFor { vm.uiState.value.supplierFeedback?.en?.contains("Updated vendor") == true }
+                composeTestRule.runOnIdle {
+                    if (supplierSide) vm.saveSupplier(id, "Updated vendor", "", "")
+                    else vm.createCustomer("New customer", "", "")
+                }
+                if (finishSaveLast) waitFor { saveStarted.count == 0L }
+                else waitFor { saved() }
+            }
+            if (verifyWhileOpen) {
+                composeTestRule.runOnIdle { open() }
+                composeTestRule.waitForIdle()
+                amount.performScrollTo().assertTextContains("80.00").assertIsNotEnabled()
             }
             if (leaveForDetail) {
                 composeTestRule.runOnIdle {
@@ -980,6 +1008,18 @@ class PaymentOperationDurabilityAndRecoveryTest {
             gate.countDown()
             waitFor { !busy() }
             if (deny) assertEquals(original, operation()) else assertNotEquals(original, operation())
+            if (verifyWhileOpen) {
+                val state = vm.uiState.value
+                val due = if (supplierSide) state.selectedSupplierForDetail?.netBalanceExact
+                    else state.selectedCustomerForDetail?.balanceExact
+                if (balanceIncluded) assertEquals(BigDecimal("220.00"), due) else assertNull(due)
+                assertEquals(1, posts.get())
+                return
+            }
+            if (finishSaveLast) {
+                saveGate.countDown()
+                waitFor { saved() }
+            }
             if (leaveForDetail) {
                 val banner = if (supplierSide) "supplier_detail_feedback_banner" else "customer_payment_feedback_banner"
                 composeTestRule.onNodeWithTag(banner).assertDoesNotExist()
@@ -988,8 +1028,10 @@ class PaymentOperationDurabilityAndRecoveryTest {
             }
             composeTestRule.onNodeWithTag("${party}_action_feedback_banner").assertExists()
             if (saveDuringVerification) {
-                assertTrue(vm.uiState.value.supplierFeedback?.en?.contains("Updated vendor") == true)
-                composeTestRule.onNodeWithText("Updated supplier Updated vendor", substring = true).assertExists()
+                assertNotNull(if (supplierSide) vm.uiState.value.supplierPaymentCheck else vm.uiState.value.customerPaymentCheck)
+                assertTrue(saved())
+                val feedback = if (supplierSide) "Updated supplier Updated vendor" else "Added customer"
+                composeTestRule.onNodeWithText(feedback, substring = true).assertExists()
                 assertEquals(1, posts.get())
                 return
             }
@@ -1025,9 +1067,38 @@ class PaymentOperationDurabilityAndRecoveryTest {
             assertEquals(if (rejectOther) 2 else 1, posts.get())
         } finally {
             gate.countDown()
+            saveGate.countDown()
             db.close()
         }
     }
+
+    @Test
+    fun verificationRefreshesAnOpenCustomerBalance() =
+        verifyFromDirectory(supplierSide = false, verifyWhileOpen = true, balanceIncluded = true)
+
+    @Test
+    fun verificationRefreshesAnOffPageSupplierBalance() =
+        verifyFromDirectory(supplierSide = true, verifyWhileOpen = true, balanceIncluded = true)
+
+    @Test
+    fun verificationWithoutAnAmountRetiresTheOldCustomerBalance() =
+        verifyFromDirectory(supplierSide = false, verifyWhileOpen = true)
+
+    @Test
+    fun verificationWithoutAnAmountRetiresTheOldSupplierBalance() =
+        verifyFromDirectory(supplierSide = true, verifyWhileOpen = true)
+
+    @Test
+    fun verificationSurvivesAContactSaveThatFinishesLast() =
+        verifyFromDirectory(supplierSide = true, saveDuringVerification = true, finishSaveLast = true)
+
+    @Test
+    fun verificationSurvivesACustomerCreationThatFinishesLast() =
+        verifyFromDirectory(supplierSide = false, saveDuringVerification = true, finishSaveLast = true)
+
+    @Test
+    fun verificationPreservesACustomerCreatedWhileTheCheckWasPending() =
+        verifyFromDirectory(supplierSide = false, saveDuringVerification = true)
 
     @Test
     fun verificationPreservesAContactSavedWhileTheCheckWasPending() =
