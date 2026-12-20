@@ -82,8 +82,21 @@ private fun PaymentDialog(
     // A rejected payment gets a fresh idempotency key. Keep the merchant's correction in place.
     key(party, id, currency, minorUnits) {
         var edit by rememberSaveable(stateSaver = entrySaver) { mutableStateOf(PaymentEntry(if (isRecovering) "" else full.orEmpty())) }
-        // Unconfirmed operations are read only. Never save decrypted recovery content as editable UI state.
-        val entry = if (isRecovering) recovered ?: PaymentEntry("") else edit
+        var submittedAs by rememberSaveable { mutableStateOf<String?>(null) }
+        // A 422 replaces the key but leaves a correction on screen. A receipt
+        // confirmed while this dialog was closed must never restore as a new payment.
+        val rotated = submittedAs != null && submittedAs != operation
+        val clearCompleted = rotated && (inlineError == null || isRecovering)
+        if (rotated) SideEffect {
+            if (clearCompleted) edit = PaymentEntry("")
+            submittedAs = null
+        }
+        // Never save decrypted recovery content as editable UI state.
+        val entry = when {
+            isRecovering -> recovered ?: PaymentEntry("")
+            clearCompleted -> PaymentEntry("")
+            else -> edit
+        }
         val review = remember(entry, byId, isRecovering) { entry.review(party, byId, currency, minorUnits, isRecovering) }
         var waiting by remember { mutableStateOf(false) }
         var error by remember { mutableStateOf<String?>(null) }
@@ -119,11 +132,15 @@ private fun PaymentDialog(
         fun submit() {
             if (!valid || waiting || review.total == null) return
             waiting = true
+            submittedAs = operation
             error = null
             onPayment(review.total, entry.note, operation, review.requested) { failure ->
                 waiting = false
                 if (failure != null) error = failure.message.orEmpty()
-                else edit = PaymentEntry("")
+                else {
+                    edit = PaymentEntry("")
+                    submittedAs = null
+                }
             }
         }
 

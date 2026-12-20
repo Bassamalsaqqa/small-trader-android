@@ -44,17 +44,21 @@ internal data class DirectoryContact<T>(
     val balance: BigDecimal?,
     val aliases: List<String?>
 ) {
+    fun matchesPhone(digits: String): Boolean =
+        digits.isNotEmpty() && WesternFormatters.sanitizeWesternDigits(phone.orEmpty()).filter(Char::isDigit).contains(digits)
+
     fun matches(text: String): Boolean {
         val western = WesternFormatters.sanitizeWesternDigits(text)
-        val digits = western.filter(Char::isDigit)
-        val number = WesternFormatters.sanitizeWesternDigits(phone.orEmpty()).filter(Char::isDigit)
-        if (digits.isNotEmpty() && western.none(Char::isLetter) && number.contains(digits)) return true
+        if (matchesPhone(phoneDigits(western))) return true
         val query = TraderUiState.normalizeForSearch(western)
         return query.isNotBlank() && (aliases + code).any {
             it != null && TraderUiState.normalizeForSearch(it).contains(query)
         }
     }
 }
+
+private fun phoneDigits(text: String): String =
+    if (text.all { it.isDigit() || it in "+ ().-" }) text.filter(Char::isDigit) else ""
 
 private enum class BalanceGroup(val sign: Int?) { ALL(null), DUE(1), CREDIT(-1), SETTLED(0) }
 
@@ -96,10 +100,16 @@ internal fun <T> PartyDirectory(
     val filter = if (canReadBalance) selected else BalanceGroup.ALL
     val filtered = filter != BalanceGroup.ALL || query.isNotBlank()
     val showTotals = canReadBalance && !filtered && (!customer || state.currentSession.canViewReports())
-    val matches = remember(contacts, query, remote, results, current) {
+    val matches = remember(contacts, query, remote, results, current, failed, status) {
         when {
-            remote && !current -> emptyList()
-            remote && results != null -> results
+            remote && (!current || failed) -> emptyList()
+            remote && results != null -> {
+                // Earlier servers compare phone punctuation literally. Preserve
+                // matches already in this directory, with fresh server rows first.
+                val digits = phoneDigits(WesternFormatters.sanitizeWesternDigits(query.trim()))
+                if (digits.length < 3 || status == ReadStatus.FAILED) results
+                else (results + contacts.filter { it.matchesPhone(digits) }).distinctBy { it.id }
+            }
             query.isBlank() -> contacts
             else -> contacts.filter { it.matches(query.trim()) }
         }

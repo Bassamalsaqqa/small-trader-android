@@ -403,8 +403,10 @@ class TraderViewModel(
                 isQuickActionOpen = false,
                 isPaymentCollectionDialogOpen = false,
                 isCustomerPaymentSubmitting = false,
+                customerPaymentCheck = null,
                 customerPaymentError = null,
                 isSupplierPaymentSubmitting = false,
+                supplierPaymentCheck = null,
                 supplierPaymentError = null,
                 isAddCustomerDialogOpen = false,
                 isAddExpenseDialogOpen = false,
@@ -3041,6 +3043,7 @@ class TraderViewModel(
         _uiState.update {
             it.copy(
                 isPaymentCollectionDialogOpen = true,
+                customerPaymentCheck = null,
                 draftCustomerPaymentOperationId = draftId,
                 activeCustomerPaymentDraft = draftPayload,
                 isCustomerPaymentRecovering = recovering,
@@ -3061,6 +3064,7 @@ class TraderViewModel(
             state.copy(
                 selectedCustomerForDetail = freshCustomer,
                 isPaymentCollectionDialogOpen = true,
+                customerPaymentCheck = null,
                 draftCustomerPaymentOperationId = draftId,
                 activeCustomerPaymentDraft = draftPayload,
                 isCustomerPaymentRecovering = recovering,
@@ -3072,6 +3076,7 @@ class TraderViewModel(
     fun dismissCustomerFeedback() {
         _uiState.update {
             it.copy(
+                customerPaymentCheck = null,
                 lastCustomerPaymentMessageAr = null,
                 lastCustomerPaymentMessageEn = null
             )
@@ -3624,10 +3629,10 @@ class TraderViewModel(
                 val reads = if (confirmed) it.readStatus - screen else it.readStatus
                 if (supplier) it.copy(
                     readStatus = reads,
-                    lastSupplierActionMessageAr = ar, lastSupplierActionMessageEn = en
+                    supplierPaymentCheck = PaymentCheckMessage(ar, en)
                 ) else it.copy(
                     readStatus = reads,
-                    lastCustomerPaymentMessageAr = ar, lastCustomerPaymentMessageEn = en
+                    customerPaymentCheck = PaymentCheckMessage(ar, en)
                 )
             }
             if (confirmed) {
@@ -3644,6 +3649,7 @@ class TraderViewModel(
         val isRecovering = repository.isDraftRecovering("customer_payment")
         _uiState.update {
             it.copy(
+                customerPaymentCheck = null,
                 draftCustomerPaymentOperationId = draftId,
                 activeCustomerPaymentDraft = payload,
                 isCustomerPaymentRecovering = isRecovering,
@@ -3658,6 +3664,7 @@ class TraderViewModel(
         val isRecovering = repository.isDraftRecovering("supplier_payment")
         _uiState.update {
             it.copy(
+                supplierPaymentCheck = null,
                 draftSupplierPaymentOperationId = draftId,
                 activeSupplierPaymentDraft = payload,
                 isSupplierPaymentRecovering = isRecovering,
@@ -3719,6 +3726,7 @@ class TraderViewModel(
     fun dismissSupplierFeedback() {
         _uiState.update {
             it.copy(
+                supplierPaymentCheck = null,
                 lastSupplierActionMessageAr = null,
                 lastSupplierActionMessageEn = null,
                 isSupplierActionError = false

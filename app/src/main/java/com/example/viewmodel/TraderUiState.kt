@@ -55,6 +55,11 @@ enum class MissingProductEditStatus { CONFIRMED, UNCONFIRMED }
 
 enum class ReadStatus { LOADING, FAILED, READY }
 
+/** Directory checks can finish after navigation, including for inactive parties. */
+data class PaymentCheckMessage(val ar: String, val en: String) {
+    fun text(lang: AppLanguage) = if (lang == AppLanguage.AR) ar else en
+}
+
 data class TraderUiState(
     // Mobile V1 Merchant Live Read Authoritative Projections
     val liveHomeMetrics: com.example.data.mobile.merchantread.LiveHomeMetrics? = null,
@@ -202,6 +207,7 @@ data class TraderUiState(
     val activeCustomerPaymentDraft: com.example.data.mobile.contract.StrictJsonObject? = null,
     val isCustomerPaymentRecovering: Boolean = false,
     val isCustomerPaymentSubmitting: Boolean = false,
+    val customerPaymentCheck: PaymentCheckMessage? = null,
     val customerPaymentError: String? = null,
     val customerSettlementTargets: List<SettlementTarget> = emptyList(),
     val isLoadingCustomerSettlementTargets: Boolean = false,
@@ -221,6 +227,7 @@ data class TraderUiState(
     val activeSupplierPaymentDraft: com.example.data.mobile.contract.StrictJsonObject? = null,
     val isSupplierPaymentRecovering: Boolean = false,
     val isSupplierPaymentSubmitting: Boolean = false,
+    val supplierPaymentCheck: PaymentCheckMessage? = null,
     val supplierPaymentError: String? = null,
     val supplierSettlementTargets: List<SettlementTarget> = emptyList(),
     val isLoadingSupplierSettlementTargets: Boolean = false,
