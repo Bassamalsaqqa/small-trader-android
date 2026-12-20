@@ -91,6 +91,7 @@ interface SaleSyncCoordinator {
         batchSize: Int = 10,
         leaseDurationMillis: Long = 30_000L,
         onlyEventId: ClientUuid? = null,
+        offlineOnly: Boolean = false,
         // Deliver verified receipt identifiers in memory, separately from diagnostic counts.
         onConfirmed: (ServerSaleAck) -> Unit = {}
     ): SyncBatchResult
@@ -151,6 +152,7 @@ class SaleSyncCoordinatorImpl(
         batchSize: Int,
         leaseDurationMillis: Long,
         onlyEventId: ClientUuid?,
+        offlineOnly: Boolean,
         onConfirmed: (ServerSaleAck) -> Unit
     ): SyncBatchResult {
         require(batchSize in 1..OutboxRepository.MAX_BATCH_SIZE) {
@@ -180,7 +182,8 @@ class SaleSyncCoordinatorImpl(
                 deviceId = deviceId,
                 batchSize = batchSize,
                 leaseDurationMillis = leaseDurationMillis,
-                onlyEventId = onlyEventId
+                onlyEventId = onlyEventId,
+                offlineOnly = offlineOnly
             )
         } catch (e: QueueLockedException) {
             return SyncBatchResult(

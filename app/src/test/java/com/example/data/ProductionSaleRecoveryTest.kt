@@ -373,6 +373,24 @@ class ProductionSaleRecoveryTest {
                     repo.close()
                 }
             }
+            // A manual offline sync must not acquire or submit this online hold, even if
+            // the status endpoint would report that it has never received the event.
+            MockWebServer().use { pilot ->
+                pilot.start()
+                pilot.enqueue(json(status(eventId)))
+                pilot.enqueue(MockResponse().setResponseCode(503))
+                val sync = repository(pilot, outbox)
+                try {
+                    val result = runBlocking { sync.syncOfflineSales().getOrThrow() }
+                    assertEquals("Offline sync must leave online sales for the status check", 0, pilot.requestCount)
+                    assertEquals(0, result.recordsClaimed)
+                    val unchanged = requireNotNull(outbox.getRecord(company, actor, device, ClientUuid.parse(eventId)))
+                    assertEquals(OutboxStatus.UNKNOWN_ACK, unchanged.status)
+                    assertEquals(digest, unchanged.payloadDigest)
+                } finally {
+                    sync.close()
+                }
+            }
             val repo = repository(server, outbox)
             val vm = TraderViewModel(repo)
             try {

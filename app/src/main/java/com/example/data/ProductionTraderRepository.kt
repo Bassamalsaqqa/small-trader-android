@@ -2694,15 +2694,14 @@ class ProductionTraderRepository(
             val outbox = outboxRepository ?: return@withContext Result.failure(IllegalStateException("OutboxRepository not configured"))
             val gateway = saleSyncGateway ?: return@withContext Result.failure(IllegalStateException("SaleSyncGateway not configured"))
             val coordinator = syncCoordinator ?: SaleSyncCoordinatorImpl(outbox, gateway)
-            val receipts = mutableMapOf<String, ServerSaleAck>()
-            val result = coordinator.synchronizeScope(companyId, actorId, deviceId, batchSize = batchSize) {
-                receipts[it.clientEventId.value] = it
-            }
-            val records = outbox.getRecordsByScope(companyId, actorId, deviceId)
-            for (record in records) {
-                if (record.status == OutboxStatus.CONFIRMED) {
-                    val inv = heldInvoice(record).withOutboxState(record, receipts[record.clientEventId])
-                    publishSale(inv)
+            // An uncertain online checkout is recoverable by status lookup only.
+            // Constrain claims before the batch limit and publish only this batch's verified receipts.
+            val result = coordinator.synchronizeScope(
+                companyId, actorId, deviceId, batchSize = batchSize, offlineOnly = true
+            ) { receipt ->
+                val record = outbox.getRecord(companyId, actorId, deviceId, receipt.clientEventId)
+                if (record != null && record.event.deviceLeaseId != null && record.status == OutboxStatus.CONFIRMED) {
+                    publishSale(heldInvoice(record).withOutboxState(record, receipt))
                 }
             }
             Result.success(result)

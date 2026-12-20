@@ -132,7 +132,8 @@ interface OutboxRepository {
         deviceId: ClientUuid,
         batchSize: Int = 10,
         leaseDurationMillis: Long = 30_000L,
-        onlyEventId: ClientUuid? = null
+        onlyEventId: ClientUuid? = null,
+        offlineOnly: Boolean = false
     ): ClaimedBatch
 
     /**
@@ -888,7 +889,8 @@ class OutboxRepositoryImpl(
         deviceId: ClientUuid,
         batchSize: Int,
         leaseDurationMillis: Long,
-        onlyEventId: ClientUuid?
+        onlyEventId: ClientUuid?,
+        offlineOnly: Boolean
     ): ClaimedBatch {
         require(batchSize in 1..OutboxRepository.MAX_BATCH_SIZE) {
             "batchSize must be between 1 and ${OutboxRepository.MAX_BATCH_SIZE} (was $batchSize)"
@@ -916,7 +918,8 @@ class OutboxRepositoryImpl(
                 deviceId = deviceId.value,
                 nowMillis = now,
                 limit = batchSize,
-                onlyEventId = onlyEventId?.value
+                onlyEventId = onlyEventId?.value,
+                offlineOnly = offlineOnly
             )
 
             val claimedRecords = mutableListOf<OutboxRecord>()

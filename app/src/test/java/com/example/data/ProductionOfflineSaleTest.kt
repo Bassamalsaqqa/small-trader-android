@@ -1287,8 +1287,15 @@ class ProductionOfflineSaleTest {
                 // 3. Confirm the online profile, then re-verify offline collision preserves CONFIRMED state and zero budget charge.
                 repo.isNetworkOffline = false
                 server.enqueue(json(status(sharedOnlineUuid.value, onlineDigest)))
-                assertEquals(1, runBlocking { repo.syncOfflineSales().getOrThrow() }.confirmedCount)
-                take(server)
+                val pilot = runBlocking { repo.syncOfflineSales().getOrThrow() }
+                assertEquals(0, pilot.recordsClaimed)
+                assertEquals(4, server.requestCount)
+                assertEquals(onlineDelivery, storage.getRecord(companyA, actor, device, sharedOnlineUuid)?.deliveryState)
+                val checked = runBlocking { repo.checkHeldSaleStatus(sharedOnlineUuid.value).getOrThrow() }
+                assertEquals("GET", take(server).method)
+                assertEquals(onlineDigest, checked.salePayloadDigest)
+                assertEquals(sharedOnlineUuid.value, checked.clientEventId)
+                assertEquals("posted", checked.serverLifecycleStatus)
                 val confirmedBefore = checkNotNull(storage.getRecord(companyA, actor, device, sharedOnlineUuid))
                 assertEquals(OutboxStatus.CONFIRMED, confirmedBefore.status)
 
