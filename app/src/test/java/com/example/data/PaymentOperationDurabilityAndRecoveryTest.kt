@@ -199,6 +199,87 @@ class PaymentOperationDurabilityAndRecoveryTest {
     }
 
     @Test
+    fun expenseReviewDisplaysTheExactDinarAmountBeforeResend() {
+        val amount = BigDecimal("0.004000")
+        val category = com.example.model.ServerExpenseCategory("01JMB000000000000000000011", "نقل", "Transport")
+        val state = com.example.viewmodel.TraderUiState(
+            currentSession = ownerSession, language = AppLanguage.EN,
+            businessInfo = com.example.model.BusinessInfo(defaultCurrency = "JOD", defaultCurrencyMinorUnits = 3),
+            expenseRecovery = com.example.viewmodel.ExpenseRecovery.Retry("Taxi", amount, category)
+        )
+        var sent: BigDecimal? = null
+        composeTestRule.setContent {
+            SmallTraderTheme(darkTheme = false, isRtl = false) {
+                com.example.ui.screens.AddExpenseDialog(state, onDismiss = {}) { _, _, confirmed, id ->
+                    assertEquals(category.id, id)
+                    sent = confirmed
+                }
+            }
+        }
+        composeTestRule.onNodeWithText("0.004 JOD", substring = true).assertIsDisplayed()
+        composeTestRule.onNodeWithText("Resend expense").performClick()
+        assertEquals(amount, sent)
+    }
+
+    @Test
+    fun expenseStatusTimeoutBeforeDispatchDoesNotPreventFirstSubmissionCorrection() = runBlocking {
+        val store = InMemoryMerchantCommandStore()
+        val category = "01JMB000000000000000000011"
+        val requests = mutableListOf<HttpMethod>()
+        val repo = newRepo(store, object : ReadClientTransport {
+            override fun execute(request: TransportRequest): TransportResponse {
+                requests += request.method
+                return if (request.method == HttpMethod.GET) TransportResponse(503, body = "{}")
+                else TransportResponse(422, body = """{"error":{"code":"VALIDATION_FAILED","message":"Invalid"}}""")
+            }
+        })
+        try {
+            val draft = repo.getDraftOperationId("expense")
+            val bytes = CanonicalJsonSerializer.serializeToUtf8Bytes(StrictJsonObject(mapOf(
+                "amount" to StrictJsonString("4.250000"), "description" to StrictJsonString("Taxi"),
+                "expense_category_id" to StrictJsonString(category)
+            )))
+            store.recordPendingCommand(companyA.value, draft, actorA.value, deviceA.value, "expense.create",
+                "exp-$draft", sha256Digest(bytes), bytes)
+            assertTrue(repo.verifyPendingExpense(draft).isFailure)
+            assertEquals(CommandStatus.PENDING, repo.getActiveDraftRecord("expense")?.status)
+            val rejected = repo.recordExpense("Taxi", ExpenseCategory.TRANSPORT, BigDecimal("4.25"),
+                ownerSession, category, draft).exceptionOrNull()
+            assertTrue(rejected is ProductionTraderRepository.ExpenseRejected)
+            assertNotEquals(draft, repo.getDraftOperationId("expense"))
+            assertEquals(listOf(HttpMethod.GET, HttpMethod.POST), requests)
+        } finally {
+            repo.close()
+        }
+    }
+
+    @Test
+    fun expenseDescriptionLimitCountsUnicodeBeforeCreatingTheCommand() = runBlocking {
+        val store = InMemoryMerchantCommandStore()
+        val category = "01JMB000000000000000000011"
+        var sent = 0
+        val repo = newRepo(store, object : ReadClientTransport {
+            override fun execute(request: TransportRequest): TransportResponse {
+                sent++
+                return TransportResponse(422, body = """{"error":{"code":"VALIDATION_FAILED","message":"Invalid"}}""")
+            }
+        })
+        try {
+            val draft = repo.getDraftOperationId("expense")
+            val valid = "ن".repeat(1999) + "🚕"
+            suspend fun submit(description: String) = repo.recordExpense(description, ExpenseCategory.TRANSPORT,
+                BigDecimal("4.25"), ownerSession, category, draft)
+            assertTrue(submit(valid + "ن").isFailure)
+            assertEquals(0, sent)
+            assertNull(store.findCommand(companyA.value, actorA.value, deviceA.value, "exp-$draft"))
+            assertTrue(submit(valid).isFailure)
+            assertEquals(1, sent)
+        } finally {
+            repo.close()
+        }
+    }
+
+    @Test
     fun expense_lostAckAndUnavailableStatus_reopenWithoutCategories_verifiesOriginalCommandOnce() = runBlocking {
         val categoryId = "01JMB000000000000000000011"
         val expenseId = "01JMB000000000000000000012"
