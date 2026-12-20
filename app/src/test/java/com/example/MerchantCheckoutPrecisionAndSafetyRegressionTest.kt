@@ -179,6 +179,25 @@ class MerchantCheckoutPrecisionAndSafetyRegressionTest {
     }
 
     @Test
+    fun malformedCashReplacesTheOldTenderAndCannotCreateChangeOrPartialPayment() {
+        val vm = TraderViewModel(OfflineDemoTraderRepository())
+        vm.addCustomQuickItem("Item", "10.00")
+        for (value in listOf("0,005", "10,500", "١٬٢", "10.0.00", "1e3", "-20", "1,2,3", "1.0,0")) {
+            vm.updateCashInputText("20")
+            assertTrue(vm.uiState.value.isCashSufficient)
+            vm.updateCashInputText(value)
+            val state = vm.uiState.value
+            assertEquals(value, state.cashInputText)
+            assertTrue(value, state.hasInvalidTender)
+            assertFalse(value, state.isCashSufficient)
+            assertEquals(BigDecimal.ZERO, state.changeDueExact)
+        }
+        vm.updateCashInputText("١٢٫٥٠")
+        assertFalse(vm.uiState.value.hasInvalidTender)
+        assertEquals(BigDecimal("2.50"), vm.uiState.value.changeDueExact)
+    }
+
+    @Test
     fun exactCashTender_conservationAndZeroEpsilon() {
         val repo = OfflineDemoTraderRepository()
         val viewModel = TraderViewModel(repo)

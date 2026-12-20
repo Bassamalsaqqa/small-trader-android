@@ -1481,13 +1481,32 @@ object WesternFormatters {
         return sdf.format(Date())
     }
 
-    /** Parse an editable money field without accepting exponents or rounding excess digits. */
-    fun parseMoneyInput(input: String, minorUnits: Int): BigDecimal? {
-        val value = sanitizeWesternDigits(input)
-        if (value.isEmpty() || value.any { it !in '0'..'9' && it != '.' }) return null
-        val amount = value.toBigDecimalOrNull() ?: return null
-        return amount.takeIf { it.signum() > 0 && it.stripTrailingZeros().scale() <= minorUnits }
+    // Validate grouping before the shared formatter removes separators.
+    private val enteredNumber = Regex(
+        """[0-9٠-٩۰-۹]+(?:[.٫][0-9٠-٩۰-۹]+|,[0-9٠-٩۰-۹]{1,2})?|[.٫][0-9٠-٩۰-۹]+""" +
+            """|[0-9٠-٩۰-۹]{1,3}(?:,[0-9٠-٩۰-۹]{3})+(?:[.][0-9٠-٩۰-۹]+)?""" +
+            """|[0-9٠-٩۰-۹]{1,3}(?:٬[0-9٠-٩۰-۹]{3})+(?:٫[0-9٠-٩۰-۹]+)?""" +
+            """|[0-9٠-٩۰-۹]{1,3}(?:[.][0-9٠-٩۰-۹]{3})+,[0-9٠-٩۰-۹]+"""
+    )
+
+    /** Check the whole pasted value before removing any separator. */
+    private fun normalizedEntry(input: String): String? {
+        val text = input.trim()
+        if (text.length > 64 || !enteredNumber.matches(text)) return null
+        // A lone comma and three digits could be a decimal or a grouping mark.
+        if (text.count { it == ',' } == 1 && '.' !in text && text.substringAfter(',').length == 3) return null
+        return sanitizeWesternDigits(text)
     }
+
+    /** Leave an invalid edit visible. A changed digit must never resurrect a previous amount. */
+    fun decimalEdit(input: String): String = normalizedEntry(input) ?: input
+
+    fun enteredDecimal(input: String): BigDecimal? = normalizedEntry(input)?.toBigDecimalOrNull()
+
+    fun parseMoneyInput(input: String, minorUnits: Int): BigDecimal? =
+        enteredDecimal(input)?.takeIf {
+            it.signum() > 0 && it <= purchaseMoneyMax && it.stripTrailingZeros().scale() <= minorUnits
+        }
 
     fun sanitizeWesternDigits(input: String): String {
         val sb = StringBuilder(input.length)

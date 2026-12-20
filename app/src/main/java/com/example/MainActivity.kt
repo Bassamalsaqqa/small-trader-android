@@ -238,7 +238,6 @@ private fun TraderContent(traderViewModel: TraderViewModel) {
                                     traderViewModel.navigateTo(TraderScreen.NEW_SALE)
                                     traderViewModel.setScannerSheetOpen(true)
                                 },
-                                onOpenPrinter = { traderViewModel.setPrinterSheetOpen(true) },
                                 onOpenCustomItem = {
                                     if (state.currentSession.isDemoSession) traderViewModel.navigateTo(TraderScreen.NEW_SALE)
                                     traderViewModel.openCustomItemDialog(true)
@@ -246,9 +245,10 @@ private fun TraderContent(traderViewModel: TraderViewModel) {
                                 onReviewBasket = { traderViewModel.navigateTo(TraderScreen.NEW_SALE) },
                                 onOpenInvoice = { invoice -> traderViewModel.openInvoiceReceipt(invoice) },
                                 onViewAllInvoices = { traderViewModel.navigateTo(TraderScreen.INVOICES_HISTORY) },
-                                onRestockProduct = { traderViewModel.navigateTo(TraderScreen.PRODUCTS_CATALOG) },
-                                onAddProductToSale = { product -> traderViewModel.addProductToBasket(product, 1) },
-                                onNavigateToCatalog = traderViewModel::openLowStockInventory,
+                                onNavigateToCatalog = {
+                                    if (state.currentSession.isDemoSession) traderViewModel.openLowStockInventory()
+                                    else traderViewModel.navigateTo(TraderScreen.PRODUCTS_CATALOG)
+                                },
                                 onNavigateToCustomers = { traderViewModel.navigateTo(TraderScreen.CUSTOMERS) },
                                 onNavigateToSuppliers = { traderViewModel.navigateTo(TraderScreen.SUPPLIERS) },
                                 onNavigateToExpenses = { traderViewModel.navigateTo(TraderScreen.EXPENSES) },
@@ -707,6 +707,8 @@ private fun TraderContent(traderViewModel: TraderViewModel) {
                             state.language, state.currentSession, state.businessInfo.defaultCurrency,
                             traderViewModel.catalogUnits, state.isActionBusy,
                             traderViewModel::pendingCatalogCreation, traderViewModel::createCatalogProduct,
+                            initial = traderViewModel.catalogEntry,
+                            onEdit = { traderViewModel.updateCatalogEntry(state.currentSession, it) },
                             onDismiss = { traderViewModel.openCustomItemDialog(false) }
                         )
                     } else CustomQuickItemDialog(

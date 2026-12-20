@@ -1507,8 +1507,8 @@ class ShiftCloseRealOkHttpSecurityTest {
         val db1 = OutboxDatabase.buildDatabase(context, dbFile.absolutePath, allowMainThreadQueries = true)
         val store1 = RoomMerchantCommandStore(db1, cryptoEngine)
 
-        // Record a completed shift close for a past date (newday)
-        val pastDate = "2026-11-20"
+        val pastDate = java.time.LocalDate.parse(com.example.model.WesternFormatters.currentDate())
+            .minusDays(1).toString()
         val payloadObj = StrictJsonObject(
             mapOf(
                 "counted_cash" to StrictJsonString("500.00"),
@@ -1551,11 +1551,17 @@ class ShiftCloseRealOkHttpSecurityTest {
             payloadDigest = payloadDigest,
             canonicalPayloadBytes = payloadBytes
         )
-        store1.markCompleted(companyId.value, "past-cmd-001", snapBytes)
+        // A pending record must first pass the submit transition. A rejected transition
+        // previously left this fixture recovering forever instead of restoring an old result.
+        assertFalse(store1.markCompleted(companyId.value, "past-cmd-001", snapBytes))
+        assertNotNull(store1.getActiveDraftRecord(companyId.value, actorId.value, deviceId.value, "shift_close"))
+        assertTrue(store1.markSubmitted(companyId.value, "past-cmd-001"))
+        assertTrue(store1.markCompleted(companyId.value, "past-cmd-001", snapBytes))
+        assertNull(store1.getActiveDraftRecord(companyId.value, actorId.value, deviceId.value, "shift_close"))
 
         db1.close()
 
-        // Cold boot with today's date (WesternFormatters.currentDate() != "2026-11-20")
+        // Reopen the same durable store on a different business date.
         val db2 = OutboxDatabase.buildDatabase(context, dbFile.absolutePath, allowMainThreadQueries = true)
         val store2 = RoomMerchantCommandStore(db2, cryptoEngine)
 

@@ -96,7 +96,6 @@ import com.example.ui.theme.MonoFontFamily
 import com.example.ui.theme.TraderTheme
 import com.example.viewmodel.TraderUiState
 import java.math.RoundingMode
-import kotlin.math.abs
 
 private enum class CatalogStockFilter {
     ALL,
@@ -1796,7 +1795,7 @@ fun ProductDetailScreen(
                     SelectAllNumericOutlinedTextField(
                         enabled = !state.isActionBusy,
                         value = newPriceText,
-                        onValueChange = { newPriceText = WesternFormatters.sanitizeWesternDigits(it) },
+                        onValueChange = { newPriceText = WesternFormatters.decimalEdit(it) },
                         label = { Text(lang.tr("سعر البيع الجديد (${state.businessInfo.defaultCurrency})", "New selling price (${state.businessInfo.defaultCurrency})")) },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
@@ -1859,7 +1858,7 @@ fun ProductDetailScreen(
             mutableStateOf(lang.tr("استلام بضاعة جديدة للمستودع", "New stock received"))
         }
 
-        val rawQty = abs(qtyInputText.toIntOrNull() ?: 0)
+        val rawQty = qtyInputText.toIntOrNull()?.takeIf { it > 0 } ?: 0
         val signedDelta = if (isAddingStock) rawQty else -rawQty
         val resultingStock = product.stockCountExact + signedDelta.toBigDecimal()
         val isResultValid = rawQty > 0 && resultingStock >= BigDecimal.ZERO && stockReasonText.trim().isNotEmpty()
@@ -1932,8 +1931,12 @@ fun ProductDetailScreen(
                     SelectAllNumericOutlinedTextField(
                         value = qtyInputText,
                         onValueChange = {
-                            qtyInputText = WesternFormatters.sanitizeWesternDigits(it).filter { ch -> ch.isDigit() }
+                            qtyInputText = WesternFormatters.decimalEdit(it)
                         },
+                        isError = qtyInputText.isNotBlank() && rawQty == 0,
+                        supportingText = if (qtyInputText.isNotBlank() && rawQty == 0) ({
+                            Text(lang.tr("أدخل عدداً صحيحاً أكبر من صفر", "Enter a whole quantity greater than zero"))
+                        }) else null,
                         label = {
                             Text(
                                 if (isAddingStock) lang.tr("الكمية المضافة", "Quantity to Add")
@@ -2168,7 +2171,7 @@ private fun LiveProductEditor(
     var cost by remember { mutableStateOf(original.cost?.toPlainString().orEmpty()) }
     var pending by remember { mutableStateOf<CatalogDraft?>(null) }
     val busy = pending != null
-    val amount = cost.toBigDecimalOrNull()
+    val amount = WesternFormatters.enteredDecimal(cost)
     val costChanged = cost.isNotEmpty() && (amount == null || original.cost?.compareTo(amount) != 0)
     val clearingCost = com.example.model.clearingCost(original.cost, cost)
     val badCost = clearingCost || costChanged && (amount == null || amount.signum() < 0 ||
@@ -2207,7 +2210,7 @@ private fun LiveProductEditor(
                     singleLine = true, label = { Text(lang.tr("الباركود", "Barcode")) })
                 if (original.canEditCost) SelectAllNumericOutlinedTextField(
                     value = cost, enabled = !busy, isError = badCost,
-                    onValueChange = { cost = WesternFormatters.sanitizeWesternDigits(it) },
+                    onValueChange = { cost = WesternFormatters.decimalEdit(it) },
                     label = { Text(lang.tr("تكلفة الوحدة الأساسية (₪)", "Base unit cost (₪)")) },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
                 )
@@ -2283,7 +2286,7 @@ internal fun ProductEditorDialog(
     }
 
     val parsedPrice = WesternFormatters.parseMoneyInput(priceText, 2) ?: BigDecimal.ZERO
-    val parsedCost = costText.toBigDecimalOrNull()
+    val parsedCost = WesternFormatters.enteredDecimal(costText)
     val keepCost = !allowPriceAndUnitEdit && (costText.isBlank() ||
         (parsedCost != null && initialProduct?.costExact?.compareTo(parsedCost) == 0))
     val validCost = keepCost || (parsedCost != null && parsedCost.signum() >= 0 && parsedCost.stripTrailingZeros().scale() <= 2)
@@ -2329,7 +2332,7 @@ internal fun ProductEditorDialog(
                         value = priceText,
                         readOnly = !allowPriceAndUnitEdit,
                         onValueChange = {
-                            priceText = WesternFormatters.sanitizeWesternDigits(it)
+                            priceText = WesternFormatters.decimalEdit(it)
                                 .filter { ch -> ch.isDigit() || ch == '.' }
                         },
                         label = {
@@ -2346,7 +2349,7 @@ internal fun ProductEditorDialog(
                     SelectAllNumericOutlinedTextField(
                         value = costText,
                         onValueChange = {
-                            costText = WesternFormatters.sanitizeWesternDigits(it)
+                            costText = WesternFormatters.decimalEdit(it)
                                 .filter { ch -> ch.isDigit() || ch == '.' }
                         },
                         label = { Text(if (allowPriceAndUnitEdit) lang.tr("التكلفة (₪) *", "Unit cost (₪) *") else lang.tr("التكلفة (اختياري)", "Unit cost (optional)")) },

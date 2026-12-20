@@ -16,6 +16,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.CatalogCreation
 import com.example.data.mobile.readclient.BootstrapUnit
 import com.example.model.*
+import com.example.viewmodel.CatalogEntry
 import java.math.BigDecimal
 import kotlinx.coroutines.CancellationException
 
@@ -28,6 +29,8 @@ internal fun CreateCatalogProductDialog(
     busy: Boolean,
     loadPending: suspend () -> CatalogCreation?,
     submit: (CatalogCreation, (Boolean) -> Unit) -> Unit,
+    initial: CatalogEntry,
+    onEdit: (CatalogEntry) -> Unit,
     onDismiss: () -> Unit
 ) {
     if (session.isDemoSession || !session.canEditProducts()) return
@@ -37,25 +40,29 @@ internal fun CreateCatalogProductDialog(
     var retry by remember(session) { mutableIntStateOf(0) }
     var error by remember(session) { mutableStateOf(false) }
     var validate by remember(session) { mutableStateOf(false) }
-    var ar by remember(session) { mutableStateOf("") }
-    var en by remember(session) { mutableStateOf("") }
-    var selected by remember(session) { mutableStateOf(units.singleOrNull()) }
+    var entry by remember(session) { mutableStateOf(initial) }
     var picker by remember(session) { mutableStateOf(false) }
-    var priceText by remember(session) { mutableStateOf("") }
-    var costText by remember(session) { mutableStateOf("") }
-    var barcode by remember(session) { mutableStateOf("") }
+    val scroll = rememberScrollState()
+    fun edit(next: CatalogEntry) {
+        if (pending != null || checking || busy) return
+        entry = next
+        error = false
+        onEdit(next)
+    }
+    val ar = entry.ar
+    val en = entry.en
+    val barcode = entry.barcode
+    val costText = entry.cost
+    val priceText = entry.price
+    val selected = if (entry.unitId == null) units.singleOrNull() else units.singleOrNull { it.id == entry.unitId }
     LaunchedEffect(session, retry) {
         checking = true
         unavailable = false
         try {
             pending = loadPending()
             pending?.let { saved ->
-                ar = saved.nameAr
-                en = saved.nameEn
-                selected = units.singleOrNull { it.id == saved.unitId }
-                priceText = saved.price.toPlainString()
-                costText = saved.cost?.toPlainString().orEmpty()
-                barcode = saved.barcode
+                entry = CatalogEntry(saved.nameAr, saved.nameEn, saved.barcode, saved.unitId,
+                    saved.price.toPlainString(), saved.cost?.toPlainString().orEmpty())
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -70,7 +77,10 @@ internal fun CreateCatalogProductDialog(
     val cost = costText.takeIf { session.canViewCost() }?.let(::catalogAmount)
     val badCost = session.canViewCost() && costText.isNotBlank() && cost == null
     val missingName = ar.isBlank() && en.isBlank()
-    val missingUnit = units.isEmpty() || (pending != null && selected == null)
+    val missingUnit = pending == null && units.isEmpty()
+    LaunchedEffect(checking, error, validate) {
+        if (!checking && (error || (validate && (missingName || selected == null)))) scroll.scrollTo(0)
+    }
     val amountHint = lang.tr("أدخل مبلغاً موجباً أو صفراً بمنزلتين عشريتين كحد أقصى", "Enter zero or more, with up to two decimal places")
     AlertDialog(
         onDismissRequest = { if (!busy) onDismiss() },
@@ -78,7 +88,7 @@ internal fun CreateCatalogProductDialog(
         title = { Text(if (pending != null) lang.tr("راجع الصنف المحفوظ", "Review saved product")
             else lang.tr("إضافة صنف", "Add product")) },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(Modifier.verticalScroll(scroll), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (checking) LinearProgressIndicator(Modifier.fillMaxWidth())
                 else if (unavailable || missingUnit) {
                     Text(if (unavailable) lang.tr("تعذّر فتح الطلب السابق. تحقّق من الصلاحيات وأعد المحاولة.",
@@ -96,7 +106,7 @@ internal fun CreateCatalogProductDialog(
                     val arabic = lang == AppLanguage.AR
                     OutlinedTextField(
                         if (arabic) ar else en,
-                        { if (it.length <= 255) { if (arabic) ar = it else en = it } },
+                        { if (it.length <= 255) { edit(if (arabic) entry.copy(ar = it) else entry.copy(en = it)) } },
                         Modifier.fillMaxWidth().testTag("catalog_create_name"), enabled = editable,
                         label = { Text(lang.tr("اسم الصنف", "Product name")) }, singleLine = true,
                         isError = validate && missingName
@@ -106,30 +116,31 @@ internal fun CreateCatalogProductDialog(
                         OutlinedButton(onClick = { picker = true }, enabled = editable && units.size > 1,
                             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("catalog_create_unit")) {
                             Text(selected?.let { it.name + " · ⁦" + it.code + "⁩" }
-                                ?: lang.tr("اختر وحدة البيع", "Choose sale unit"))
+                                ?: if (pending != null) lang.tr("وحدة الطلب الأصلي لم تعد متاحة", "Original unit no longer listed")
+                                else lang.tr("اختر وحدة البيع", "Choose sale unit"))
                         }
                         DropdownMenu(expanded = picker, onDismissRequest = { picker = false }) {
                             units.forEach { unit ->
                                 DropdownMenuItem(text = { Text(unit.name + " · ⁦" + unit.code + "⁩") },
-                                    onClick = { selected = unit; picker = false })
+                                    onClick = { edit(entry.copy(unitId = unit.id)); picker = false })
                             }
                         }
                     }
-                    if (validate && selected == null) Text(lang.tr("اختر الوحدة", "Select a unit"), color = MaterialTheme.colorScheme.error)
-                    OutlinedTextField(priceText, { priceText = it }, Modifier.fillMaxWidth().testTag("catalog_create_price"),
+                    if (validate && selected == null && pending == null) Text(lang.tr("اختر الوحدة", "Select a unit"), color = MaterialTheme.colorScheme.error)
+                    OutlinedTextField(priceText, { edit(entry.copy(price = it)) }, Modifier.fillMaxWidth().testTag("catalog_create_price"),
                         enabled = editable, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true,
                         label = { Text(lang.tr("سعر البيع", "Sale price") + " ⁦$currency⁩") }, isError = validate && price == null)
                     if (validate && price == null) Text(amountHint, color = MaterialTheme.colorScheme.error)
-                    OutlinedTextField(barcode, { if (it.length <= 128) barcode = it }, Modifier.fillMaxWidth().testTag("catalog_create_barcode"),
+                    OutlinedTextField(barcode, { if (it.length <= 128) edit(entry.copy(barcode = it)) }, Modifier.fillMaxWidth().testTag("catalog_create_barcode"),
                         enabled = editable, label = { Text(lang.tr("الباركود (اختياري)", "Barcode (optional)")) }, singleLine = true)
                     if (session.canViewCost()) {
-                        OutlinedTextField(costText, { costText = it }, Modifier.fillMaxWidth().testTag("catalog_create_cost"),
+                        OutlinedTextField(costText, { edit(entry.copy(cost = it)) }, Modifier.fillMaxWidth().testTag("catalog_create_cost"),
                             enabled = editable, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true,
                             label = { Text(lang.tr("التكلفة (اختياري)", "Cost (optional)") + " ⁦$currency⁩") }, isError = validate && badCost)
                         if (validate && badCost) Text(amountHint, color = MaterialTheme.colorScheme.error)
                     }
                     OutlinedTextField(if (arabic) en else ar,
-                        { if (it.length <= 255) { if (arabic) en = it else ar = it } },
+                        { if (it.length <= 255) { edit(if (arabic) entry.copy(en = it) else entry.copy(ar = it)) } },
                         Modifier.fillMaxWidth(), enabled = editable, singleLine = true,
                         label = { Text(lang.tr("الاسم بالإنجليزية (اختياري)", "Arabic name (optional)")) })
                     Text(lang.tr("يُحفظ الصنف بلا مخزون. سجّل البضاعة عند استلامها.",
@@ -142,9 +153,9 @@ internal fun CreateCatalogProductDialog(
             else if (!missingUnit && !checking) Button(
                 onClick = {
                     validate = true
-                    val unit = selected
-                    if (unit != null && !missingName && price != null && !badCost) {
-                        val draft = pending ?: CatalogCreation(ar, en, barcode, unit.id, price, cost)
+                    val unitId = pending?.unitId ?: selected?.id
+                    if (unitId != null && !missingName && price != null && !badCost) {
+                        val draft = pending ?: CatalogCreation(ar, en, barcode, unitId, price, cost)
                         submit(draft) { success ->
                             if (!success) {
                                 error = true
@@ -166,8 +177,5 @@ internal fun CreateCatalogProductDialog(
     )
 }
 
-private val catalogPricePattern = Regex("""[0-9]{1,14}(?:[.][0-9]{1,2})?""")
-
 private fun catalogAmount(text: String): BigDecimal? =
-    text.trim().takeUnless { '٬' in it }?.let(WesternFormatters::sanitizeWesternDigits)
-        ?.takeIf { catalogPricePattern.matches(it) }?.toBigDecimalOrNull()
+    WesternFormatters.enteredDecimal(text)?.takeIf { it.scale() <= 2 && it.precision() - it.scale() <= 14 }

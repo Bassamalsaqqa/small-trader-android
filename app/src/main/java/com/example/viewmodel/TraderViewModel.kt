@@ -308,6 +308,7 @@ class TraderViewModel(
     }
 
     private fun invalidateForInactiveScope() {
+        catalogEntry = CatalogEntry()
         purchaseRefreshJob?.cancel()
         productSearchJob?.cancel()
         productSearchGeneration++
@@ -552,6 +553,7 @@ class TraderViewModel(
         if (!ensureActiveScope()) return
         val currentState = _uiState.value
         if (currentState.isPaymentUnverifiedHold || currentState.isSubmittingSale) return
+        catalogEntry = CatalogEntry()
         productSearchJob?.cancel()
         productSearchGeneration++
         customerSearchJob?.cancel()
@@ -880,7 +882,7 @@ class TraderViewModel(
             return true
         }
         if (current.isCustomItemDialogOpen) {
-            _uiState.update { it.copy(isCustomItemDialogOpen = false) }
+            if (!current.isActionBusy) openCustomItemDialog(false)
             return true
         }
         if (current.isPaymentCollectionDialogOpen) {
@@ -1991,7 +1993,19 @@ class TraderViewModel(
                 return
             }
         }
+        if (!open || !state.isCustomItemDialogOpen) catalogEntry = CatalogEntry()
         _uiState.update { it.copy(isCustomItemDialogOpen = open) }
+    }
+
+    internal var catalogEntry = CatalogEntry()
+        private set
+
+    internal fun updateCatalogEntry(session: UserSession, entry: CatalogEntry) {
+        val state = _uiState.value
+        if (ensureActiveScope() && state.isCustomItemDialogOpen && session == state.currentSession &&
+            session.canEditProducts() && !session.isDemoSession && !state.isActionBusy) {
+            catalogEntry = if (session.canViewCost()) entry else entry.copy(cost = "")
+        }
     }
 
     internal val catalogUnits get() = productionRepository?.bootstrapUnits.orEmpty()
@@ -2017,7 +2031,7 @@ class TraderViewModel(
             try {
                 val result = live.createCatalogProduct(input)
                 if (!ensureActiveScope() || _uiState.value.currentSession != state.currentSession) return@launch
-                _uiState.update { it.copy(isCustomItemDialogOpen = false) }
+                openCustomItemDialog(false)
                 if (result.inCatalog) {
                     showBanner("تم حفظ الصنف بلا مخزون", "Product saved without opening stock")
                 } else {
@@ -2341,9 +2355,8 @@ class TraderViewModel(
 
     fun updateCashInputText(rawInput: String) {
         if (_uiState.value.isPaymentUnverifiedHold || _uiState.value.isSubmittingSale) return
-        val filtered = WesternFormatters.sanitizeWesternDigits(rawInput)
-        if (!Regex("[0-9]{0,14}(\\.[0-9]{0,6})?").matches(filtered)) return
-        _uiState.update { it.withCashInput(filtered) }
+        val edit = WesternFormatters.decimalEdit(rawInput)
+        _uiState.update { it.withCashInput(edit) }
     }
 
     fun onCashKeypadPress(key: String) {
@@ -2461,6 +2474,14 @@ class TraderViewModel(
             failCheckoutValidation(
                 ar = "الخصومات غير مدعومة في إصدار نقطة البيع الحالي — يرجى إزالة الخصم للمتابعة",
                 en = "Discounts are not supported in the current POS version — please remove the discount to proceed"
+            )
+            return
+        }
+
+        if (!asCreditDebt && state.hasInvalidTender) {
+            failCheckoutValidation(
+                ar = "راجع المبلغ المقبوض. اكتب المبلغ دون فواصل الآلاف.",
+                en = "Check the cash received. Enter the amount without thousands separators."
             )
             return
         }
@@ -6561,7 +6582,7 @@ class TraderViewModel(
 
     fun updateShiftCloseCountedCash(text: String) {
         if (_uiState.value.isShiftCloseRecovering) return
-        val sanitized = WesternFormatters.sanitizeWesternDigits(text)
+        val sanitized = WesternFormatters.decimalEdit(text)
         _uiState.update {
             it.copy(shiftCloseCountedCashInput = sanitized, shiftCloseError = null)
         }
@@ -6619,9 +6640,8 @@ class TraderViewModel(
             return
         }
 
-        val parsed = try {
-            BigDecimal(rawCount)
-        } catch (_: Exception) {
+        val parsed = WesternFormatters.enteredDecimal(rawCount)
+        if (parsed == null) {
             val err = current.language.tr("المبلغ المدخل غير صالح", "Invalid cash amount")
             _uiState.update { it.copy(shiftCloseError = err) }
             onComplete?.invoke(Result.failure(IllegalArgumentException(err)))

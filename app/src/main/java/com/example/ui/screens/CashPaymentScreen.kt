@@ -165,6 +165,10 @@ fun CashPaymentScreen(
 
     val selectedCustomer = state.selectedCustomer
     val sufficient = state.isCashSufficient
+    val tenderHint = lang.tr(
+        "راجع المبلغ المقبوض. أدخل رقماً دون فواصل الآلاف، مثل ١٢٫٥٠.",
+        "Check the cash received. Enter an amount without thousands separators, such as 12.50."
+    )
     val isExact = state.isExactCashTendered
     val errorMsg = state.checkoutErrorMessage
 
@@ -428,7 +432,7 @@ fun CashPaymentScreen(
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                text = StitchBidiUtils.formatHumanMoney2dp(state.cashTenderedExact, currency, lang),
+                                text = if (state.hasInvalidTender) "—" else StitchBidiUtils.formatHumanMoney2dp(state.cashTenderedExact, currency, lang),
                                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                                 color = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.testTag("payment_cash_received_text")
@@ -438,10 +442,9 @@ fun CashPaymentScreen(
                         // Large Numeric Input Container (ST-10)
                         SelectAllNumericOutlinedTextField(
                             value = state.cashInputText,
-                            onValueChange = { input ->
-                                val cleaned = input.filter { it.isDigit() || it == '.' }
-                                onUpdateCashText(cleaned)
-                            },
+                            onValueChange = onUpdateCashText,
+                            isError = state.hasInvalidTender,
+                            supportingText = if (state.hasInvalidTender) ({ Text(tenderHint) }) else null,
                             singleLine = true,
                             label = {
                                 Text(
@@ -786,7 +789,7 @@ fun CashPaymentScreen(
                     }
                 }
 
-                if (state.isCashCollectionUnrepresentable) {
+                if (state.isCashCollectionUnrepresentable && !state.hasInvalidTender) {
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = MaterialTheme.colorScheme.errorContainer,
@@ -1393,6 +1396,7 @@ fun CashPaymentScreen(
                                 "تتجاوز بعض الأصناف المخزون المتاح — ارجع لتعديل السلة.",
                                 "Some items exceed available stock — return to edit basket."
                             )
+                            state.hasInvalidTender -> tenderHint
                             state.isCashCollectionUnrepresentable -> lang.tr(
                                 "كسور نقدية غير قابلة للتحصيل — اختر البيع الآجل أو عدّل السلة.",
                                 "Unpayable cash fractions — select credit sale or adjust basket."

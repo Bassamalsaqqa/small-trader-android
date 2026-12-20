@@ -39,6 +39,7 @@ import com.example.model.TraderScreen
 import com.example.model.UserRole
 import com.example.model.UserSession
 import com.example.model.WesternFormatters
+import com.example.model.purchaseMoneyMax
 import java.math.BigDecimal
 import java.math.RoundingMode
 import kotlin.math.max
@@ -504,16 +505,16 @@ data class TraderUiState(
     val basketNetTotalIls: Double
         get() = basketNetTotalExact.setScale(2, RoundingMode.HALF_UP).toDouble()
 
+    private val parsedTender: BigDecimal?
+        get() = WesternFormatters.enteredDecimal(cashInputText)?.takeIf { it <= purchaseMoneyMax }
+
+    val hasInvalidTender: Boolean
+        get() = cashInputText.isNotBlank() && parsedTender?.let {
+            PaymentDecimalConsistency.fitsCashEntry(it, businessInfo.defaultCurrencyMinorUnits)
+        } != true
+
     val cashTenderedExact: BigDecimal
-        get() {
-            val sanitized = WesternFormatters.sanitizeWesternDigits(cashInputText).trim()
-            if (sanitized.isEmpty()) return BigDecimal.ZERO
-            return try {
-                BigDecimal(sanitized)
-            } catch (_: NumberFormatException) {
-                BigDecimal.ZERO
-            }
-        }
+        get() = parsedTender ?: BigDecimal.ZERO
 
     val cashTenderedIls: Double
         get() = cashTenderedExact.toDouble()
@@ -548,7 +549,7 @@ data class TraderUiState(
     val isCashCollectionUnrepresentable: Boolean
         get() = basket.isNotEmpty() && (
             !PaymentDecimalConsistency.fitsCashEntry(basketNetTotalExact, businessInfo.defaultCurrencyMinorUnits) ||
-            !PaymentDecimalConsistency.fitsCashEntry(cashTenderedExact, businessInfo.defaultCurrencyMinorUnits)
+            hasInvalidTender
         )
 
     val isCashSufficient: Boolean

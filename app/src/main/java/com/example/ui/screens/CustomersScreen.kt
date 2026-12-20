@@ -1767,25 +1767,12 @@ private fun EditCustomerDialog(
         if (!limitModified) limitText = customer.creditLimitExact?.toPlainString() ?: ""
     }
 
-    val isLimitValid = remember(limitText) {
-        val trimmed = limitText.trim()
-        if (trimmed.isEmpty()) true
-        else {
-            try {
-                val bd = BigDecimal(trimmed)
-                val parts = trimmed.split(".")
-                val decPlaces = if (parts.size > 1) parts[1].length else 0
-                bd >= BigDecimal.ZERO && decPlaces <= 6
-            } catch (_: Exception) {
-                false
-            }
-        }
-    }
+    val parsedLimitExact = WesternFormatters.enteredDecimal(limitText)
+    val isLimitValid = limitText.isBlank() || (parsedLimitExact != null && parsedLimitExact.scale() <= 6)
     val limitErrorMsg = if (!isLimitValid) {
         lang.tr("يرجى إدخال مبلغ صحيح (بحد أقصى 6 خانات عشرية)", "Enter a valid amount (up to 6 decimal places)")
     } else null
 
-    val parsedLimitExact = if (limitText.isBlank()) null else try { BigDecimal(limitText.trim()) } catch (_: Exception) { null }
     val parsedLimitDouble = parsedLimitExact?.toDouble() ?: if (limitText.isBlank()) 0.0 else customer.creditLimitIls
     val canSave = nameText.trim().length >= 2 && isLimitValid
 
@@ -1856,7 +1843,7 @@ private fun EditCustomerDialog(
                 SelectAllNumericOutlinedTextField(
                     value = limitText,
                     onValueChange = {
-                        limitText = WesternFormatters.sanitizeWesternDigits(it)
+                        limitText = WesternFormatters.decimalEdit(it)
                             .filter { ch -> ch.isDigit() || ch == '.' }
                         limitModified = true
                     },
@@ -2278,18 +2265,18 @@ fun CustomerPaymentCollectionDialog(
 
     val totalAllocatedExact = remember(selectedAllocations.toMap()) {
         selectedAllocations.values.fold(BigDecimal.ZERO) { acc, s ->
-            val bd = s.toBigDecimalOrNull() ?: BigDecimal.ZERO
+            val bd = WesternFormatters.enteredDecimal(s) ?: BigDecimal.ZERO
             acc.add(bd)
         }
     }
 
     val enteredAmountExact = remember(payAmountText) {
-        payAmountText.toBigDecimalOrNull()
+        WesternFormatters.enteredDecimal(payAmountText)
     }
     val validEnteredAmountExact = enteredAmountExact ?: BigDecimal.ZERO
     val isAmountPrecisionValid = PaymentDecimalConsistency.fitsCashEntry(validEnteredAmountExact, minorUnits)
     val areAllocationsValid = selectedAllocations.values.all {
-        val amount = it.toBigDecimalOrNull()
+        val amount = WesternFormatters.enteredDecimal(it)
         amount != null && amount > BigDecimal.ZERO && PaymentDecimalConsistency.fitsCashEntry(amount, minorUnits)
     }
     val currencySymbolOrCode = if (currency == "ILS") "₪" else currency
@@ -2725,7 +2712,7 @@ fun CustomerPaymentCollectionDialog(
                                                     value = selectedAllocations[key] ?: "",
                                                     onValueChange = { newVal ->
                                                         localInlineError = null
-                                                        val sanitized = WesternFormatters.sanitizeWesternDigits(newVal)
+                                                        val sanitized = WesternFormatters.decimalEdit(newVal)
                                                         selectedAllocations[key] = sanitized
                                                     },
                                                     enabled = !effectiveSubmitting && !isRecovering,
@@ -2741,7 +2728,7 @@ fun CustomerPaymentCollectionDialog(
                                         if (isChecked) {
                                             val allocText = selectedAllocations[key].orEmpty()
                                             val requiresManual2dp = PaymentDecimalConsistency.cashEntryText(target.remainingAmountExact, minorUnits) == null
-                                            val parsedAlloc = allocText.toBigDecimalOrNull()
+                                            val parsedAlloc = WesternFormatters.enteredDecimal(allocText)
                                             val isAllocValid = parsedAlloc != null &&
                                                 parsedAlloc > BigDecimal.ZERO &&
                                                 PaymentDecimalConsistency.fitsCashEntry(parsedAlloc, minorUnits)
@@ -2783,7 +2770,7 @@ fun CustomerPaymentCollectionDialog(
                 SelectAllNumericOutlinedTextField(
                     value = payAmountText,
                     onValueChange = {
-                        payAmountText = WesternFormatters.sanitizeWesternDigits(it)
+                        payAmountText = WesternFormatters.decimalEdit(it)
                         localInlineError = null
                     },
                     enabled = !effectiveSubmitting && !isRecovering,
@@ -3024,7 +3011,7 @@ fun CustomerPaymentCollectionDialog(
                 onClick = {
                     if (!effectiveSubmitting && !isBlockedByOtherDraft) {
                         val allocInputs = selectedAllocations.mapNotNull { (key, text) ->
-                            val amt = text.toBigDecimalOrNull() ?: return@mapNotNull null
+                            val amt = WesternFormatters.enteredDecimal(text) ?: return@mapNotNull null
                             if (amt <= BigDecimal.ZERO) return@mapNotNull null
                             val parts = key.split(":", limit = 2)
                             if (parts.size == 2) {

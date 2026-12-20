@@ -19,6 +19,12 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.assertIsNotEnabled
+import com.example.data.CatalogCreation
+import com.example.data.mobile.readclient.BootstrapUnit
+import com.example.viewmodel.CatalogEntry
+import com.example.ui.screens.CreateCatalogProductDialog
 import com.example.data.OfflineDemoTraderRepository
 import com.example.data.SampleCatalog
 import com.example.ui.screens.ProductsCatalogScreen
@@ -192,6 +198,58 @@ class LiveSurfacesIntegrationUiTest {
     // -------------------------------------------------------------------------
 
     @Test
+    fun creatingAProductRetainsAnUnsentEditAndRequiresAnExactPriceAndAnActualUnit() {
+        val owner = TraderUiState().currentSession.copy(isDemoSession = false, permissions = setOf("inventory.product.manage"))
+        val unit = BootstrapUnit(ServerUlid.parse("01JCV8X9M2NQW3TYZ4R5S6789P"), "kg", "Kilogram", "kg", true, 3)
+        var retained = CatalogEntry()
+        var request: CatalogCreation? = null
+        val restoration = StateRestorationTester(composeTestRule)
+        restoration.setContent {
+            SmallTraderTheme {
+                CreateCatalogProductDialog(
+                    AppLanguage.AR, owner, "ILS", listOf(unit), false, { null },
+                    { input, _ -> request = input }, retained, { retained = it }, {}
+                )
+            }
+        }
+        fun enter(field: String, value: String) {
+            composeTestRule.onNodeWithTag("catalog_create_$field").performScrollTo().performTextReplacement(value)
+        }
+        composeTestRule.onNodeWithTag("catalog_create_cost").assertDoesNotExist()
+        enter("name", "زيتون")
+        enter("price", "0,005")
+        composeTestRule.onNodeWithTag("catalog_create_confirm").performClick()
+        composeTestRule.runOnIdle { assertNull(request) }
+        enter("price", "١٢٫٥٠")
+        enter("barcode", "001234")
+        restoration.emulateSavedInstanceStateRestore()
+        composeTestRule.onNodeWithTag("catalog_create_name").performScrollTo().assertTextContains("زيتون")
+        composeTestRule.onNodeWithTag("catalog_create_confirm").assertIsDisplayed().performClick()
+        composeTestRule.runOnIdle {
+            assertEquals(CatalogCreation("زيتون", "", "001234", unit.id, BigDecimal("12.50"), null), request)
+            assertFalse(retained.toString().contains("زيتون"))
+        }
+    }
+
+    @Test
+    fun retryOfAnUnacknowledgedProductUsesTheOriginalUnitEvenAfterRetirement() {
+        val owner = TraderUiState().currentSession.copy(isDemoSession = false, permissions = setOf("inventory.product.manage"))
+        val original = CatalogCreation("زيتون", "Olives", "00540",
+            ServerUlid.parse("01JCV8X9M2NQW3TYZ4R5S6789P"), BigDecimal("17.95"), null)
+        var submitted: CatalogCreation? = null
+        composeTestRule.setContent {
+            SmallTraderTheme {
+                CreateCatalogProductDialog(AppLanguage.EN, owner, "ILS", emptyList(), false, { original },
+                    { input, _ -> submitted = input }, CatalogEntry(), { error("review is read-only") }, {})
+            }
+        }
+        composeTestRule.onNodeWithTag("catalog_create_name").assertIsNotEnabled().assertTextContains("Olives")
+        composeTestRule.onNodeWithTag("catalog_create_unit").assertTextContains("Original unit no longer listed")
+        composeTestRule.onNodeWithTag("catalog_create_confirm").assertIsDisplayed().performClick()
+        composeTestRule.runOnIdle { assertEquals(original, submitted) }
+    }
+
+    @Test
     fun aReadOnlyClerkNeverSeesCachedMoneyOrAnUnpostableCustomItem() {
         val session = TraderUiState().currentSession.copy(
             isDemoSession = false, permissions = emptySet(), role = UserRole.CASHIER
@@ -207,7 +265,7 @@ class LiveSurfacesIntegrationUiTest {
         ))
         composeTestRule.setContent {
             SmallTraderTheme {
-                HomeScreen(state.value, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})
+                HomeScreen(state.value, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})
             }
         }
         for (tag in listOf("hero_new_sale_button", "home_reports_button", "hero_scan_barcode_button",
@@ -279,13 +337,10 @@ class LiveSurfacesIntegrationUiTest {
                     state = displayed.value,
                     onStartNewSale = {},
                     onOpenScanner = {},
-                    onOpenPrinter = {},
                     onOpenCustomItem = {},
                     onReviewBasket = {},
                     onOpenInvoice = {},
                     onViewAllInvoices = {},
-                    onRestockProduct = {},
-                    onAddProductToSale = {},
                     onNavigateToCatalog = {},
                     onNavigateToCustomers = {},
                     onNavigateToSuppliers = {},
@@ -391,13 +446,10 @@ class LiveSurfacesIntegrationUiTest {
                     state = state,
                     onStartNewSale = {},
                     onOpenScanner = {},
-                    onOpenPrinter = {},
                     onOpenCustomItem = {},
                     onReviewBasket = {},
                     onOpenInvoice = {},
                     onViewAllInvoices = {},
-                    onRestockProduct = {},
-                    onAddProductToSale = {},
                     onNavigateToCatalog = {},
                     onNavigateToCustomers = {},
                     onNavigateToSuppliers = {},

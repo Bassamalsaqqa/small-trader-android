@@ -819,7 +819,7 @@ fun AddExpenseDialog(
                     SelectAllNumericOutlinedTextField(
                         value = amountText,
                         onValueChange = {
-                            amountText = WesternFormatters.sanitizeWesternDigits(it)
+                            amountText = WesternFormatters.decimalEdit(it)
                             localError = null
                         },
                         label = { Text(lang.tr("المبلغ ($currency) *", "Amount ($currency) *")) },
@@ -1215,7 +1215,7 @@ fun ShiftCloseDialog(
                 SelectAllNumericOutlinedTextField(
                     value = localInput,
                     onValueChange = { raw ->
-                        val sanitized = WesternFormatters.sanitizeWesternDigits(raw)
+                        val sanitized = WesternFormatters.decimalEdit(raw)
                         localInput = sanitized
                         onUpdateCountedCash(sanitized)
                         localValidationError = null
@@ -1296,9 +1296,8 @@ fun ShiftCloseDialog(
                         localValidationError = lang.tr("يرجى إدخال المبلغ الفعلي بالدرج", "Please enter counted cash in drawer")
                         return@Button
                     }
-                    val parsed = try {
-                        java.math.BigDecimal(raw)
-                    } catch (_: Exception) {
+                    val parsed = WesternFormatters.enteredDecimal(raw)
+                    if (parsed == null) {
                         localValidationError = lang.tr("المبلغ المدخل غير صالح", "Invalid cash amount")
                         return@Button
                     }

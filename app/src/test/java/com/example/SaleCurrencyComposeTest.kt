@@ -72,9 +72,9 @@ class SaleCurrencyComposeTest {
             SmallTraderTheme(darkTheme = false, isRtl = language.isRtl) {
                 when (step.value) {
                     Step.HOME -> HomeScreen(
-                        state, onStartNewSale = {}, onOpenScanner = {}, onOpenPrinter = {},
+                        state, onStartNewSale = {}, onOpenScanner = {},
                         onOpenCustomItem = {}, onReviewBasket = {}, onOpenInvoice = {},
-                        onViewAllInvoices = {}, onRestockProduct = {}, onAddProductToSale = {},
+                        onViewAllInvoices = {},
                         onNavigateToCatalog = {}, onNavigateToCustomers = {}, onNavigateToSuppliers = {},
                         onNavigateToExpenses = {}, onNavigateToReports = {}, onNavigateToSettings = {}
                     )

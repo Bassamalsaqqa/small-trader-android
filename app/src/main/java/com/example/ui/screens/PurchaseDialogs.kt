@@ -176,18 +176,18 @@ fun PaySupplierDialog(
 
     val totalAllocatedExact = remember(selectedAllocations.toMap()) {
         selectedAllocations.values.fold(BigDecimal.ZERO) { acc, s ->
-            val bd = s.toBigDecimalOrNull() ?: BigDecimal.ZERO
+            val bd = WesternFormatters.enteredDecimal(s) ?: BigDecimal.ZERO
             acc.add(bd)
         }
     }
 
     val enteredAmountExact = remember(payAmountText) {
-        payAmountText.toBigDecimalOrNull()
+        WesternFormatters.enteredDecimal(payAmountText)
     }
     val validEnteredAmountExact = enteredAmountExact ?: BigDecimal.ZERO
     val isAmountPrecisionValid = PaymentDecimalConsistency.fitsCashEntry(validEnteredAmountExact, minorUnits)
     val areAllocationsValid = selectedAllocations.values.all {
-        val amount = it.toBigDecimalOrNull()
+        val amount = WesternFormatters.enteredDecimal(it)
         amount != null && amount > BigDecimal.ZERO && PaymentDecimalConsistency.fitsCashEntry(amount, minorUnits)
     }
     val currencySymbolOrCode = if (currency == "ILS") "₪" else currency
@@ -609,7 +609,7 @@ fun PaySupplierDialog(
                                                     value = selectedAllocations[key] ?: "",
                                                     onValueChange = { newVal ->
                                                         payInlineError = null
-                                                        val sanitized = WesternFormatters.sanitizeWesternDigits(newVal)
+                                                        val sanitized = WesternFormatters.decimalEdit(newVal)
                                                         selectedAllocations[key] = sanitized
                                                     },
                                                     enabled = !effectiveSubmitting && !isRecovering,
@@ -625,7 +625,7 @@ fun PaySupplierDialog(
                                         if (isChecked) {
                                             val allocText = selectedAllocations[key].orEmpty()
                                             val requiresManual2dp = PaymentDecimalConsistency.cashEntryText(target.remainingAmountExact, minorUnits) == null
-                                            val parsedAlloc = allocText.toBigDecimalOrNull()
+                                            val parsedAlloc = WesternFormatters.enteredDecimal(allocText)
                                             val isAllocValid = parsedAlloc != null &&
                                                 parsedAlloc > BigDecimal.ZERO &&
                                                 PaymentDecimalConsistency.fitsCashEntry(parsedAlloc, minorUnits)
@@ -666,7 +666,7 @@ fun PaySupplierDialog(
                 SelectAllNumericOutlinedTextField(
                     value = payAmountText,
                     onValueChange = {
-                        payAmountText = WesternFormatters.sanitizeWesternDigits(it)
+                        payAmountText = WesternFormatters.decimalEdit(it)
                         payInlineError = null
                     },
                     enabled = !effectiveSubmitting && !isRecovering,
@@ -873,7 +873,7 @@ fun PaySupplierDialog(
                         payInlineError = null
 
                         val allocInputs = selectedAllocations.mapNotNull { (key, text) ->
-                            val amt = text.toBigDecimalOrNull() ?: return@mapNotNull null
+                            val amt = WesternFormatters.enteredDecimal(text) ?: return@mapNotNull null
                             if (amt <= BigDecimal.ZERO) return@mapNotNull null
                             val parts = key.split(":", limit = 2)
                             if (parts.size == 2) {
@@ -1550,22 +1550,10 @@ fun PhysicalGoodsReceiptDialog(
     )
 }
 
-// Validate grouping before the shared formatter removes separators.
-private val purchaseNumber = Regex(
-    """[0-9٠-٩۰-۹]+(?:[.٫][0-9٠-٩۰-۹]+|,[0-9٠-٩۰-۹]{1,2})?|[.٫][0-9٠-٩۰-۹]+""" +
-        """|[0-9٠-٩۰-۹]{1,3}(?:,[0-9٠-٩۰-۹]{3})+(?:[.][0-9٠-٩۰-۹]+)?""" +
-        """|[0-9٠-٩۰-۹]{1,3}(?:٬[0-9٠-٩۰-۹]{3})+(?:٫[0-9٠-٩۰-۹]+)?""" +
-        """|[0-9٠-٩۰-۹]{1,3}(?:[.][0-9٠-٩۰-۹]{3})+,[0-9٠-٩۰-۹]+"""
-)
-
-internal fun purchaseDecimal(input: String, scale: Int): BigDecimal? {
-    val text = input.trim()
-    if (!purchaseNumber.matches(text)) return null
-    if (text.count { it == ',' } == 1 && '.' !in text && text.substringAfter(',').length == 3) return null
-    return WesternFormatters.sanitizeWesternDigits(text).toBigDecimalOrNull()?.takeIf {
+internal fun purchaseDecimal(input: String, scale: Int): BigDecimal? =
+    WesternFormatters.enteredDecimal(input)?.takeIf {
         it <= purchaseMoneyMax && it.stripTrailingZeros().scale() <= scale
     }
-}
 
 internal fun purchasePayment(input: String, minorUnits: Int): BigDecimal? =
     purchaseDecimal(input.ifBlank { "0" }, 2)?.takeIf {

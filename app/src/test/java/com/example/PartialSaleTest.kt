@@ -38,7 +38,16 @@ class PartialSaleTest {
 
     private fun checkout(language: AppLanguage = AppLanguage.EN): TraderViewModel {
         val demo = OfflineDemoTraderRepository()
+        val item = com.example.data.SampleCatalog.initialProducts.first().copy(
+            id = "01JCV8X9M2NQW3TYZ4R5S67892",
+            productUnitId = "01JCV8X9M2NQW3TYZ4R5S67893",
+            priceExact = BigDecimal("100.00"), saleCurrencyMinorUnits = 2,
+            taxRateId = null, taxRateExact = BigDecimal.ZERO, isTaxInclusive = false,
+            isStockTracked = false
+        )
         val repo = object : TraderRepository by demo {
+            override fun getProducts() = listOf(item)
+            override val productsFlow = kotlinx.coroutines.flow.MutableStateFlow(getProducts())
             override fun getCurrentSession() = demo.getCurrentSession().copy(isDemoSession = false)
             override suspend fun recordSale(invoice: InvoiceRecord): Result<InvoiceRecord> {
                 posted.add(invoice)
@@ -46,7 +55,10 @@ class PartialSaleTest {
             }
         }
         return TraderViewModel(repo, language).apply {
-            addCustomQuickItem("Item", "100.00")
+            addCustomQuickItem("Local-only item", "100.00")
+            assertTrue(uiState.value.basket.isEmpty())
+            addProductToBasket(item, 1)
+            assertEquals(0, uiState.value.basketNetTotalExact.compareTo(BigDecimal("100.00")))
             assignCustomerToSale(customer)
             updateCashInputText("40.25")
         }

@@ -31,13 +31,10 @@ fun HomeScreen(
     state: TraderUiState,
     onStartNewSale: () -> Unit,
     onOpenScanner: () -> Unit,
-    onOpenPrinter: () -> Unit,
     onOpenCustomItem: () -> Unit,
     onReviewBasket: () -> Unit,
     onOpenInvoice: (InvoiceRecord) -> Unit,
     onViewAllInvoices: () -> Unit,
-    onRestockProduct: (Product) -> Unit,
-    onAddProductToSale: (Product) -> Unit,
     onNavigateToCatalog: () -> Unit,
     onNavigateToCustomers: () -> Unit,
     onNavigateToSuppliers: () -> Unit,
@@ -69,6 +66,24 @@ fun HomeScreen(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        if (!sale && session.canRecordPurchase()) item("buy") {
+            Button(onClick = onOpenPurchase, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)
+                .testTag("home_purchase_button")) { Text(lang.tr("فاتورة شراء", "Purchase invoice")) }
+        }
+        if (!sale && !demo && !session.canRecordPurchase()) item("role") {
+            val grants = session.permissions.orEmpty()
+            val job = when {
+                "inventory.stock.view" in grants || session.canEditProducts() -> lang.tr("الأصناف والمخزون", "Products and stock") to onNavigateToCatalog
+                "customers.view" in grants -> lang.tr("الزبائن", "Customers") to onNavigateToCustomers
+                session.canManageSuppliers() -> lang.tr("المورّدون", "Suppliers") to onNavigateToSuppliers
+                session.canManageExpenses() -> lang.tr("المصروفات", "Expenses") to onNavigateToExpenses
+                else -> null
+            }
+            if (job != null) Button(onClick = job.second,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("home_role_action")) {
+                Text(job.first, style = MaterialTheme.typography.titleMedium)
+            }
+        }
         if (sale) item("sale") {
             if (activeBasket) {
                 Button(onClick = onReviewBasket, modifier = Modifier.fillMaxWidth().heightIn(min = 60.dp)
@@ -160,7 +175,7 @@ fun HomeScreen(
                 }
             }
         }
-        if (session.canRecordPurchase()) item("purchase") {
+        if (sale && session.canRecordPurchase()) item("purchase") {
             OutlinedButton(onClick = onOpenPurchase, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
                 .testTag("home_purchase_button")) { Text(lang.tr("فاتورة شراء", "Purchase invoice")) }
         }

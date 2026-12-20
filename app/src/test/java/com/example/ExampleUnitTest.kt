@@ -45,7 +45,10 @@ class ExampleUnitTest {
         assertEquals(BigDecimal("90071992547409.93"), WesternFormatters.parseMoneyInput("90071992547409.93", 2))
         assertEquals(BigDecimal("12.345"), WesternFormatters.parseMoneyInput("12.345", 3))
         assertEquals(BigDecimal("12.30"), WesternFormatters.parseMoneyInput("12,30", 2))
-        for (invalid in listOf("", "-1", "0", "0.001", "1.234", "1e9", "NaN", "Infinity", "1.2.3")) {
+        assertEquals(BigDecimal("1234.56"), WesternFormatters.parseMoneyInput("1.234,56", 2))
+        assertEquals(BigDecimal("1234.56"), WesternFormatters.parseMoneyInput("1,234.56", 2))
+        for (invalid in listOf("", "-1", "0", "0.001", "1.234", "1e9", "NaN", "Infinity", "1.2.3",
+            "10,500", "١٬٢", "1,2,3", "1.0,0", "0,005", "100000000000000.00")) {
             assertEquals(invalid, null, WesternFormatters.parseMoneyInput(invalid, 2))
         }
     }

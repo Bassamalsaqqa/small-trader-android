@@ -201,7 +201,8 @@ class ProductionTraderRepositoryReadWireTest {
             assertTrue(runCatching { restricted.createCatalogProduct(draft.copy(cost = null)) }.isFailure)
             assertEquals(1, wire.requests.size)
         } finally { restricted.close() }
-        val next = open(3L)
+        // The original unit has since been retired. Only the original command may be retried.
+        val next = createRepository(wire, 3L, grants, commands = store, units = listOf(kg)).first
         try {
             assertEquals(draft, next.pendingCatalogCreation())
             assertTrue(runCatching { next.createCatalogProduct(draft.copy(nameAr = "مختلف")) }.isFailure)
