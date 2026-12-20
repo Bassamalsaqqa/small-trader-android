@@ -1724,7 +1724,11 @@ class NativeMerchantWritesQualificationTest {
                         TransportResponse(
                             statusCode = 200,
                             body = """{
+                                "idempotency_key": "${request.queryParams.getValue("idempotency_key")}",
+                                "command_type": "expense",
                                 "status": "completed",
+                                "entity_type": "expense",
+                                "entity_public_id": "01JMBEXP000000000000000001",
                                 "response_snapshot": {
                                     "id": "01JMBEXP000000000000000001",
                                     "title": "Fuel",

@@ -1950,10 +1950,76 @@ class ProductionTraderRepositoryReadWireTest {
         }
     }
 
-    private fun taxiStatus(operation: String) = TransportResponse(200, body = """
-        {"company_id":"${companyId.value}","idempotency_key":"exp-$operation",
-         "response_snapshot":${expenseReceipt(productId.value).body}}
+    // The server adds the stored command identity and repeats the same snapshot under both names.
+    private fun taxiStatus(
+        operation: String,
+        snapshot: String = expenseReceipt(productId.value).body,
+        result: String = snapshot
+    ) = TransportResponse(200, body = """
+        {"idempotency_key":"exp-$operation","command_type":"expense","status":"completed",
+         "entity_type":"expense","entity_public_id":"${productId.value}","outcome":"replay",
+         "result":$result,"response_snapshot":$snapshot}
     """.trimIndent())
+
+    @Test
+    fun conflictingExpenseStatusCannotCompleteOrReplaceTheOriginalOperation() = runBlocking {
+        val commands = InMemoryMerchantCommandStore()
+        val wire = QueueMockTransport()
+        val (repo, _) = createRepository(wire, commands = commands)
+        try {
+            val draft = repo.getDraftOperationId("expense")
+            val key = "exp-$draft"
+            fun status() = commands.findCommand(companyId.value, actorId.value, deviceId.value, key)?.status
+            wire.defaultResponse = TransportResponse(504, body = "{}")
+            assertTrue(runCatching { repo.submitTaxi(draft) }.isFailure)
+            val valid = taxiStatus(draft)
+            fun changed(from: String, to: String): TransportResponse {
+                check(from in valid.body)
+                return valid.copy(body = valid.body.replaceFirst(from, to))
+            }
+            val invalid = listOf(
+                changed("completed", "failed"),
+                changed(""""status":"completed",""", ""),
+                changed(""""command_type":"expense"""", """"command_type":"supplier_payment""""),
+                changed(""""command_type":"expense",""", ""),
+                changed(key, "another-key"),
+                changed(""""idempotency_key":"$key",""", ""),
+                changed("{", """{"company_id":"${actorId.value}","""),
+                changed(""""entity_type":"expense"""", """"entity_type":"customer_payment""""),
+                changed(""""entity_public_id":"${productId.value}"""", """"entity_public_id":"${customerId.value}""""),
+                changed("{", """{"success":false,"""),
+                changed("replay", "failed"),
+                // Both snapshots are independently valid. Only the second describes the original receipt.
+                taxiStatus(draft, result = expenseReceipt(customerId.value).body),
+                taxiStatus(draft, result = "null"),
+                valid.copy(headers = mapOf("iDeMpOtEnCy-KeY" to "other")),
+                valid.copy(headers = mapOf("Idempotency-Key" to key, "X-Idempotency-Key" to "other")),
+                valid.copy(headers = mapOf("X-Company-Id" to actorId.value)),
+                expenseError(404, "NOT_FOUND").copy(headers = mapOf("Idempotency-Key" to key, "X-Idempotency-Key" to "other")),
+                expenseError(403, "FORBIDDEN")
+            )
+            for ((index, reply) in invalid.withIndex()) {
+                wire.responseQueue += reply
+                val error = runCatching { repo.submitTaxi(draft) }.exceptionOrNull()
+                assertNotNull("Rejected status $index", error)
+                if (reply.statusCode == 403) {
+                    assertEquals(403, (error as? com.example.data.mobile.readclient.http.HttpTransportException)?.httpStatusCode)
+                }
+                assertEquals(CommandStatus.UNKNOWN_ACK, status())
+                assertEquals(draft, repo.getDraftOperationId("expense"))
+                assertTrue(repo.getExpenses().isEmpty())
+            }
+            wire.responseQueue += valid.copy(headers = mapOf("Idempotency-Key" to key))
+            assertEquals(productId.value, repo.submitTaxi(draft).id)
+            assertEquals(CommandStatus.COMPLETED, status())
+            assertEquals(key, wire.requests.single { it.method == HttpMethod.POST }.headers["Idempotency-Key"])
+            val lookups = wire.requests.filter { it.path.endsWith("/receipts/status") }
+            assertEquals(invalid.size + 2, lookups.size)
+            assertTrue(lookups.all { it.method == HttpMethod.GET && it.queryParams["idempotency_key"] == key })
+        } finally {
+            repo.close()
+        }
+    }
 
     @Test
     fun invalidExpenseConfirmationsRemainPendingAcrossRestartAndOnlyReadStatus() = runBlocking {
@@ -1964,6 +2030,13 @@ class ProductionTraderRepositoryReadWireTest {
             TransportResponse(201, body = valid.replace(productId.value, "bad-id")),
             TransportResponse(201, body = """{"id":"${productId.value}"}"""),
             TransportResponse(201, body = valid.replace("4.250000", "4.250001")),
+            TransportResponse(201, mapOf("idempotency-key" to "other"), valid),
+            TransportResponse(201, mapOf("Company-Id" to actorId.value), valid),
+            TransportResponse(200, mapOf("X-Idempotency-Key" to "other"), valid),
+            TransportResponse(201, body = valid.replaceFirst("{", """{"idempotency_key":"other",""")),
+            TransportResponse(201, body = valid.replaceFirst("{", """{"expense_id":"${customerId.value}",""")),
+            TransportResponse(201, body = valid.replaceFirst("{", """{"entity_public_id":"${customerId.value}",""")),
+            TransportResponse(201, body = valid.replaceFirst("{", """{"command_type":"customer_payment",""")),
             TransportResponse(201, body = valid.replaceFirst("{", """{"currency":"USD",""")),
             TransportResponse(201, body = valid.replaceFirst("{", """{"category_id":"${customerId.value}","""))
         )) {
@@ -1984,7 +2057,7 @@ class ProductionTraderRepositoryReadWireTest {
             val (restarted, _) = createRepository(wire, commands = commands)
             try {
                 assertEquals(draft, restarted.getDraftOperationId("expense"))
-                wire.responseQueue += TransportResponse(200, body = """{"response_snapshot":{"amount":"4.25"}}""")
+                wire.responseQueue += taxiStatus(draft, """{"amount":"4.25"}""")
                 assertTrue(runCatching { restarted.submitTaxi(draft) }.isFailure)
                 assertEquals(CommandStatus.UNKNOWN_ACK, status())
                 assertEquals(draft, restarted.getDraftOperationId("expense"))
