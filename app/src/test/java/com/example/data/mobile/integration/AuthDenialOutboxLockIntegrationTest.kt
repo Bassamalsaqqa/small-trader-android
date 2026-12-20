@@ -219,6 +219,76 @@ class AuthDenialOutboxLockIntegrationTest {
         sessionStore.saveSession(record)
     }
 
+    @Test fun status401RevokesLocalExportAndRetainsPayment() = syncDenial(401)
+    @Test fun submitTenantMismatchRevokesLocalExportAndRetainsPayment() =
+        syncDenial(403, submit = true, tenantMismatch = true)
+    @Test fun oldStatusDenialCannotInvalidateAnotherSignIn() = syncDenial(401, replace = true)
+    @Test fun ordinarySaleRestrictionDoesNotRevokeTheSession() = syncDenial(403)
+    @Test fun lostStatusDoesNotRevokeTheSession() = syncDenial(503)
+
+    private fun syncDenial(
+        status: Int, submit: Boolean = false, tenantMismatch: Boolean = false, replace: Boolean = false
+    ) = runBlocking(Dispatchers.IO) {
+        var invalidations = 0
+        var notifications = 0
+        var requests = 0
+        persistValidSession()
+        val coordinator = DefaultStaffSessionCoordinator(
+            readClient = readClient, sessionStore = sessionStore, authDenialListener = bridge,
+            clock = testClock, invalidateOfflineBootstrap = { invalidations++ }
+        )
+        assertTrue(coordinator.restoreSession() is CoordinatorResult.Success)
+        val ready = coordinator.authState as StaffAuthState.ReadReady
+        val scope = WorkspaceScope(coordinator, { coordinator }, ready, coordinator.currentGeneration)
+        val device = ready.session.deviceUuid
+        val event = OutboxTestFixtures.createSampleEventV2(
+            companyId = testCompanyUlid, actorId = testActorUlid, deviceId = device,
+            localReceiptNumber = "SYNC-001"
+        )
+        assertTrue(outboxRepository.captureSaleV2(
+            companyId = testCompanyUlid, actorId = testActorUlid, deviceId = device,
+            currencyMinorUnits = 2, event = event
+        ) is CaptureResult.Created)
+        val wire = scope.guardSaleRequests(object : ReadClientTransport {
+            override fun execute(request: TransportRequest): TransportResponse {
+                requests++
+                assertTrue(request.path.contains("/offline-events"))
+                if (submit && request.method == HttpMethod.GET) return TransportResponse(404, body = "{}")
+                if (replace) {
+                    persistValidSession(token = "replacement-credential")
+                    assertTrue(coordinator.restoreSession() is CoordinatorResult.Success)
+                }
+                return TransportResponse(status, body = if (tenantMismatch)
+                    """{"error":{"code":"FORBIDDEN_TENANT_MISMATCH","message":"Membership revoked"}}""" else "{}")
+            }
+        }, baseOrigin) { notifications++ }
+        val gateway = com.example.data.mobile.sync.HttpSaleSyncGateway(wire, baseOrigin) { ready.session.token }
+        val repository = ProductionTraderRepository.forTesting(
+            MobileMerchantApiClient(transport, baseOrigin) { ready.session.token },
+            testCompanyUlid, testActorUlid, device, authScopeProvider = scope,
+            saleSyncGateway = gateway, outboxRepository = outboxRepository
+        )
+        try {
+            repository.clock = { java.time.Instant.parse(ready.session.expiresAt).toEpochMilli() - 1 }
+            assertTrue(repository.canExportDocument())
+            repository.syncOfflineSales()
+            val revoked = !replace && (status == 401 || tenantMismatch)
+            assertEquals(if (submit) 2 else 1, requests)
+            assertEquals(revoked, coordinator.authState is StaffAuthState.Locked)
+            assertEquals(if (revoked) 1 else 0, notifications)
+            assertEquals(notifications, invalidations)
+            assertEquals(!revoked && !replace, repository.canExportDocument())
+            if (replace) assertEquals("replacement-credential", (coordinator.authState as StaffAuthState.ReadReady).session.token)
+            if (tenantMismatch) assertTrue((coordinator.authState as StaffAuthState.Locked).reason is LockReason.MembershipDenied)
+            assertEquals(revoked, outboxRepository.isQueueLocked(testCompanyUlid, testActorUlid, device))
+            val retained = outboxRepository.getRecord(testCompanyUlid, testActorUlid, device, event.clientEventId)!!
+            assertEquals(event.computePayloadDigest().value, retained.payloadDigest)
+            assertEquals(revoked, retained.status == OutboxStatus.AUTH_BLOCKED)
+        } finally {
+            repository.close()
+        }
+    }
+
     @Test fun documentExportExpiresAtTheBoundaryWithoutInvalidatingPendingWork() {
         persistValidSession()
         val coordinator = createCoordinator()

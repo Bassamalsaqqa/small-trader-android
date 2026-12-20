@@ -37,6 +37,8 @@ import com.example.data.ProductionTraderRepository
 import com.example.data.mobile.contract.ClientUuid
 import com.example.data.mobile.contract.ServerUlid
 import com.example.data.mobile.integration.OutboxAuthDenialBridge
+import com.example.data.mobile.sync.SaleWorkspaceLocked
+import com.example.data.mobile.sync.membershipRevoked
 import com.example.data.mobile.session.AndroidKeyStoreCryptoEngine
 import com.example.data.mobile.outbox.OutboxDatabase
 import com.example.data.mobile.outbox.OutboxRepositoryImpl
@@ -337,6 +339,41 @@ internal class WorkspaceScope(
         return CurrentAuthScope(company, actor, device, current.session.token, generation, current.session.expiresAtEpochMs)
     }
 
+    fun guardSaleRequests(
+        delegate: ReadClientTransport,
+        origin: String,
+        allowHttpLoopback: Boolean = false,
+        onLockFailure: () -> Unit = {},
+        onDenied: () -> Unit
+    ): ReadClientTransport = object : ReadClientTransport {
+        private val validatedOrigin = EndpointSecurity.validateBaseOrigin(origin, allowHttpLoopback)
+
+        override fun execute(request: TransportRequest): TransportResponse {
+            val ready = original.authState as? StaffAuthState.ReadReady
+            check(ready != null && invoke() != null && extractCompanyIdFromPath(request.path) == company.value &&
+                request.headers["Authorization"] == "Bearer ${ready.session.token}" &&
+                EndpointSecurity.validateBaseOrigin(request.baseOrigin, allowHttpLoopback) == validatedOrigin)
+            val response = delegate.execute(request.copy(baseOrigin = validatedOrigin))
+            val revoked = response.statusCode == 403 && membershipRevoked(response.body)
+            if (response.statusCode != 401 && !revoked) return response
+
+            // Never forward a late denial to a newer credential's queue.
+            check(invoke() != null)
+            val result = if (revoked) original.denyMembership(generation, ready)
+                else original.denyMerchantRequest(generation, ready)
+            check(result !is CoordinatorResult.StaleOperation)
+            try {
+                // Staff custody is locked before the synchronous bridge writes
+                // Room. If the bridge failed, use the retained scope to retry.
+                if (result is CoordinatorResult.Error) onLockFailure()
+            } finally {
+                onDenied()
+            }
+            // No second Room write is safe once onDenied can tear down this workspace.
+            throw SaleWorkspaceLocked()
+        }
+    }
+
     // Inspect the status before either merchant decoder handles a malformed denial.
     fun guardMerchantRequests(
         delegate: ReadClientTransport,
@@ -425,7 +462,16 @@ internal suspend fun openWorkspaceRepository(
                     transport = authScopeProvider.guardMerchantRequests(
                         transport, configuredOrigin, commandStore, allowHttpLoopback, onDenied
                     ),
-                    syncTransport = transport,
+                    syncTransport = authScopeProvider.guardSaleRequests(
+                        transport, configuredOrigin, allowHttpLoopback,
+                        onLockFailure = {
+                            outboxRepo.lockQueueOnAuthDenied(
+                                readyState.bootstrap.companyId, readyState.session.actorUlid,
+                                readyState.session.deviceUuid, "AUTH_DENIED"
+                            )
+                        },
+                        onDenied = onDenied
+                    ),
                     baseOrigin = configuredOrigin,
                     allowHttpLoopback = allowHttpLoopback,
                     commandStore = commandStore,

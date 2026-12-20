@@ -18,6 +18,14 @@ import com.example.data.mobile.readclient.http.HttpTransportException
 import java.math.BigDecimal
 import java.nio.charset.StandardCharsets
 
+/** Credential revocation was already processed by the staff coordinator and its Room bridge. */
+internal class SaleWorkspaceLocked : SecurityException("Sale workspace locked")
+
+internal fun membershipRevoked(body: String): Boolean = runCatching {
+    com.example.data.mobile.readclient.ReadClientErrorResponse.fromStrictJson(
+        StrictJsonParser.parseObject(body)).code == "FORBIDDEN_TENANT_MISMATCH"
+}.getOrDefault(false)
+
 /**
  * Concrete HTTP implementation of [SaleSyncGateway] dispatching to native Mobile V2 routes:
  * - Submit: POST /api/mobile/v2/companies/{companyId}/sales/online-cash
@@ -41,11 +49,6 @@ class HttpSaleSyncGateway(
     private val baseOrigin: String,
     private val tokenProvider: () -> String
 ) : SaleSyncGateway {
-
-    private fun membershipRevoked(body: String): Boolean = runCatching {
-        com.example.data.mobile.readclient.ReadClientErrorResponse.fromStrictJson(
-            StrictJsonParser.parseObject(body)).code == "FORBIDDEN_TENANT_MISMATCH"
-    }.getOrDefault(false)
 
     override fun checkStatus(
         companyId: ServerUlid,
@@ -227,6 +230,8 @@ class HttpSaleSyncGateway(
                 409 -> SyncStatusOutcome.BusinessConflict("Resource conflict on server")
                 else -> SyncStatusOutcome.TransientUnknown("Server returned HTTP ${response.statusCode}")
             }
+        } catch (denied: SaleWorkspaceLocked) {
+            throw denied
         } catch (e: HttpTransportException) {
             SyncStatusOutcome.TransientUnknown(e.message ?: "Transport error", isTimeout = e.isTimeout())
         } catch (e: Exception) {
@@ -328,6 +333,8 @@ class HttpSaleSyncGateway(
                 }
                 else -> SyncSubmitOutcome.TransientUnknown("Server returned HTTP ${response.statusCode}")
             }
+        } catch (denied: SaleWorkspaceLocked) {
+            throw denied
         } catch (e: HttpTransportException) {
             SyncSubmitOutcome.TransientUnknown(e.message ?: "Transport error", isTimeout = e.isTimeout())
         } catch (e: Exception) {

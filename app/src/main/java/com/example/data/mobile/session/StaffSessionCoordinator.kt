@@ -29,6 +29,9 @@ interface StaffSessionCoordinator {
     /** Accept only a denial for the exact session that sent this request. */
     fun denyMerchantRequest(generation: Long, ready: StaffAuthState.ReadReady): CoordinatorResult<Nothing>
 
+    fun denyMembership(generation: Long, ready: StaffAuthState.ReadReady): CoordinatorResult<Nothing> =
+        denyMerchantRequest(generation, ready)
+
     /** Current observable lifecycle state. */
     val authState: StaffAuthState
 
@@ -373,14 +376,20 @@ class DefaultStaffSessionCoordinator(
     override fun denyMerchantRequest(generation: Long, ready: StaffAuthState.ReadReady): CoordinatorResult<Nothing> =
         handleTokenDenied(generation, ready.bootstrap.companyId, ready.session.actorUlid, ready)
 
+    override fun denyMembership(generation: Long, ready: StaffAuthState.ReadReady): CoordinatorResult<Nothing> =
+        handleTokenDenied(generation, ready.bootstrap.companyId, ready.session.actorUlid, ready, membershipDenied = true)
+
     private fun handleTokenDenied(
         opGen: Long, companyId: ServerUlid, actorId: ServerUlid,
-        expectedReady: StaffAuthState.ReadReady? = null
+        expectedReady: StaffAuthState.ReadReady? = null,
+        membershipDenied: Boolean = false
     ): CoordinatorResult<Nothing> {
         val scope = synchronized(stateLock) {
             if (opGen != generation.get()) return CoordinatorResult.StaleOperation()
             if (expectedReady != null && _authState !== expectedReady) return CoordinatorResult.StaleOperation()
-            _authState = StaffAuthState.Locked(LockReason.AuthDenied())
+            _authState = StaffAuthState.Locked(
+                if (membershipDenied) LockReason.MembershipDenied() else LockReason.AuthDenied()
+            )
             val deviceId = try {
                 sessionStore.installationId
             } catch (e: CancellationException) {
@@ -400,7 +409,7 @@ class DefaultStaffSessionCoordinator(
         } catch (_: Exception) {
             return CoordinatorResult.Error("Auth denial notification failed")
         }
-        return CoordinatorResult.AuthDenied()
+        return if (membershipDenied) CoordinatorResult.Forbidden() else CoordinatorResult.AuthDenied()
     }
 
     override fun restoreSession(): CoordinatorResult<StaffAuthState> {

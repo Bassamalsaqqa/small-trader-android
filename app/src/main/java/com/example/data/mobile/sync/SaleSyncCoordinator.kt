@@ -336,6 +336,8 @@ class SaleSyncCoordinatorImpl(
                     payloadDigest = payloadDigest,
                     expectedIntent = expectedIntent
                 )
+            } catch (denied: SaleWorkspaceLocked) {
+                throw denied
             } catch (e: CancellationException) {
                 try {
                     outboxRepository.recordTimeout(
@@ -443,6 +445,8 @@ class SaleSyncCoordinatorImpl(
                             payloadDigest = payloadDigest,
                             canonicalEventUtf8 = canonicalBytesCopy
                         )
+                    } catch (denied: SaleWorkspaceLocked) {
+                        throw denied
                     } catch (e: CancellationException) {
                         try {
                             outboxRepository.recordTimeout(
