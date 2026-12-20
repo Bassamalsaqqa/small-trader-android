@@ -46,7 +46,7 @@ private typealias SubmitPayment = (
 
 @Composable
 private fun PaymentDialog(
-    party: PaymentParty,
+    party: TradeParty,
     id: String,
     name: String,
     balance: BigDecimal?,
@@ -69,7 +69,7 @@ private fun PaymentDialog(
     supportsLinks: Boolean,
     onPayment: SubmitPayment
 ) {
-    val collecting = party == PaymentParty.Customer
+    val collecting = party == TradeParty.Customer
     val tag = party.tag
     val recovered = remember(initialDraft, operationId, isRecovering, id, party, currency, minorUnits) {
         if (isRecovering) recoverPayment(initialDraft, operationId, party, id, currency, minorUnits) else null
@@ -299,7 +299,7 @@ private fun PaymentField(
 @Composable
 @OptIn(ExperimentalLayoutApi::class)
 private fun PaymentPresets(
-    party: PaymentParty,
+    party: TradeParty,
     lang: AppLanguage,
     entry: PaymentEntry,
     review: LinkedPayment,
@@ -310,7 +310,7 @@ private fun PaymentPresets(
     onEntry: (PaymentEntry) -> Unit
 ) {
     val tag = party.tag
-    val shortcut = if (party == PaymentParty.Customer) "collect" else "pay_supplier"
+    val shortcut = if (party == TradeParty.Customer) "collect" else "pay_supplier"
     val hasLinks = entry.links.isNotEmpty()
     val linked = review.allocated.takeIf { it.signum() > 0 && review.invalid.isEmpty() && !review.unavailable }?.cashText(2)
     if (full == null && balance != null && balance > BigDecimal.ZERO) {
@@ -346,7 +346,7 @@ private fun PaymentPresets(
 
 @Composable
 private fun SettlementBills(
-    party: PaymentParty,
+    party: TradeParty,
     lang: AppLanguage,
     entry: PaymentEntry,
     review: LinkedPayment,
@@ -447,7 +447,7 @@ private fun SettlementBills(
             Text(lang.tr("توجد صفحات أخرى.", "More pages are available."),
                 Modifier.testTag("${tag}_targets_continuation_banner"))
         }
-        val moreTag = if (party == PaymentParty.Customer) "load_more_targets_button" else "load_more_supplier_targets_button"
+        val moreTag = if (party == TradeParty.Customer) "load_more_targets_button" else "load_more_supplier_targets_button"
         TextButton(
             onClick = { more?.invoke() },
             enabled = !loading && more != null,
@@ -481,7 +481,7 @@ fun CustomerPaymentCollectionDialog(
 ) {
     val supportsLinks = onConfirmPaymentExactWithResult != null || onConfirmPaymentExact != null
     PaymentDialog(
-        PaymentParty.Customer, customer.id, customer.name(lang), customer.balanceExact, lang, onDismiss,
+        TradeParty.Customer, customer.id, customer.name(lang), customer.balanceExact, lang, onDismiss,
         settlementTargets, isLoadingTargets, targetsError, targetsHasMore, onLoadMoreTargets, onRetryTargets,
         currency, minorUnits, operationId, initialDraft, isRecovering, isSubmitting, inlineError,
         canSubmit = supportsLinks || onConfirmPayment != null, supportsLinks = supportsLinks
@@ -524,7 +524,7 @@ fun PaySupplierDialog(
     inlineError: String? = null
 ) {
     PaymentDialog(
-        PaymentParty.Supplier, supplier.id, supplier.name(lang), supplier.netBalanceExact, lang, onDismiss,
+        TradeParty.Supplier, supplier.id, supplier.name(lang), supplier.netBalanceExact, lang, onDismiss,
         settlementTargets, isLoadingTargets, targetsError, targetsHasMore, onLoadMoreTargets, onRetryTargets,
         currency, minorUnits, operationId, initialDraft, isRecovering, isSubmitting, inlineError,
         canSubmit = true, supportsLinks = onPaySupplierExactWithResult != null

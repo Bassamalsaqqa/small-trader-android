@@ -184,11 +184,11 @@ class LiveSurfacesIntegrationUiTest {
                 )
             }
         }
-        composeTestRule.onNodeWithText("Could not refresh customers from server").assertExists()
+        composeTestRule.onNodeWithText("Couldn’t refresh customers.").assertExists()
         composeTestRule.onNodeWithText("private diagnostic").assertDoesNotExist()
-        composeTestRule.onNodeWithText("No registered customers yet").assertDoesNotExist()
+        composeTestRule.onNodeWithText("No customers yet.").assertDoesNotExist()
         composeTestRule.onNodeWithText("Retry").performClick()
-        composeTestRule.onNodeWithText("No registered customers yet").assertExists()
+        composeTestRule.onNodeWithText("No customers yet.").assertExists()
         composeTestRule.onNodeWithText("Retry").assertDoesNotExist()
         assertEquals(2, reads)
     }

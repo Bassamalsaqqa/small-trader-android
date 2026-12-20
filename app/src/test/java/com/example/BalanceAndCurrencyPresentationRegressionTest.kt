@@ -143,6 +143,8 @@ class BalanceAndCurrencyPresentationRegressionTest {
         composeTestRule.onNodeWithTag("customer_row_other").assertDoesNotExist()
         composeTestRule.onNodeWithTag("quick_collect_match").assertDoesNotExist()
         composeTestRule.onNodeWithTag("customer_search_progress").assertDoesNotExist()
+        // The directory can still be refreshing while local rows are searchable.
+        composeTestRule.onNodeWithTag("customer_directory_progress").assertIsDisplayed()
     }
 
     @Test
@@ -632,13 +634,13 @@ class BalanceAndCurrencyPresentationRegressionTest {
         composeTestRule.onNodeWithTag("total_supplier_payables_value").assertTextContains("Unavailable", substring = true)
         composeTestRule.onNodeWithTag("total_supplier_advances_value").assertTextContains("Unavailable", substring = true)
         composeTestRule.onNodeWithTag("suppliers_directory_list").performScrollToNode(hasTestTag("supplier_row_s_pos_sub"))
-        composeTestRule.onNodeWithTag("supplier_row_s_pos_sub").assertTextContains("Owed to Supplier", substring = true)
+        composeTestRule.onNodeWithTag("supplier_row_s_pos_sub").assertTextContains("Owed to supplier", substring = true)
         composeTestRule.onNodeWithTag("supplier_row_s_pos_sub").assertTextContains("< 0.01 JOD", substring = true)
         composeTestRule.onNodeWithTag("suppliers_directory_list").performScrollToNode(hasTestTag("supplier_row_s_neg_sub"))
-        composeTestRule.onNodeWithTag("supplier_row_s_neg_sub").assertTextContains("Store Advance", substring = true)
+        composeTestRule.onNodeWithTag("supplier_row_s_neg_sub").assertTextContains("Store advance", substring = true)
         composeTestRule.onNodeWithTag("supplier_row_s_neg_sub").assertTextContains("< 0.01 JOD", substring = true)
         composeTestRule.onNodeWithTag("suppliers_directory_list").performScrollToNode(hasTestTag("supplier_row_s_adv_sub"))
-        composeTestRule.onNodeWithTag("supplier_row_s_adv_sub").assertTextContains("Store Advance", substring = true)
+        composeTestRule.onNodeWithTag("supplier_row_s_adv_sub").assertTextContains("Store advance", substring = true)
         composeTestRule.onNodeWithTag("suppliers_directory_list").performScrollToNode(hasTestTag("supplier_row_s_null"))
         composeTestRule.onNodeWithTag("supplier_row_s_null").assertTextContains("Balance unavailable", substring = true)
         assertEquals(0, composeTestRule.onAllNodesWithText("0.001", substring = true).fetchSemanticsNodes().size)

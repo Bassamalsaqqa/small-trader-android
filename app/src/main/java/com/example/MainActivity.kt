@@ -195,6 +195,7 @@ private fun TraderContent(traderViewModel: TraderViewModel) {
                                 if (MerchantAction.COLLECT.allowed(state.currentSession)) { cust -> traderViewModel.openPaymentCollectionForCustomer(cust) } else null,
                                 traderViewModel::dismissCustomerFeedback,
                                 onRetryRefresh = { traderViewModel.loadScreen(TraderScreen.CUSTOMERS, retry = true) },
+                                onVerifyPayment = { traderViewModel.verifyPendingPayment(false, state.draftCustomerPaymentOperationId) },
                                 onSearchCustomers = traderViewModel::searchCustomers) },
                             suppliers = {
                                 androidx.compose.runtime.LaunchedEffect(traderViewModel) { traderViewModel.loadScreen(TraderScreen.SUPPLIERS) }
@@ -207,6 +208,7 @@ private fun TraderContent(traderViewModel: TraderViewModel) {
                                     onSaveSupplierWithResult = { sid, name, comp, phone, onComplete ->
                                         traderViewModel.saveSupplier(sid, name, comp, phone, onComplete)
                                     },
+                                    onVerifyPayment = { traderViewModel.verifyPendingPayment(true, state.draftSupplierPaymentOperationId) },
                                     onSearchSuppliers = traderViewModel::searchSuppliers,
                                     onPrepareSupplierCreateDraft = traderViewModel::prepareSupplierCreateDraft,
                                     onRetryRefresh = { traderViewModel.loadScreen(TraderScreen.SUPPLIERS, retry = true) }
@@ -486,6 +488,7 @@ private fun TraderContent(traderViewModel: TraderViewModel) {
                                 } else null,
                                 onDismissFeedback = traderViewModel::dismissCustomerFeedback,
                                 onRetryRefresh = { traderViewModel.loadScreen(TraderScreen.CUSTOMERS, retry = true) },
+                                onVerifyPayment = { traderViewModel.verifyPendingPayment(false, state.draftCustomerPaymentOperationId) },
                                 onSearchCustomers = traderViewModel::searchCustomers
                             )
                         }
@@ -532,6 +535,7 @@ private fun TraderContent(traderViewModel: TraderViewModel) {
                                 onSaveSupplierWithResult = { sid, name, comp, phone, onComplete ->
                                     traderViewModel.saveSupplier(sid, name, comp, phone, onComplete)
                                 },
+                                onVerifyPayment = { traderViewModel.verifyPendingPayment(true, state.draftSupplierPaymentOperationId) },
                                 onSearchSuppliers = traderViewModel::searchSuppliers,
                                 onPrepareSupplierCreateDraft = traderViewModel::prepareSupplierCreateDraft,
                                 launchCreate = state.pendingAction == MerchantAction.SUPPLIER,
@@ -723,7 +727,7 @@ private fun TraderContent(traderViewModel: TraderViewModel) {
                 // Payment Collection Dialog (Customer Debt / Advance Payment)
                 if (state.isPaymentCollectionDialogOpen && state.selectedCustomerForDetail != null && MerchantAction.COLLECT.allowed(state.currentSession)) {
                     val cust = state.selectedCustomerForDetail!!
-                    screenStates.SaveableStateProvider("collection_${cust.id}_${state.customerTransactions.size}") {
+                    screenStates.SaveableStateProvider("collection_${state.currentSession.id}_${cust.id}") {
                     CustomerPaymentCollectionDialog(
                         customer = cust,
                         lang = state.language,

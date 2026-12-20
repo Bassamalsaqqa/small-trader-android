@@ -353,7 +353,10 @@ class ProductionTraderRepository(
                     }
                 }
                 val snapBytes = CanonicalJsonSerializer.serialize(snapshot).toByteArray(StandardCharsets.UTF_8)
-                commandStore.markCompleted(scopeAfter.companyId.value, commandId, snapBytes)
+                val persisted = commandStore.markCompleted(scopeAfter.companyId.value, commandId, snapBytes)
+                if (!persisted && paymentFormType(commandType) != null) {
+                    return Result.failure(IllegalStateException("Could not confirm payment locally"))
+                }
                 return Result.success(snapshot)
             }
 
@@ -462,7 +465,10 @@ class ProductionTraderRepository(
                     }
                 }
                 val snapBytes = CanonicalJsonSerializer.serialize(snapshot).toByteArray(StandardCharsets.UTF_8)
-                commandStore.markCompleted(companyId.value, commandId, snapBytes)
+                val persisted = commandStore.markCompleted(companyId.value, commandId, snapBytes)
+                if (!persisted && paymentForm != null) {
+                    return Result.failure(IllegalStateException("Could not confirm payment locally"))
+                }
                 Result.success(snapshot)
             }
             is MobileMerchantApiClient.ReceiptStatusResult.NotFound -> {
@@ -5058,6 +5064,41 @@ class ProductionTraderRepository(
         }
 
         return response
+    }
+
+    // An archived party will no longer be in the directory. An explicit status check must
+    // never fall through to POST, even after an authoritative NOT_FOUND.
+    override suspend fun verifyPendingPayment(formType: String, operationId: String): Result<Boolean> = withContext(ioDispatcher) {
+        runCatching {
+            val scope = requireActiveScope()
+            val form = requireNotNull(paymentFormType(formType))
+            val lock = "${scope.companyId.value}:${scope.actorId.value}:${scope.deviceId.value}:$form"
+            check(inFlightFormTypes.add(lock)) { "Payment in progress" }
+            try {
+                val record = checkNotNull(getActiveDraftRecord(form)) { "No payment to verify" }
+                check(record.commandId == operationId && paymentFormType(record.commandType) == form &&
+                    record.companyId == scope.companyId.value && record.actorId == scope.actorId.value &&
+                    record.deviceId == scope.deviceId.value && requireActiveScope() == scope) { "Payment changed" }
+                val payment = SubmittedPayment.fromDraft(form == "supplier_payment", checkNotNull(decryptDraftPayloadObject(record)))
+                val status = checkReceiptStatusOnServer(scope.companyId, record.idempotencyKey, operationId, form) { response ->
+                    runCatching {
+                        payment.read(response, record.idempotencyKey)
+                        // markCompleted accepts previously submitted or unconfirmed commands only.
+                        if (record.status == CommandStatus.PENDING) {
+                            check(commandStore.transitionStatus(record.companyId, operationId, CommandStatus.PENDING, CommandStatus.SUBMITTED))
+                        }
+                        response
+                    }
+                } ?: return@runCatching false
+                status.getOrThrow()
+                check(requireActiveScope() == scope)
+                // Resolve only this completed draft. A newer operation must never be rotated.
+                getDraftOperationId(form)
+                true
+            } finally {
+                inFlightFormTypes.remove(lock)
+            }
+        }
     }
 
     override fun isDraftRecovering(formType: String): Boolean {

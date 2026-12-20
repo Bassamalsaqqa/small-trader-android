@@ -4,6 +4,7 @@ import com.example.data.PurchaseHistoryStatus
 import com.example.ui.navigation.TraderNavigationPolicy
 import com.example.ui.navigation.MerchantAction
 import com.example.ui.navigation.allowed
+import com.example.ui.navigation.canVerifyPayment
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.CurrentAuthScope
@@ -3174,7 +3175,7 @@ class TraderViewModel(
             onComplete(err)
             return false
         }
-        if (!acquireActionLock()) {
+        if (_uiState.value.isCustomerPaymentSubmitting || !acquireActionLock()) {
             val err = Result.failure<CustomerTransaction>(IllegalStateException("Action in progress"))
             onComplete(err)
             return false
@@ -3579,6 +3580,61 @@ class TraderViewModel(
                 activeSupplierCreateDraft = payload,
                 isSupplierCreateRecovering = isRecovering
             )
+        }
+    }
+
+    fun verifyPendingPayment(supplier: Boolean, operation: String) {
+        val state = _uiState.value
+        if (!ensureActiveScope() || !state.currentSession.canVerifyPayment(supplier)) return
+        val pending = if (supplier) state.isSupplierPaymentRecovering && !state.isSupplierPaymentSubmitting &&
+            state.draftSupplierPaymentOperationId == operation
+        else state.isCustomerPaymentRecovering && !state.isCustomerPaymentSubmitting &&
+            state.draftCustomerPaymentOperationId == operation
+        if (!pending) return
+
+        val form = if (supplier) "supplier_payment" else "customer_payment"
+        _uiState.update { if (supplier) it.copy(isSupplierPaymentSubmitting = true) else it.copy(isCustomerPaymentSubmitting = true) }
+        viewModelScope.launch {
+            val result = try {
+                repository.verifyPendingPayment(form, operation)
+            } finally {
+                _uiState.update {
+                    if (supplier) it.copy(isSupplierPaymentSubmitting = false)
+                    else it.copy(isCustomerPaymentSubmitting = false)
+                }
+            }
+            if (!ensureActiveScope() || _uiState.value.currentSession != state.currentSession) return@launch
+            val current = _uiState.value
+            if (operation != (if (supplier) current.draftSupplierPaymentOperationId else current.draftCustomerPaymentOperationId)) return@launch
+            val screen = if (supplier) TraderScreen.SUPPLIERS else TraderScreen.CUSTOMERS
+            val confirmed = result.getOrNull() == true
+            val error = result.exceptionOrNull()?.message.orEmpty()
+            fun message(lang: AppLanguage): String = when {
+                confirmed -> lang.tr("الدفعة مسجّلة. لم نرسل دفعة جديدة.", "Payment confirmed. No new payment was sent.")
+                result.isFailure -> paymentProblem(error, lang)
+                else -> lang.tr("لم نجد الدفعة ولم نرسل شيئًا. افتح الحساب الأصلي أو اطلب من صاحب المحل إعادته.",
+                    "Payment not found. Nothing was sent. Open the original account or ask the owner to restore it.")
+            }
+            val ar = message(AppLanguage.AR)
+            val en = message(AppLanguage.EN)
+            if (confirmed) {
+                if (supplier) prepareSupplierPaymentDraft() else prepareCustomerPaymentDraft()
+            }
+            _uiState.update {
+                val reads = if (confirmed) it.readStatus - screen else it.readStatus
+                if (supplier) it.copy(
+                    readStatus = reads,
+                    lastSupplierActionMessageAr = ar, lastSupplierActionMessageEn = en
+                ) else it.copy(
+                    readStatus = reads,
+                    lastCustomerPaymentMessageAr = ar, lastCustomerPaymentMessageEn = en
+                )
+            }
+            if (confirmed) {
+                loadScreen(screen)
+                if (supplier && current.supplierSearchQuery.isNotBlank()) searchSuppliers(current.supplierSearchQuery)
+                if (!supplier && current.customerSearchQuery.isNotBlank()) searchCustomers(current.customerSearchQuery)
+            }
         }
     }
 
@@ -4021,7 +4077,7 @@ class TraderViewModel(
             onComplete(err)
             return err
         }
-        if (!acquireActionLock()) {
+        if (_uiState.value.isSupplierPaymentSubmitting || !acquireActionLock()) {
             val err = Result.failure<SupplierPayment>(IllegalStateException("Action in progress"))
             onComplete(err)
             return err

@@ -13,6 +13,13 @@ object TraderNavigationPolicy {
     }
 }
 
+internal fun UserSession.canVerifyPayment(supplier: Boolean): Boolean {
+    val grants = permissions.orEmpty()
+    return if (supplier) canManageSuppliers() && (MerchantAction.PAY.allowed(this) ||
+        ("purchasing.purchase.view" in grants && "purchasing.cost.view" in grants))
+    else "customers.view" in grants && (MerchantAction.COLLECT.allowed(this) || "money.receipt.view" in grants)
+}
+
 enum class MerchantAction { SALE, PURCHASE, COLLECT, PAY, PRODUCT, CUSTOMER, SUPPLIER, EXPENSE }
 fun MerchantAction.allowed(user: UserSession): Boolean {
     user.permissions?.let { permissions ->

@@ -82,6 +82,11 @@ class MobileMerchantApiClient(
         return try {
             val response = transport.execute(request)
             if (response.statusCode in 200..299) {
+                if (idempotencyKey != null && path.endsWith("/payments") && response.headers.any { (name, value) ->
+                        name.equals("Idempotency-Key", ignoreCase = true) && value != idempotencyKey
+                    }) {
+                    return Result.failure(IllegalStateException("Payment acknowledgement key mismatch"))
+                }
                 if (response.body.isBlank()) {
                     Result.success(StrictJsonObject(emptyMap()))
                 } else {

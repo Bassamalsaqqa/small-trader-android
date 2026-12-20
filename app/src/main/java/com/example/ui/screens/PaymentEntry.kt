@@ -9,7 +9,7 @@ import com.example.model.SettlementTarget
 import com.example.model.WesternFormatters
 import java.math.BigDecimal
 
-internal enum class PaymentParty(val tag: String, val document: String) {
+internal enum class TradeParty(val tag: String, val document: String) {
     Customer("customer", "invoice"),
     Supplier("supplier", "purchase");
 
@@ -50,7 +50,7 @@ internal fun BigDecimal.recoveryText(): String = stripTrailingZeros().let {
 internal fun recoverPayment(
     draft: StrictJsonObject?,
     operation: String?,
-    party: PaymentParty,
+    party: TradeParty,
     id: String,
     currency: String,
     minorUnits: Int
@@ -99,7 +99,7 @@ internal data class LinkedPayment(
 }
 
 internal fun PaymentEntry.review(
-    party: PaymentParty,
+    party: TradeParty,
     targets: Map<String, SettlementTarget>,
     currency: String,
     minorUnits: Int,
