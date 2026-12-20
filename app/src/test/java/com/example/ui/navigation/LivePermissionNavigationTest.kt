@@ -14,6 +14,14 @@ class LivePermissionNavigationTest {
         assertFalse(MerchantAction.SALE.allowed(user))
         assertFalse(MerchantAction.PAY.allowed(user))
     }
+    @Test fun supplierPaymentNeedsBothPaymentAndCostAccess() {
+        val grants = setOf("money.vendor_payment.create", "vendors.view", "purchasing.cost.view")
+        assertTrue(MerchantAction.PAY.allowed(session(UserRole.CASHIER, grants)))
+        for (grant in grants) {
+            assertFalse(MerchantAction.PAY.allowed(session(UserRole.OWNER, grants - grant)))
+        }
+    }
+
     @Test fun customRoleUsesActualServerPermissions() {
         val user = session(UserRole.CASHIER, setOf("inventory.product.manage", "vendors.view", "money.receipt.create"))
         assertTrue(user.canManageInventory())

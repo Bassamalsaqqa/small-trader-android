@@ -3168,8 +3168,9 @@ class TraderViewModel(
         allocations: List<PaymentAllocationInput> = emptyList(),
         onComplete: (Result<CustomerTransaction>) -> Unit = {}
     ): Boolean {
-        if (repository is ProductionTraderRepository && !ensureActiveScope()) {
-            val err = Result.failure<CustomerTransaction>(SecurityException("Authenticated scope is inactive or revoked"))
+        if (repository is ProductionTraderRepository &&
+            (!ensureActiveScope() || !MerchantAction.COLLECT.allowed(_uiState.value.currentSession))) {
+            val err = Result.failure<CustomerTransaction>(SecurityException("Payment permission is unavailable"))
             onComplete(err)
             return false
         }
@@ -3311,9 +3312,9 @@ class TraderViewModel(
                         )
                     }
                 } else {
-                    val err = result.exceptionOrNull()?.message ?: "Payment rejected"
-                    _uiState.update { it.copy(isCustomerPaymentSubmitting = false, customerPaymentError = err) }
-                    showBanner(err, err, isError = true)
+                    val err = result.exceptionOrNull()?.message.orEmpty()
+                    _uiState.update { it.copy(isCustomerPaymentSubmitting = false, customerPaymentError = paymentProblem(err, it.language)) }
+                    showBanner(paymentProblem(err, AppLanguage.AR), paymentProblem(err, AppLanguage.EN), isError = true)
                 }
                 onComplete(result)
                 return result.isSuccess
@@ -3433,7 +3434,7 @@ class TraderViewModel(
                         )
                     }
                 } else {
-                    val err = result.exceptionOrNull()?.message ?: "Payment rejected"
+                    val err = result.exceptionOrNull()?.message.orEmpty()
                     val isScopeActive = repository.isScopeActive()
                     val currentDraftId = if (isScopeActive) repository.getDraftOperationId("customer_payment") else _uiState.value.draftCustomerPaymentOperationId
                     val activeDraft = if (isScopeActive) repository.getActiveDraftPayload("customer_payment") else null
@@ -3444,14 +3445,14 @@ class TraderViewModel(
                             activeCustomerPaymentDraft = activeDraft,
                             isCustomerPaymentRecovering = stillRecovering,
                             isCustomerPaymentSubmitting = false,
-                            customerPaymentError = err
+                            customerPaymentError = paymentProblem(err, it.language)
                         )
                     }
-                    showBanner(err, err, isError = true)
+                    showBanner(paymentProblem(err, AppLanguage.AR), paymentProblem(err, AppLanguage.EN), isError = true)
                 }
                 onComplete(result)
             } catch (e: Exception) {
-                val err = e.message ?: "Payment rejected"
+                val err = e.message.orEmpty()
                 val isScopeActive = repository.isScopeActive()
                 val currentDraftId = if (isScopeActive) repository.getDraftOperationId("customer_payment") else _uiState.value.draftCustomerPaymentOperationId
                 val activeDraft = if (isScopeActive) repository.getActiveDraftPayload("customer_payment") else null
@@ -3462,10 +3463,10 @@ class TraderViewModel(
                         activeCustomerPaymentDraft = activeDraft,
                         isCustomerPaymentRecovering = stillRecovering,
                         isCustomerPaymentSubmitting = false,
-                        customerPaymentError = err
+                        customerPaymentError = paymentProblem(err, it.language)
                     )
                 }
-                showBanner(err, err, isError = true)
+                showBanner(paymentProblem(err, AppLanguage.AR), paymentProblem(err, AppLanguage.EN), isError = true)
                 onComplete(Result.failure(e))
             } finally {
                 releaseActionLock()
@@ -4014,8 +4015,9 @@ class TraderViewModel(
         allocations: List<PaymentAllocationInput> = emptyList(),
         onComplete: (Result<SupplierPayment>) -> Unit = {}
     ): Result<SupplierPayment> {
-        if (repository is ProductionTraderRepository && !ensureActiveScope()) {
-            val err = Result.failure<SupplierPayment>(SecurityException("Authenticated scope is inactive or revoked"))
+        if (repository is ProductionTraderRepository &&
+            (!ensureActiveScope() || !MerchantAction.PAY.allowed(_uiState.value.currentSession))) {
+            val err = Result.failure<SupplierPayment>(SecurityException("Payment permission is unavailable"))
             onComplete(err)
             return err
         }
@@ -4164,10 +4166,9 @@ class TraderViewModel(
                         )
                     }
                 } else {
-                    val rawErr = result.exceptionOrNull()?.message ?: "Supplier disbursement rejected"
-                    val parts = rawErr.split(" | ", limit = 2)
-                    val errAr = parts.firstOrNull()?.trim().takeUnless { it.isNullOrEmpty() } ?: rawErr
-                    val errEn = parts.getOrNull(1)?.trim().takeUnless { it.isNullOrEmpty() } ?: rawErr
+                    val message = result.exceptionOrNull()?.message.orEmpty()
+                    val errAr = paymentProblem(message, AppLanguage.AR)
+                    val errEn = paymentProblem(message, AppLanguage.EN)
                     _uiState.update {
                         it.copy(
                             isSupplierPaymentSubmitting = false,
@@ -4304,10 +4305,9 @@ class TraderViewModel(
                         )
                     }
                 } else {
-                    val rawErr = result.exceptionOrNull()?.message ?: "Supplier disbursement rejected"
-                    val parts = rawErr.split(" | ", limit = 2)
-                    val errAr = parts.firstOrNull()?.trim().takeUnless { it.isNullOrEmpty() } ?: rawErr
-                    val errEn = parts.getOrNull(1)?.trim().takeUnless { it.isNullOrEmpty() } ?: rawErr
+                    val message = result.exceptionOrNull()?.message.orEmpty()
+                    val errAr = paymentProblem(message, AppLanguage.AR)
+                    val errEn = paymentProblem(message, AppLanguage.EN)
                     val isScopeActive = repository.isScopeActive()
                     val currentDraftId = if (isScopeActive) repository.getDraftOperationId("supplier_payment") else _uiState.value.draftSupplierPaymentOperationId
                     val activeDraft = if (isScopeActive) repository.getActiveDraftPayload("supplier_payment") else null
@@ -4340,10 +4340,10 @@ class TraderViewModel(
                         activeSupplierPaymentDraft = activeDraft,
                         isSupplierPaymentRecovering = stillRecovering,
                         isSupplierPaymentSubmitting = false,
-                        supplierPaymentError = msg
+                        supplierPaymentError = paymentProblem(msg, it.language)
                     )
                 }
-                showBanner(msg, msg, isError = true)
+                showBanner(paymentProblem(msg, AppLanguage.AR), paymentProblem(msg, AppLanguage.EN), isError = true)
                 completionResult = err
             } finally {
                 releaseActionLock()
@@ -6343,21 +6343,28 @@ class TraderViewModel(
     private var customerSettlementJob: Job? = null
     private var customerSettlementGeneration = 0L
 
+    private var customerSettlementOwner: String? = null
+
     fun loadCustomerSettlementTargets(customerId: String, resetPagination: Boolean = false): Job {
         if (customerId.isBlank()) return Job().apply { complete() }
-        if (resetPagination) {
+        val restart = resetPagination || customerSettlementOwner != customerId
+        if (!restart && _uiState.value.isLoadingCustomerSettlementTargets) {
+            customerSettlementJob?.let { return it }
+        }
+        customerSettlementOwner = customerId
+        if (restart) {
             customerSettlementJob?.cancel()
         }
-        val generation = if (resetPagination) ++customerSettlementGeneration else customerSettlementGeneration
-        val currentCursor = if (resetPagination) null else _uiState.value.customerSettlementTargetsNextCursor
+        val generation = if (restart) ++customerSettlementGeneration else customerSettlementGeneration
+        val currentCursor = if (restart) null else _uiState.value.customerSettlementTargetsNextCursor
 
         _uiState.update { state ->
             state.copy(
                 isLoadingCustomerSettlementTargets = true,
                 customerSettlementTargetsError = null,
-                customerSettlementTargets = if (resetPagination) emptyList() else state.customerSettlementTargets,
-                customerSettlementTargetsNextCursor = if (resetPagination) null else state.customerSettlementTargetsNextCursor,
-                customerSettlementTargetsHasMore = if (resetPagination) false else state.customerSettlementTargetsHasMore
+                customerSettlementTargets = if (restart) emptyList() else state.customerSettlementTargets,
+                customerSettlementTargetsNextCursor = if (restart) null else state.customerSettlementTargetsNextCursor,
+                customerSettlementTargetsHasMore = if (restart) false else state.customerSettlementTargetsHasMore
             )
         }
 
@@ -6372,12 +6379,12 @@ class TraderViewModel(
                 if (generation == customerSettlementGeneration) {
                     if (res.isSuccess) {
                         val data = res.getOrThrow()
+                        require(data.partyId == customerId)
                         _uiState.update { state ->
-                            val existing = if (resetPagination) emptyList() else state.customerSettlementTargets
-                            val existingKeys = existing.map { "${it.targetType}:${it.targetId}" }.toSet()
-                            val newTargets = data.targets.filter { "${it.targetType}:${it.targetId}" !in existingKeys }
+                            val existing = if (restart) emptyList() else state.customerSettlementTargets
+                            val rows = (existing + data.targets).associateBy { it.targetType to it.targetId }.values.toList()
                             state.copy(
-                                customerSettlementTargets = existing + newTargets,
+                                customerSettlementTargets = rows,
                                 customerSettlementTargetsHasMore = data.hasMore,
                                 customerSettlementTargetsNextCursor = data.nextCursor,
                                 isLoadingCustomerSettlementTargets = false,
@@ -6390,6 +6397,9 @@ class TraderViewModel(
                         _uiState.update { state ->
                             state.copy(
                                 isLoadingCustomerSettlementTargets = false,
+                                customerSettlementTargets = emptyList(),
+                                customerSettlementTargetsHasMore = false,
+                                customerSettlementTargetsNextCursor = null,
                                 customerSettlementTargetsError = err
                             )
                         }
@@ -6402,6 +6412,9 @@ class TraderViewModel(
                     _uiState.update { state ->
                         state.copy(
                             isLoadingCustomerSettlementTargets = false,
+                            customerSettlementTargets = emptyList(),
+                            customerSettlementTargetsHasMore = false,
+                            customerSettlementTargetsNextCursor = null,
                             customerSettlementTargetsError = e.message ?: "Error loading customer settlement targets"
                         )
                     }
@@ -6413,6 +6426,7 @@ class TraderViewModel(
     }
 
     fun resetCustomerSettlementTargets() {
+        customerSettlementOwner = null
         customerSettlementJob?.cancel()
         customerSettlementGeneration++
         _uiState.update { state ->
@@ -6429,21 +6443,31 @@ class TraderViewModel(
     private var supplierSettlementJob: Job? = null
     private var supplierSettlementGeneration = 0L
 
+    private var supplierSettlementOwner: String? = null
+
     fun loadSupplierSettlementTargets(supplierId: String, resetPagination: Boolean = false): Job {
-        if (supplierId.isBlank()) return Job().apply { complete() }
-        if (resetPagination) {
+        if (supplierId.isBlank() || !_uiState.value.currentSession.canReadVendorBalances()) {
+            resetSupplierSettlementTargets()
+            return Job().apply { complete() }
+        }
+        val restart = resetPagination || supplierSettlementOwner != supplierId
+        if (!restart && _uiState.value.isLoadingSupplierSettlementTargets) {
+            supplierSettlementJob?.let { return it }
+        }
+        supplierSettlementOwner = supplierId
+        if (restart) {
             supplierSettlementJob?.cancel()
         }
-        val generation = if (resetPagination) ++supplierSettlementGeneration else supplierSettlementGeneration
-        val currentCursor = if (resetPagination) null else _uiState.value.supplierSettlementTargetsNextCursor
+        val generation = if (restart) ++supplierSettlementGeneration else supplierSettlementGeneration
+        val currentCursor = if (restart) null else _uiState.value.supplierSettlementTargetsNextCursor
 
         _uiState.update { state ->
             state.copy(
                 isLoadingSupplierSettlementTargets = true,
                 supplierSettlementTargetsError = null,
-                supplierSettlementTargets = if (resetPagination) emptyList() else state.supplierSettlementTargets,
-                supplierSettlementTargetsNextCursor = if (resetPagination) null else state.supplierSettlementTargetsNextCursor,
-                supplierSettlementTargetsHasMore = if (resetPagination) false else state.supplierSettlementTargetsHasMore
+                supplierSettlementTargets = if (restart) emptyList() else state.supplierSettlementTargets,
+                supplierSettlementTargetsNextCursor = if (restart) null else state.supplierSettlementTargetsNextCursor,
+                supplierSettlementTargetsHasMore = if (restart) false else state.supplierSettlementTargetsHasMore
             )
         }
 
@@ -6458,12 +6482,12 @@ class TraderViewModel(
                 if (generation == supplierSettlementGeneration) {
                     if (res.isSuccess) {
                         val data = res.getOrThrow()
+                        require(data.partyId == supplierId)
                         _uiState.update { state ->
-                            val existing = if (resetPagination) emptyList() else state.supplierSettlementTargets
-                            val existingKeys = existing.map { "${it.targetType}:${it.targetId}" }.toSet()
-                            val newTargets = data.targets.filter { "${it.targetType}:${it.targetId}" !in existingKeys }
+                            val existing = if (restart) emptyList() else state.supplierSettlementTargets
+                            val rows = (existing + data.targets).associateBy { it.targetType to it.targetId }.values.toList()
                             state.copy(
-                                supplierSettlementTargets = existing + newTargets,
+                                supplierSettlementTargets = rows,
                                 supplierSettlementTargetsHasMore = data.hasMore,
                                 supplierSettlementTargetsNextCursor = data.nextCursor,
                                 isLoadingSupplierSettlementTargets = false,
@@ -6482,6 +6506,9 @@ class TraderViewModel(
                         _uiState.update { state ->
                             state.copy(
                                 isLoadingSupplierSettlementTargets = false,
+                                supplierSettlementTargets = emptyList(),
+                                supplierSettlementTargetsHasMore = false,
+                                supplierSettlementTargetsNextCursor = null,
                                 supplierSettlementTargetsError = err
                             )
                         }
@@ -6494,6 +6521,9 @@ class TraderViewModel(
                     _uiState.update { state ->
                         state.copy(
                             isLoadingSupplierSettlementTargets = false,
+                            supplierSettlementTargets = emptyList(),
+                            supplierSettlementTargetsHasMore = false,
+                            supplierSettlementTargetsNextCursor = null,
                             supplierSettlementTargetsError = e.message ?: "Error loading supplier settlement targets"
                         )
                     }
@@ -6505,6 +6535,7 @@ class TraderViewModel(
     }
 
     fun resetSupplierSettlementTargets() {
+        supplierSettlementOwner = null
         supplierSettlementJob?.cancel()
         supplierSettlementGeneration++
         _uiState.update { state ->

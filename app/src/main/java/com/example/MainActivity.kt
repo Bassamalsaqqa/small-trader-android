@@ -721,7 +721,7 @@ private fun TraderContent(traderViewModel: TraderViewModel) {
                 }
 
                 // Payment Collection Dialog (Customer Debt / Advance Payment)
-                if (state.isPaymentCollectionDialogOpen && state.selectedCustomerForDetail != null) {
+                if (state.isPaymentCollectionDialogOpen && state.selectedCustomerForDetail != null && MerchantAction.COLLECT.allowed(state.currentSession)) {
                     val cust = state.selectedCustomerForDetail!!
                     screenStates.SaveableStateProvider("collection_${cust.id}_${state.customerTransactions.size}") {
                     CustomerPaymentCollectionDialog(

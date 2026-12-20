@@ -1,6 +1,7 @@
 package com.example
 
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
@@ -15,6 +16,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.unit.LayoutDirection
 import com.example.data.OfflineDemoTraderRepository
 import com.example.model.AppLanguage
@@ -223,6 +225,7 @@ class Phase2FollowOnUiRegressionTest {
         )
         val customer = Customer(id = "cust_1", nameAr = "زبون", nameEn = "Customer", balanceExact = BigDecimal("10.125"))
 
+        val paymentCurrency = mutableStateOf("JOD")
         composeTestRule.setContent {
             SmallTraderTheme {
                 CustomerPaymentCollectionDialog(
@@ -232,7 +235,7 @@ class Phase2FollowOnUiRegressionTest {
                     onConfirmPayment = { _, _, _, _ -> },
                     onConfirmPaymentExact = { _, _, _, _, _ -> },
                     settlementTargets = listOf(custTarget),
-                    currency = "JOD",
+                    currency = paymentCurrency.value,
                     minorUnits = 3
                 )
             }
@@ -241,7 +244,7 @@ class Phase2FollowOnUiRegressionTest {
         composeTestRule.onNodeWithText("Remaining: \u206645.51 USD\u2069").assertExists()
         assertEquals(0, composeTestRule.onAllNodesWithText("45.51 JOD", substring = true).fetchSemanticsNodes().size)
 
-        composeTestRule.onNodeWithTag("target_checkbox_invoice_inv_usd_3dp").performClick()
+        composeTestRule.onNodeWithTag("target_checkbox_invoice_inv_usd_3dp").performScrollTo().assertIsDisplayed().performClick()
         composeTestRule.onNodeWithTag("target_2dp_hint_invoice_inv_usd_3dp").performScrollTo().assertIsDisplayed()
         composeTestRule.onNodeWithTag("confirm_customer_payment_button").assertIsNotEnabled()
 
@@ -249,6 +252,12 @@ class Phase2FollowOnUiRegressionTest {
         composeTestRule.onNodeWithTag("payment_amount_input").performScrollTo().performTextInput("45.50")
         composeTestRule.waitForIdle()
         assertEquals(0, composeTestRule.onAllNodesWithText("cannot auto-fill", substring = true).fetchSemanticsNodes().size)
+        // Changing the display precision cannot make a cross-currency settlement safe.
+        composeTestRule.onNodeWithTag("confirm_customer_payment_button").assertIsNotEnabled()
+        composeTestRule.runOnIdle { paymentCurrency.value = "USD" }
+        composeTestRule.onNodeWithTag("target_checkbox_invoice_inv_usd_3dp").performScrollTo().performClick()
+        composeTestRule.onNodeWithTag("target_allocation_input_invoice_inv_usd_3dp").performScrollTo().performTextReplacement("45.50")
+        composeTestRule.onNodeWithTag("payment_amount_input").performScrollTo().performTextReplacement("45.50")
         composeTestRule.onNodeWithTag("confirm_customer_payment_button").assertIsEnabled()
     }
 
@@ -269,6 +278,7 @@ class Phase2FollowOnUiRegressionTest {
         )
         val supplier = Supplier(id = "sup_1", nameAr = "مورد", nameEn = "Supplier", balanceOwedExact = BigDecimal("15.125"))
 
+        val paymentCurrency = mutableStateOf("JOD")
         composeTestRule.setContent {
             SmallTraderTheme {
                 PaySupplierDialog(
@@ -280,7 +290,7 @@ class Phase2FollowOnUiRegressionTest {
                         onComplete(Result.success(SupplierPayment("sp_ack", supplier.id, "today", amount.toDouble(), "")))
                     },
                     settlementTargets = listOf(supTarget),
-                    currency = "JOD",
+                    currency = paymentCurrency.value,
                     minorUnits = 3
                 )
             }
@@ -289,7 +299,7 @@ class Phase2FollowOnUiRegressionTest {
         composeTestRule.onNodeWithText("Remaining: \u206672.13 EUR\u2069").assertExists()
         assertEquals(0, composeTestRule.onAllNodesWithText("72.13 JOD", substring = true).fetchSemanticsNodes().size)
 
-        composeTestRule.onNodeWithTag("target_checkbox_purchase_pur_eur_3dp").performClick()
+        composeTestRule.onNodeWithTag("target_checkbox_purchase_pur_eur_3dp").performScrollTo().assertIsDisplayed().performClick()
         composeTestRule.onNodeWithTag("target_2dp_hint_purchase_pur_eur_3dp").performScrollTo().assertIsDisplayed()
         composeTestRule.onNodeWithTag("confirm_supplier_payment_button").assertIsNotEnabled()
 
@@ -297,6 +307,12 @@ class Phase2FollowOnUiRegressionTest {
         composeTestRule.onNodeWithTag("supplier_pay_amount_input").performScrollTo().performTextInput("72.12")
         composeTestRule.waitForIdle()
         assertEquals(0, composeTestRule.onAllNodesWithText("cannot auto-fill", substring = true).fetchSemanticsNodes().size)
+        // Changing the display precision cannot make a cross-currency settlement safe.
+        composeTestRule.onNodeWithTag("confirm_supplier_payment_button").assertIsNotEnabled()
+        composeTestRule.runOnIdle { paymentCurrency.value = "EUR" }
+        composeTestRule.onNodeWithTag("target_checkbox_purchase_pur_eur_3dp").performScrollTo().performClick()
+        composeTestRule.onNodeWithTag("target_allocation_input_purchase_pur_eur_3dp").performScrollTo().performTextReplacement("72.12")
+        composeTestRule.onNodeWithTag("supplier_pay_amount_input").performScrollTo().performTextReplacement("72.12")
         composeTestRule.onNodeWithTag("confirm_supplier_payment_button").assertIsEnabled()
     }
 

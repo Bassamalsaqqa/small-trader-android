@@ -99,6 +99,7 @@ class BalanceAndCurrencyPresentationRegressionTest {
             "money.receipt.create",
             "vendors.view",
             "money.vendor_payment.create",
+            "purchasing.cost.view",
             "purchases.manage",
             "expenses.manage",
             "reports.financial.view"
@@ -511,6 +512,29 @@ class BalanceAndCurrencyPresentationRegressionTest {
     // -------------------------------------------------------------------------
     // 4. SuppliersScreen Directory & Detail (+0.001, -0.001, 0, null, JOD/ILS, AR/EN)
     // -------------------------------------------------------------------------
+    @Test
+    fun supplierDetailDoesNotReusePaymentsOrAmountsWhenOnlyDirectoryAccessRemains() {
+        val supplier = Supplier(id = supplierA.value, nameEn = "West", nameAr = "الغرب", balanceOwedExact = BigDecimal("914.25"))
+        val state = TraderUiState(
+            currentSession = ownerSession.copy(permissions = setOf("vendors.view", "money.vendor_payment.create")),
+            language = AppLanguage.EN, businessInfo = jodBusiness, suppliers = listOf(supplier), selectedSupplierForDetail = supplier
+        )
+        var prepared = false
+        composeTestRule.setContent {
+            SmallTraderTheme(darkTheme = false, isRtl = false) {
+                SupplierDetailScreen(
+                    state = state, onBack = {}, onOpenReceivePurchaseDialog = {}, launchPayment = true,
+                    onPrepareSupplierPaymentDraft = { prepared = true }
+                )
+            }
+        }
+        composeTestRule.onNodeWithText("914.25", substring = true).assertDoesNotExist()
+        composeTestRule.onNodeWithTag("open_pay_supplier_dialog_button").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("supplier_pay_amount_input").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("edit_supplier_button").assertDoesNotExist()
+        composeTestRule.runOnIdle { assertEquals(false, prepared) }
+    }
+
     @Test
     fun suppliersScreen_andDetail_subCentSignNullAndCurrency() {
         val suppliers = listOf(

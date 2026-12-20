@@ -126,6 +126,7 @@ class PaymentOperationDurabilityAndRecoveryTest {
             "money.receipt.create",
             "vendors.view",
             "money.vendor_payment.create",
+            "purchasing.cost.view",
             "purchases.manage",
             "expenses.manage",
             "reports.financial.view"

@@ -20,7 +20,7 @@ fun MerchantAction.allowed(user: UserSession): Boolean {
             MerchantAction.SALE -> "sales.invoice.create"
             MerchantAction.PURCHASE -> return user.canRecordPurchase()
             MerchantAction.COLLECT -> "money.receipt.create"
-            MerchantAction.PAY -> "money.vendor_payment.create"
+            MerchantAction.PAY -> return user.canReadVendorBalances() && "money.vendor_payment.create" in permissions
             MerchantAction.PRODUCT -> "inventory.product.manage"
             MerchantAction.CUSTOMER -> "customers.manage"
             MerchantAction.SUPPLIER -> "vendors.manage"

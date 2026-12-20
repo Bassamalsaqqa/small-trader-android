@@ -618,6 +618,7 @@ class DodyUiReviewRegressionTest {
         }
 
         val repo = ProductionTraderRepository.forTesting(
+            permissions = setOf("customers.view", "money.receipt.create"),
             apiClient = MobileMerchantApiClient(transport, "https://api.example.com") { token },
             companyId = companyId,
             actorId = actorId,

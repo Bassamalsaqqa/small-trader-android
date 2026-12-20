@@ -1,7 +1,11 @@
 package com.example.data
 
 import android.content.Context
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -11,6 +15,8 @@ import androidx.test.core.app.ApplicationProvider
 import com.example.data.mobile.client.MobileMerchantApiClient
 import com.example.data.mobile.contract.ClientUuid
 import com.example.data.mobile.contract.ServerUlid
+import com.example.data.mobile.contract.StrictJsonObject
+import com.example.data.mobile.contract.StrictJsonString
 import com.example.data.mobile.outbox.CommandStatus
 import com.example.data.mobile.outbox.OutboxDatabase
 import com.example.data.mobile.outbox.RoomMerchantCommandStore
@@ -711,6 +717,117 @@ class SettlementTargetsAndPaymentAllocationTest {
     // -------------------------------------------------------------------------
     // 7. Compose UI: Customer Payment Collection Dialog
     // -------------------------------------------------------------------------
+
+    @Test
+    fun scopedSettlement_errorsDoNotRevealRawProviderContentOrOperationReferences() {
+        val raw = "Payment rejected: private-fixture-key status=unknown"
+        for (lang in listOf(AppLanguage.AR, AppLanguage.EN)) {
+            val safe = com.example.viewmodel.paymentProblem(raw, lang)
+            assertTrue(safe.isNotBlank())
+            assertFalse(safe.contains("private-fixture-key"))
+            assertFalse(safe.contains("status="))
+        }
+    }
+
+    @Test
+    fun scopedSettlement_rejectsAResponseForADifferentParty() = runBlocking {
+        val transport = RecordingTransport { req ->
+            val party = if ("/customers/" in req.path) "customer" else "supplier"
+            val other = if (party == "customer") targetSupplierId else targetCustomerId
+            val body = """{"${party}_id":"${other.value}","currency":"ILS","currency_minor_units":2,"total_targets":0,"targets":[],"pagination":{"has_more":false,"next_cursor":null}}"""
+            TransportResponse(statusCode = 200, headers = mapOf("Content-Type" to "application/json"), body = body)
+        }
+        val repo = ProductionTraderRepository.forTesting(
+            apiClient = MobileMerchantApiClient(transport, baseOrigin) { validToken },
+            companyId = companyId, actorId = actorId, deviceId = deviceId, authScopeProvider = { validScope }
+        )
+        val customer = repo.getCustomerSettlementTargets(targetCustomerId.value, "ILS")
+        val supplier = repo.getSupplierSettlementTargets(targetSupplierId.value, "ILS")
+        assertEquals(2, transport.requests.size)
+        assertTrue("Wrong customer", customer.isFailure)
+        assertTrue("Wrong supplier", supplier.isFailure)
+    }
+
+    @Test
+    fun scopedSettlement_customerSwitchCannotCarryAnEarlierAllocation() {
+        val first = Customer(id = "cust_a", nameAr = "علي", nameEn = "Ali", balanceExact = BigDecimal("300"))
+        val party = mutableStateOf(first)
+        val target = SettlementTarget("invoice", "inv_a", "INV-A", "2026-12-01", originalAmountExact = BigDecimal("100"),
+            allocatedAmountExact = BigDecimal.ZERO, remainingAmountExact = BigDecimal("100"))
+        var sent: List<PaymentAllocationInput>? = null
+        composeTestRule.setContent {
+            SmallTraderTheme {
+                CustomerPaymentCollectionDialog(
+                    customer = party.value, lang = AppLanguage.EN, onDismiss = {},
+                    settlementTargets = if (party.value.id == first.id) listOf(target) else emptyList(),
+                    onConfirmPaymentExact = { _, _, _, _, allocations -> sent = allocations }
+                )
+            }
+        }
+        composeTestRule.onNodeWithTag("target_checkbox_invoice_inv_a").performScrollTo().performClick()
+        composeTestRule.onNodeWithTag("customer_allocation_summary_card").assertExists()
+        composeTestRule.runOnIdle { party.value = first.copy(id = "cust_b", nameEn = "Basil") }
+        composeTestRule.onNodeWithTag("customer_allocation_summary_card").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("confirm_customer_payment_button").performClick()
+        assertEquals(emptyList<PaymentAllocationInput>(), sent)
+    }
+
+    @Test
+    fun scopedSettlement_aRecoveryWithMissingPartyOrKeyMustNotReuseOrExposeAmounts() {
+        val party = mutableStateOf<String?>(null)
+        val op = mutableStateOf<String?>("known-operation")
+        composeTestRule.setContent {
+            SmallTraderTheme {
+                PaySupplierDialog(
+                    supplier = Supplier(id = "sup_a", nameAr = "أيمن", nameEn = "Ayman", balanceOwedExact = BigDecimal("60")),
+                    lang = AppLanguage.EN, onDismiss = {}, isRecovering = true, operationId = op.value,
+                    initialDraft = StrictJsonObject(buildMap {
+                        put("amount", StrictJsonString("155.000000"))
+                        party.value?.let { put("supplier_id", StrictJsonString(it)) }
+                    }),
+                    onPaySupplier = { _, _, _ -> error("Unbound payment attempted") }
+                )
+            }
+        }
+        fun assertBlocked() {
+            composeTestRule.onNodeWithTag("confirm_supplier_payment_button").assertIsNotEnabled()
+            composeTestRule.onNodeWithTag("supplier_pay_blocked_banner").assertIsDisplayed()
+            composeTestRule.onNodeWithText("155.00", substring = true).assertDoesNotExist()
+        }
+        assertBlocked()
+        composeTestRule.runOnIdle { party.value = "sup_a"; op.value = null }
+        assertBlocked()
+    }
+
+    @Test
+    fun scopedSettlement_showBothRemaindersAndBlockStaleOrExcessAmounts() {
+        val target = SettlementTarget("invoice", "inv_a", "INV-A", "2026-12-01", originalAmountExact = BigDecimal("80"),
+            allocatedAmountExact = BigDecimal.ZERO, remainingAmountExact = BigDecimal("80"))
+        val available = mutableStateOf(listOf(target))
+        composeTestRule.setContent {
+            SmallTraderTheme {
+                CustomerPaymentCollectionDialog(
+                    customer = Customer(id = "cust_a", nameAr = "علي", nameEn = "Ali", balanceExact = BigDecimal("300")),
+                    lang = AppLanguage.EN, onDismiss = {}, settlementTargets = available.value,
+                    onConfirmPaymentExact = { _, _, _, _, _ -> error("Stale link") }
+                )
+            }
+        }
+        composeTestRule.onNodeWithTag("payment_amount_input").performScrollTo().performTextReplacement("100")
+        composeTestRule.onNodeWithTag("target_checkbox_invoice_inv_a").performScrollTo().performClick()
+        val input = composeTestRule.onNodeWithTag("target_allocation_input_invoice_inv_a")
+        input.performScrollTo().performTextReplacement("81")
+        val button = composeTestRule.onNodeWithTag("confirm_customer_payment_button")
+        button.assertIsNotEnabled()
+        input.performScrollTo().performTextReplacement("65")
+        composeTestRule.onNodeWithTag("target_remainder_invoice_inv_a").assertTextContains("15.00", substring = true)
+        composeTestRule.onNodeWithTag("payment_projected_balance_banner").assertTextContains("200.00", substring = true)
+        composeTestRule.onNodeWithTag("customer_allocation_summary_card").assertTextContains("35.00", substring = true)
+        composeTestRule.runOnIdle { available.value = emptyList() }
+        button.assertIsNotEnabled()
+        composeTestRule.onNodeWithTag("clear_customer_allocations_button").performScrollTo().performClick()
+        composeTestRule.onNodeWithTag("customer_unapplied_advance_notice").assertExists()
+    }
 
     @Test
     fun testCustomerPaymentCollectionDialog_showsUnappliedNoticeWhenNoTargetsSelected() {

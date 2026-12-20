@@ -87,6 +87,8 @@ import com.example.ui.components.StitchCard
 import com.example.ui.theme.MonoFontFamily
 import com.example.ui.theme.TraderTheme
 import com.example.viewmodel.ReadStatus
+import com.example.ui.navigation.MerchantAction
+import com.example.ui.navigation.allowed
 import com.example.viewmodel.TraderUiState
 import java.math.BigDecimal
 import java.math.RoundingMode
@@ -130,39 +132,45 @@ fun SuppliersScreen(
     val createDraft = rememberSaveableStateHolder()
     val lang = state.language
     val canManageSuppliers = state.currentSession.canManageSuppliers()
+    val canEdit = MerchantAction.SUPPLIER.allowed(state.currentSession)
+    val canReadAmounts = state.currentSession.canReadVendorBalances()
     val readStatus = state.readStatusFor(TraderScreen.SUPPLIERS)
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var selectedFilter by remember { mutableStateOf(SupplierBalanceFilter.ALL) }
     var isAddSupplierOpen by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(launchCreate) {
-        if (launchCreate && canManageSuppliers) {
-            onPrepareSupplierCreateDraft?.invoke()
+        if (launchCreate && canEdit) {
             isAddSupplierOpen = true
             onLaunchConsumed()
         }
     }
     LaunchedEffect(isAddSupplierOpen) {
-        if (isAddSupplierOpen) {
+        if (isAddSupplierOpen && canEdit) {
             onPrepareSupplierCreateDraft?.invoke()
         }
     }
     if (!canManageSuppliers) return
 
-    val payablesCount = remember(state.suppliers) { state.suppliers.count { it.balanceOwedExact != null && it.balanceOwedExact > BigDecimal.ZERO } }
-    val advancesCount = remember(state.suppliers) { state.suppliers.count { (it.advancesExact != null && it.advancesExact > BigDecimal.ZERO) || (it.balanceOwedExact != null && it.balanceOwedExact < BigDecimal.ZERO) } }
-    val settledCount = remember(state.suppliers) { state.suppliers.count { (it.balanceOwedExact != null && it.balanceOwedExact.compareTo(BigDecimal.ZERO) == 0) && (it.advancesExact == null || it.advancesExact.compareTo(BigDecimal.ZERO) == 0) } }
+    val visibleSuppliers = remember(state.suppliers, canReadAmounts) {
+        if (canReadAmounts) state.suppliers else state.suppliers.map { it.copy(balanceOwedExact = null, advancesExact = null) }
+    }
+    val payablesCount = remember(visibleSuppliers) { visibleSuppliers.count { it.balanceOwedExact != null && it.balanceOwedExact > BigDecimal.ZERO } }
+    val advancesCount = remember(visibleSuppliers) { visibleSuppliers.count { (it.advancesExact != null && it.advancesExact > BigDecimal.ZERO) || (it.balanceOwedExact != null && it.balanceOwedExact < BigDecimal.ZERO) } }
+    val settledCount = remember(visibleSuppliers) { visibleSuppliers.count { (it.balanceOwedExact != null && it.balanceOwedExact.compareTo(BigDecimal.ZERO) == 0) && (it.advancesExact == null || it.advancesExact.compareTo(BigDecimal.ZERO) == 0) } }
 
-    val filteredSuppliers = remember(state.suppliers, state.supplierSearchResults, state.supplierSearchQuery, searchQuery, selectedFilter) {
+    val filteredSuppliers = remember(visibleSuppliers, canReadAmounts, state.supplierSearchResults, state.supplierSearchQuery, searchQuery, selectedFilter) {
         val q = TraderUiState.normalizeForSearch(WesternFormatters.sanitizeWesternDigits(searchQuery.trim()))
         val sourceList = if (searchQuery.isNotBlank()) {
             if (state.supplierSearchQuery.trim().equals(searchQuery.trim(), ignoreCase = true)) {
-                state.supplierSearchResults ?: emptyList()
+                state.supplierSearchResults?.let { rows ->
+                    if (canReadAmounts) rows else rows.map { it.copy(balanceOwedExact = null, advancesExact = null) }
+                } ?: emptyList()
             } else {
                 emptyList()
             }
         } else {
-            state.suppliers
+            visibleSuppliers
         }
         sourceList.filter { s ->
             val matchesFilter = when (selectedFilter) {
@@ -215,8 +223,8 @@ fun SuppliersScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     val dirCurrency = state.businessInfo.defaultCurrency
-                    val payablesExact = state.totalSupplierPayablesExact
-                    val advancesExact = state.totalSupplierAdvancesExact
+                    val payablesExact = if (canReadAmounts) state.totalSupplierPayablesExact else null
+                    val advancesExact = if (canReadAmounts) state.totalSupplierAdvancesExact else null
                     Row(
                         modifier = Modifier.weight(1f),
                         horizontalArrangement = Arrangement.spacedBy(16.dp),
@@ -269,10 +277,9 @@ fun SuppliersScreen(
 
                     if (canManageSuppliers) {
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            if (onSaveSupplierWithResult != null || onSaveSupplier != null) {
+                            if (canEdit && (onSaveSupplierWithResult != null || onSaveSupplier != null)) {
                                 OutlinedButton(
                                     onClick = {
-                                        onPrepareSupplierCreateDraft?.invoke()
                                         isAddSupplierOpen = true
                                     },
                                     shape = RoundedCornerShape(10.dp),
@@ -743,7 +750,7 @@ fun SuppliersScreen(
         }
     }
 
-    if (isAddSupplierOpen && (onSaveSupplierWithResult != null || onSaveSupplier != null)) {
+    if (canEdit && isAddSupplierOpen && (onSaveSupplierWithResult != null || onSaveSupplier != null)) {
         createDraft.SaveableStateProvider("new_supplier_form") {
             SupplierEditorDialog(
                 companyEditable = state.currentSession.isDemoSession,
@@ -935,25 +942,29 @@ fun SupplierDetailScreen(
 ) {
     val paymentDraft = rememberSaveableStateHolder()
     val lang = state.language
-    val supplier = state.selectedSupplierForDetail ?: return
+    val current = state.selectedSupplierForDetail ?: return
+    val canPay = MerchantAction.PAY.allowed(state.currentSession)
+    val canReadAmounts = state.currentSession.canReadVendorBalances()
+    val canEdit = MerchantAction.SUPPLIER.allowed(state.currentSession)
+    val supplier = if (canReadAmounts) current else current.copy(balanceOwedExact = null, advancesExact = null)
     val canManageSuppliers = state.currentSession.canManageSuppliers()
 
     val bills = if (!state.canViewPurchaseHistory) emptyList() else remember(state.purchaseBills, supplier.id) {
         state.purchaseBills.filter { it.supplierId == supplier.id }
     }
-    val payments = remember(state.supplierPayments, supplier.id) {
+    val payments = if (!canReadAmounts) emptyList() else remember(state.supplierPayments, supplier.id) {
         state.supplierPayments.filter { it.supplierId == supplier.id }
     }
 
     var isPayDialogOpen by rememberSaveable(supplier.id) { mutableStateOf(false) }
     LaunchedEffect(launchPayment, supplier.id) {
-        if (launchPayment && canManageSuppliers) {
+        if (launchPayment && canPay) {
             isPayDialogOpen = true
             onLaunchConsumed()
         }
     }
     LaunchedEffect(isPayDialogOpen, supplier.id) {
-        if (isPayDialogOpen && canManageSuppliers) {
+        if (isPayDialogOpen && canPay) {
             onPrepareSupplierPaymentDraft?.invoke()
             onLoadSupplierTargets?.invoke(supplier.id, true)
         }
@@ -1171,14 +1182,6 @@ fun SupplierDetailScreen(
                             modifier = Modifier.testTag("supplier_detail_balance_value")
                         )
 
-                        Text(
-                            text = lang.tr(
-                                "ذمم دائنة واجبة السداد من صندوق المحل لصالح المورد.",
-                                "Monetary obligation payable from shop cash drawer."
-                            ),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
                     }
                 }
             }
@@ -1189,7 +1192,7 @@ fun SupplierDetailScreen(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Button(
+                    if (canPay) Button(
                         onClick = { isPayDialogOpen = true },
                         shape = RoundedCornerShape(10.dp),
                         colors = ButtonDefaults.buttonColors(
@@ -1204,7 +1207,7 @@ fun SupplierDetailScreen(
                         Icon(Icons.Default.Payments, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = lang.tr("صرف ودفع دفعة للمورد", "Pay Supplier"),
+                            text = lang.tr("دفع للمورّد", "Pay supplier"),
                             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
                         )
                     }
@@ -1236,7 +1239,7 @@ fun SupplierDetailScreen(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    if (onSaveSupplier != null) {
+                    if (canEdit && (onSaveSupplier != null || onSaveSupplierWithResult != null)) {
                         OutlinedButton(
                             onClick = { isEditSupplierOpen = true },
                             shape = RoundedCornerShape(10.dp),
@@ -1376,7 +1379,7 @@ fun SupplierDetailScreen(
         }
     }
 
-    if (isEditSupplierOpen && (onSaveSupplierWithResult != null || onSaveSupplier != null)) {
+    if (canEdit && isEditSupplierOpen && (onSaveSupplierWithResult != null || onSaveSupplier != null)) {
         SupplierEditorDialog(
             companyEditable = state.currentSession.isDemoSession,
             initialSupplier = supplier,
@@ -1418,8 +1421,7 @@ fun SupplierDetailScreen(
         }
     }
 
-    // Supplier Cash Disbursement Dialog (ST-38 Specification: 850 - 200 = 650 ₪)
-    if (isPayDialogOpen && canManageSuppliers) {
+    if (isPayDialogOpen && canPay) {
         paymentDraft.SaveableStateProvider("payment_${supplier.id}_${state.supplierPayments.size}") {
             PaySupplierDialog(
                 supplier = supplier,

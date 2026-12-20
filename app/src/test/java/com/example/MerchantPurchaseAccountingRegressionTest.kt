@@ -308,7 +308,11 @@ class MerchantPurchaseAccountingRegressionTest {
             override fun needsPurchaseRecovery() = outstanding
         }
         assertTrue(session.canManageSuppliers())
-        assertTrue(MerchantAction.PAY.allowed(session))
+        // The same missing cost grant prevents payment and purchase access.
+        assertFalse(MerchantAction.PAY.allowed(session))
+        val payOnly = session.copy(permissions = setOf("vendors.view", "purchasing.cost.view", "money.vendor_payment.create"))
+        assertTrue(MerchantAction.PAY.allowed(payOnly))
+        assertFalse(MerchantAction.PURCHASE.allowed(payOnly))
         assertFalse(MerchantAction.PURCHASE.allowed(session))
         val fresh = TraderViewModel(repo)
         fresh.openReceivePurchaseDialog(true)

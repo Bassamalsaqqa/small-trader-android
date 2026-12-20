@@ -3136,11 +3136,7 @@ class ProductionTraderRepository(
             if (res.isSuccess) {
                 kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.let { if (!it.isActive) throw kotlinx.coroutines.CancellationException() }
                 check(requireActiveScope() == before) { "Session changed during customer settlement targets read" }
-                val parsed = parseSettlementTargetsResponse(res.getOrThrow(), isSupplier = false)
-                if (currency == baseCurrency) {
-                    require(parsed.targets.all { it.currency == baseCurrency && it.currencyMinorUnits == currencyMinorUnits })
-                }
-                Result.success(parsed)
+                Result.success(parseSettlementTargetsResponse(res.getOrThrow(), customerId, currency, isSupplier = false))
             } else {
                 val ex = res.exceptionOrNull() ?: RuntimeException("Failed to read customer settlement targets")
                 Result.failure(ex)
@@ -4585,11 +4581,7 @@ class ProductionTraderRepository(
             if (res.isSuccess) {
                 kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.let { if (!it.isActive) throw kotlinx.coroutines.CancellationException() }
                 check(requireActiveScope() == before) { "Session changed during supplier settlement targets read" }
-                val parsed = parseSettlementTargetsResponse(res.getOrThrow(), isSupplier = true)
-                if (currency == baseCurrency) {
-                    require(parsed.targets.all { it.currency == baseCurrency && it.currencyMinorUnits == currencyMinorUnits })
-                }
-                Result.success(parsed)
+                Result.success(parseSettlementTargetsResponse(res.getOrThrow(), supplierId, currency, isSupplier = true))
             } else {
                 val ex = res.exceptionOrNull() ?: RuntimeException("Failed to read supplier settlement targets")
                 val msg = ex.message ?: ""
@@ -4927,8 +4919,22 @@ class ProductionTraderRepository(
         )
     }
 
-    private fun parseSettlementTargetsResponse(root: StrictJsonObject, isSupplier: Boolean): SettlementTargetsResponse {
-        return SettlementTargetsResponse.fromStrictJson(root, isSupplier, currencyMinorUnits)
+    private fun parseSettlementTargetsResponse(
+        root: StrictJsonObject,
+        partyId: String,
+        currency: String?,
+        isSupplier: Boolean
+    ): SettlementTargetsResponse {
+        val parsed = SettlementTargetsResponse.fromStrictJson(root, isSupplier, currencyMinorUnits)
+        require(parsed.partyId == partyId) { "Settlement account changed" }
+        val requested = currency?.trim()?.uppercase()?.takeIf { it.isNotEmpty() }
+        if (requested != null) {
+            require(parsed.currency == requested && parsed.targets.all { it.currency == requested })
+        }
+        if (requested == baseCurrency) {
+            require(parsed.currencyMinorUnits == currencyMinorUnits && parsed.targets.all { it.currencyMinorUnits == currencyMinorUnits })
+        }
+        return parsed
     }
 
     private fun updateSupplierFromServer(supObj: StrictJsonObject) {

@@ -6,6 +6,7 @@ import com.example.data.mobile.contract.PositiveDecimalQuantity
 import com.example.data.mobile.contract.SalesLineCalculator
 import com.example.data.mobile.contract.TaxPercentage
 import com.example.data.mobile.contract.StrictJsonObject
+import com.example.data.mobile.contract.v2.PaymentDecimalConsistency
 import com.example.data.mobile.contract.StrictJsonArray
 import com.example.data.mobile.contract.toNullableString
 import com.example.data.mobile.contract.toNullableBigDecimal
@@ -1068,51 +1069,47 @@ data class SettlementTargetsResponse(
             val minorUnits = root.properties["currency_minor_units"]?.asNumber()?.toInt() ?: fallbackMinorUnits
             val totalTargets = root.properties["total_targets"]?.asNumber()?.toInt() ?: 0
 
+            val document = if (isSupplier) "purchase" else "invoice"
+            val seen = mutableSetOf<Pair<String, String>>()
             val targetsList = mutableListOf<SettlementTarget>()
-            val targetsEl = root.properties["targets"]
-            if (targetsEl is StrictJsonArray) {
-                for (item in targetsEl.elements) {
-                    if (item is StrictJsonObject) {
-                        val tType = item.properties["target_type"].toNullableString() ?: continue
-                        val tId = item.properties["target_id"].toNullableString() ?: continue
-                        val tNum = item.properties["target_number"].toNullableString() ?: tId
-                        val bDate = item.properties["business_date"].toNullableString()
-                            ?: item.properties["opening_date"].toNullableString()
-                            ?: item.properties["issue_date"].toNullableString()
-                            ?: item.properties["purchase_date"].toNullableString()
-                            ?: WesternFormatters.currentDate()
-                        val dDate = item.properties["due_date"].toNullableString()
-                        val overdue = item.properties["days_overdue"]?.asNumber()?.toInt() ?: 0
-                        val curr = item.properties["currency"].toNullableString() ?: currency ?: "ILS"
-                        val itemMinUnits = item.properties["currency_minor_units"]?.asNumber()?.toInt() ?: minorUnits
-
-                        val orig = item.properties["original_amount_exact"].toNullableBigDecimal()
-                            ?: item.properties["original_amount"].toNullableBigDecimal(itemMinUnits)
-                            ?: BigDecimal.ZERO
-                        val alloc = item.properties["allocated_amount_exact"].toNullableBigDecimal()
-                            ?: item.properties["allocated_amount"].toNullableBigDecimal(itemMinUnits)
-                            ?: BigDecimal.ZERO
-                        val rem = item.properties["remaining_amount_exact"].toNullableBigDecimal()
-                            ?: item.properties["remaining_amount"].toNullableBigDecimal(itemMinUnits)
-                            ?: BigDecimal.ZERO
-
-                        targetsList.add(
-                            SettlementTarget(
-                                targetType = tType,
-                                targetId = tId,
-                                targetNumber = tNum,
-                                businessDate = bDate,
-                                dueDate = dDate,
-                                daysOverdue = overdue,
-                                currency = curr,
-                                currencyMinorUnits = itemMinUnits,
-                                originalAmountExact = orig,
-                                allocatedAmountExact = alloc,
-                                remainingAmountExact = rem
-                            )
-                        )
-                    }
+            val targets = root.properties["targets"] as? StrictJsonArray ?: error("Missing settlement list")
+            for (element in targets.elements) {
+                val item = element as? StrictJsonObject ?: error("Invalid settlement row")
+                val fields = item.properties
+                val type = requireNotNull(fields["target_type"].toNullableString())
+                val id = fields["target_id"].toNullableString()
+                require(type == document || type == "opening_trade_item")
+                require(!id.isNullOrBlank() && seen.add(type to id))
+                val unit = fields["currency"].toNullableString() ?: currency
+                require(!unit.isNullOrBlank())
+                val digits = fields["currency_minor_units"]?.asNumber()?.toInt() ?: minorUnits
+                require(digits in 0..6)
+                fun value(field: String): BigDecimal {
+                    val exact = "${field}_exact"
+                    val token = fields[if (exact in fields) exact else field].toNullableString()
+                    return requireNotNull(PaymentDecimalConsistency.parseAndValidateMonetaryAmount(token, if (exact in fields) 6 else digits))
                 }
+                val remaining = value("remaining_amount")
+                val allocated = value("allocated_amount")
+                val original = value("original_amount")
+                targetsList.add(
+                    SettlementTarget(
+                        targetType = type,
+                        targetId = id,
+                        targetNumber = fields["target_number"].toNullableString() ?: id,
+                        businessDate = fields["business_date"].toNullableString()
+                            ?: fields["opening_date"].toNullableString()
+                            ?: fields["issue_date"].toNullableString()
+                            ?: fields["purchase_date"].toNullableString().orEmpty(),
+                        dueDate = fields["due_date"].toNullableString(),
+                        daysOverdue = fields["days_overdue"]?.asNumber()?.toInt() ?: 0,
+                        currency = unit,
+                        currencyMinorUnits = digits,
+                        originalAmountExact = original,
+                        allocatedAmountExact = allocated,
+                        remainingAmountExact = remaining
+                    )
+                )
             }
 
             var hasMore = false
@@ -1123,6 +1120,7 @@ data class SettlementTargetsResponse(
                 nextCursor = pagEl.properties["next_cursor"].toNullableString()
             }
 
+            require(!hasMore || !nextCursor.isNullOrBlank())
             val remainingTotals = mutableMapOf<String, SettlementCurrencyTotal>()
             val originalTotals = mutableMapOf<String, SettlementCurrencyTotal>()
             val totalsEl = root.properties["totals"]
