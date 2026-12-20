@@ -70,6 +70,45 @@ class PairedProductionSaleTest {
         val body: String
     )
 
+    private suspend fun qualifyProductCreation(
+        repo: ProductionTraderRepository,
+        posts: List<Pair<TransportRequest, TransportResponse>>,
+        transport: ReadClientTransport
+    ) {
+        val input = CatalogCreation(
+            nameAr = "صنف تجربة", nameEn = "Paired catalog creation", barcode = "000417279",
+            unitId = repo.bootstrapUnits.single { it.code == "piece" }.id,
+            price = BigDecimal("12.35"), cost = null
+        )
+        assertNull(repo.pendingCatalogCreation())
+        assertTrue(runCatching { repo.createCatalogProduct(input) }.isFailure)
+        val (sent, committed) = posts.single()
+        assertEquals(201, committed.statusCode)
+        assertEquals(input.bytes().decodeToString(), sent.body)
+        val key = requireNotNull(sent.headers["Idempotency-Key"])
+        val snapshot = input.validateReceipt(StrictJsonParser.parseObject(committed.body))
+        val restored = requireNotNull(repo.pendingCatalogCreation())
+        assertArrayEquals(input.bytes(), restored.bytes())
+        val changed = restored.copy(price = BigDecimal("12.36"))
+        assertTrue(runCatching { repo.createCatalogProduct(changed) }.isFailure)
+        assertEquals(1, posts.size)
+
+        val created = repo.createCatalogProduct(restored)
+        assertEquals(2, posts.size)
+        val (retry, replay) = posts.last()
+        assertEquals(200, replay.statusCode)
+        assertEquals(key, retry.headers["Idempotency-Key"])
+        assertEquals(sent.body, retry.body)
+        assertEquals("true", replay.headers.entries.single { it.key.equals("X-Idempotent-Replay", true) }.value)
+        assertEquals(snapshot, StrictJsonParser.parseObject(replay.body))
+        assertEquals(snapshot.require("id").asString(), created.id.value)
+        assertNull(repo.pendingCatalogCreation())
+        val conflict = transport.execute(sent.copy(body = changed.bytes().decodeToString()))
+        assertEquals(409, conflict.statusCode)
+        assertEquals("IDEMPOTENCY_KEY_CONFLICT", StrictJsonParser.parseObject(conflict.body)
+            .require("error").asObject().require("code").asString())
+    }
+
     private fun qualifyCatalogReplay(
         transport: ReadClientTransport, origin: String, company: ServerUlid, productId: String, token: String
     ) {
@@ -491,6 +530,7 @@ class PairedProductionSaleTest {
         val managerDevice = ClientUuid.parse(handoff.require("manager_device").asString())
         val foreignCompany = ServerUlid.parse(handoff.require("foreign_company").asString())
 
+        val productPosts = CopyOnWriteArrayList<Pair<TransportRequest, TransportResponse>>()
         val grnPosts = CopyOnWriteArrayList<Pair<TransportRequest, TransportResponse>>()
         val upstream = OkHttpTransport(origin, allowHttpLoopback = true)
         var dropOnlineCommitReply = false
@@ -549,6 +589,12 @@ class PairedProductionSaleTest {
                 val exchange = RecordedHttpExchange(request.method, request.path, response.statusCode, response.body)
                 observedExchanges.add(exchange)
                 allExchanges.add(exchange)
+                if (request.method == HttpMethod.POST && request.path.endsWith("/products")) {
+                    productPosts.add(request to response)
+                    if (productPosts.size == 1 && response.statusCode == 201) {
+                        throw HttpTransportException(HttpTransportException.CATEGORY_NETWORK_IO, "Dropped committed product reply")
+                    }
+                }
                 if (request.method == HttpMethod.POST && request.path.endsWith("/grn")) {
                     grnPosts.add(request to response)
                     if (grnPosts.size == 1 && response.statusCode == 201) {
@@ -1221,6 +1267,7 @@ class PairedProductionSaleTest {
                                     val (_, mgrRepo) = mgrPair
                                     try {
                                         qualifyCatalogReplay(transport, origin, company, onlineRejectId, managerLogin.token)
+                                        qualifyProductCreation(mgrRepo, productPosts, transport)
                                         for (account in listOf(null, bootstrap.approvedCashAccount.id)) {
                                             qualifyLegacyPurchase(transport, origin, company, fixture, mgrRepo, allExchanges, account) { managerLogin.token }
                                         }

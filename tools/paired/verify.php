@@ -17,6 +17,7 @@ use App\Models\{
     InventoryBalance,
     InventoryCostState,
     MobileEventReceipt,
+    NativeCommandReceipt,
     PostingBatch,
     Product,
     SalesInvoice,
@@ -1029,6 +1030,23 @@ CompanyScope::executeWithoutScope(function () use ($handoff, $fixtureSpecs, $ass
             ];
         }
         if (isset($fixture['purchase_product'])) {
+            $newProduct = Product::where('company_id', $company->id)->where('name_en', 'Paired catalog creation')->sole();
+            $created = NativeCommandReceipt::where('company_id', $company->id)->where('command_type', 'product_create')->sole();
+            $unit = $db::table('units')->where('company_id', $company->id)->where('code', 'piece')->sole();
+            $baseUnit = $db::table('product_units')->where('product_id', $newProduct->id)->where('is_base', true)->sole();
+            $barcode = $db::table('product_barcodes')->where('product_id', $newProduct->id)->sole();
+            if ($created->status !== 'completed' || $created->entity_type !== 'product'
+                || (int) $created->entity_id !== (int) $newProduct->id || $created->entity_public_id !== $newProduct->public_id
+                || $created->response_snapshot['id'] !== $newProduct->public_id
+                || $created->response_snapshot['sku'] !== $newProduct->sku
+                || $created->response_snapshot['price_ils'] !== '12.35' || $created->response_snapshot['stock_count'] !== '0.0000'
+                || ! BigDecimal::of($newProduct->default_sale_price_base)->isEqualTo('12.35')
+                || (int) $newProduct->base_unit_id !== (int) $unit->id || (int) $baseUnit->unit_id !== (int) $unit->id
+                || $barcode->barcode !== '000417279' || (int) $barcode->unit_id !== (int) $unit->id
+                || $db::table('stock_movements')->where('product_id', $newProduct->id)->exists()) {
+                throw new RuntimeException('Product creation replay, unit, barcode or inventory mismatch.');
+            }
+            $summary['catalog_create_replayed_once'] = true;
             $vendor = $db::table('vendors')->where('company_id', $company->id)->where('public_id', $fixture['purchase_vendor'])->sole();
             $cash = CompanyMobileSetting::where('company_id', $company->id)->sole()->approved_cash_account_id;
             foreach (['purchase_product', 'paid_purchase_product'] as $field) {
@@ -1198,6 +1216,9 @@ CompanyScope::executeWithoutScope(function () use ($handoff, $fixtureSpecs, $ass
             }
             $summary['numbering'][$fixture['key']][$type] = $consumed;
         }
+    }
+    if (empty($summary['catalog_create_replayed_once'])) {
+        throw new RuntimeException('Missing product creation proof.');
     }
     if (empty($summary['partial_grn_replayed_once'])) {
         throw new RuntimeException('Missing partial GRN proof.');
