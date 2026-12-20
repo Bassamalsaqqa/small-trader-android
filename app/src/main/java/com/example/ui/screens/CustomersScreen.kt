@@ -107,7 +107,8 @@ fun CustomersScreen(
     onDismissFeedback: (() -> Unit)? = null,
     onRetryRefresh: (() -> Unit)? = null,
     onSearchCustomers: ((String) -> Unit)? = null,
-    onVerifyPayment: (() -> Unit)? = null
+    onVerifyPayment: (() -> Unit)? = null,
+    onLoadMoreCustomers: (() -> Unit)? = null
 ) {
     val session = state.currentSession
     if (!session.canReadCustomers() || state.isScopeInvalidated) return
@@ -129,6 +130,7 @@ fun CustomersScreen(
             state.customerPaymentCheck?.takeIf { session.canVerifyPayment(false) }?.text(lang),
             lang.tr(state.lastCustomerPaymentMessageAr.orEmpty(), state.lastCustomerPaymentMessageEn.orEmpty()).ifBlank { null }
         ).joinToString("\n"),
+        onMore = onLoadMoreCustomers,
         onOpen = onCustomerClick, onSearch = onSearchCustomers, onRetry = onRetryRefresh, onDismiss = onDismissFeedback,
         onCreate = onOpenAddCustomerDialog.takeIf { MerchantAction.CUSTOMER.allowed(session) },
         onCollect = onQuickCollectPayment.takeIf { collect },

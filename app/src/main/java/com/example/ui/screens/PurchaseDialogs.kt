@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -695,6 +696,96 @@ val PurchaseLineListSaver: Saver<SnapshotStateList<PurchaseLineItem>, Any> = lis
 )
 
 @Composable
+private fun BillSupplierPicker(
+    state: TraderUiState,
+    selected: Supplier?,
+    query: String,
+    busy: Boolean,
+    search: ((String) -> Unit)?,
+    onQueryChange: (String) -> Unit,
+    onSelect: (Supplier) -> Unit
+) {
+    val lang = state.language
+    val filtering = search != null && query.isNotBlank()
+    val current = state.supplierSearchQuery.trim().equals(query.trim(), ignoreCase = true)
+    val loading = filtering && (state.isSearchingSuppliers || !current)
+    val failed = filtering && current && state.supplierSearchError != null
+    LaunchedEffect(state.purchaseFormId) {
+        if (filtering && !current) search?.invoke(query)
+    }
+    val matches = when {
+        loading || failed -> emptyList()
+        filtering -> state.supplierSearchResults.orEmpty()
+        selected != null -> listOf(selected) + state.suppliers.filterNot { it.id == selected.id }
+        else -> state.suppliers
+    }
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (search != null) {
+            OutlinedTextField(
+                value = query,
+                enabled = !busy,
+                onValueChange = {
+                    onQueryChange(it)
+                    search(it)
+                },
+                label = { Text(lang.tr("المورّد", "Supplier")) },
+                placeholder = { Text(lang.tr("الاسم أو الهاتف أو الرمز", "Name, phone or code")) },
+                singleLine = true,
+                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                modifier = Modifier.fillMaxWidth().testTag("purchase_supplier_search_input")
+            )
+        }
+        when {
+            loading -> androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth())
+            failed -> TextButton(onClick = { search?.invoke(query) }, enabled = !busy,
+                modifier = Modifier.heightIn(min = 48.dp).testTag("purchase_supplier_search_retry")) {
+                Text(lang.tr("تعذّر البحث. حاول مجددًا", "Search unavailable. Retry"))
+            }
+            matches.isEmpty() -> Text(
+                if (filtering) lang.tr("لا توجد نتائج مطابقة.", "No matches.")
+                else lang.tr("لا يوجد موردون بعد.", "No suppliers yet."),
+                style = MaterialTheme.typography.bodyMedium
+            )
+            else -> LazyRow(
+                Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (search == null) item {
+                    Text(lang.tr("المورّد", "Supplier"), style = MaterialTheme.typography.labelMedium)
+                }
+                items(matches, key = { it.id }) { supplier ->
+                    FilterChip(
+                        selected = supplier.id == selected?.id,
+                        enabled = !busy,
+                        onClick = { onSelect(supplier) },
+                        label = {
+                            Column {
+                                Text(supplier.name(lang), style = MaterialTheme.typography.labelLarge)
+                                Text(partyReference(supplier.id, supplier.code, supplier.phone),
+                                    style = MaterialTheme.typography.bodySmall)
+                            }
+                        },
+                        shape = RoundedCornerShape(8.dp),
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = MaterialTheme.colorScheme.primary,
+                            selectedLabelColor = MaterialTheme.colorScheme.onPrimary
+                        ),
+                        modifier = Modifier.heightIn(min = 48.dp).widthIn(max = 236.dp)
+                            .testTag("purchase_supplier_chip_${supplier.id}")
+                    )
+                }
+            }
+        }
+        if (filtering && !loading && !failed) {
+            PartySearchContinuation(state, false, null)
+        } else if (!filtering && state.suppliersHasMore && search != null) {
+            Text(lang.tr("هذه قائمة جزئية. ابحث للوصول لبقية المورّدين.",
+                "Partial list. Search to find more suppliers."), style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
+
+@Composable
 fun ReceivePurchaseBillDialog(
     state: TraderUiState,
     onDismiss: () -> Unit,
@@ -705,15 +796,19 @@ fun ReceivePurchaseBillDialog(
     onSearchSuppliers: ((String) -> Unit)? = null,
     onSearchProducts: ((String) -> Unit)? = null
 ) {
-    if (!state.currentSession.canRecordPurchase()) return
+    if (!state.currentSession.canRecordPurchase() || state.isScopeInvalidated) return
     val lang = state.language
     val suppliers = state.suppliers
 
     val supportsFinancialOnly = state.currentSession.isDemoSession
     var billMode by rememberSaveable { mutableStateOf(PurchaseBillMode.STRUCTURED) }
-    var selectedSupplierId by rememberSaveable {
-        mutableStateOf(state.purchaseFormSupplierId ?: suppliers.firstOrNull()?.id ?: state.supplierSearchResults?.firstOrNull()?.id ?: "")
+    var selectedSupplierId by rememberSaveable(state.purchaseFormId, state.currentSession.id) {
+        mutableStateOf(state.purchaseFormSupplierId ?: suppliers.firstOrNull()?.id?.takeIf { supportsFinancialOnly })
     }
+    var outsideDirectory by remember(state.purchaseFormId, state.currentSession) {
+        mutableStateOf(state.selectedSupplierForDetail?.takeIf { it.id == state.purchaseFormSupplierId })
+    }
+    var supplierQuery by rememberSaveable(state.purchaseFormId, state.currentSession.id) { mutableStateOf("") }
     var purchaseDesc by rememberSaveable { mutableStateOf("") }
     var freeformTotal by rememberSaveable { mutableStateOf("") }
     var purchasePaid by rememberSaveable { mutableStateOf("0") }
@@ -765,9 +860,11 @@ fun ReceivePurchaseBillDialog(
         purchaseDesc.trim()
     }
 
+    // A search can reach a supplier outside the loaded page. A complete directory
+    // that removes a supplier must invalidate the selection.
     val selectedSupplier = suppliers.firstOrNull { it.id == selectedSupplierId }
-        ?: state.supplierSearchResults?.firstOrNull { it.id == selectedSupplierId }
-    val isFormValid = selectedSupplier != null && selectedSupplier.id.isNotBlank() && (if (billMode == PurchaseBillMode.STRUCTURED) {
+        ?: outsideDirectory?.takeIf { state.suppliersHasMore && it.id == selectedSupplierId }
+    val isFormValid = supplierQuery.isBlank() && selectedSupplier != null && selectedSupplier.id.isNotBlank() && (if (billMode == PurchaseBillMode.STRUCTURED) {
         structuredLines.isNotEmpty() && totalVal > BigDecimal.ZERO && isPaidValid && effectiveDesc.isNotBlank()
     } else {
         supportsFinancialOnly && effectiveDesc.isNotBlank() && totalVal > BigDecimal.ZERO && isPaidValid
@@ -850,182 +947,19 @@ fun ReceivePurchaseBillDialog(
                     )
                 }
 
-                // Supplier Picker with Search
-                var supplierPickerSearch by rememberSaveable { mutableStateOf("") }
-                val displayedSuppliers = remember(suppliers, state.supplierSearchResults, state.supplierSearchQuery, supplierPickerSearch) {
-                    if (supplierPickerSearch.isNotBlank()) {
-                        if (onSearchSuppliers != null) {
-                            if (state.supplierSearchQuery.trim().equals(supplierPickerSearch.trim(), ignoreCase = true)) {
-                                state.supplierSearchResults ?: emptyList()
-                            } else {
-                                emptyList()
-                            }
-                        } else {
-                            val q = supplierPickerSearch.trim().lowercase()
-                            suppliers.filter {
-                                it.name(lang).lowercase().contains(q) ||
-                                    it.company(lang).lowercase().contains(q) ||
-                                    (it.code ?: "").lowercase().contains(q) ||
-                                    (it.phone ?: "").contains(q)
-                            }
+                BillSupplierPicker(
+                    state, selectedSupplier, supplierQuery, isSubmitting, onSearchSuppliers,
+                    onQueryChange = { supplierQuery = it },
+                    onSelect = { supplier ->
+                        selectedSupplierId = supplier.id
+                        outsideDirectory = supplier.takeIf { row -> suppliers.none { it.id == row.id } }
+                        if (supplierQuery.isNotEmpty()) {
+                            supplierQuery = ""
+                            onSearchSuppliers?.invoke("")
                         }
-                    } else suppliers
-                }
-
-                val finalChips = if (selectedSupplier != null && displayedSuppliers.none { it.id == selectedSupplier.id }) {
-                    listOf(selectedSupplier) + displayedSuppliers
-                } else displayedSuppliers
-
-                if (onSearchSuppliers != null) {
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Text(
-                            text = lang.tr("المورد:", "Supplier:"),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        OutlinedTextField(
-                            value = supplierPickerSearch,
-                            enabled = !isSubmitting,
-                            onValueChange = {
-                                supplierPickerSearch = it
-                                onSearchSuppliers.invoke(it)
-                            },
-                            placeholder = { Text(lang.tr("بحث في الموردين بالاسم أو الهاتف...", "Search suppliers by name or phone..."), style = MaterialTheme.typography.labelSmall) },
-                            singleLine = true,
-                            shape = RoundedCornerShape(8.dp),
-                            textStyle = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("purchase_supplier_search_input")
-                        )
-
-                        val isDebouncingOrSearching = state.isSearchingSuppliers || (supplierPickerSearch.isNotBlank() && !state.supplierSearchQuery.trim().equals(supplierPickerSearch.trim(), ignoreCase = true))
-                        if (isDebouncingOrSearching) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 4.dp),
-                                horizontalArrangement = Arrangement.Center,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(lang.tr("جاري البحث في الموردين...", "Searching suppliers..."), style = MaterialTheme.typography.labelSmall)
-                            }
-                        } else if (state.supplierSearchError != null && supplierPickerSearch.isNotBlank()) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 4.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = state.supplierSearchError ?: "",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.error,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                TextButton(
-                                    onClick = { onSearchSuppliers.invoke(supplierPickerSearch) },
-                                    enabled = !isSubmitting,
-                                    modifier = Modifier.heightIn(min = 28.dp)
-                                ) {
-                                    Text(lang.tr("إعادة المحاولة", "Retry"), style = MaterialTheme.typography.labelSmall)
-                                }
-                            }
-                        } else if (supplierPickerSearch.isNotBlank() && displayedSuppliers.isEmpty()) {
-                            Text(
-                                text = lang.tr("لا توجد نتائج بحث للموردين", "No matching suppliers found"),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(vertical = 4.dp)
-                            )
-                        } else if (suppliers.isEmpty() && displayedSuppliers.isEmpty()) {
-                            Text(
-                                text = lang.tr("دليل الموردين فارغ، استخدم البحث أعلاه لاختيار مورد", "Supplier directory is empty, use search above to select a supplier"),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(vertical = 4.dp)
-                            )
-                        }
-
-                        if (finalChips.isNotEmpty()) {
-                            LazyRow(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                items(finalChips, key = { it.id }) { s ->
-                                    FilterChip(
-                                        selected = s.id == selectedSupplierId,
-                                        enabled = !isSubmitting,
-                                        onClick = { selectedSupplierId = s.id },
-                                        label = { Text(s.name(lang), style = MaterialTheme.typography.labelSmall) },
-                                        shape = RoundedCornerShape(8.dp),
-                                        colors = FilterChipDefaults.filterChipColors(
-                                            selectedContainerColor = MaterialTheme.colorScheme.primary,
-                                            selectedLabelColor = MaterialTheme.colorScheme.onPrimary
-                                        ),
-                                        modifier = Modifier.testTag("purchase_supplier_chip_${s.id}")
-                                    )
-                                }
-                                if (state.suppliersHasMore && supplierPickerSearch.isBlank()) {
-                                    item {
-                                        Text(
-                                            text = lang.tr("+ المزيد في الخادم", "+ More on server"),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp)
-                                        )
-                                    }
-                                }
-                            }
-                        }
+                        inlineError = null
                     }
-                } else {
-                    if (finalChips.isEmpty()) {
-                        Text(
-                            text = lang.tr("لا يوجد موردين متاحين حالياً", "No suppliers available currently"),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(vertical = 4.dp)
-                        )
-                    } else {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = lang.tr("المورد:", "Supplier:"),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            LazyRow(
-                                modifier = Modifier.weight(1f),
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                items(finalChips, key = { it.id }) { s ->
-                                    FilterChip(
-                                        selected = s.id == selectedSupplierId,
-                                        enabled = !isSubmitting,
-                                        onClick = { selectedSupplierId = s.id },
-                                        label = { Text(s.name(lang), style = MaterialTheme.typography.labelSmall) },
-                                        shape = RoundedCornerShape(8.dp),
-                                        colors = FilterChipDefaults.filterChipColors(
-                                            selectedContainerColor = MaterialTheme.colorScheme.primary,
-                                            selectedLabelColor = MaterialTheme.colorScheme.onPrimary
-                                        ),
-                                        modifier = Modifier.testTag("purchase_supplier_chip_${s.id}")
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
+                )
 
                 OutlinedTextField(
                     value = purchaseDesc,

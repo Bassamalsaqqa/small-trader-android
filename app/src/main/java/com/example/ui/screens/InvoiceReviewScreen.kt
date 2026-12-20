@@ -76,6 +76,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import com.example.data.PartySearch
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -166,7 +168,8 @@ fun InvoiceReviewScreen(
     onRemoveLine: ((String) -> Unit)? = null,
     onSelectBasketLineTax: ((String, String?) -> Unit)? = null,
     onCancelDraftRecovery: (() -> Unit)? = null,
-    onUpdateLineQuantity: ((String, BigDecimal) -> Unit)? = null
+    onUpdateLineQuantity: ((String, BigDecimal) -> Unit)? = null,
+    onLoadMoreCustomers: (() -> Unit)? = null
 ) {
     val lang = state.language
     var isCustomerPickerOpen by rememberSaveable { mutableStateOf(false) }
@@ -423,7 +426,8 @@ fun InvoiceReviewScreen(
                 isCustomerPickerOpen = false
             },
             state = state,
-            onSearchCustomers = onSearchCustomers
+            onSearchCustomers = onSearchCustomers,
+            onLoadMoreCustomers = onLoadMoreCustomers
         )
     }
 
@@ -2540,39 +2544,30 @@ internal fun CustomerPickerModalSheet(
     onSelectCustomer: (Customer?) -> Unit,
     state: TraderUiState? = null,
     onSearchCustomers: ((String) -> Unit)? = null,
-    partialDue: BigDecimal? = null
+    partialDue: BigDecimal? = null,
+    onLoadMoreCustomers: (() -> Unit)? = null
 ) {
     val financial = TraderTheme.financial
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var searchQuery by rememberSaveable(state?.currentSession?.id) { mutableStateOf("") }
     val currency = state?.businessInfo?.defaultCurrency ?: "ILS"
     val netTotalExact = partialDue ?: state?.basketNetTotalExact ?: BigDecimal(basketNetTotalIls.toString())
 
-    val normalizedQuery = TraderUiState.normalizeForSearch(
-        WesternFormatters.sanitizeWesternDigits(searchQuery.trim())
-    )
-    val sourceList = if (searchQuery.isNotBlank() &&
-        state != null &&
-        state.customerSearchQuery.trim().equals(searchQuery.trim(), ignoreCase = true) &&
-        state.customerSearchResults != null
-    ) {
-        state.customerSearchResults!!
-    } else {
-        customers
+    val allowed = state == null || (state.currentSession.canReadCustomers() && !state.isScopeInvalidated)
+    val remote = allowed && state != null && onSearchCustomers != null && searchQuery.isNotBlank()
+    val current = state?.customerSearchQuery?.trim().equals(searchQuery.trim(), ignoreCase = true)
+    val searching = remote && (!current || state?.isSearchingCustomers == true)
+    val failed = remote && current && state?.customerSearchError != null
+    LaunchedEffect(state?.currentSession?.id) {
+        if (remote && !current) onSearchCustomers?.invoke(searchQuery)
     }
-    val eligible = if (partialDue == null) sourceList else sourceList.filterNot { it.isWalkIn }
-    val filteredCustomers = if (normalizedQuery.isEmpty()) {
-        eligible
-    } else {
-        eligible.filter { cust ->
-            TraderUiState.normalizeForSearch(cust.nameAr).contains(normalizedQuery) ||
-                TraderUiState.normalizeForSearch(cust.nameEn).contains(normalizedQuery) ||
-                (cust.phone?.contains(normalizedQuery) ?: false) ||
-                TraderUiState.normalizeForSearch(cust.addressAr ?: "").contains(normalizedQuery) ||
-                TraderUiState.normalizeForSearch(cust.addressEn ?: "").contains(normalizedQuery) ||
-                (cust.code ?: "").lowercase().contains(normalizedQuery)
-        }
+    val matches = when {
+        !allowed || failed || searching -> emptyList()
+        remote -> state?.customerSearchResults.orEmpty()
+        searchQuery.isBlank() -> customers
+        else -> customers.filter(PartySearch(searchQuery)::matches)
     }
+    val filteredCustomers = if (partialDue == null) matches else matches.filterNot { it.isWalkIn }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -2600,8 +2595,8 @@ internal fun CustomerPickerModalSheet(
                     )
                     Text(
                         text = lang.tr(
-                            "ابحث بالاسم أو رقم الهاتف أو المنطقة (${WesternFormatters.formatInt(customers.size)} زبون مسجل)",
-                            "Search by name, phone, or area (${WesternFormatters.formatInt(customers.size)} registered)"
+                            "ابحث بالاسم أو الهاتف أو الرمز",
+                            "Search by name, phone or code"
                         ),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -2618,7 +2613,9 @@ internal fun CustomerPickerModalSheet(
                 }
             }
 
-            OutlinedTextField(
+            if (!allowed) {
+                Text(lang.tr("لا تملك صلاحية عرض الزبائن.", "You don’t have access to customers."))
+            } else OutlinedTextField(
                 value = searchQuery,
                 onValueChange = {
                     searchQuery = it
@@ -2643,7 +2640,7 @@ internal fun CustomerPickerModalSheet(
                     )
                 },
                 trailingIcon = {
-                    if (state?.isSearchingCustomers == true) {
+                    if (searching) {
                         CircularProgressIndicator(
                             modifier = Modifier.size(18.dp),
                             strokeWidth = 2.dp,
@@ -2720,7 +2717,15 @@ internal fun CustomerPickerModalSheet(
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
-            // Searchable Registered Customers List
+            if (failed) {
+                Text(lang.tr("تعذّر البحث.", "Search unavailable."), color = MaterialTheme.colorScheme.error)
+                TextButton(onClick = { onSearchCustomers?.invoke(searchQuery) },
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("customer_picker_retry")) {
+                    Text(lang.tr("إعادة المحاولة", "Retry"))
+                }
+            } else if (allowed && !searching && searchQuery.isNotBlank() && filteredCustomers.isEmpty()) {
+                Text(lang.tr("لا توجد نتائج مطابقة.", "No matches."))
+            }
             LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -2770,7 +2775,10 @@ internal fun CustomerPickerModalSheet(
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
                                 Text(
-                                    text = "${cust.phone ?: "--"} • ${cust.address(lang)}",
+                                    text = listOfNotNull(
+                                        partyReference(cust.id, cust.code, cust.phone),
+                                        cust.address(lang).takeIf { it.isNotBlank() }
+                                    ).joinToString(" · "),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -2794,6 +2802,9 @@ internal fun CustomerPickerModalSheet(
                             }
                         }
                     }
+                }
+                if (remote && !searching && !failed && state != null) item {
+                    PartySearchContinuation(state, true, onLoadMoreCustomers)
                 }
             }
         }

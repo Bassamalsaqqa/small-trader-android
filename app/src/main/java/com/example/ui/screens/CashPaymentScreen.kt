@@ -151,7 +151,8 @@ fun CashPaymentScreen(
     onSearchCustomers: ((String) -> Unit)? = null,
     onCheckHeldStatus: () -> Unit = {},
     onAcknowledgeRejectedSale: () -> Unit = {},
-    onCompletePartialSale: ((PartialSaleReview) -> Unit)? = null
+    onCompletePartialSale: ((PartialSaleReview) -> Unit)? = null,
+    onLoadMoreCustomers: (() -> Unit)? = null
 ) {
     val lang = state.language
     val financial = TraderTheme.financial
@@ -1581,6 +1582,7 @@ fun CashPaymentScreen(
             },
             state = state,
             onSearchCustomers = onSearchCustomers,
+            onLoadMoreCustomers = onLoadMoreCustomers,
             partialDue = if (paymentMode == PaymentMode.CASH && state.hasPartialTender) state.remainingUnpaidExact else null
         )
     }

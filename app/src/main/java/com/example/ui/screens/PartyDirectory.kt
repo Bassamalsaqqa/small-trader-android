@@ -26,6 +26,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.data.PartySearch
 import com.example.model.AppLanguage
 import com.example.model.WesternFormatters
 import com.example.ui.components.StitchBidiUtils
@@ -43,22 +44,32 @@ internal data class DirectoryContact<T>(
     val code: String?,
     val balance: BigDecimal?,
     val aliases: List<String?>
-) {
-    fun matchesPhone(digits: String): Boolean =
-        digits.isNotEmpty() && WesternFormatters.sanitizeWesternDigits(phone.orEmpty()).filter(Char::isDigit).contains(digits)
+)
 
-    fun matches(text: String): Boolean {
-        val western = WesternFormatters.sanitizeWesternDigits(text)
-        if (matchesPhone(phoneDigits(western))) return true
-        val query = TraderUiState.normalizeForSearch(western)
-        return query.isNotBlank() && (aliases + code).any {
-            it != null && TraderUiState.normalizeForSearch(it).contains(query)
+internal fun partyReference(id: String, code: String?, phone: String? = null): String = listOfNotNull(
+    "\u2066${code?.takeIf { it.isNotBlank() } ?: "#${id.takeLast(6)}"}\u2069",
+    phone?.takeIf { it.isNotBlank() }?.let { "\u2066${WesternFormatters.sanitizeWesternDigits(it)}\u2069" }
+).joinToString(" · ")
+
+@Composable
+internal fun PartySearchContinuation(state: TraderUiState, customer: Boolean, onMore: (() -> Unit)?) {
+    val lang = state.language
+    if (customer && state.customerSearchHasMore && state.customerSearchNextCursor != null && onMore != null) {
+        TextButton(
+            onClick = onMore, enabled = !state.isLoadingMoreCustomers,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("more_customer_matches")
+        ) {
+            Text(if (state.isLoadingMoreCustomers) lang.tr("جارٍ البحث…", "Searching…")
+                else lang.tr("عرض المزيد من الزبائن", "Show more customers"))
         }
+    } else if (if (customer) state.customerSearchHasMore else state.supplierSearchHasMore) {
+        Text(
+            lang.tr("هناك نتائج أخرى. أضف جزءًا من الاسم أو الرقم.", "More matches available. Enter more of the name or number."),
+            style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
+        )
     }
 }
-
-private fun phoneDigits(text: String): String =
-    if (text.all { it.isDigit() || it in "+ ().-" }) text.filter(Char::isDigit) else ""
 
 private enum class BalanceGroup(val sign: Int?) { ALL(null), DUE(1), CREDIT(-1), SETTLED(0) }
 
@@ -83,7 +94,8 @@ internal fun <T> PartyDirectory(
     onCreate: (() -> Unit)?,
     onCollect: ((T) -> Unit)? = null,
     onBill: (() -> Unit)? = null,
-    onVerify: (() -> Unit)? = null
+    onVerify: (() -> Unit)? = null,
+    onMore: (() -> Unit)? = null
 ) {
     val lang = state.language
     val tag = party.tag
@@ -100,25 +112,24 @@ internal fun <T> PartyDirectory(
     val filter = if (canReadBalance) selected else BalanceGroup.ALL
     val filtered = filter != BalanceGroup.ALL || query.isNotBlank()
     val showTotals = canReadBalance && !filtered && (!customer || state.currentSession.canViewReports())
-    val matches = remember(contacts, query, remote, results, current, failed, status) {
+    val matches = remember(contacts, query, remote, results, loading, failed) {
         when {
-            remote && (!current || failed) -> emptyList()
-            remote && results != null -> {
-                // Earlier servers compare phone punctuation literally. Preserve
-                // matches already in this directory, with fresh server rows first.
-                val digits = phoneDigits(WesternFormatters.sanitizeWesternDigits(query.trim()))
-                if (digits.length < 3 || status == ReadStatus.FAILED) results
-                else (results + contacts.filter { it.matchesPhone(digits) }).distinctBy { it.id }
-            }
+            loading || failed -> emptyList()
+            remote -> results.orEmpty()
             query.isBlank() -> contacts
-            else -> contacts.filter { it.matches(query.trim()) }
+            else -> {
+                val search = PartySearch(query)
+                contacts.filter { search.matches(it.phone, it.code, it.aliases) }
+            }
         }
     }
     val rows = remember(matches, filter) {
         if (filter == BalanceGroup.ALL) matches else matches.filter { it.balance?.signum() == filter.sign }
     }
     // A return from detail can restore the field after the server query was cleared.
-    LaunchedEffect(Unit) { if (remote && !current) onSearch?.invoke(query) }
+    LaunchedEffect(state.pendingAction, state.currentSession.id) {
+        if (state.pendingAction == null && remote && !current) onSearch?.invoke(query)
+    }
     fun search(value: String) {
         query = value
         onSearch?.invoke(value)
@@ -248,6 +259,9 @@ internal fun <T> PartyDirectory(
                             }
                         }
                     }
+                    if (remote) item(key = "directory:next") {
+                        PartySearchContinuation(state, customer, onMore)
+                    }
                     if (partial && query.isBlank()) item(key = "directory:more") {
                         Text(lang.tr("هذه قائمة جزئية. ابحث بالاسم أو الهاتف للعثور على بقية الأسماء.",
                             "This list is partial. Search by name or phone to find others."),
@@ -304,8 +318,8 @@ private fun <T> ContactRow(
     val collect = if (customer && balance != null && balance.signum() > 0) onCollect else null
     val large = LocalDensity.current.fontScale > 1.3f
     val details = listOfNotNull(
-        contact.phone?.takeIf(String::isNotBlank)?.let { "\u2066${WesternFormatters.sanitizeWesternDigits(it)}\u2069" },
-        contact.detail?.takeIf(String::isNotBlank) ?: contact.code?.takeIf(String::isNotBlank)
+        partyReference(contact.id, contact.code, contact.phone),
+        contact.detail?.takeIf(String::isNotBlank)
     ).joinToString(" · ")
     Surface(onClick = { onOpen(contact.party) }, color = MaterialTheme.colorScheme.surface,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant), shape = MaterialTheme.shapes.medium,

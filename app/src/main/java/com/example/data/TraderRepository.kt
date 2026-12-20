@@ -154,17 +154,11 @@ interface TraderRepository {
         updateCreditLimit: Boolean = false
     ): Result<Customer>
     suspend fun updateCustomer(customerId: String, name: String, phone: String, address: String, creditLimitIls: Double): Result<Customer>
-    suspend fun searchCustomers(query: String): Result<List<Customer>> {
-        val q = ProductSearch.normalize(query)
-        if (q.isEmpty()) return Result.success(getCustomers())
-        return Result.success(getCustomers().filter {
-            ProductSearch.normalize(it.nameAr).contains(q) ||
-                ProductSearch.normalize(it.nameEn).contains(q) ||
-                (it.code?.lowercase()?.contains(q) ?: false) ||
-                (it.phone?.replace("-", "")?.contains(q.replace("-", "")) ?: false) ||
-                (it.phone?.contains(q) ?: false)
-        })
+    suspend fun searchCustomers(query: String, cursor: String? = null): Result<PartyPage<Customer>> {
+        val search = PartySearch(query)
+        return Result.success(PartyPage(getCustomers().filter(search::matches)))
     }
+
     suspend fun getCustomerDetail(customerId: String): Result<Customer> =
         getCustomers().firstOrNull { it.id == customerId }?.let { Result.success(it) }
             ?: Result.failure(NoSuchElementException("Customer not found: "))
@@ -172,7 +166,7 @@ interface TraderRepository {
     // Suppliers & Disbursements
     suspend fun refreshSuppliers(search: String? = null): Result<Unit> = Result.success(Unit)
     suspend fun refreshSuppliers(): Result<Unit> = refreshSuppliers(null)
-    suspend fun searchSuppliers(query: String): Result<List<Supplier>> = refreshSuppliers(query).map { getSuppliers() }
+    suspend fun searchSuppliers(query: String): Result<PartyPage<Supplier>> = refreshSuppliers(query).map { PartyPage(getSuppliers()) }
     suspend fun getSupplierDetail(supplierId: String): Result<Supplier> =
         getSuppliers().firstOrNull { it.id == supplierId }?.let { Result.success(it) }
             ?: Result.failure(NoSuchElementException("Supplier not found: $supplierId"))
@@ -1002,20 +996,9 @@ class OfflineDemoTraderRepository(
     override suspend fun refreshSuppliers(search: String?): Result<Unit> = Result.success(Unit)
     override suspend fun refreshSuppliers(): Result<Unit> = Result.success(Unit)
 
-    override suspend fun searchSuppliers(query: String): Result<List<Supplier>> {
-        val q = ProductSearch.normalize(query)
-        return Result.success(
-            if (q.isEmpty()) suppliers.toList()
-            else suppliers.filter {
-                ProductSearch.normalize(it.nameAr).contains(q) ||
-                ProductSearch.normalize(it.nameEn).contains(q) ||
-                ProductSearch.normalize(it.companyAr ?: "").contains(q) ||
-                ProductSearch.normalize(it.companyEn ?: "").contains(q) ||
-                (it.code?.lowercase()?.contains(q) ?: false) ||
-                (it.phone?.replace("-", "")?.contains(q.replace("-", "")) ?: false) ||
-                (it.phone?.contains(q) ?: false)
-            }
-        )
+    override suspend fun searchSuppliers(query: String): Result<PartyPage<Supplier>> {
+        val search = PartySearch(query)
+        return Result.success(PartyPage(suppliers.filter(search::matches)))
     }
 
     override suspend fun createSupplier(

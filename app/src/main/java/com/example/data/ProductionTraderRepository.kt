@@ -891,40 +891,42 @@ class ProductionTraderRepository(
         }
     }
 
-    override suspend fun searchCustomers(query: String): Result<List<Customer>> = withContext(ioDispatcher) {
+    override suspend fun searchCustomers(query: String, cursor: String?): Result<PartyPage<Customer>> = withContext(ioDispatcher) {
         if (authScopeProvider != null && !isScopeActive()) {
             return@withContext Result.failure(SecurityException("Scope validation failed: current session is superseded or revoked."))
         }
         val before = requireActiveScope()
         val trimmed = query.trim()
         if (trimmed.isBlank()) {
-            return@withContext Result.success(_customersFlow.value)
+            return@withContext Result.success(PartyPage(_customersFlow.value))
         }
         try {
-            val res = apiClient.getCustomers(companyId, search = trimmed, limit = 30)
+            val res = apiClient.getCustomers(companyId, search = trimmed, limit = 30, cursor = cursor)
             if (res.isSuccess) {
                 kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.let { if (!it.isActive) throw kotlinx.coroutines.CancellationException() }
                 check(requireActiveScope() == before) { "Session changed during customer search" }
                 val page = res.getOrThrow()
                 require(page.companyId == companyId) { "Customer directory company mismatch" }
+                val known = _customersFlow.value.associateBy(Customer::id)
                 val list = page.customers.map { item ->
-                    val existing = _customersFlow.value.firstOrNull { it.id == item.id.value }
+                    val existing = known[item.id.value]
                     Customer(
                         id = item.id.value,
                         nameAr = item.name,
                         nameEn = item.name,
-                        phone = item.phone ?: existing?.phone,
+                        phone = item.phone,
                         addressAr = existing?.addressAr,
                         addressEn = existing?.addressEn,
                         balanceExact = existing?.balanceExact,
                         creditLimitExact = existing?.creditLimitExact,
                         totalPurchasesExact = existing?.totalPurchasesExact,
                         isWalkIn = item.isWalkIn,
-                        code = item.code ?: existing?.code,
+                        code = item.code,
                         isDetailLoaded = existing?.isDetailLoaded ?: false
                     )
                 }
-                Result.success(list)
+                val next = page.nextCursor.takeIf { page.hasMore && it != cursor }
+                Result.success(PartyPage(list.distinctBy(Customer::id), page.hasMore, next))
             } else {
                 Result.failure(res.exceptionOrNull() ?: RuntimeException("Failed to search customers"))
             }
@@ -1159,14 +1161,14 @@ class ProductionTraderRepository(
 
     override suspend fun refreshSuppliers(): Result<Unit> = refreshSuppliers(null)
 
-    override suspend fun searchSuppliers(query: String): Result<List<Supplier>> = withContext(ioDispatcher) {
+    override suspend fun searchSuppliers(query: String): Result<PartyPage<Supplier>> = withContext(ioDispatcher) {
         if (authScopeProvider != null && !isScopeActive()) {
             return@withContext Result.failure(SecurityException("Scope validation failed: current session is superseded or revoked."))
         }
         val before = requireActiveScope()
         val trimmed = query.trim()
         if (trimmed.isBlank()) {
-            return@withContext Result.success(_suppliersFlow.value)
+            return@withContext Result.success(PartyPage(_suppliersFlow.value))
         }
         val read = supplierBalanceReads.start()
         try {
@@ -1185,7 +1187,8 @@ class ProductionTraderRepository(
                 supplierBalanceReads.publish(read, list) { current ->
                     val matches = current.associateBy(Supplier::id)
                     _suppliersFlow.update { directory -> directory.map { matches[it.id] ?: it } }
-                    Result.success(current)
+                    val more = (root.properties["has_more"] as? StrictJsonBoolean)?.value == true
+                    Result.success(PartyPage(current.distinctBy(Supplier::id), more))
                 }
             } else {
                 Result.failure(res.exceptionOrNull() ?: RuntimeException("Failed to search suppliers"))
@@ -3681,8 +3684,8 @@ class ProductionTraderRepository(
                     id = id,
                     nameAr = nameAr,
                     nameEn = nameEn,
-                    phone = phone ?: currentCust?.phone,
-                    code = code ?: currentCust?.code,
+                    phone = if ("phone" in obj.properties) phone else currentCust?.phone,
+                    code = if ("code" in obj.properties) code else currentCust?.code,
                     addressAr = address ?: currentCust?.addressAr,
                     addressEn = address ?: currentCust?.addressEn,
                     creditLimitExact = resolvedCreditLimit,
@@ -3697,8 +3700,8 @@ class ProductionTraderRepository(
                             c.copy(
                                 nameAr = nameAr,
                                 nameEn = nameEn,
-                                phone = phone ?: c.phone,
-                                code = code ?: c.code,
+                                phone = if ("phone" in obj.properties) phone else c.phone,
+                                code = if ("code" in obj.properties) code else c.code,
                                 addressAr = address ?: c.addressAr,
                                 addressEn = address ?: c.addressEn,
                                 creditLimitExact = resolvedCreditLimit,
@@ -3770,12 +3773,12 @@ class ProductionTraderRepository(
                 }
                 val built = Supplier(
                     id = id,
-                    code = code ?: currentSup?.code,
+                    code = if ("code" in obj.properties) code else currentSup?.code,
                     nameAr = nameAr,
                     nameEn = nameEn,
                     companyAr = company ?: currentSup?.companyAr,
                     companyEn = company ?: currentSup?.companyEn,
-                    phone = phone ?: currentSup?.phone,
+                    phone = if ("phone" in obj.properties) phone else currentSup?.phone,
                     balanceOwedExact = balanceOwed,
                     advancesExact = advances
                 )

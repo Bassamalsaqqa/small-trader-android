@@ -1109,7 +1109,7 @@ class ReviewFindingsResolutionTest {
         val searchCustomerResult = repo.searchCustomers("طارق")
         assertTrue(searchCustomerResult.isSuccess)
         assertEquals("طارق", searchedCustomerQuery)
-        assertEquals("CUST-FOUND-01", searchCustomerResult.getOrThrow().first().code)
+        assertEquals("CUST-FOUND-01", searchCustomerResult.getOrThrow().rows.first().code)
     }
 
     // =========================================================================

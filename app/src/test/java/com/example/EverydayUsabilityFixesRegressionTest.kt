@@ -1,5 +1,6 @@
 package com.example
 
+import com.example.data.PartyPage
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -124,34 +125,34 @@ class EverydayUsabilityFixesRegressionTest {
             )
         }
 
-        override suspend fun searchCustomers(query: String): Result<List<Customer>> {
+        override suspend fun searchCustomers(query: String, cursor: String?): Result<PartyPage<Customer>> {
             val custom = searchCustomersHandler
-            if (custom != null) return custom(query)
+            if (custom != null) return custom(query).map { PartyPage(it) }
             val all = delegate.getCustomers() + extraCustomers
             val cleanPhoneQ = query.replace("-", "").replace(" ", "")
-            return Result.success(
+            return Result.success(PartyPage(
                 all.filter { c ->
                     c.nameAr.contains(query, ignoreCase = true) ||
                         c.nameEn.contains(query, ignoreCase = true) ||
                         (c.code?.contains(query, ignoreCase = true) == true) ||
                         (cleanPhoneQ.isNotBlank() && (c.phone?.replace("-", "")?.contains(cleanPhoneQ) == true))
                 }
-            )
+            ))
         }
 
-        override suspend fun searchSuppliers(query: String): Result<List<Supplier>> {
+        override suspend fun searchSuppliers(query: String): Result<PartyPage<Supplier>> {
             val custom = searchSuppliersHandler
-            if (custom != null) return custom(query)
+            if (custom != null) return custom(query).map { PartyPage(it) }
             val all = delegate.getSuppliers() + extraSuppliers
             val cleanPhoneQ = query.replace("-", "").replace(" ", "")
-            return Result.success(
+            return Result.success(PartyPage(
                 all.filter { s ->
                     s.nameAr.contains(query, ignoreCase = true) ||
                         s.nameEn.contains(query, ignoreCase = true) ||
                         (s.code?.contains(query, ignoreCase = true) == true) ||
                         (cleanPhoneQ.isNotBlank() && (s.phone?.replace("-", "")?.contains(cleanPhoneQ) == true))
                 }
-            )
+            ))
         }
 
         override suspend fun getCustomerDetail(customerId: String): Result<Customer> {

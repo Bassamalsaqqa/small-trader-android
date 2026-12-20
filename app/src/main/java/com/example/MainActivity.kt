@@ -196,6 +196,7 @@ private fun TraderContent(traderViewModel: TraderViewModel) {
                                 traderViewModel::dismissCustomerFeedback,
                                 onRetryRefresh = { traderViewModel.loadScreen(TraderScreen.CUSTOMERS, retry = true) },
                                 onVerifyPayment = { traderViewModel.verifyPendingPayment(false, state.draftCustomerPaymentOperationId) },
+                                onLoadMoreCustomers = traderViewModel::loadMoreCustomers,
                                 onSearchCustomers = traderViewModel::searchCustomers) },
                             suppliers = {
                                 androidx.compose.runtime.LaunchedEffect(traderViewModel) { traderViewModel.loadScreen(TraderScreen.SUPPLIERS) }
@@ -314,6 +315,7 @@ private fun TraderContent(traderViewModel: TraderViewModel) {
                                 },
                                 onDeleteDraft = traderViewModel::deleteSaleDraft,
                                 onFormatQuotation = traderViewModel::formatQuotationShareText,
+                                onLoadMoreCustomers = traderViewModel::loadMoreCustomers,
                                 onSearchCustomers = traderViewModel::searchCustomers,
                                 onSelectLineTax = traderViewModel::selectSaleLineTax,
                                 onIncrementLine = traderViewModel::incrementBasketLine,
@@ -339,6 +341,7 @@ private fun TraderContent(traderViewModel: TraderViewModel) {
                                 onCompleteSale = { traderViewModel.completeCashSale(asCreditDebt = false) },
                                 onCompletePartialSale = if (onlinePartial) traderViewModel::completePartialSale else null,
                                 onCompleteCreditSale = { traderViewModel.completeCashSale(asCreditDebt = true) },
+                                onLoadMoreCustomers = traderViewModel::loadMoreCustomers,
                                 onSearchCustomers = traderViewModel::searchCustomers,
                                 onCheckHeldStatus = traderViewModel::checkHeldSaleStatus,
                                 onAcknowledgeRejectedSale = traderViewModel::acknowledgeRejectedSale
@@ -489,6 +492,7 @@ private fun TraderContent(traderViewModel: TraderViewModel) {
                                 onDismissFeedback = traderViewModel::dismissCustomerFeedback,
                                 onRetryRefresh = { traderViewModel.loadScreen(TraderScreen.CUSTOMERS, retry = true) },
                                 onVerifyPayment = { traderViewModel.verifyPendingPayment(false, state.draftCustomerPaymentOperationId) },
+                                onLoadMoreCustomers = traderViewModel::loadMoreCustomers,
                                 onSearchCustomers = traderViewModel::searchCustomers
                             )
                         }
@@ -649,6 +653,7 @@ private fun TraderContent(traderViewModel: TraderViewModel) {
                         state = state,
                         action = pickerAction,
                         onDismiss = traderViewModel::consumeAction,
+                        onLoadMoreCustomers = traderViewModel::loadMoreCustomers,
                         onSearchCustomers = traderViewModel::searchCustomers,
                         onSearchSuppliers = traderViewModel::searchSuppliers,
                         onSelectCustomer = { customer ->

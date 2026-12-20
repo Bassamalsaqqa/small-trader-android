@@ -2720,7 +2720,7 @@ class NativeMerchantWritesQualificationTest {
         // 2. Perform dedicated server search for Supplier31
         val searchRes = repo.searchSuppliers("Supplier31")
         assertTrue(searchRes.isSuccess)
-        val searchList = searchRes.getOrThrow()
+        val searchList = searchRes.getOrThrow().rows
         assertEquals(1, searchList.size)
         assertEquals("01JCV8X9M2NQW3TYZ4R5S00031", searchList[0].id)
         assertEquals("Supplier31", searchList[0].nameAr)

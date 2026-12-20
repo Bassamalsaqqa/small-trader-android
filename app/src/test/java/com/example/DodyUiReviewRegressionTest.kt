@@ -1,5 +1,6 @@
 package com.example
 
+import com.example.data.PartyPage
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -484,8 +485,8 @@ class DodyUiReviewRegressionTest {
         val offPageRepo = object : TraderRepository by delegate {
             override fun getCustomers(): List<Customer> = emptyList()
 
-            override suspend fun searchCustomers(query: String): Result<List<Customer>> =
-                Result.success(listOf(offPageCustomer))
+            override suspend fun searchCustomers(query: String, cursor: String?): Result<PartyPage<Customer>> =
+                Result.success(PartyPage(listOf(offPageCustomer)))
 
             override suspend fun refreshCustomers(): Result<Unit> =
                 Result.success(Unit)

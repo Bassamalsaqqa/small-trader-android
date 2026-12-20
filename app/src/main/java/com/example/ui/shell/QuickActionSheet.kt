@@ -29,11 +29,11 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.data.ProductSearch
+import com.example.data.PartySearch
+import com.example.ui.screens.PartySearchContinuation
 import com.example.model.Customer
 import com.example.model.Supplier
 import com.example.model.TraderScreen
-import com.example.model.WesternFormatters
 import com.example.ui.components.StitchBidiUtils
 import com.example.ui.navigation.MerchantAction
 import com.example.ui.navigation.allowed
@@ -458,34 +458,6 @@ private fun QuickActionSubRow(
     }
 }
 
-private fun normalizePartyPhone(phone: String?): String =
-    WesternFormatters.sanitizeWesternDigits(phone.orEmpty())
-        .replace("-", "")
-        .replace(" ", "")
-        .lowercase()
-
-private fun matchesQuickCustomer(c: Customer, normalizedQuery: String, normalizedPhoneQuery: String): Boolean {
-    if (normalizedQuery.isEmpty()) return true
-    if (ProductSearch.normalize(c.nameAr).contains(normalizedQuery) ||
-        ProductSearch.normalize(c.nameEn).contains(normalizedQuery) ||
-        ProductSearch.normalize(c.addressAr.orEmpty()).contains(normalizedQuery) ||
-        ProductSearch.normalize(c.addressEn.orEmpty()).contains(normalizedQuery) ||
-        ProductSearch.normalize(c.code.orEmpty()).contains(normalizedQuery)
-    ) return true
-    return normalizedPhoneQuery.isNotEmpty() && normalizePartyPhone(c.phone).contains(normalizedPhoneQuery)
-}
-
-private fun matchesQuickSupplier(s: Supplier, normalizedQuery: String, normalizedPhoneQuery: String): Boolean {
-    if (normalizedQuery.isEmpty()) return true
-    if (ProductSearch.normalize(s.nameAr).contains(normalizedQuery) ||
-        ProductSearch.normalize(s.nameEn).contains(normalizedQuery) ||
-        ProductSearch.normalize(s.companyAr.orEmpty()).contains(normalizedQuery) ||
-        ProductSearch.normalize(s.companyEn.orEmpty()).contains(normalizedQuery) ||
-        ProductSearch.normalize(s.code.orEmpty()).contains(normalizedQuery)
-    ) return true
-    return normalizedPhoneQuery.isNotEmpty() && normalizePartyPhone(s.phone).contains(normalizedPhoneQuery)
-}
-
 @Composable
 fun QuickPartyPickerDialog(
     state: TraderUiState,
@@ -497,57 +469,42 @@ fun QuickPartyPickerDialog(
     onSelectSupplier: (Supplier) -> Unit,
     onCreateCustomer: (() -> Unit)? = null,
     onCreateSupplier: (() -> Unit)? = null,
-    onRetryDirectory: (() -> Unit)? = null
+    onRetryDirectory: (() -> Unit)? = null,
+    onLoadMoreCustomers: (() -> Unit)? = null
 ) {
     val lang = state.language
     val financial = TraderTheme.financial
     val currency = state.businessInfo.defaultCurrency
     val isCollect = action == MerchantAction.COLLECT
     val isDemo = state.currentSession.isDemoSession
-    var localQuery by rememberSaveable(action) {
+    var localQuery by rememberSaveable(action, state.currentSession.id) {
         mutableStateOf(if (isCollect) state.customerSearchQuery else state.supplierSearchQuery)
     }
 
     val trimmedQuery = localQuery.trim()
-    val normalizedQuery = ProductSearch.normalize(trimmedQuery)
-    val normalizedPhoneQuery = normalizePartyPhone(trimmedQuery)
+    val search = remember(trimmedQuery) { PartySearch(trimmedQuery) }
     val activeServerQuery = if (isCollect) state.customerSearchQuery else state.supplierSearchQuery
-    val searchError = if (isCollect) state.customerSearchError else state.supplierSearchError
-    val isSearching = !state.isScopeInvalidated && trimmedQuery.isNotBlank() && (
-        (if (isCollect) state.isSearchingCustomers else state.isSearchingSuppliers) ||
-            (!isDemo && !activeServerQuery.trim().equals(trimmedQuery, ignoreCase = true) && searchError == null)
-        )
+    val current = activeServerQuery.trim().equals(trimmedQuery, ignoreCase = true)
+    val searchError = if (!current) null else if (isCollect) state.customerSearchError else state.supplierSearchError
+    val pending = if (isCollect) state.isSearchingCustomers else state.isSearchingSuppliers
+    val isSearching = !state.isScopeInvalidated && trimmedQuery.isNotEmpty() && (pending || (!isDemo && !current))
     val directoryStatus = state.readStatusFor(if (isCollect) TraderScreen.CUSTOMERS else TraderScreen.SUPPLIERS)
     val hasMoreDirectory = if (isCollect) state.customersHasMore else state.suppliersHasMore
-
-    val customers = if (!isCollect || !state.currentSession.canReadCustomers() || state.isScopeInvalidated) {
-        emptyList()
-    } else if (trimmedQuery.isBlank()) {
-        state.customers
-    } else if (!isDemo && !isSearching && activeServerQuery.trim().equals(trimmedQuery, ignoreCase = true) && state.customerSearchResults != null) {
-        state.customerSearchResults
-    } else {
-        val localSource = if (isDemo && state.customerSearchResults != null && activeServerQuery.trim().equals(trimmedQuery, ignoreCase = true)) {
-            state.customerSearchResults
-        } else {
-            state.customers
-        }
-        localSource.filter { matchesQuickCustomer(it, normalizedQuery, normalizedPhoneQuery) }
+    val customers = when {
+        !isCollect || !state.currentSession.canReadCustomers() || state.isScopeInvalidated -> emptyList()
+        trimmedQuery.isEmpty() -> state.customers
+        isSearching || searchError != null -> emptyList()
+        current && state.customerSearchResults != null -> state.customerSearchResults
+        isDemo -> state.customers.filter(search::matches)
+        else -> emptyList()
     }
-
-    val suppliers = if (isCollect || state.isScopeInvalidated) {
-        emptyList()
-    } else if (trimmedQuery.isBlank()) {
-        state.suppliers
-    } else if (!isDemo && !isSearching && activeServerQuery.trim().equals(trimmedQuery, ignoreCase = true) && state.supplierSearchResults != null) {
-        state.supplierSearchResults
-    } else {
-        val localSource = if (isDemo && state.supplierSearchResults != null && activeServerQuery.trim().equals(trimmedQuery, ignoreCase = true)) {
-            state.supplierSearchResults
-        } else {
-            state.suppliers
-        }
-        localSource.filter { matchesQuickSupplier(it, normalizedQuery, normalizedPhoneQuery) }
+    val suppliers = when {
+        isCollect || !state.currentSession.canManageSuppliers() || state.isScopeInvalidated -> emptyList()
+        trimmedQuery.isEmpty() -> state.suppliers
+        isSearching || searchError != null -> emptyList()
+        current && state.supplierSearchResults != null -> state.supplierSearchResults
+        isDemo -> state.suppliers.filter(search::matches)
+        else -> emptyList()
     }
 
     val retrySearch: () -> Unit = {
@@ -638,8 +595,8 @@ fun QuickPartyPickerDialog(
                 if (trimmedQuery.isBlank() && hasMoreDirectory && !isDemo) {
                     Text(
                         text = lang.tr(
-                            "يتم عرض أول 30 حساباً — ابحث بالاسم أو الهاتف أو الكود للوصول لبقية الحسابات",
-                            "Showing first 30 accounts — search by name, phone, or code for more"
+                            "هذه قائمة جزئية. ابحث بالاسم أو الهاتف أو الرمز.",
+                            "Partial list. Search by name, phone or code."
                         ),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -791,8 +748,8 @@ fun QuickPartyPickerDialog(
                                 val subParts = buildList {
                                     customer.phone?.takeIf { it.isNotBlank() }?.let { add("\u2066$it\u2069") }
                                     customer.address(lang).takeIf { it.isNotBlank() }?.let { add(it) }
-                                    if (customer.code.isNullOrBlank() && customer.phone.isNullOrBlank()) {
-                                        add("#${customer.id.takeLast(6)}")
+                                    if (customer.code.isNullOrBlank()) {
+                                        add("\u2066#${customer.id.takeLast(6)}\u2069")
                                     }
                                 }.joinToString(" • ")
                                 QuickPartyRow(
@@ -825,8 +782,8 @@ fun QuickPartyPickerDialog(
                                 val subParts = buildList {
                                     supplier.phone?.takeIf { it.isNotBlank() }?.let { add("\u2066$it\u2069") }
                                     supplier.company(lang).takeIf { it.isNotBlank() }?.let { add(it) }
-                                    if (supplier.code.isNullOrBlank() && supplier.phone.isNullOrBlank()) {
-                                        add("#${supplier.id.takeLast(6)}")
+                                    if (supplier.code.isNullOrBlank()) {
+                                        add("\u2066#${supplier.id.takeLast(6)}\u2069")
                                     }
                                 }.joinToString(" • ")
                                 QuickPartyRow(
@@ -839,6 +796,9 @@ fun QuickPartyPickerDialog(
                                     onClick = { onSelectSupplier(supplier) }
                                 )
                             }
+                        }
+                        if (trimmedQuery.isNotBlank()) item {
+                            PartySearchContinuation(state, isCollect, onLoadMoreCustomers)
                         }
                     }
                 }

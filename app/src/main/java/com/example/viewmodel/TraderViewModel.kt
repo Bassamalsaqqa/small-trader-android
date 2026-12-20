@@ -10,6 +10,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.CurrentAuthScope
 import com.example.data.OfflineDemoTraderRepository
 import com.example.data.SampleCatalog
+import com.example.data.PartyPage
 import com.example.data.TraderRepository
 import com.example.data.CatalogCreation
 import com.example.data.ProductionTraderRepository
@@ -427,10 +428,14 @@ class TraderViewModel(
                 isSearchingProducts = false,
                 productSearchError = null,
                 customerSearchQuery = "",
+                customerSearchNextCursor = null,
+                customerSearchHasMore = false,
+                isLoadingMoreCustomers = false,
                 customerSearchResults = null,
                 isSearchingCustomers = false,
                 customerSearchError = null,
                 supplierSearchQuery = "",
+                supplierSearchHasMore = false,
                 supplierSearchResults = null,
                 isSearchingSuppliers = false,
                 supplierSearchError = null,
@@ -687,10 +692,14 @@ class TraderViewModel(
                 isSearchingProducts = false,
                 productSearchError = null,
                 customerSearchQuery = "",
+                customerSearchNextCursor = null,
+                customerSearchHasMore = false,
+                isLoadingMoreCustomers = false,
                 customerSearchResults = null,
                 isSearchingCustomers = false,
                 customerSearchError = null,
                 supplierSearchQuery = "",
+                supplierSearchHasMore = false,
                 supplierSearchResults = null,
                 isSearchingSuppliers = false,
                 supplierSearchError = null,
@@ -732,6 +741,9 @@ class TraderViewModel(
                 it.copy(
                     pendingAction = null,
                     customerSearchQuery = "",
+                    customerSearchNextCursor = null,
+                    customerSearchHasMore = false,
+                    isLoadingMoreCustomers = false,
                     customerSearchResults = null,
                     isSearchingCustomers = false,
                     customerSearchError = null
@@ -744,6 +756,7 @@ class TraderViewModel(
                 it.copy(
                     pendingAction = null,
                     supplierSearchQuery = "",
+                    supplierSearchHasMore = false,
                     supplierSearchResults = null,
                     isSearchingSuppliers = false,
                     supplierSearchError = null
@@ -770,6 +783,9 @@ class TraderViewModel(
                     it.copy(
                         pendingAction = MerchantAction.COLLECT,
                         customerSearchQuery = "",
+                        customerSearchNextCursor = null,
+                        customerSearchHasMore = false,
+                        isLoadingMoreCustomers = false,
                         customerSearchResults = null,
                         isSearchingCustomers = false,
                         customerSearchError = null
@@ -788,6 +804,7 @@ class TraderViewModel(
                     it.copy(
                         pendingAction = MerchantAction.PAY,
                         supplierSearchQuery = "",
+                        supplierSearchHasMore = false,
                         supplierSearchResults = null,
                         isSearchingSuppliers = false,
                         supplierSearchError = null
@@ -2314,10 +2331,14 @@ class TraderViewModel(
                 it.nameAr == currentNote || it.nameEn == currentNote
             }
             val updatedNote = if (wasPreviousCustomerName) "" else state.customerNote
-            val updatedCustomers = if (customer != null && state.customers.none { it.id == customer.id }) {
-                state.customers + customer
-            } else {
-                state.customers
+            val updatedCustomers = when {
+                customer == null -> state.customers
+                state.customers.none { it.id == customer.id } -> state.customers + customer
+                else -> state.customers.map {
+                    if (it.id == customer.id) it.copy(
+                        nameAr = customer.nameAr, nameEn = customer.nameEn, phone = customer.phone, code = customer.code
+                    ) else it
+                }
             }
             state.clearingCheckoutError().copy(
                 customers = updatedCustomers,
@@ -3415,6 +3436,7 @@ class TraderViewModel(
                             lastCustomerPaymentMessageEn = if (created != null) "Added customer \"${created.nameEn}\" to ledger" else null
                         )
                     }
+                    _uiState.value.customerSearchQuery.takeIf { it.isNotBlank() }?.let(::searchCustomers)
                     true
                 } else {
                     val err = result.exceptionOrNull()?.message ?: "Customer creation failed"
@@ -3450,6 +3472,7 @@ class TraderViewModel(
                             lastCustomerPaymentMessageEn = if (created != null) "Added customer \"${created.nameEn}\" to ledger" else null
                         )
                     }
+                    _uiState.value.customerSearchQuery.takeIf { it.isNotBlank() }?.let(::searchCustomers)
                     true
                 } else {
                     val err = result.exceptionOrNull()?.message ?: "Customer creation failed"
@@ -3604,6 +3627,7 @@ class TraderViewModel(
                 it.copy(
                     pendingAction = MerchantAction.PAY,
                     supplierSearchQuery = "",
+                    supplierSearchHasMore = false,
                     supplierSearchResults = null,
                     isSearchingSuppliers = false,
                     supplierSearchError = null
@@ -5507,6 +5531,7 @@ class TraderViewModel(
                             lastCustomerPaymentMessageEn = "Updated customer ${updated?.nameEn}$limitDesc"
                         )
                     }
+                    _uiState.value.customerSearchQuery.takeIf { it.isNotBlank() }?.let(::searchCustomers)
                     true
                 } else {
                     val err = result.exceptionOrNull()?.message ?: "Customer update failed"
@@ -5558,6 +5583,7 @@ class TraderViewModel(
                             lastCustomerPaymentMessageEn = "Updated customer ${updated?.nameEn}$limitDesc"
                         )
                     }
+                    _uiState.value.customerSearchQuery.takeIf { it.isNotBlank() }?.let(::searchCustomers)
                     true
                 } else {
                     val err = result.exceptionOrNull()?.message ?: "Customer update failed"
@@ -5763,6 +5789,7 @@ class TraderViewModel(
                             )
                         )
                     }
+                    _uiState.value.supplierSearchQuery.takeIf { it.isNotBlank() }?.let(::searchSuppliers)
                     true
                 } else {
                     val rawErr = result.exceptionOrNull()?.message ?: "Supplier save failed"
@@ -5818,6 +5845,7 @@ class TraderViewModel(
                             )
                         )
                     }
+                    _uiState.value.supplierSearchQuery.takeIf { it.isNotBlank() }?.let(::searchSuppliers)
                     true
                 } else {
                     val rawErr = result.exceptionOrNull()?.message ?: "Supplier save failed"
@@ -5865,141 +5893,100 @@ class TraderViewModel(
 
     private var supplierSearchJob: Job? = null
     private var supplierSearchGeneration = 0L
+    private var customerSearchJob: Job? = null
+    private var customerSearchGeneration = 0L
+
+    // The generation also changes when a picker closes or a session is replaced.
+    private fun <T> partySearch(
+        delayFirstPage: Boolean,
+        current: () -> Boolean,
+        fetch: suspend () -> Result<PartyPage<T>>,
+        publish: (PartyPage<T>?, String?) -> Unit
+    ) = viewModelScope.launch {
+        if (delayFirstPage) delay(250)
+        if (!current() || !ensureActiveScope()) return@launch
+        val page = try {
+            fetch().getOrThrow()
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            if (current() && ensureActiveScope()) publish(null, error.message ?: "Search failed")
+            return@launch
+        }
+        if (current() && ensureActiveScope()) publish(page, null)
+    }
 
     fun searchSuppliers(query: String) {
-        if (!ensureActiveScope()) return
+        val session = _uiState.value.currentSession
+        if (!session.canManageSuppliers() || !ensureActiveScope()) return
         supplierSearchJob?.cancel()
-        val trimmed = query.trim()
         val generation = ++supplierSearchGeneration
-        if (trimmed.isBlank()) {
-            _uiState.update {
-                it.copy(
-                    supplierSearchQuery = query,
-                    supplierSearchResults = null,
-                    isSearchingSuppliers = false,
-                    supplierSearchError = null
-                )
-            }
-            return
-        }
         _uiState.update {
             it.copy(
                 supplierSearchQuery = query,
                 supplierSearchResults = null,
-                isSearchingSuppliers = true,
+                supplierSearchHasMore = false,
+                isSearchingSuppliers = query.isNotBlank(),
                 supplierSearchError = null
             )
         }
-        supplierSearchJob = viewModelScope.launch {
-            delay(250)
-            if (!ensureActiveScope()) return@launch
-            try {
-                val res = repository.searchSuppliers(trimmed)
-                if (!ensureActiveScope()) return@launch
-                if (generation == supplierSearchGeneration) {
-                    if (res.isSuccess) {
-                        _uiState.update {
-                            it.copy(
-                                supplierSearchResults = res.getOrThrow(),
-                                isSearchingSuppliers = false,
-                                supplierSearchError = null
-                            )
-                        }
-                    } else {
-                        val errMsg = res.exceptionOrNull()?.message ?: "Supplier search failed"
-                        _uiState.update {
-                            it.copy(
-                                supplierSearchResults = emptyList(),
-                                isSearchingSuppliers = false,
-                                supplierSearchError = errMsg
-                            )
-                        }
-                    }
-                }
-            } catch (ce: kotlinx.coroutines.CancellationException) {
-                throw ce
-            } catch (e: Exception) {
-                if (!ensureActiveScope()) return@launch
-                if (generation == supplierSearchGeneration) {
-                    _uiState.update {
-                        it.copy(
-                            supplierSearchResults = emptyList(),
-                            isSearchingSuppliers = false,
-                            supplierSearchError = e.message
-                        )
-                    }
-                }
+        if (query.isBlank()) return
+        supplierSearchJob = partySearch(
+            delayFirstPage = true,
+            current = { generation == supplierSearchGeneration && session == _uiState.value.currentSession },
+            fetch = { repository.searchSuppliers(query.trim()) }
+        ) { page, error ->
+            _uiState.update {
+                it.copy(
+                    supplierSearchResults = page?.rows.orEmpty(),
+                    supplierSearchHasMore = page?.hasMore == true,
+                    isSearchingSuppliers = false,
+                    supplierSearchError = error
+                )
             }
         }
     }
 
-    private var customerSearchJob: Job? = null
-    private var customerSearchGeneration = 0L
+    fun searchCustomers(query: String) = requestCustomers(query, null)
 
-    fun searchCustomers(query: String) {
-        if (!_uiState.value.currentSession.canReadCustomers()) return
-        if (!ensureActiveScope()) return
+    fun loadMoreCustomers() {
+        val state = _uiState.value
+        if (state.isLoadingMoreCustomers || state.isSearchingCustomers || !state.customerSearchHasMore) return
+        requestCustomers(state.customerSearchQuery, state.customerSearchNextCursor ?: return)
+    }
+
+    private fun requestCustomers(query: String, cursor: String?) {
+        val session = _uiState.value.currentSession
+        if (!session.canReadCustomers() || !ensureActiveScope()) return
         customerSearchJob?.cancel()
-        val trimmed = query.trim()
         val generation = ++customerSearchGeneration
-        if (trimmed.isBlank()) {
-            _uiState.update {
-                it.copy(
-                    customerSearchQuery = query,
-                    customerSearchResults = null,
-                    isSearchingCustomers = false,
-                    customerSearchError = null
-                )
-            }
-            return
-        }
         _uiState.update {
             it.copy(
                 customerSearchQuery = query,
-                customerSearchResults = null,
-                isSearchingCustomers = true,
+                customerSearchResults = if (cursor == null) null else it.customerSearchResults,
+                customerSearchHasMore = cursor != null,
+                customerSearchNextCursor = cursor,
+                isSearchingCustomers = cursor == null && query.isNotBlank(),
+                isLoadingMoreCustomers = cursor != null,
                 customerSearchError = null
             )
         }
-        customerSearchJob = viewModelScope.launch {
-            delay(250)
-            if (!ensureActiveScope()) return@launch
-            try {
-                val res = repository.searchCustomers(trimmed)
-                if (!ensureActiveScope()) return@launch
-                if (generation == customerSearchGeneration) {
-                    if (res.isSuccess) {
-                        _uiState.update {
-                            it.copy(
-                                customerSearchResults = res.getOrThrow(),
-                                isSearchingCustomers = false,
-                                customerSearchError = null
-                            )
-                        }
-                    } else {
-                        val errMsg = res.exceptionOrNull()?.message ?: "Customer search failed"
-                        _uiState.update {
-                            it.copy(
-                                customerSearchResults = emptyList(),
-                                isSearchingCustomers = false,
-                                customerSearchError = errMsg
-                            )
-                        }
-                    }
-                }
-            } catch (ce: kotlinx.coroutines.CancellationException) {
-                throw ce
-            } catch (e: Exception) {
-                if (!ensureActiveScope()) return@launch
-                if (generation == customerSearchGeneration) {
-                    _uiState.update {
-                        it.copy(
-                            customerSearchResults = emptyList(),
-                            isSearchingCustomers = false,
-                            customerSearchError = e.message
-                        )
-                    }
-                }
+        if (query.isBlank()) return
+        customerSearchJob = partySearch(
+            delayFirstPage = cursor == null,
+            current = { generation == customerSearchGeneration && session == _uiState.value.currentSession },
+            fetch = { repository.searchCustomers(query.trim(), cursor) }
+        ) { page, error ->
+            _uiState.update { state ->
+                val preceding = if (cursor != null && page != null) state.customerSearchResults.orEmpty() else emptyList()
+                state.copy(
+                    customerSearchResults = (preceding + page?.rows.orEmpty()).associateBy(Customer::id).values.toList(),
+                    customerSearchHasMore = page?.hasMore == true,
+                    customerSearchNextCursor = page?.cursor,
+                    isSearchingCustomers = false,
+                    isLoadingMoreCustomers = false,
+                    customerSearchError = error
+                )
             }
         }
     }

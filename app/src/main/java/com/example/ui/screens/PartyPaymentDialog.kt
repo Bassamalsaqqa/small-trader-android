@@ -45,11 +45,13 @@ private typealias SubmitPayment = (
     BigDecimal, String, String, List<PaymentAllocationInput>, (Throwable?) -> Unit
 ) -> Unit
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PaymentDialog(
     party: TradeParty,
     id: String,
     name: String,
+    reference: String,
     balance: BigDecimal?,
     lang: AppLanguage,
     onDismiss: () -> Unit,
@@ -168,7 +170,11 @@ private fun PaymentDialog(
                         Modifier.weight(1f, fill = false).verticalScroll(scroll).fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text("$title $name", style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("$title $name", style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })
+                            Text(reference, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.align(Alignment.CenterVertically))
+                        }
                         when {
                             blocked -> PaymentNotice(
                                 lang.tr("هناك دفعة معلّقة. راجع حساب صاحب الدفعة الأصلي قبل تسجيل دفعة أخرى.",
@@ -507,7 +513,8 @@ fun CustomerPaymentCollectionDialog(
 ) {
     val supportsLinks = onConfirmPaymentExactWithResult != null || onConfirmPaymentExact != null
     PaymentDialog(
-        TradeParty.Customer, customer.id, customer.name(lang), customer.balanceExact, lang, onDismiss,
+        TradeParty.Customer, customer.id, customer.name(lang),
+        partyReference(customer.id, customer.code, customer.phone), customer.balanceExact, lang, onDismiss,
         settlementTargets, isLoadingTargets, targetsError, targetsHasMore, onLoadMoreTargets, onRetryTargets,
         currency, minorUnits, operationId, initialDraft, isRecovering, isSubmitting, inlineError,
         canSubmit = supportsLinks || onConfirmPayment != null, supportsLinks = supportsLinks
@@ -550,7 +557,8 @@ fun PaySupplierDialog(
     inlineError: PaymentFormError? = null
 ) {
     PaymentDialog(
-        TradeParty.Supplier, supplier.id, supplier.name(lang), supplier.netBalanceExact, lang, onDismiss,
+        TradeParty.Supplier, supplier.id, supplier.name(lang),
+        partyReference(supplier.id, supplier.code, supplier.phone), supplier.netBalanceExact, lang, onDismiss,
         settlementTargets, isLoadingTargets, targetsError, targetsHasMore, onLoadMoreTargets, onRetryTargets,
         currency, minorUnits, operationId, initialDraft, isRecovering, isSubmitting, inlineError,
         canSubmit = true, supportsLinks = onPaySupplierExactWithResult != null
