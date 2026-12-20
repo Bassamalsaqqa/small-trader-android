@@ -46,6 +46,7 @@ import com.example.data.mobile.merchantread.MerchantReadAdapter
 import com.example.data.mobile.merchantread.MerchantReadClient
 import com.example.data.mobile.merchantread.MerchantReadResult
 import com.example.data.mobile.merchantread.MerchantReadTokenProvider
+import com.example.data.mobile.merchantread.MerchantReadValidationUtils
 import com.example.data.mobile.merchantread.ProductHistoryResponse
 import com.example.data.mobile.merchantread.SalesInvoiceDetailResponse
 import com.example.data.mobile.merchantread.SalesInvoiceListItem
@@ -63,6 +64,7 @@ import com.example.data.mobile.readclient.ProductCatalogItem
 import com.example.data.mobile.readclient.ProductLookupBatchResult
 import com.example.data.mobile.readclient.ProductLookupQuery
 import com.example.data.mobile.readclient.ReadClientTransport
+import com.example.data.mobile.readclient.http.HttpTransportException
 import com.example.data.mobile.session.StaffAuthState
 import com.example.data.mobile.session.StaffSessionCoordinator
 import com.example.data.mobile.sync.HttpSaleSyncGateway
@@ -658,6 +660,19 @@ class ProductionTraderRepository(
     private val _purchasesFlow = MutableStateFlow<List<PurchaseBill>>(emptyList())
     override val purchasesFlow: StateFlow<List<PurchaseBill>> = _purchasesFlow.asStateFlow()
 
+    // History and categories can load independently. A denial invalidates both reads
+    // and closes the receipt window until a fresh history response is authorized.
+    private class ExpenseRead { var generation = 0L }
+    private val expenseLock = Any()
+    private val expenseHistoryRead = ExpenseRead()
+    private val expenseCategoriesRead = ExpenseRead()
+    private var expenseReceiptWindow: Any? = Any()
+    private val expenseHistoryLimit = 50
+    private val _expenseShopToday = MutableStateFlow<String?>(null)
+    val expenseShopToday: StateFlow<String?> = _expenseShopToday.asStateFlow()
+    private val _expenseDenialRevision = MutableStateFlow(0L)
+    val expenseDenialRevision: StateFlow<Long> = _expenseDenialRevision.asStateFlow()
+
     private val _expensesFlow = MutableStateFlow<List<ExpenseEntry>>(emptyList())
     override val expensesFlow: StateFlow<List<ExpenseEntry>> = _expensesFlow.asStateFlow()
 
@@ -799,26 +814,64 @@ class ProductionTraderRepository(
         }
     }
 
-    override suspend fun loadExpenseCategories(): Result<List<ServerExpenseCategory>> = withContext(ioDispatcher) {
+    // Called under expenseLock. Durable command and draft state is independent.
+    private fun clearDeniedExpenses(error: Throwable?) {
+        when ((error as? HttpTransportException)?.httpStatusCode) {
+            401, 403 -> Unit
+            else -> return
+        }
+        expenseHistoryRead.generation++
+        expenseCategoriesRead.generation++
+        expenseReceiptWindow = null
+        _expenseShopToday.value = null
+        _expenseCategoriesFlow.value = emptyList()
+        _expensesFlow.value = emptyList()
+        _expenseDenialRevision.value++
+    }
+
+    private suspend fun <T> readExpenseData(
+        source: ExpenseRead,
+        request: () -> Result<StrictJsonObject>,
+        decode: (StrictJsonObject) -> T,
+        publish: (T, List<ExpenseEntry>) -> Unit
+    ): Result<T> = withContext(ioDispatcher) {
         runCatching {
-            requireActiveScope()
-            val root = apiClient.getExpenseCategories(companyId).getOrThrow()
-            require(root.properties["company_id"]?.asString() == companyId.value)
+            val active = requireActiveScope()
+            val (generation, prior) = synchronized(expenseLock) {
+                source.generation++
+                source.generation to _expensesFlow.value
+            }
+            val response = request().mapCatching { root ->
+                require(root.properties["company_id"].toNullableString() == companyId.value)
+                decode(root)
+            }
+            val context = currentCoroutineContext()
+            synchronized(expenseLock) {
+                check(source.generation == generation && requireActiveScope() == active) { "Stale expense read" }
+                clearDeniedExpenses(response.exceptionOrNull())
+                context.ensureActive()
+                response.getOrThrow().also { publish(it, prior) }
+            }
+        }
+    }
+
+    override suspend fun loadExpenseCategories(): Result<List<ServerExpenseCategory>> = readExpenseData(
+        expenseCategoriesRead,
+        request = { apiClient.getExpenseCategories(companyId) },
+        decode = { root ->
             val rows = (root.properties["categories"] ?: root.properties["data"]) as StrictJsonArray
-            val categories = rows.elements.map { row ->
+            rows.elements.map { row ->
                 val fields = (row as StrictJsonObject).properties
                 val id = requireNotNull(fields["id"]?.asString())
                 require(ServerUlid.isValid(id))
-                val ar = fields["name_ar"]?.asString().orEmpty()
-                val en = fields["name_en"]?.asString().orEmpty()
+                val ar = fields["name_ar"].toNullableString().orEmpty()
+                val en = fields["name_en"].toNullableString().orEmpty()
                 require(ar.isNotBlank() || en.isNotBlank())
-                ServerExpenseCategory(id, ar, en, fields["code"]?.asString())
+                ServerExpenseCategory(id, ar, en, fields["code"].toNullableString())
             }
-            requireActiveScope()
-            _expenseCategoriesFlow.value = categories
-            categories
-        }
-    }
+        },
+        publish = { categories, _ -> _expenseCategoriesFlow.value = categories }
+    )
 
     /** Explicit owner-configured bounds; coroutine cancellation preserves the last complete snapshot. */
     suspend fun prepareOfflineCatalog(maxPages: Int, maxProducts: Int, progress: (Int) -> Unit): Result<Unit> = withContext(ioDispatcher) {
@@ -1406,12 +1459,27 @@ class ProductionTraderRepository(
         return true
     }
 
-    override suspend fun refreshExpenses(): Result<Unit> = withContext(ioDispatcher) {
+    private fun expenseDay(value: String?): String? = value?.let {
         runCatching {
-            requireActiveScope()
-            val prior = _expensesFlow.value
-            val root = apiClient.getExpenses(companyId).getOrThrow()
-            require(root.properties["company_id"]?.asString() == companyId.value)
+            MerchantReadValidationUtils.validateDateString(it, "expense day")
+            it
+        }.getOrNull()
+    }
+
+    private fun receiptDay(snapshot: StrictJsonObject): String {
+        expenseDay(snapshot.properties["expense_date"].toNullableString())?.let { return it }
+        val posted = snapshot.properties["posted_at"].toNullableString() ?: return ""
+        if (posted.length == 10) return expenseDay(posted).orEmpty()
+        return runCatching {
+            MerchantReadValidationUtils.validateDateTime(posted, "posted_at")
+            posted.take(10)
+        }.getOrNull().orEmpty()
+    }
+
+    override suspend fun refreshExpenses(): Result<Unit> = readExpenseData(
+        expenseHistoryRead,
+        request = { apiClient.getExpenses(companyId) },
+        decode = { root ->
             val rows = (root.properties["expenses"] ?: root.properties["data"]) as StrictJsonArray
             val entries = rows.elements.map { row ->
                 val fields = (row as StrictJsonObject).properties
@@ -1424,20 +1492,24 @@ class ProductionTraderRepository(
                     id, field("date"), title, title, ExpenseCategory.OTHER,
                     BigDecimal(fields["amount"]?.asString() ?: field("amount_ils")),
                     field("paid_from"), currency, field("category_name"),
-                    categoryNameEn = fields["category_name_en"]?.asString(),
-                    voucherNumber = fields["expense_number"]?.asString(),
+                    categoryNameEn = fields["category_name_en"].toNullableString(),
+                    voucherNumber = fields["expense_number"].toNullableString(),
                     reversed = fields["status"]?.asString() == "reversed"
                 )
             }
             require(entries.distinctBy { it.id }.size == entries.size)
-            requireActiveScope()
-            // A receipt can arrive while the history request is in flight.
-            _expensesFlow.update { current ->
-                if (current === prior) entries
-                else (current.filter { it !in prior } + entries).distinctBy { it.id }
-            }
+            expenseDay(root.properties["shop_today"].toNullableString()) to entries
+        },
+        publish = { (today, entries), prior ->
+            // Only receipts can have been inserted since this latest GET started.
+            // A matching server row always wins, including a subsequent reversal.
+            val known = (prior + entries).mapTo(mutableSetOf()) { it.id }
+            val concurrent = _expensesFlow.value.filterNot { it.id in known }
+            if (expenseReceiptWindow == null) expenseReceiptWindow = Any()
+            _expenseShopToday.value = today
+            _expensesFlow.value = (concurrent + entries).take(expenseHistoryLimit)
         }
-    }
+    ).map { Unit }
 
     private fun mapProductFromCatalog(item: ProductCatalogItem): Product {
         val defaultPackaging = item.units.firstOrNull { it.isDefaultSale }
@@ -2920,11 +2992,6 @@ class ProductionTraderRepository(
         ) return@withContext Result.failure(IllegalArgumentException("Sale amounts do not match the calculated total or cash precision"))
 
         val settlementMode = if (invoice.isPaidInFull) "full" else if (tenderedExact > BigDecimal.ZERO) "partial" else "unpaid"
-        if (settlementMode == "partial" && (isNetworkOffline || targetCustomerId == walkInCustomerId || !partialPaymentOnline())) {
-            return@withContext Result.failure(IllegalArgumentException(
-                "يتطلب السداد الجزئي اتصالاً بالإنترنت وزبوناً مسجلاً | Partial payment requires an online connection and a registered customer."
-            ))
-        }
         val paymentAmountExact = settled.setScale(6, RoundingMode.UNNECESSARY).toPlainString()
         val payment = OnlineSaleIntentPayment(
             settlementMode = settlementMode,
@@ -2967,6 +3034,21 @@ class ProductionTraderRepository(
                 return@withContext Result.failure(IllegalStateException("Rejected sale has already been acknowledged; submit a new event"))
             }
             return@withContext Result.success(publishSale(invoice.withOutboxState(existing)))
+        }
+
+        // A retained event above belongs to its original sale. New debt needs a personal account.
+        if (settlementMode != "full" && (targetCustomerId == walkInCustomerId ||
+                targetCustomerId.value == directoryWalkInId ||
+                _customersFlow.value.any { it.id == targetCustomerId.value && it.isWalkIn })) {
+            return@withContext Result.failure(IllegalArgumentException(
+                "اختر حساب الزبون لتسجيل الدين | Choose the customer's own account for credit."
+            ))
+        }
+
+        if (settlementMode == "partial" && (isNetworkOffline || !partialPaymentOnline())) {
+            return@withContext Result.failure(IllegalArgumentException(
+                "يتطلب السداد الجزئي اتصالاً بالإنترنت وزبوناً مسجلاً | Partial payment requires an online connection and a registered customer."
+            ))
         }
 
         val captureResult = outbox.captureOnlineSaleIntent(
@@ -3295,9 +3377,11 @@ class ProductionTraderRepository(
         val effectiveCashAccount = prepared.effectiveCashAccount
 
         val access = customerReads.start()
+        val observation = PaymentObservation()
         var postPaymentRevision = getCustomerRevision(customerId)
         val inFlightCounter = customerInFlightPayments.computeIfAbsent(customerId) { java.util.concurrent.atomic.AtomicInteger(0) }
         val postCall: suspend (String) -> Result<StrictJsonObject> = { key ->
+            var direct = false
             inFlightCounter.incrementAndGet()
             try {
                 postPaymentRevision = synchronized(getCustomerLock(customerId)) { incrementCustomerRevision(customerId) }
@@ -3311,15 +3395,33 @@ class ProductionTraderRepository(
                     paymentDate = effectivePaymentDate,
                     allocations = allocations,
                     currency = baseCurrency
-                )
+                ).onSuccess { direct = prepared.activeDraft == null }
             } finally {
-                inFlightCounter.decrementAndGet()
+                // Reserve ordering before releasing the POST guard. Validation and
+                // durable completion must still succeed before we publish anything.
+                synchronized(customerBalanceReads) {
+                    if (direct) observation.customer = customerBalanceReads.start(customerId)
+                    inFlightCounter.decrementAndGet()
+                }
             }
         }
 
         val submitted = SubmittedPayment(false, customerId, baseCurrency, amountExact, allocations)
-        val parsedFields = executePayment(prepared, submitted, postCall).getOrElse {
-            return@withContext Result.failure(it)
+        val (parsedFields, authoritativeBalanceExact) = observation.use {
+            val fields = executePayment(prepared, submitted, postCall).getOrElse {
+                return@withContext Result.failure(it)
+            }
+            // Local replay adds no balance observation.
+            val balance = if (fields.origin == PaymentOrigin.LOCAL_REPLAY) {
+                _customersFlow.value.firstOrNull { it.id == customerId }?.balanceExact
+            } else {
+                val verified = publishVerifiedBalance(
+                    customerId, false, before, access, observation, postPaymentRevision,
+                    freshReceipt = fields.source.takeIf { fields.origin == PaymentOrigin.NEW }
+                )
+                (verified as VerifiedPayment.Collection).balance
+            }
+            fields to balance
         }
         val snapshot = parsedFields.source
         val officialId = parsedFields.id
@@ -3330,17 +3432,6 @@ class ProductionTraderRepository(
         val allocatedAmount = parsedFields.allocatedAmount
         val unallocatedAmount = parsedFields.unallocatedAmount
         val parsedAllocations = parsedFields.allocations
-
-        // A local replay confirms the same operation offline. It adds no balance observation.
-        val authoritativeBalanceExact = if (parsedFields.origin == PaymentOrigin.LOCAL_REPLAY) {
-            _customersFlow.value.firstOrNull { it.id == customerId }?.balanceExact
-        } else {
-            val verified = publishVerifiedBalance(
-                customerId, false, before, access, postPaymentRevision,
-                freshReceipt = snapshot.takeIf { parsedFields.origin == PaymentOrigin.NEW }
-            )
-            (verified as VerifiedPayment.Collection).balance
-        }
 
         val tx = CustomerTransaction(
             id = officialId,
@@ -3724,7 +3815,8 @@ class ProductionTraderRepository(
                     addressEn = address ?: currentCust?.addressEn,
                     creditLimitExact = resolvedCreditLimit,
                     balanceExact = resolvedBalance,
-                    isWalkIn = currentCust?.isWalkIn == true || id == walkInCustomerId.value || id == directoryWalkInId,
+                    isWalkIn = (obj.properties["is_walk_in"] as? StrictJsonBoolean)?.value == true ||
+                        currentCust?.isWalkIn == true || id == walkInCustomerId.value || id == directoryWalkInId,
                     isDetailLoaded = canPublishBalance || currentCust?.isDetailLoaded == true
                 )
                 customerBalanceReads.publish(read, listOf(built)) { rows ->
@@ -4709,9 +4801,11 @@ class ProductionTraderRepository(
         val effectiveCashAccount = prepared.effectiveCashAccount
 
         val access = supplierReads.start()
+        val observation = PaymentObservation()
         var postPaymentRevision = getSupplierRevision(supplierId)
         val inFlightCounter = supplierInFlightPayments.computeIfAbsent(supplierId) { java.util.concurrent.atomic.AtomicInteger(0) }
         val postCall: suspend (String) -> Result<StrictJsonObject> = { key ->
+            var direct = false
             inFlightCounter.incrementAndGet()
             try {
                 postPaymentRevision = synchronized(getSupplierLock(supplierId)) { incrementSupplierRevision(supplierId) }
@@ -4725,15 +4819,33 @@ class ProductionTraderRepository(
                     paymentDate = effectivePaymentDate,
                     allocations = allocations,
                     currency = baseCurrency
-                )
+                ).onSuccess { direct = prepared.activeDraft == null }
             } finally {
-                inFlightCounter.decrementAndGet()
+                // Reserve ordering before releasing the POST guard. Validation and
+                // durable completion must still succeed before we publish anything.
+                synchronized(supplierBalanceReads) {
+                    if (direct) observation.supplier = supplierBalanceReads.start(supplierId)
+                    inFlightCounter.decrementAndGet()
+                }
             }
         }
 
         val submitted = SubmittedPayment(true, supplierId, baseCurrency, amountExact, allocations)
-        val parsedFields = executePayment(prepared, submitted, postCall).getOrElse {
-            return@withContext Result.failure(it)
+        val (parsedFields, refreshed) = observation.use {
+            val fields = executePayment(prepared, submitted, postCall).getOrElse {
+                return@withContext Result.failure(it)
+            }
+            // Local replay adds no balance observation.
+            val balance = if (fields.origin == PaymentOrigin.LOCAL_REPLAY) {
+                null
+            } else {
+                val verified = publishVerifiedBalance(
+                    supplierId, true, before, access, observation, postPaymentRevision,
+                    freshReceipt = fields.source.takeIf { fields.origin == PaymentOrigin.NEW }
+                )
+                (verified as VerifiedPayment.Disbursement).balance
+            }
+            fields to balance
         }
         val snapshot = parsedFields.source
         val officialId = parsedFields.id
@@ -4744,16 +4856,6 @@ class ProductionTraderRepository(
         val allocatedAmount = parsedFields.allocatedAmount
         val unallocatedAmount = parsedFields.unallocatedAmount
         val parsedAllocations = parsedFields.allocations
-
-        val refreshed = if (parsedFields.origin == PaymentOrigin.LOCAL_REPLAY) {
-            null
-        } else {
-            val verified = publishVerifiedBalance(
-                supplierId, true, before, access, postPaymentRevision,
-                freshReceipt = snapshot.takeIf { parsedFields.origin == PaymentOrigin.NEW }
-            )
-            (verified as VerifiedPayment.Disbursement).balance
-        }
 
         val payment = SupplierPayment(
             id = officialId,
@@ -4839,7 +4941,8 @@ class ProductionTraderRepository(
         categoryId: String?,
         operationId: String
     ): Result<ExpenseEntry> = withContext(ioDispatcher) {
-        requireActiveScope()
+        val active = requireActiveScope()
+        val window = synchronized(expenseLock) { expenseReceiptWindow }
         val amountExact = amountIls.setScale(currencyMinorUnits, RoundingMode.HALF_UP)
         if (amountExact <= BigDecimal.ZERO) {
             return@withContext Result.failure(IllegalArgumentException("Expense amount must be strictly positive"))
@@ -4868,6 +4971,10 @@ class ProductionTraderRepository(
         )
         val canonicalPayloadBytes = CanonicalJsonSerializer.serializeToUtf8Bytes(payloadObject)
 
+        fun clearIfDenied(error: Throwable): Unit = synchronized(expenseLock) {
+            if (historyScope() == active && window === expenseReceiptWindow) clearDeniedExpenses(error)
+        }
+
         val postCall: suspend (String) -> Result<StrictJsonObject> = { key ->
             apiClient.createExpense(
                 companyId = companyId,
@@ -4875,41 +4982,46 @@ class ProductionTraderRepository(
                 categoryId = resolvedCategoryId,
                 description = title,
                 idempotencyKey = key
-            )
+            ).onFailure(::clearIfDenied)
         }
 
+        var localReplay = false
         val durableRes = executeDurableCommand(
             commandType = "expense.create",
+            onLocalReplay = { localReplay = true },
             commandId = commandId,
             idempotencyKey = idempotencyKey,
             canonicalPayloadBytes = canonicalPayloadBytes,
             isReceiptStatusChecked = true,
             postAction = postCall
-        )
+        ).onFailure(::clearIfDenied)
 
-        if (durableRes.isFailure) {
-            return@withContext Result.failure(durableRes.exceptionOrNull() ?: RuntimeException("Expense creation failed"))
-        }
-
-        val snapshot = durableRes.getOrThrow()
+        val snapshot = durableRes.getOrElse { return@withContext Result.failure(it) }
         val officialId = snapshot.properties["id"]?.asString()
             ?: return@withContext Result.failure(IllegalStateException("Server did not return expense ID"))
         val officialAmount = snapshot.properties["amount"]?.asString()?.let { BigDecimal(it) } ?: amountExact
-        val postedAt = snapshot.properties["posted_at"]?.asString() ?: WesternFormatters.currentDate()
 
         val entry = ExpenseEntry(
             id = officialId,
-            date = postedAt,
+            date = receiptDay(snapshot),
             titleAr = title,
             titleEn = title,
             category = category,
             amountExact = officialAmount,
             currency = snapshot.properties["currency"]?.asString() ?: baseCurrency,
-            categoryName = snapshot.properties["category_name"]?.asString(),
-            categoryNameEn = snapshot.properties["category_name_en"]?.asString(),
-            voucherNumber = snapshot.properties["expense_number"]?.asString()
+            categoryName = snapshot.properties["category_name"].toNullableString(),
+            categoryNameEn = snapshot.properties["category_name_en"].toNullableString(),
+            voucherNumber = snapshot.properties["expense_number"].toNullableString()
         )
-        _expensesFlow.update { rows -> if (rows.any { it.id == entry.id }) rows else listOf(entry) + rows }
+        synchronized(expenseLock) {
+            if (historyScope() != active) {
+                return@withContext Result.failure(SecurityException("Expense session changed"))
+            }
+            val rows = _expensesFlow.value
+            if (!localReplay && window != null && window === expenseReceiptWindow && rows.none { it.id == entry.id }) {
+                _expensesFlow.value = (listOf(entry) + rows).take(expenseHistoryLimit)
+            }
+        }
         Result.success(entry)
     }
 
@@ -5127,11 +5239,24 @@ class ProductionTraderRepository(
         properties["advances"].toNullableBigDecimal()
     )
 
+    // One party, one operation. Keep its place in read order across local persistence
+    // or draft lookup and the dispatch back to the ViewModel, including cancellation.
+    private inner class PaymentObservation : java.io.Closeable {
+        var customer: BalanceReads<Customer, BigDecimal>.Read? = null
+        var supplier: BalanceReads<Supplier, SupplierBalance>.Read? = null
+
+        override fun close() {
+            customer?.let(customerBalanceReads::finish)
+            supplier?.let(supplierBalanceReads::finish)
+        }
+    }
+
     private fun publishVerifiedBalance(
         id: String,
         supplier: Boolean,
         scope: CurrentAuthScope,
         access: Long,
+        observation: PaymentObservation,
         expectedRevision: Long? = null,
         freshReceipt: StrictJsonObject? = null
     ): VerifiedPayment {
@@ -5140,45 +5265,52 @@ class ProductionTraderRepository(
 
         fun <Row, B> resolve(
             order: BalanceReads<Row, B>,
+            early: BalanceReads<Row, B>.Read?,
+            retain: (BalanceReads<Row, B>.Read) -> Unit,
             receiptBalance: B?,
             extract: (StrictJsonObject) -> B?,
             update: (B?) -> Unit
         ): B? {
-            // Advance the write revision at confirmation. A detail started
-            // during the follow-up GET is a newer read, even if it ends last.
             val read = synchronized(lock) {
                 val revision = if (supplier) getSupplierRevision(id) else getCustomerRevision(id)
                 if (expectedRevision != null && revision != expectedRevision) return null
-                if (supplier) incrementSupplierRevision(id) else incrementCustomerRevision(id)
-                order.start()
+                // A direct POST already advanced the revision. Advancing it again would
+                // disqualify a later detail still in flight during markCompleted.
+                if (receiptBalance != null && early != null) early else {
+                    early?.let(order::finish)
+                    if (supplier) incrementSupplierRevision(id) else incrementCustomerRevision(id)
+                    order.start(id).also(retain)
+                }
             }
-            try {
-                val observed = receiptBalance ?: currentPaymentParty(id, supplier, scope, access)?.let(extract)
-                return synchronized(lock) {
-                    order.publishBalance(read, id, observed) { balance ->
-                        synchronized(directory) {
-                            check(requireActiveScope() == scope) { "Session changed during payment balance refresh" }
-                            if (directory.start() != access || directory.state.value.denied) false
-                            else {
-                                update(balance)
-                                true
-                            }
+            val observed = receiptBalance ?: currentPaymentParty(id, supplier, scope, access)?.let(extract)
+            return synchronized(lock) {
+                order.publishBalance(read, id, observed) { balance ->
+                    synchronized(directory) {
+                        check(requireActiveScope() == scope) { "Session changed during payment balance refresh" }
+                        if (directory.start() != access || directory.state.value.denied) false
+                        else {
+                            update(balance)
+                            true
                         }
                     }
                 }
-            } finally {
-                order.finish(read)
             }
         }
 
         if (supplier) {
             val receiptBalance = freshReceipt?.supplierBalance()?.takeIf { it.owed != null || it.advances != null }
-            val balance = resolve(supplierBalanceReads, receiptBalance, { it.supplierBalance() }) { current ->
+            val balance = resolve(
+                supplierBalanceReads, observation.supplier, { observation.supplier = it },
+                receiptBalance, { it.supplierBalance() }
+            ) { current ->
                 _suppliersFlow.update { rows -> rows.map { if (it.id == id) it.withBalance(current) else it } }
             }
             return VerifiedPayment.Disbursement(id, balance ?: SupplierBalance(null, null))
         }
-        val balance = resolve(customerBalanceReads, freshReceipt?.customerBalance(), { it.customerBalance() }) { current ->
+        val balance = resolve(
+            customerBalanceReads, observation.customer, { observation.customer = it },
+            freshReceipt?.customerBalance(), { it.customerBalance() }
+        ) { current ->
             _customersFlow.update { rows -> rows.map { if (it.id == id) it.copy(balanceExact = current) else it } }
         }
         return VerifiedPayment.Collection(id, balance)
@@ -5186,7 +5318,44 @@ class ProductionTraderRepository(
 
     // An archived party will no longer be in the directory. An explicit status check must
     // never fall through to POST, even after an authoritative NOT_FOUND.
-    override suspend fun verifyPendingPayment(formType: String, operationId: String): Result<VerifiedPayment?> = withContext(ioDispatcher) {
+    override suspend fun verifyPendingPayment(formType: String, operationId: String): Result<VerifiedPayment?> =
+        verifyPendingPayment(formType, operationId) {}
+
+    internal suspend fun verifyPendingPayment(
+        formType: String, operationId: String, onBalance: (VerifiedPayment) -> Unit
+    ): Result<VerifiedPayment?> = PaymentObservation().use { observation ->
+        checkPendingPayment(formType, operationId, observation).mapCatching { result ->
+            val (receipt, access) = result ?: return@mapCatching null
+            // Back on the caller's dispatcher. Resolve and apply together, even when
+            // the party left the page while the completed draft was being retired.
+            val supplier = receipt is VerifiedPayment.Disbursement
+            val directory = if (supplier) supplierReads else customerReads
+            val order = if (supplier) supplierBalanceReads else customerBalanceReads
+            synchronized(order) {
+                synchronized(directory) {
+                    check(isScopeActive()) { "Session changed during verification" }
+                    val allowed = directory.start() == access && !directory.state.value.denied
+                    val current = when (receipt) {
+                        is VerifiedPayment.Collection -> VerifiedPayment.Collection(
+                            receipt.customerId,
+                            observation.customer?.takeIf { allowed }?.current(receipt.customerId, receipt.balance)
+                        )
+                        is VerifiedPayment.Disbursement -> VerifiedPayment.Disbursement(
+                            receipt.supplierId,
+                            observation.supplier?.takeIf { allowed }?.current(receipt.supplierId, receipt.balance)
+                                ?: SupplierBalance(null, null)
+                        )
+                    }
+                    if (allowed) onBalance(current)
+                    current
+                }
+            }
+        }
+    }
+
+    private suspend fun checkPendingPayment(
+        formType: String, operationId: String, observation: PaymentObservation
+    ): Result<Pair<VerifiedPayment, Long>?> = withContext(ioDispatcher) {
         runCatching {
             val scope = requireActiveScope()
             val form = requireNotNull(paymentFormType(formType))
@@ -5212,10 +5381,10 @@ class ProductionTraderRepository(
                 } ?: return@runCatching null
                 status.getOrThrow()
                 check(requireActiveScope() == scope)
-                val confirmed = publishVerifiedBalance(payment.partyId, supplier, scope, access)
+                val confirmed = publishVerifiedBalance(payment.partyId, supplier, scope, access, observation)
                 // Resolve only this completed draft. A newer operation must never be rotated.
                 getDraftOperationId(form)
-                confirmed
+                confirmed to access
             } finally {
                 inFlightFormTypes.remove(lock)
             }

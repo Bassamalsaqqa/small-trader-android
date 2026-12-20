@@ -1463,8 +1463,11 @@ fun CashPaymentScreen(
                 } else {
                     // Consequence line for credit sale
                     val overLimit = state.wouldCreditExceedCustomerLimit
+                    val walkIn = selectedCustomer?.isWalkIn == true
                     val isDetailLoading = selectedCustomer != null && !selectedCustomer.isDetailLoaded
                     val isConfiguredLimitUnknownBalance = selectedCustomer != null && selectedCustomer.creditLimitExact != null && !state.isCustomerBalanceKnown
+                    val eligible = selectedCustomer != null && !walkIn && !isDetailLoading &&
+                        !overLimit && !isConfiguredLimitUnknownBalance
                     Text(
                         text = when {
                             state.hasRecoveryScopeMismatch -> lang.tr(
@@ -1475,9 +1478,9 @@ fun CashPaymentScreen(
                                 "تتجاوز بعض الأصناف المخزون المتاح — ارجع لتعديل السلة.",
                                 "Some items exceed available stock — return to edit basket."
                             )
-                            selectedCustomer == null -> lang.tr(
-                                "يلزم اختيار زبون مسجل للبيع الآجل",
-                                "Select a customer for credit sale"
+                            selectedCustomer == null || walkIn -> lang.tr(
+                                "اختر حساب الزبون لتسجيل الدين",
+                                "Choose the customer's own account for credit"
                             )
                             isDetailLoading -> lang.tr(
                                 "جاري تحميل بيانات وسقف ائتمان الزبون...",
@@ -1501,7 +1504,7 @@ fun CashPaymentScreen(
                             )
                         },
                         style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
-                        color = if (!state.hasRecoveryScopeMismatch && !state.hasInsufficientBasketStock && selectedCustomer != null && !overLimit && !isConfiguredLimitUnknownBalance && !isDetailLoading) {
+                        color = if (!state.hasRecoveryScopeMismatch && !state.hasInsufficientBasketStock && eligible) {
                             MaterialTheme.colorScheme.onSurfaceVariant
                         } else {
                             financial.debit
@@ -1513,11 +1516,11 @@ fun CashPaymentScreen(
                     // Primary confirmation button (ST-11)
                     Button(
                         onClick = onCompleteCreditSale,
-                        enabled = selectedCustomer != null && !isDetailLoading && !overLimit && !isConfiguredLimitUnknownBalance && state.basket.isNotEmpty() && !state.hasRecoveryScopeMismatch && !state.hasInsufficientBasketStock && !state.hasUnresolvedSaleTax && !state.isSubmittingSale && !state.isPaymentUnverifiedHold,
+                        enabled = eligible && state.basket.isNotEmpty() && !state.hasRecoveryScopeMismatch && !state.hasInsufficientBasketStock && !state.hasUnresolvedSaleTax && !state.isSubmittingSale && !state.isPaymentUnverifiedHold,
                         shape = RoundedCornerShape(10.dp),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = if (selectedCustomer != null && !isDetailLoading && !overLimit && !isConfiguredLimitUnknownBalance) financial.debit else MaterialTheme.colorScheme.surfaceVariant,
-                            contentColor = if (selectedCustomer != null && !isDetailLoading && !overLimit && !isConfiguredLimitUnknownBalance) MaterialTheme.colorScheme.onError else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                            containerColor = if (eligible) financial.debit else MaterialTheme.colorScheme.surfaceVariant,
+                            contentColor = if (eligible) MaterialTheme.colorScheme.onError else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1532,9 +1535,9 @@ fun CashPaymentScreen(
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
                             text = when {
-                                selectedCustomer == null -> lang.tr(
-                                    "البيع الآجل غير متاح بدون زبون",
-                                    "Credit Disabled: No Customer"
+                                selectedCustomer == null || walkIn -> lang.tr(
+                                    "اختر زبونًا للبيع الآجل",
+                                    "Choose a customer for credit"
                                 )
                                 isDetailLoading -> lang.tr(
                                     "جاري تحميل بيانات الزبون...",

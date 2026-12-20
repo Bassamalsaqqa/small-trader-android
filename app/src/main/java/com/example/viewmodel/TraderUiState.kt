@@ -249,6 +249,8 @@ data class TraderUiState(
 
     // Expenses
     val expenses: List<ExpenseEntry> = emptyList(),
+    val expenseShopToday: String? = null,
+    val expenseDenialRevision: Long = 0,
     val expenseCategoryStatus: ReadStatus? = null,
     val serverExpenseCategories: List<com.example.model.ServerExpenseCategory> = emptyList(),
     val lastExpenseActionMessageAr: String? = null,

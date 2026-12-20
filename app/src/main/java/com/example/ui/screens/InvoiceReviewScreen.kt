@@ -2804,7 +2804,7 @@ internal fun CustomerPickerModalSheet(
                         }
                     }
                 }
-                if (remote && !searching && !failed && state != null) item {
+                if (remote && !searching && !failed) item {
                     PartySearchContinuation(state, true, onLoadMoreCustomers)
                 }
             }

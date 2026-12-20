@@ -217,6 +217,7 @@ class TraderViewModel(
             viewModelScope.launch {
                 live.purchaseHistoryStatus.collect { syncPurchaseHistory() }
             }
+            observeExpenseAccess(live)
         }
         viewModelScope.launch {
             repository.expensesFlow.collect { list ->
@@ -364,6 +365,10 @@ class TraderViewModel(
                 purchaseBills = emptyList(),
                 supplierPayments = emptyList(),
                 expenses = emptyList(),
+                expenseShopToday = null,
+                lastExpenseActionMessageAr = null,
+                lastExpenseActionMessageEn = null,
+                isExpenseActionError = false,
                 serverExpenseCategories = emptyList(),
                 expenseCategoryStatus = null,
                 invoices = emptyList(),
@@ -501,6 +506,8 @@ class TraderViewModel(
                     // never a silent fallback to a walk-in sale.
                     state.copy(
                         customers = if (access.denied) emptyList() else live.getCustomers(),
+                        customerPaymentCheck = null,
+                        lastCustomerPaymentMessageAr = null, lastCustomerPaymentMessageEn = null,
                         customerSearchResults = null, customerSearchNextCursor = null,
                         customerSearchHasMore = false, isLoadingMoreCustomers = false,
                         isSearchingCustomers = false, selectedCustomerForDetail = null,
@@ -522,6 +529,7 @@ class TraderViewModel(
                 _uiState.update { state ->
                     state.copy(
                         supplierDirectoryRevision = access.revision,
+                        supplierPaymentCheck = null, supplierFeedback = null,
                         suppliers = if (access.denied) emptyList() else live.getSuppliers(),
                         supplierSearchResults = null, supplierSearchHasMore = false,
                         isSearchingSuppliers = false, selectedSupplierForDetail = null,
@@ -568,6 +576,33 @@ class TraderViewModel(
                     updatedSuppliers.firstOrNull { it.id == sel.id } ?: sel
                 }
             )
+        }
+    }
+
+    private fun observeExpenseAccess(live: ProductionTraderRepository) {
+        viewModelScope.launch {
+            live.expenseShopToday.collect { day ->
+                if (ensureActiveScope()) _uiState.update { it.copy(expenseShopToday = day) }
+            }
+        }
+        val initialRevision = live.expenseDenialRevision.value
+        viewModelScope.launch {
+            live.expenseDenialRevision.collect { revision ->
+                if (revision == initialRevision || !ensureActiveScope()) return@collect
+                _uiState.update { current ->
+                    current.copy(
+                        expenseDenialRevision = revision,
+                        expenses = live.getExpenses(),
+                        expenseShopToday = live.expenseShopToday.value,
+                        serverExpenseCategories = live.getServerExpenseCategories(),
+                        expenseCategoryStatus = ReadStatus.FAILED,
+                        readStatus = current.readStatus + (TraderScreen.EXPENSES to ReadStatus.FAILED),
+                        lastExpenseActionMessageAr = null,
+                        lastExpenseActionMessageEn = null,
+                        isExpenseActionError = false
+                    )
+                }
+            }
         }
     }
 
@@ -1500,6 +1535,7 @@ class TraderViewModel(
             else -> false
         }
         if (!refreshOnEntry && previous != null && !(retry && previous == ReadStatus.FAILED)) return
+        val expenseRevision = productionRepository?.expenseDenialRevision?.value
         _uiState.update { it.copy(readStatus = it.readStatus + (screen to ReadStatus.LOADING)) }
         viewModelScope.launch {
             val result = when (screen) {
@@ -1537,6 +1573,7 @@ class TraderViewModel(
                 else -> error("Unsupported read screen")
             }
             if (!ensureActiveScope() || _uiState.value.currentSession != state.currentSession) return@launch
+            if (screen == TraderScreen.EXPENSES && expenseRevision != productionRepository?.expenseDenialRevision?.value) return@launch
             val status = if (result.isSuccess) ReadStatus.READY else ReadStatus.FAILED
             _uiState.update { current ->
                 val updated = current.copy(readStatus = current.readStatus + (screen to status))
@@ -2625,7 +2662,7 @@ class TraderViewModel(
         }
 
         // Safeguard 2: Credit sale requires a registered customer account
-        if (asCreditDebt && state.selectedCustomerId == null) {
+        if (asCreditDebt && state.selectedCustomer?.isWalkIn != false) {
             failCheckoutValidation(
                 ar = "البيع على الحساب يتطلب تحديد حساب زبون مسجل أولاً",
                 en = "Credit sale requires selecting a registered customer account first"
@@ -3574,8 +3611,19 @@ class TraderViewModel(
         val form = if (supplier) "supplier_payment" else "customer_payment"
         _uiState.update { if (supplier) it.copy(isSupplierPaymentSubmitting = true) else it.copy(isCustomerPaymentSubmitting = true) }
         viewModelScope.launch {
+            fun applyBalance(receipt: com.example.data.VerifiedPayment) {
+                if (!repository.isScopeActive()) return
+                _uiState.update { latest ->
+                    val draft = if (supplier) latest.draftSupplierPaymentOperationId else latest.draftCustomerPaymentOperationId
+                    if (draft != operation || latest.currentSession != state.currentSession ||
+                        !latest.currentSession.canVerifyPayment(supplier) ||
+                        (supplier && !latest.currentSession.canReadVendorBalances())) latest
+                    else latest.withVerifiedPayment(receipt)
+                }
+            }
             val result = try {
-                repository.verifyPendingPayment(form, operation)
+                if (productionRepository != null) productionRepository.verifyPendingPayment(form, operation, ::applyBalance)
+                else repository.verifyPendingPayment(form, operation).onSuccess { it?.let(::applyBalance) }
             } finally {
                 _uiState.update {
                     if (supplier) it.copy(isSupplierPaymentSubmitting = false)
@@ -3598,7 +3646,6 @@ class TraderViewModel(
             val ar = message(AppLanguage.AR)
             val en = message(AppLanguage.EN)
             if (receipt != null) {
-                _uiState.update { it.withVerifiedPayment(receipt) }
                 if (supplier) prepareSupplierPaymentDraft() else prepareCustomerPaymentDraft()
             }
             _uiState.update {
@@ -4313,9 +4360,10 @@ class TraderViewModel(
         if (open && (!state.currentSession.canRecordExpense() || !ensureActiveScope())) return
         if (open && !state.currentSession.isDemoSession && state.expenseCategoryStatus != ReadStatus.LOADING) {
             _uiState.update { it.copy(expenseCategoryStatus = ReadStatus.LOADING, serverExpenseCategories = emptyList()) }
+            val revision = productionRepository?.expenseDenialRevision?.value
             viewModelScope.launch {
                 val result = repository.loadExpenseCategories()
-                if (!ensureActiveScope()) return@launch
+                if (!ensureActiveScope() || revision != productionRepository?.expenseDenialRevision?.value) return@launch
                 _uiState.update { it.copy(
                     expenseCategoryStatus = if (result.isSuccess) ReadStatus.READY else ReadStatus.FAILED,
                     serverExpenseCategories = result.getOrNull().orEmpty()
@@ -4401,44 +4449,47 @@ class TraderViewModel(
             }
         }
 
+        fun failed(error: Throwable) {
+            if (error is CancellationException) throw error
+            if (!ensureActiveScope()) return
+            val (ar, en) = when ((error as? HttpTransportException)?.httpStatusCode) {
+                401, 403 -> "لا تملك صلاحية تسجيل المصروف. راجع صاحب المحل." to
+                    "You need permission to record expenses. Check with the owner."
+                422 -> "راجع المبلغ والتصنيف ورصيد الصندوق." to
+                    "Check the amount, category and available cash."
+                else -> "تعذّر تأكيد المصروف. تحقّق من السجل قبل المحاولة مجددًا." to
+                    "Expense unconfirmed. Check the expense list before retrying."
+            }
+            _uiState.update { it.copy(
+                lastExpenseActionMessageAr = ar, lastExpenseActionMessageEn = en, isExpenseActionError = true
+            ) }
+            showBanner(ar, en, isError = true)
+        }
+
         viewModelScope.launch {
             try {
-                val result = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                val recorded = kotlinx.coroutines.withContext(Dispatchers.IO) {
                     repository.recordExpense(title, category, amountIls, session, categoryId, opId)
-                }
-                val success = if (result.isSuccess) {
-                    val recorded = result.getOrNull()
-                    syncExpenses()
-                    val amtStr = WesternFormatters.formatCurrency(recorded?.amountExact ?: amountIls, recorded?.currency ?: _uiState.value.businessInfo.defaultCurrency)
-                    _uiState.update {
-                        it.copy(
-                            draftExpenseOperationId = repository.rotateDraftOperationId("expense"),
-                            isAddExpenseDialogOpen = false,
-                            lastExpenseActionMessageAr = "تم تسجيل مصروف بقيمة $amtStr",
-                            lastExpenseActionMessageEn = "Expense recorded: $amtStr",
-                            isExpenseActionError = false
-                        )
+                }.getOrThrow()
+                if (!ensureActiveScope()) return@launch
+                val nextId = repository.rotateDraftOperationId("expense")
+                _uiState.update { state ->
+                    val rows = repository.getExpenses()
+                    val amount = rows.find { it.id == recorded.id && !it.reversed }?.let {
+                        WesternFormatters.formatCurrency(it.amountExact, it.currency)
                     }
-                    true
-                } else {
-                    val rawErr = result.exceptionOrNull()?.message ?: "Expense rejected"
-                    val parts = rawErr.split(" | ", limit = 2)
-                    val errAr = parts.firstOrNull()?.trim().takeUnless { it.isNullOrEmpty() } ?: rawErr
-                    val errEn = parts.getOrNull(1)?.trim().takeUnless { it.isNullOrEmpty() } ?: rawErr
-                    _uiState.update {
-                        it.copy(
-                            lastExpenseActionMessageAr = errAr,
-                            lastExpenseActionMessageEn = errEn,
-                            isExpenseActionError = true
-                        )
-                    }
-                    showBanner(errAr, errEn, isError = true)
-                    false
+                    state.copy(
+                        expenses = rows,
+                        draftExpenseOperationId = nextId,
+                        isAddExpenseDialogOpen = false,
+                        lastExpenseActionMessageAr = amount?.let { "تم تسجيل مصروف بقيمة $it" } ?: "تم تأكيد سند المصروف",
+                        lastExpenseActionMessageEn = amount?.let { "Expense recorded: $it" } ?: "Expense voucher confirmed",
+                        isExpenseActionError = false
+                    )
                 }
-                onComplete(success)
+                onComplete(true)
             } catch (e: Exception) {
-                val err = e.message ?: "Expense rejected"
-                showBanner(err, err, isError = true)
+                failed(e)
                 onComplete(false)
             } finally {
                 releaseActionLock()

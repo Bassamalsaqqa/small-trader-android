@@ -138,7 +138,7 @@ fun ExpensesScreen(
     val status = state.readStatusFor(TraderScreen.EXPENSES)
 
     var searchQuery by rememberSaveable { mutableStateOf("") }
-    var selectedCategory by remember(lang) { mutableStateOf<String?>(null) }
+    var selectedCategory by remember(lang, state.expenseDenialRevision) { mutableStateOf<String?>(null) }
 
     val filteredExpenses = remember(state.expenses, searchQuery, selectedCategory, lang) {
         val q = searchQuery.trim().lowercase()
@@ -160,8 +160,9 @@ fun ExpensesScreen(
         }.joinToString("\n")
     }
 
-    val todayExpenses = remember(state.expenses, state.todayDate) {
-        state.expenses.filter { it.date.startsWith(state.todayDate) }
+    val shopDay = if (demo) state.todayDate else state.expenseShopToday
+    val todayExpenses = remember(state.expenses, shopDay) {
+        if (shopDay == null) emptyList() else state.expenses.filter { it.date.startsWith(shopDay) }
     }
 
     val feedbackMessage = if (lang == AppLanguage.AR) {
@@ -576,7 +577,7 @@ fun ExpensesScreen(
                 }
             } else {
                 items(filteredExpenses, key = { it.id }) { expense ->
-                    val isToday = expense.date.startsWith(state.todayDate)
+                    val isToday = shopDay != null && expense.date.startsWith(shopDay)
                     Card(
                         shape = RoundedCornerShape(12.dp),
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -637,7 +638,7 @@ fun ExpensesScreen(
                                                 modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                             )
                                         }
-                                        Text(
+                                        if (expense.date.isNotEmpty()) Text(
                                             text = "• ${expense.date}",
                                             style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -734,7 +735,7 @@ fun AddExpenseDialog(
     val financial = TraderTheme.financial
     var titleText by rememberSaveable { mutableStateOf("") }
     var selectedCategory by rememberSaveable { mutableStateOf(ExpenseCategory.TRANSPORT) }
-    var selectedServerCategoryId by rememberSaveable {
+    var selectedServerCategoryId by rememberSaveable(state.expenseDenialRevision) {
         mutableStateOf("")
     }
     var amountText by rememberSaveable { mutableStateOf("") }
@@ -785,10 +786,10 @@ fun AddExpenseDialog(
                             modifier = Modifier.size(16.dp)
                         )
                         Text(
-                            text = lang.tr(
+                            text = if (demo) lang.tr(
                                 "الوردية: ${state.todayDate} • المسؤول: ${state.currentSession.name}",
                                 "Shift: ${state.todayDate} • By: ${state.currentSession.name}"
-                            ),
+                            ) else lang.tr("المسؤول: ${state.currentSession.name}", "By ${state.currentSession.name}"),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

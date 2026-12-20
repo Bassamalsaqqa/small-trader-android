@@ -10,14 +10,22 @@ internal class BalanceReads<Row, Balance>(
     private val amount: (Row) -> Balance?,
     private val replace: (Row, Balance?) -> Row
 ) {
-    inner class Read internal constructor() {
+    inner class Read internal constructor(private val party: String?) {
         internal val newer = mutableMapOf<String, Balance?>()
+
+        internal fun remember(key: String, balance: Balance?) {
+            if (party == null || party == key) newer[key] = balance
+        }
+
+        // Called under the owning BalanceReads monitor, including the final UI update.
+        internal fun current(key: String, fallback: Balance?): Balance? =
+            if (newer.containsKey(key)) newer[key] else fallback
     }
 
     private val pending = mutableListOf<Read>()
 
     @Synchronized
-    fun start(): Read = Read().also { pending.add(it) }
+    fun start(party: String? = null): Read = Read(party).also { pending.add(it) }
 
     @Synchronized
     fun finish(read: Read) {
@@ -26,14 +34,14 @@ internal class BalanceReads<Row, Balance>(
 
     @Synchronized
     fun payment(id: String, balance: Balance?) {
-        pending.forEach { it.newer[id] = balance }
+        pending.forEach { it.remember(id, balance) }
     }
 
     // A payment follow-up can concern a party outside the loaded page. Resolve
     // the same ordered observation for its caller and for all older reads.
     @Synchronized
     fun publishBalance(read: Read, key: String, observed: Balance?, commit: (Balance?) -> Boolean): Balance? {
-        val current = if (read.newer.containsKey(key)) read.newer[key] else observed
+        val current = read.current(key, observed)
         if (!commit(current)) return null
         forward(read, key, current)
         return current
@@ -42,7 +50,7 @@ internal class BalanceReads<Row, Balance>(
     private fun forward(read: Read, key: String, balance: Balance?) {
         for (older in pending) {
             if (older === read) break
-            older.newer[key] = balance
+            older.remember(key, balance)
         }
     }
 
