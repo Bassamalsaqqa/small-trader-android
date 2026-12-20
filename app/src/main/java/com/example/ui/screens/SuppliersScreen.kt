@@ -119,8 +119,10 @@ fun SuppliersScreen(
         results = remember(state.supplierSearchResults, lang, canReadAmounts) { state.supplierSearchResults?.let(::contacts) },
         serverQuery = state.supplierSearchQuery, searching = state.isSearchingSuppliers, searchFailed = state.supplierSearchError != null,
         partial = state.suppliersHasMore, canReadBalance = canReadAmounts,
-        feedback = state.supplierPaymentCheck?.takeIf { state.currentSession.canVerifyPayment(true) }?.text(lang)
-            ?: state.supplierNotice()?.text(lang).orEmpty(),
+        feedback = listOfNotNull(
+            state.supplierPaymentCheck?.takeIf { state.currentSession.canVerifyPayment(true) }?.text(lang),
+            state.supplierNotice()?.text(lang)
+        ).joinToString("\n"),
         onOpen = onSupplierClick, onSearch = onSearchSuppliers, onRetry = onRetryRefresh, onDismiss = onDismissFeedback,
         onCreate = if (canEdit && (onSaveSupplierWithResult != null || onSaveSupplier != null)) ({ isAddSupplierOpen = true }) else null,
         onBill = onOpenReceivePurchaseDialog.takeIf { state.currentSession.canRecordPurchase() || state.restrictedPurchasePending },

@@ -124,7 +124,10 @@ fun CustomersScreen(
         results = remember(state.customerSearchResults, lang) { state.customerSearchResults?.let(::contacts) },
         serverQuery = state.customerSearchQuery, searching = state.isSearchingCustomers, searchFailed = state.customerSearchError != null,
         partial = state.customersHasMore, canReadBalance = true,
-        feedback = state.customerPaymentCheck?.text(lang) ?: lang.tr(state.lastCustomerPaymentMessageAr.orEmpty(), state.lastCustomerPaymentMessageEn.orEmpty()),
+        feedback = listOfNotNull(
+            state.customerPaymentCheck?.takeIf { session.canVerifyPayment(false) }?.text(lang),
+            lang.tr(state.lastCustomerPaymentMessageAr.orEmpty(), state.lastCustomerPaymentMessageEn.orEmpty()).ifBlank { null }
+        ).joinToString("\n"),
         onOpen = onCustomerClick, onSearch = onSearchCustomers, onRetry = onRetryRefresh, onDismiss = onDismissFeedback,
         onCreate = onOpenAddCustomerDialog.takeIf { MerchantAction.CUSTOMER.allowed(session) },
         onCollect = onQuickCollectPayment.takeIf { collect },

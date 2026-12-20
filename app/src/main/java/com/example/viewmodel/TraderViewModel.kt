@@ -169,8 +169,9 @@ class TraderViewModel(
                 _uiState.update { current ->
                     current.copy(
                         customers = list,
-                        selectedCustomerForDetail = current.selectedCustomerForDetail?.let { sel ->
-                            list.firstOrNull { it.id == sel.id } ?: sel
+                        selectedCustomerForDetail = current.selectedCustomerForDetail?.let { selected ->
+                            list.firstOrNull { it.id == selected.id && (it.isDetailLoaded || !selected.isDetailLoaded) }
+                                ?: selected
                         }
                     )
                 }
@@ -257,6 +258,7 @@ class TraderViewModel(
 
     private var printJob: Job? = null
     private var bannerJob: Job? = null
+    private var supplierDetailJob: Job? = null
     private var customerDetailJob: Job? = null
     private var customerDetailGeneration = 0L
     private var customerStatementJob: Job? = null
@@ -319,6 +321,7 @@ class TraderViewModel(
         supplierSearchGeneration++
         customerStatementJob?.cancel()
         customerStatementGeneration++
+        supplierDetailJob?.cancel()
         customerDetailJob?.cancel()
         customerDetailGeneration++
         productHistoryJob?.cancel()
@@ -404,6 +407,8 @@ class TraderViewModel(
                 isPaymentCollectionDialogOpen = false,
                 isCustomerPaymentSubmitting = false,
                 customerPaymentCheck = null,
+                lastCustomerPaymentMessageAr = null,
+                lastCustomerPaymentMessageEn = null,
                 customerPaymentError = null,
                 isSupplierPaymentSubmitting = false,
                 supplierPaymentCheck = null,
@@ -566,6 +571,7 @@ class TraderViewModel(
         supplierSearchGeneration++
         customerStatementJob?.cancel()
         customerStatementGeneration++
+        supplierDetailJob?.cancel()
         customerDetailJob?.cancel()
         customerDetailGeneration++
         productHistoryJob?.cancel()
@@ -660,6 +666,11 @@ class TraderViewModel(
                 isAddExpenseDialogOpen = false,
                 selectedSupplierForDetail = null,
                 selectedCustomerForDetail = if (allowCustomerDetail) baseState.selectedCustomerForDetail else null,
+                lastCustomerPaymentMessageAr = null,
+                lastCustomerPaymentMessageEn = null,
+                customerPaymentCheck = null,
+                supplierPaymentCheck = null,
+                supplierFeedback = null,
                 selectedCustomerStatement = null,
                 isLoadingCustomerStatement = false,
                 customerStatementError = null,
@@ -914,6 +925,9 @@ class TraderViewModel(
         val previous = current.screenHistory.lastOrNull() ?: TraderScreen.HOME
         if (previous == TraderScreen.CASH_PAYMENT && !ensureRecoveryReadyForCheckout(current)) {
             return true
+        }
+        if (current.currentScreen == TraderScreen.SUPPLIER_DETAIL && previous != TraderScreen.SUPPLIER_DETAIL) {
+            supplierDetailJob?.cancel()
         }
         if (current.currentScreen == TraderScreen.CUSTOMER_DETAIL && previous != TraderScreen.CUSTOMER_DETAIL) {
             customerDetailJob?.cancel()
@@ -3006,7 +3020,12 @@ class TraderViewModel(
                         if (detail != null) {
                             _uiState.update { current ->
                                 if (current.selectedCustomerForDetail?.id == customer.id) {
-                                    current.copy(selectedCustomerForDetail = detail)
+                                    current.copy(
+                                        selectedCustomerForDetail = detail,
+                                        customerSearchResults = current.customerSearchResults?.map {
+                                            if (it.id == detail.id) detail else it
+                                        }
+                                    )
                                 } else current
                             }
                         }
@@ -3043,6 +3062,8 @@ class TraderViewModel(
         _uiState.update {
             it.copy(
                 isPaymentCollectionDialogOpen = true,
+                lastCustomerPaymentMessageAr = null,
+                lastCustomerPaymentMessageEn = null,
                 customerPaymentCheck = null,
                 draftCustomerPaymentOperationId = draftId,
                 activeCustomerPaymentDraft = draftPayload,
@@ -3063,6 +3084,8 @@ class TraderViewModel(
             state.copy(
                 selectedCustomerForDetail = customer,
                 isPaymentCollectionDialogOpen = true,
+                lastCustomerPaymentMessageAr = null,
+                lastCustomerPaymentMessageEn = null,
                 customerPaymentCheck = null,
                 draftCustomerPaymentOperationId = draftId,
                 activeCustomerPaymentDraft = draftPayload,
@@ -3503,12 +3526,12 @@ class TraderViewModel(
                 val reads = if (confirmed) it.readStatus - screen else it.readStatus
                 if (supplier) it.copy(
                     readStatus = reads,
-                    supplierFeedback = null,
+                    supplierFeedback = it.supplierFeedback?.takeUnless { previous ->
+                        previous === state.supplierFeedback && previous.action == SupplierFeedback.Action.PAYMENT
+                    },
                     supplierPaymentCheck = PaymentCheckMessage(ar, en)
                 ) else it.copy(
                     readStatus = reads,
-                    lastCustomerPaymentMessageAr = null,
-                    lastCustomerPaymentMessageEn = null,
                     customerPaymentCheck = PaymentCheckMessage(ar, en)
                 )
             }
@@ -3582,17 +3605,16 @@ class TraderViewModel(
                 screenHistory = (state.screenHistory + state.currentScreen).takeLast(8)
             )
         }
-        viewModelScope.launch {
-            val res = repository.getSupplierDetail(supplier.id)
-            if (res.isSuccess) {
-                val detailed = res.getOrThrow()
-                _uiState.update { state ->
-                    if (state.selectedSupplierForDetail?.id == supplier.id) {
-                        state.copy(selectedSupplierForDetail = detailed)
-                    } else {
-                        state
-                    }
-                }
+        supplierDetailJob?.cancel()
+        supplierDetailJob = viewModelScope.launch {
+            val detail = repository.getSupplierDetail(supplier.id).getOrNull() ?: return@launch
+            if (!ensureActiveScope()) return@launch
+            _uiState.update { state ->
+                if (state.selectedSupplierForDetail?.id != supplier.id || !state.currentSession.canManageSuppliers()) state
+                else state.copy(
+                    selectedSupplierForDetail = detail,
+                    supplierSearchResults = state.supplierSearchResults?.map { if (it.id == detail.id) detail else it }
+                )
             }
         }
     }

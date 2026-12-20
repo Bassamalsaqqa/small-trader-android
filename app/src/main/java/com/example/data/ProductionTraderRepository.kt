@@ -720,6 +720,7 @@ class ProductionTraderRepository(
     private val _customersHasMoreFlow = MutableStateFlow<Boolean>(false)
     override val customersHasMoreFlow: StateFlow<Boolean> = _customersHasMoreFlow.asStateFlow()
 
+    private val supplierBalanceReads = SupplierBalanceReads()
     private val supplierRevisions = ConcurrentHashMap<String, AtomicLong>()
     private val supplierLocks = ConcurrentHashMap<String, Any>()
     private fun getSupplierLock(supplierId: String): Any = supplierLocks.computeIfAbsent(supplierId) { Any() }
@@ -1116,6 +1117,7 @@ class ProductionTraderRepository(
             return@withContext Result.failure(SecurityException("Scope validation failed: current session is superseded or revoked."))
         }
         val before = requireActiveScope()
+        val read = supplierBalanceReads.start()
         try {
             val res = apiClient.getSuppliers(companyId, search = search)
             if (res.isSuccess) {
@@ -1125,7 +1127,6 @@ class ProductionTraderRepository(
                 val root = res.getOrThrow()
                 val hasMore = (root.properties["has_more"] as? StrictJsonBoolean)?.value
                     ?: (root.properties["has_more"].toNullableString()?.toBooleanStrictOrNull() ?: false)
-                _suppliersHasMoreFlow.value = hasMore
                 val dataElem = root.properties["suppliers"] ?: root.properties["data"] ?: root.properties["items"]
                 if (dataElem is com.example.data.mobile.contract.StrictJsonArray) {
                     val list = (0 until dataElem.size).mapNotNull { i ->
@@ -1133,8 +1134,10 @@ class ProductionTraderRepository(
                         parseSupplier(obj)
                     }
                     if (search.isNullOrBlank()) {
-                        _suppliersHasMoreFlow.value = hasMore
-                        _suppliersFlow.value = list
+                        supplierBalanceReads.publish(read, list) { current ->
+                            _suppliersHasMoreFlow.value = hasMore
+                            _suppliersFlow.value = current
+                        }
                     }
                 }
                 Result.success(Unit)
@@ -1147,6 +1150,8 @@ class ProductionTraderRepository(
         } catch (e: Exception) {
             _lastRefreshError.value = e.message
             Result.failure(e)
+        } finally {
+            supplierBalanceReads.finish(read)
         }
     }
 
@@ -1161,6 +1166,7 @@ class ProductionTraderRepository(
         if (trimmed.isBlank()) {
             return@withContext Result.success(_suppliersFlow.value)
         }
+        val read = supplierBalanceReads.start()
         try {
             val res = apiClient.getSuppliers(companyId, search = trimmed, limit = 50)
             if (res.isSuccess) {
@@ -1174,13 +1180,19 @@ class ProductionTraderRepository(
                         parseSupplier(obj)
                     }
                 } else emptyList()
-                Result.success(list)
+                supplierBalanceReads.publish(read, list) { current ->
+                    val matches = current.associateBy(Supplier::id)
+                    _suppliersFlow.update { directory -> directory.map { matches[it.id] ?: it } }
+                    Result.success(current)
+                }
             } else {
                 Result.failure(res.exceptionOrNull() ?: RuntimeException("Failed to search suppliers"))
             }
         } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) throw e
             Result.failure(e)
+        } finally {
+            supplierBalanceReads.finish(read)
         }
     }
 
@@ -3708,6 +3720,7 @@ class ProductionTraderRepository(
         }
         val revisionBefore = getSupplierRevision(supplierId)
         val inFlightBefore = supplierInFlightPayments[supplierId]?.get() ?: 0
+        val read = supplierBalanceReads.start()
         try {
             val res = apiClient.getSupplier(companyId, ulid)
             if (res.isFailure) {
@@ -3755,16 +3768,21 @@ class ProductionTraderRepository(
                     balanceOwedExact = balanceOwed,
                     advancesExact = advances
                 )
-                _suppliersFlow.update { list ->
-                    if (list.none { it.id == id }) list + built else list.map { if (it.id == id) built else it }
+                supplierBalanceReads.publish(read, listOf(built)) { rows ->
+                    val current = rows.single()
+                    _suppliersFlow.update { list ->
+                        if (list.none { it.id == id }) list + current else list.map { if (it.id == id) current else it }
+                    }
+                    current
                 }
-                built
             }
             Result.success(detail)
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
         } catch (e: Exception) {
             Result.failure(e)
+        } finally {
+            supplierBalanceReads.finish(read)
         }
     }
 
@@ -4700,6 +4718,7 @@ class ProductionTraderRepository(
                 if (isLatest) {
                     incrementSupplierRevision(supplierId)
                     val observed = if (refreshFailed) null else SupplierBalance(authoritativeBalanceExact, authoritativeAdvancesExact)
+                    supplierBalanceReads.payment(supplierId, observed)
                     _suppliersFlow.update { list ->
                         list.map { if (it.id == supplierId) it.withBalance(observed) else it }
                     }
