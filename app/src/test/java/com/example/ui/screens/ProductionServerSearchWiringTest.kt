@@ -322,6 +322,7 @@ class ProductionServerSearchWiringTest {
             deviceId = deviceId,
             commandStore = InMemoryMerchantCommandStore(),
             authScopeProvider = { validScope },
+            permissions = setOf("customers.view", "sales.invoice.create"),
             ioDispatcher = testDispatcher
         )
 

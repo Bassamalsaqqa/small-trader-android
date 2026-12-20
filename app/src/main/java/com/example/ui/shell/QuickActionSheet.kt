@@ -214,7 +214,7 @@ fun QuickActionSheet(
             }
 
             // 3. Primary Action: قبض من زبون
-            if (MerchantAction.COLLECT.allowed(state.currentSession)) {
+            if (state.currentSession.canReadCustomers() && MerchantAction.COLLECT.allowed(state.currentSession)) {
                 QuickActionRow(
                     title = lang.tr("قبض من زبون", "Receive customer payment"),
                     icon = Icons.Default.Payments,
@@ -520,7 +520,7 @@ fun QuickPartyPickerDialog(
     val directoryStatus = state.readStatusFor(if (isCollect) TraderScreen.CUSTOMERS else TraderScreen.SUPPLIERS)
     val hasMoreDirectory = if (isCollect) state.customersHasMore else state.suppliersHasMore
 
-    val customers = if (!isCollect || state.isScopeInvalidated) {
+    val customers = if (!isCollect || !state.currentSession.canReadCustomers() || state.isScopeInvalidated) {
         emptyList()
     } else if (trimmedQuery.isBlank()) {
         state.customers

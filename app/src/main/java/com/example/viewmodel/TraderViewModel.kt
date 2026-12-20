@@ -96,8 +96,8 @@ class TraderViewModel(
             products = initialProducts,
             stockMovements = repository.getStockMovements(),
             invoices = repository.getInvoices(),
-            customers = repository.getCustomers(),
-            customerTransactions = repository.getCustomerTransactions(),
+            customers = if (initialSession.canReadCustomers()) repository.getCustomers() else emptyList(),
+            customerTransactions = if (initialSession.canReadCustomers()) repository.getCustomerTransactions() else emptyList(),
             suppliers = repository.getSuppliers(),
             purchaseHistoryStatus = productionRepository?.purchaseHistoryStatus?.value ?: PurchaseHistoryStatus.COMPLETE,
             purchaseBills = repository.getPurchaseBills(),
@@ -133,7 +133,7 @@ class TraderViewModel(
             isPaymentUnverifiedHold = recoverSales != null,
             isSubmittingSale = recoverSales != null,
             productsHasMore = repository.productsHasMoreFlow.value,
-            customersHasMore = repository.customersHasMoreFlow.value,
+            customersHasMore = initialSession.canReadCustomers() && repository.customersHasMoreFlow.value,
             suppliersHasMore = repository.suppliersHasMoreFlow.value
         )
     )
@@ -167,12 +167,10 @@ class TraderViewModel(
             repository.customersFlow.collect { list ->
                 if (!ensureActiveScope()) return@collect
                 _uiState.update { current ->
+                    if (!current.currentSession.canReadCustomers()) return@update current
                     current.copy(
                         customers = list,
-                        selectedCustomerForDetail = current.selectedCustomerForDetail?.let { selected ->
-                            list.firstOrNull { it.id == selected.id && (it.isDetailLoaded || !selected.isDetailLoaded) }
-                                ?: selected
-                        }
+                        selectedCustomerForDetail = current.selectedCustomerForDetail?.afterDirectoryRead(list)
                     )
                 }
             }
@@ -205,7 +203,7 @@ class TraderViewModel(
         viewModelScope.launch {
             repository.customersHasMoreFlow.collect { hasMore ->
                 if (!ensureActiveScope()) return@collect
-                _uiState.update { current -> current.copy(customersHasMore = hasMore) }
+                _uiState.update { current -> current.copy(customersHasMore = current.currentSession.canReadCustomers() && hasMore) }
             }
         }
         viewModelScope.launch {
@@ -244,7 +242,7 @@ class TraderViewModel(
         viewModelScope.launch {
             repository.customerTransactionsFlow.collect { list ->
                 if (!ensureActiveScope()) return@collect
-                _uiState.update { current -> current.copy(customerTransactions = list) }
+                _uiState.update { current -> if (current.currentSession.canReadCustomers()) current.copy(customerTransactions = list) else current }
             }
         }
         viewModelScope.launch {
@@ -479,15 +477,20 @@ class TraderViewModel(
         }
     }
 
+    // List responses have no balance. They cannot invalidate a fresher detail or payment confirmation.
+    private fun Customer.afterDirectoryRead(rows: List<Customer>): Customer {
+        val match = rows.firstOrNull { it.id == id } ?: return this
+        return if (match.isDetailLoaded || (!isDetailLoaded && balanceExact == null)) match else this
+    }
+
     private fun syncCustomers() {
+        if (!_uiState.value.currentSession.canReadCustomers()) return
         val updatedCustomers = repository.getCustomers()
         _uiState.update { current ->
             current.copy(
                 customers = updatedCustomers,
                 customerTransactions = repository.getCustomerTransactions(),
-                selectedCustomerForDetail = current.selectedCustomerForDetail?.let { sel ->
-                    updatedCustomers.firstOrNull { it.id == sel.id } ?: sel
-                }
+                selectedCustomerForDetail = current.selectedCustomerForDetail?.afterDirectoryRead(updatedCustomers)
             )
         }
     }
@@ -514,7 +517,8 @@ class TraderViewModel(
 
     fun syncFromRepository() {
         val updatedProducts = repository.getProducts()
-        val updatedCustomers = repository.getCustomers()
+        val canReadCustomers = _uiState.value.currentSession.canReadCustomers()
+        val updatedCustomers = if (canReadCustomers) repository.getCustomers() else emptyList()
         val updatedSuppliers = repository.getSuppliers()
         _uiState.update { current ->
             current.copy(
@@ -522,7 +526,7 @@ class TraderViewModel(
                 stockMovements = repository.getStockMovements(),
                 invoices = repository.getInvoices(),
                 customers = updatedCustomers,
-                customerTransactions = repository.getCustomerTransactions(),
+                customerTransactions = if (canReadCustomers) repository.getCustomerTransactions() else emptyList(),
                 suppliers = updatedSuppliers,
                 purchaseBills = repository.getPurchaseBills(),
                 supplierPayments = repository.getSupplierPayments(),
@@ -531,9 +535,7 @@ class TraderViewModel(
                 selectedProductForDetail = current.selectedProductForDetail?.let { sel ->
                     updatedProducts.firstOrNull { it.id == sel.id } ?: sel
                 },
-                selectedCustomerForDetail = current.selectedCustomerForDetail?.let { sel ->
-                    updatedCustomers.firstOrNull { it.id == sel.id } ?: sel
-                },
+                selectedCustomerForDetail = current.selectedCustomerForDetail?.afterDirectoryRead(updatedCustomers),
                 selectedSupplierForDetail = current.selectedSupplierForDetail?.let { sel ->
                     updatedSuppliers.firstOrNull { it.id == sel.id } ?: sel
                 }
@@ -589,8 +591,7 @@ class TraderViewModel(
             if (state.isPaymentUnverifiedHold || state.isSubmittingSale) return@update state
             val safe = TraderNavigationPolicy.allows(user, state.currentScreen)
             val baseNextScreen = if (safe) state.currentScreen else TraderScreen.HOME
-            val allowCustomerDetail = TraderNavigationPolicy.allows(user, TraderScreen.CUSTOMER_DETAIL) &&
-                (user.permissions == null || "customers.view" in user.permissions)
+            val allowCustomerDetail = user.canReadCustomers()
             val allowProductDetail = TraderNavigationPolicy.allows(user, TraderScreen.PRODUCT_DETAIL)
             val clearDemoDraftsForProd = state.currentSession.isDemoSession && !user.isDemoSession
             val nextBaseScope = buildWarehouseScopeKey(user)
@@ -665,6 +666,9 @@ class TraderViewModel(
                 isReceivePurchaseDialogOpen = false,
                 isAddExpenseDialogOpen = false,
                 selectedSupplierForDetail = null,
+                customers = if (allowCustomerDetail) baseState.customers else emptyList(),
+                customerTransactions = if (allowCustomerDetail) baseState.customerTransactions else emptyList(),
+                customersHasMore = allowCustomerDetail && baseState.customersHasMore,
                 selectedCustomerForDetail = if (allowCustomerDetail) baseState.selectedCustomerForDetail else null,
                 lastCustomerPaymentMessageAr = null,
                 lastCustomerPaymentMessageEn = null,
@@ -1411,6 +1415,7 @@ class TraderViewModel(
             loadPurchaseHistory(retry)
             return
         }
+        if (screen == TraderScreen.CUSTOMERS && !state.currentSession.canReadCustomers()) return
         if (screen == TraderScreen.INVOICES_HISTORY && !state.currentSession.canReadInvoices()) return
         if (screen == TraderScreen.FINANCIAL_REPORTS && !state.currentSession.canViewReports()) return
         val previous = state.readStatus[screen]
@@ -2300,6 +2305,7 @@ class TraderViewModel(
     }
 
     fun assignCustomerToSale(customer: Customer?) {
+        if (customer != null && !_uiState.value.currentSession.canReadCustomers()) return
         if (!ensureActiveScope()) return
         if (_uiState.value.isPaymentUnverifiedHold || _uiState.value.isSubmittingSale) return
         _uiState.update { state ->
@@ -2992,6 +2998,7 @@ class TraderViewModel(
 
     // Customer Ledger & Debt Collections
     fun selectCustomerForDetail(customer: Customer) {
+        if (!_uiState.value.currentSession.canReadCustomers()) return
         if (!ensureActiveScope()) return
         val isLive = repository !is OfflineDemoTraderRepository
         customerDetailJob?.cancel()
@@ -3074,6 +3081,7 @@ class TraderViewModel(
     }
 
     fun openPaymentCollectionForCustomer(customer: Customer) {
+        if (!_uiState.value.currentSession.canReadCustomers()) return
         if (!ensureActiveScope()) return
         if (!MerchantAction.COLLECT.allowed(_uiState.value.currentSession)) return
         loadCustomerSettlementTargets(customer.id, resetPagination = true)
@@ -3397,7 +3405,6 @@ class TraderViewModel(
                             isAddCustomerDialogOpen = false,
                             activeCustomerCreateDraft = null,
                             isCustomerCreateRecovering = false,
-                            customerPaymentCheck = null,
                             lastCustomerPaymentMessageAr = if (created != null) "تمت إضافة الزبون «${created.nameAr}» إلى دفتر الحسابات" else null,
                             lastCustomerPaymentMessageEn = if (created != null) "Added customer \"${created.nameEn}\" to ledger" else null
                         )
@@ -3415,11 +3422,14 @@ class TraderViewModel(
             return
         }
 
+        val editingSession = _uiState.value.currentSession
         viewModelScope.launch {
+            fun stillEditing() = ensureActiveScope() && _uiState.value.currentSession == editingSession
             try {
                 val result = kotlinx.coroutines.withContext(Dispatchers.IO) {
                     repository.createCustomer(name, phone, address, opId)
                 }
+                if (!stillEditing()) return@launch
                 val success = if (result.isSuccess) {
                     val created = result.getOrNull()
                     syncCustomers()
@@ -3430,7 +3440,6 @@ class TraderViewModel(
                             isAddCustomerDialogOpen = false,
                             activeCustomerCreateDraft = null,
                             isCustomerCreateRecovering = false,
-                            customerPaymentCheck = null,
                             lastCustomerPaymentMessageAr = if (created != null) "تمت إضافة الزبون «${created.nameAr}» إلى دفتر الحسابات" else null,
                             lastCustomerPaymentMessageEn = if (created != null) "Added customer \"${created.nameEn}\" to ledger" else null
                         )
@@ -3443,6 +3452,7 @@ class TraderViewModel(
                 }
                 onComplete(success)
             } catch (e: Exception) {
+                if (!stillEditing()) return@launch
                 val err = e.message ?: "Customer creation failed"
                 showBanner(err, err, isError = true)
                 onComplete(false)
@@ -3509,7 +3519,8 @@ class TraderViewModel(
             val current = _uiState.value
             if (operation != (if (supplier) current.draftSupplierPaymentOperationId else current.draftCustomerPaymentOperationId)) return@launch
             val screen = if (supplier) TraderScreen.SUPPLIERS else TraderScreen.CUSTOMERS
-            val confirmed = result.getOrNull() == true
+            val receipt = result.getOrNull()
+            val confirmed = receipt != null
             val error = result.exceptionOrNull()?.message.orEmpty()
             fun message(lang: AppLanguage): String = when {
                 confirmed -> lang.tr("الدفعة مسجّلة. لم نرسل دفعة جديدة.", "Payment confirmed. No new payment was sent.")
@@ -3519,7 +3530,8 @@ class TraderViewModel(
             }
             val ar = message(AppLanguage.AR)
             val en = message(AppLanguage.EN)
-            if (confirmed) {
+            if (receipt != null) {
+                _uiState.update { it.withVerifiedPayment(receipt) }
                 if (supplier) prepareSupplierPaymentDraft() else prepareCustomerPaymentDraft()
             }
             _uiState.update {
@@ -5502,7 +5514,9 @@ class TraderViewModel(
             }
         }
 
+        val editingSession = _uiState.value.currentSession
         viewModelScope.launch {
+            fun stillEditing() = ensureActiveScope() && _uiState.value.currentSession == editingSession
             try {
                 val result = kotlinx.coroutines.withContext(Dispatchers.IO) {
                     repository.updateCustomer(
@@ -5516,6 +5530,7 @@ class TraderViewModel(
                         creditLimit = creditLimit
                     )
                 }
+                if (!stillEditing()) return@launch
                 val success = if (result.isSuccess) {
                     val updated = result.getOrNull()
                     syncFromRepository()
@@ -5538,6 +5553,7 @@ class TraderViewModel(
                 }
                 onComplete(success)
             } catch (e: Exception) {
+                if (!stillEditing()) return@launch
                 val err = e.message ?: "Customer update failed"
                 showBanner(err, err, isError = true)
                 onComplete(false)
@@ -5726,7 +5742,6 @@ class TraderViewModel(
                             activeSupplierCreateDraft = if (supplierId == null) null else state.activeSupplierCreateDraft,
                             isSupplierCreateRecovering = if (supplierId == null) false else state.isSupplierCreateRecovering,
                             selectedSupplierForDetail = saved ?: state.selectedSupplierForDetail,
-                            supplierPaymentCheck = null,
                             supplierFeedback = SupplierFeedback(
                                 SupplierFeedback.Action.CONTACT,
                                 msgAr,
@@ -5743,7 +5758,6 @@ class TraderViewModel(
                     val errEn = parts.getOrNull(1)?.trim().takeUnless { it.isNullOrEmpty() } ?: rawErr
                     _uiState.update {
                         it.copy(
-                            supplierPaymentCheck = null,
                             supplierFeedback = SupplierFeedback(
                                 SupplierFeedback.Action.CONTACT,
                                 errAr,
@@ -5762,12 +5776,15 @@ class TraderViewModel(
             }
         }
 
+        val editingSession = _uiState.value.currentSession
         viewModelScope.launch {
+            fun stillEditing() = ensureActiveScope() && _uiState.value.currentSession == editingSession
             try {
                 val session = _uiState.value.currentSession
                 val result = kotlinx.coroutines.withContext(Dispatchers.IO) {
                     repository.saveSupplier(supplierId, name, company, phone, session, opId)
                 }
+                if (!stillEditing()) return@launch
                 val success = if (result.isSuccess) {
                     val saved = result.getOrNull()
                     syncFromRepository()
@@ -5780,7 +5797,6 @@ class TraderViewModel(
                             activeSupplierCreateDraft = if (supplierId == null) null else state.activeSupplierCreateDraft,
                             isSupplierCreateRecovering = if (supplierId == null) false else state.isSupplierCreateRecovering,
                             selectedSupplierForDetail = saved ?: state.selectedSupplierForDetail,
-                            supplierPaymentCheck = null,
                             supplierFeedback = SupplierFeedback(
                                 SupplierFeedback.Action.CONTACT,
                                 msgAr,
@@ -5797,7 +5813,6 @@ class TraderViewModel(
                     val errEn = parts.getOrNull(1)?.trim().takeUnless { it.isNullOrEmpty() } ?: rawErr
                     _uiState.update {
                         it.copy(
-                            supplierPaymentCheck = null,
                             supplierFeedback = SupplierFeedback(
                                 SupplierFeedback.Action.CONTACT,
                                 errAr,
@@ -5811,13 +5826,13 @@ class TraderViewModel(
                 }
                 onComplete(success)
             } catch (e: Exception) {
+                if (!stillEditing()) return@launch
                 val rawErr = e.message ?: "Supplier save failed"
                 val parts = rawErr.split(" | ", limit = 2)
                 val errAr = parts.firstOrNull()?.trim().takeUnless { it.isNullOrEmpty() } ?: rawErr
                 val errEn = parts.getOrNull(1)?.trim().takeUnless { it.isNullOrEmpty() } ?: rawErr
                 _uiState.update {
                     it.copy(
-                        supplierPaymentCheck = null,
                         supplierFeedback = SupplierFeedback(
                             SupplierFeedback.Action.CONTACT,
                             errAr,
@@ -5909,6 +5924,7 @@ class TraderViewModel(
     private var customerSearchGeneration = 0L
 
     fun searchCustomers(query: String) {
+        if (!_uiState.value.currentSession.canReadCustomers()) return
         if (!ensureActiveScope()) return
         customerSearchJob?.cancel()
         val trimmed = query.trim()

@@ -6,6 +6,7 @@ import com.example.model.UserSession
 object TraderNavigationPolicy {
     val roots = setOf(TraderScreen.HOME, TraderScreen.INVOICES_HISTORY, TraderScreen.PRODUCTS_CATALOG, TraderScreen.PEOPLE)
     fun allows(user: UserSession, screen: TraderScreen): Boolean = when (screen) {
+        TraderScreen.CUSTOMERS, TraderScreen.CUSTOMER_DETAIL -> user.canReadCustomers()
         TraderScreen.SUPPLIERS, TraderScreen.SUPPLIER_DETAIL, TraderScreen.PURCHASES -> user.canManageSuppliers()
         TraderScreen.EXPENSES -> user.canManageExpenses()
         TraderScreen.FINANCIAL_REPORTS -> user.canViewReports()

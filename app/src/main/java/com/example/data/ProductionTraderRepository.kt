@@ -862,8 +862,9 @@ class ProductionTraderRepository(
 
     override suspend fun refreshCustomers(): Result<Unit> = withContext(ioDispatcher) {
         try {
-            requireActiveScope()
+            val scope = requireActiveScope()
             val page = apiClient.getCustomers(companyId, limit = 50).getOrThrow()
+            check(requireActiveScope() == scope) { "Session changed during customer refresh" }
             require(page.companyId == companyId)
             val mapped = page.customers.map { item ->
                 Customer(
@@ -905,6 +906,7 @@ class ProductionTraderRepository(
                 kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.let { if (!it.isActive) throw kotlinx.coroutines.CancellationException() }
                 check(requireActiveScope() == before) { "Session changed during customer search" }
                 val page = res.getOrThrow()
+                require(page.companyId == companyId) { "Customer directory company mismatch" }
                 val list = page.customers.map { item ->
                     val existing = _customersFlow.value.firstOrNull { it.id == item.id.value }
                     Customer(
@@ -1124,7 +1126,7 @@ class ProductionTraderRepository(
                 kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.let { if (!it.isActive) throw kotlinx.coroutines.CancellationException() }
                 check(requireActiveScope() == before) { "Session changed during supplier refresh" }
 
-                val root = res.getOrThrow()
+                val root = res.getOrThrow().also { it.requirePartyCompany() }
                 val hasMore = (root.properties["has_more"] as? StrictJsonBoolean)?.value
                     ?: (root.properties["has_more"].toNullableString()?.toBooleanStrictOrNull() ?: false)
                 val dataElem = root.properties["suppliers"] ?: root.properties["data"] ?: root.properties["items"]
@@ -1172,7 +1174,7 @@ class ProductionTraderRepository(
             if (res.isSuccess) {
                 kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.let { if (!it.isActive) throw kotlinx.coroutines.CancellationException() }
                 check(requireActiveScope() == before) { "Session changed during supplier search" }
-                val root = res.getOrThrow()
+                val root = res.getOrThrow().also { it.requirePartyCompany() }
                 val dataElem = root.properties["suppliers"] ?: root.properties["data"] ?: root.properties["items"]
                 val list = if (dataElem is com.example.data.mobile.contract.StrictJsonArray) {
                     (0 until dataElem.size).mapNotNull { i ->
@@ -1193,6 +1195,12 @@ class ProductionTraderRepository(
             Result.failure(e)
         } finally {
             supplierBalanceReads.finish(read)
+        }
+    }
+
+    private fun StrictJsonObject.requirePartyCompany() {
+        if ("company_id" in properties) {
+            require(properties["company_id"].toNullableString() == companyId.value) { "Directory company mismatch" }
         }
     }
 
@@ -3266,8 +3274,7 @@ class ProductionTraderRepository(
             val parsedAllocations = parsedFields.allocations
 
             // Authoritative customer detail from server with strict session recheck
-            val snapshotBalance = snapshot.properties["balance"].toNullableBigDecimal()
-                ?: snapshot.properties["running_balance"].toNullableBigDecimal()
+            val snapshotBalance = snapshot.customerBalance()
 
             val getCustomerRes = if (snapshotBalance == null) {
                 val beforeFollowup = requireActiveScope()
@@ -3632,7 +3639,7 @@ class ProductionTraderRepository(
             }
             kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.let { if (!it.isActive) throw kotlinx.coroutines.CancellationException() }
             check(requireActiveScope() == before) { "Session changed" }
-            val obj = res.getOrThrow()
+            val obj = res.getOrThrow().also { it.requirePartyCompany() }
             val id = obj.properties["id"].toNullableString() ?: return@withContext Result.failure(IllegalStateException("Missing customer ID"))
             require(id == customerId)
             val name = obj.properties["name"].toNullableString() ?: obj.properties["name_ar"].toNullableString() ?: ""
@@ -3728,7 +3735,7 @@ class ProductionTraderRepository(
             }
             kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.let { if (!it.isActive) throw kotlinx.coroutines.CancellationException() }
             check(requireActiveScope() == before) { "Session changed" }
-            val obj = res.getOrThrow()
+            val obj = res.getOrThrow().also { it.requirePartyCompany() }
             val id = obj.properties["id"].toNullableString() ?: return@withContext Result.failure(IllegalStateException("Missing supplier ID"))
             require(id == supplierId)
             val name = obj.properties["name"].toNullableString()
@@ -4689,10 +4696,7 @@ class ProductionTraderRepository(
             val parsedAllocations = parsedFields.allocations
 
             // Authoritative supplier detail from server (unknown balance remains null) with strict session recheck
-            val snapshotBalanceOwed: BigDecimal? = snapshot.properties["balance_owed"].toNullableBigDecimal()
-                ?: snapshot.properties["owed"].toNullableBigDecimal()
-                ?: snapshot.properties["balance"].toNullableBigDecimal()
-            val snapshotAdvances: BigDecimal? = snapshot.properties["advances"].toNullableBigDecimal()
+            val (snapshotBalanceOwed, snapshotAdvances) = snapshot.supplierBalance()
 
             val getSupplierRes = if (snapshotBalanceOwed == null && snapshotAdvances == null) {
                 val beforeFollowup = requireActiveScope()
@@ -5087,9 +5091,38 @@ class ProductionTraderRepository(
         return response
     }
 
+    private fun StrictJsonObject.customerBalance() =
+        properties["balance"].toNullableBigDecimal() ?: properties["running_balance"].toNullableBigDecimal()
+
+    private fun StrictJsonObject.supplierBalance() = SupplierBalance(
+        properties["balance_owed"].toNullableBigDecimal() ?: properties["owed"].toNullableBigDecimal()
+            ?: properties["balance"].toNullableBigDecimal(),
+        properties["advances"].toNullableBigDecimal()
+    )
+
+    // Supersede reads begun before verification even for an archived or off-page party.
+    // A receipt without a balance retires the old suggestion, never an inferred zero.
+    private fun publishVerifiedBalance(id: String, supplier: Boolean, receipt: StrictJsonObject): VerifiedPayment {
+        if (supplier) {
+            val balance = receipt.supplierBalance()
+            synchronized(getSupplierLock(id)) {
+                incrementSupplierRevision(id)
+                supplierBalanceReads.payment(id, balance)
+                _suppliersFlow.update { rows -> rows.map { if (it.id == id) it.withBalance(balance) else it } }
+            }
+            return VerifiedPayment.Disbursement(id, balance)
+        }
+        val balance = receipt.customerBalance()
+        synchronized(getCustomerLock(id)) {
+            incrementCustomerRevision(id)
+            _customersFlow.update { rows -> rows.map { if (it.id == id) it.copy(balanceExact = balance) else it } }
+        }
+        return VerifiedPayment.Collection(id, balance)
+    }
+
     // An archived party will no longer be in the directory. An explicit status check must
     // never fall through to POST, even after an authoritative NOT_FOUND.
-    override suspend fun verifyPendingPayment(formType: String, operationId: String): Result<Boolean> = withContext(ioDispatcher) {
+    override suspend fun verifyPendingPayment(formType: String, operationId: String): Result<VerifiedPayment?> = withContext(ioDispatcher) {
         runCatching {
             val scope = requireActiveScope()
             val form = requireNotNull(paymentFormType(formType))
@@ -5110,12 +5143,13 @@ class ProductionTraderRepository(
                         }
                         response
                     }
-                } ?: return@runCatching false
-                status.getOrThrow()
+                } ?: return@runCatching null
+                val receipt = status.getOrThrow()
                 check(requireActiveScope() == scope)
+                val confirmed = publishVerifiedBalance(payment.partyId, form == "supplier_payment", receipt)
                 // Resolve only this completed draft. A newer operation must never be rotated.
                 getDraftOperationId(form)
-                true
+                confirmed
             } finally {
                 inFlightFormTypes.remove(lock)
             }

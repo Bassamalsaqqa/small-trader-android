@@ -110,6 +110,7 @@ fun CustomersScreen(
     onVerifyPayment: (() -> Unit)? = null
 ) {
     val session = state.currentSession
+    if (!session.canReadCustomers() || state.isScopeInvalidated) return
     val lang = state.language
     val collect = MerchantAction.COLLECT.allowed(session)
     fun contacts(rows: List<Customer>) = rows.map { customer ->
@@ -152,8 +153,8 @@ fun CustomerDetailScreen(
 ) {
     val lang = state.language
     val financial = TraderTheme.financial
-    val customerId = state.selectedCustomerForDetail?.id ?: return
-    val customer = state.customers.firstOrNull { it.id == customerId } ?: state.selectedCustomerForDetail ?: return
+    if (!state.currentSession.canReadCustomers() || state.isScopeInvalidated) return
+    val customer = state.selectedCustomerForDetail ?: return
     val transactions = remember(state.customerTransactions, customer.id) {
         state.customerTransactions.filter { it.customerId == customer.id }
     }

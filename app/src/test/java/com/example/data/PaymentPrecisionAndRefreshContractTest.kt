@@ -200,13 +200,15 @@ class PaymentPrecisionAndRefreshContractTest {
             assertTrue(reader.verifyPendingPayment(form, "unrelated").isFailure)
             assertEquals(automaticLookups, lookups)
             phase = "missing"
-            assertFalse(reader.verifyPendingPayment(form, operation).getOrThrow())
+            assertNull(reader.verifyPendingPayment(form, operation).getOrThrow())
             assertEquals(operation, reader.getDraftOperationId(form))
             phase = "wrong"
             assertTrue(reader.verifyPendingPayment(form, operation).isFailure)
             assertEquals(operation, reader.getDraftOperationId(form))
             phase = "approved"
-            assertTrue(reader.verifyPendingPayment(form, operation).getOrThrow())
+            val verified = reader.verifyPendingPayment(form, operation).getOrThrow()
+            if (supplier) assertEquals(party, (verified as VerifiedPayment.Disbursement).supplierId)
+            else assertEquals(party, (verified as VerifiedPayment.Collection).customerId)
             assertFalse(reader.isDraftRecovering(form))
             assertNotEquals(operation, reader.getDraftOperationId(form))
             assertEquals(1, posts)

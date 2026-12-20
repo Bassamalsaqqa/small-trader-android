@@ -301,7 +301,7 @@ interface TraderRepository {
         Result.failure(IllegalStateException("Purchase recovery unavailable"))
 
     // Check the original payment without needing an active directory entry. Never submit a payment here.
-    suspend fun verifyPendingPayment(formType: String, operationId: String): Result<Boolean> =
+    suspend fun verifyPendingPayment(formType: String, operationId: String): Result<VerifiedPayment?> =
         Result.failure(IllegalStateException("Payment verification unavailable"))
 
     fun isDraftRecovering(formType: String): Boolean = false

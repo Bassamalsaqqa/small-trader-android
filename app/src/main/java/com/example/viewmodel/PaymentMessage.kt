@@ -1,6 +1,7 @@
 package com.example.viewmodel
 
 import com.example.data.PAYMENT_VERIFICATION_DENIED
+import com.example.data.VerifiedPayment
 import com.example.model.AppLanguage
 import com.example.model.Customer
 import com.example.model.CustomerTransaction
@@ -77,4 +78,26 @@ internal fun TraderUiState.afterSupplierPayment(payment: SupplierPayment, direct
             if (current == null) payment.refreshedBalance?.net else current.netBalanceExact, businessInfo.defaultCurrency)
     } else null
     return PaymentUpdate(selectedSupplierForDetail?.let(::refreshed), supplierSearchResults?.map(::refreshed), message)
+}
+
+/** Only the verified party changes. Do not append an archived party or touch the editable form. */
+internal fun TraderUiState.withVerifiedPayment(receipt: VerifiedPayment): TraderUiState = when (receipt) {
+    is VerifiedPayment.Collection -> {
+        fun refresh(row: Customer) = if (row.id == receipt.customerId) {
+            row.copy(balanceExact = receipt.balance)
+        } else row
+        copy(
+            selectedCustomerForDetail = selectedCustomerForDetail?.let(::refresh),
+            customers = customers.map(::refresh),
+            customerSearchResults = customerSearchResults?.map(::refresh)
+        )
+    }
+    is VerifiedPayment.Disbursement -> {
+        fun refresh(row: Supplier) = if (row.id == receipt.supplierId) row.withBalance(receipt.balance) else row
+        copy(
+            selectedSupplierForDetail = selectedSupplierForDetail?.let(::refresh),
+            suppliers = suppliers.map(::refresh),
+            supplierSearchResults = supplierSearchResults?.map(::refresh)
+        )
+    }
 }

@@ -164,7 +164,7 @@ class LiveSurfacesIntegrationUiTest {
         val demo = OfflineDemoTraderRepository()
         var reads = 0
         val repository = object : com.example.data.TraderRepository by demo {
-            override fun getCurrentSession() = demo.getCurrentSession().copy(isDemoSession = false)
+            override fun getCurrentSession() = demo.getCurrentSession().copy(isDemoSession = false, permissions = setOf("customers.view"))
             override fun getCustomers() = emptyList<Customer>()
             override val customersFlow = kotlinx.coroutines.flow.MutableStateFlow(emptyList<Customer>())
             override suspend fun refreshCustomers(): Result<Unit> {
@@ -983,7 +983,8 @@ class LiveSurfacesIntegrationUiTest {
             role = UserRole.MANAGER,
             branchNameAr = "الفرع الرئيسي",
             branchNameEn = "Main Branch",
-            isDemoSession = false
+            isDemoSession = false,
+            permissions = setOf("customers.view", "customers.statement.view")
         )
 
         val state = TraderUiState(
@@ -1041,7 +1042,8 @@ class LiveSurfacesIntegrationUiTest {
             role = UserRole.MANAGER,
             branchNameAr = "الفرع الرئيسي",
             branchNameEn = "Main Branch",
-            isDemoSession = false
+            isDemoSession = false,
+            permissions = setOf("customers.view", "customers.statement.view")
         )
 
         // Customer B is selected, but statement in state is stale from Customer A

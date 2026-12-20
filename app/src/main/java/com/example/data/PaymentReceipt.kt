@@ -5,9 +5,16 @@ import com.example.data.mobile.contract.toNullableString
 import com.example.data.mobile.contract.v2.PaymentDecimalConsistency
 import com.example.model.PaymentAllocationInput
 import com.example.model.PaymentAllocationResult
+import com.example.model.SupplierBalance
 import java.math.BigDecimal
 
 internal const val PAYMENT_VERIFICATION_DENIED = "Payment verification requires read access"
+
+/** A verified payment is distinct from a missing payment, even when the balance is unavailable. */
+sealed interface VerifiedPayment {
+    class Collection(val customerId: String, val balance: BigDecimal?) : VerifiedPayment
+    class Disbursement(val supplierId: String, val balance: SupplierBalance) : VerifiedPayment
+}
 
 internal data class PaymentReceipt(
     val source: StrictJsonObject,
@@ -48,7 +55,7 @@ private fun StrictJsonObject.lines() = properties["allocations"]?.asArray()?.ele
 /** A paid bill may no longer appear in the open list. Compare with the submitted lines, never that list. */
 internal class SubmittedPayment(
     private val supplier: Boolean,
-    private val partyId: String,
+    val partyId: String,
     private val currency: String,
     private val amount: BigDecimal,
     private val bills: List<PaymentAllocationInput>
