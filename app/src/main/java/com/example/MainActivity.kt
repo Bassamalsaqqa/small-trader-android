@@ -19,8 +19,6 @@ import com.example.ui.shell.QuickActionSheet
 import com.example.ui.shell.QuickPartyPickerDialog
 import com.example.ui.screens.PeopleHubScreen
 import com.example.ui.screens.PurchasesScreen
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -109,18 +107,19 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 fun SmallTraderApp(
-    traderViewModel: TraderViewModel = viewModel()
+    traderViewModel: TraderViewModel = viewModel(),
+    onSignOut: (() -> Unit)? = null
 ) {
     androidx.compose.runtime.CompositionLocalProvider(
         com.example.ui.screens.LocalBillReader provides traderViewModel.billReader,
         com.example.ui.screens.LocalReceiptSession provides traderViewModel.receiptSession
     ) {
-        TraderContent(traderViewModel)
+        TraderContent(traderViewModel, onSignOut)
     }
 }
 
 @Composable
-private fun TraderContent(traderViewModel: TraderViewModel) {
+private fun TraderContent(traderViewModel: TraderViewModel, onSignOut: (() -> Unit)?) {
     val state by traderViewModel.uiState.collectAsStateWithLifecycle()
 
     val historyControls = androidx.compose.runtime.remember(traderViewModel, state.currentSession) {
@@ -155,10 +154,7 @@ private fun TraderContent(traderViewModel: TraderViewModel) {
                     state = state,
                     onNavigateBack = { traderViewModel.navigateBack() },
                     onNavigateTo = { target -> traderViewModel.navigateTo(target) },
-                    onToggleLanguage = { traderViewModel.toggleLanguage() },
-                    onToggleTheme = { traderViewModel.toggleTheme() },
-                    onOpenScanner = { traderViewModel.setScannerSheetOpen(true) },
-                    onOpenPrinter = { traderViewModel.setPrinterSheetOpen(true) }
+                    onToggleLanguage = traderViewModel::toggleLanguage
                 )
             },
             bottomBar = {
@@ -618,8 +614,7 @@ private fun TraderContent(traderViewModel: TraderViewModel) {
                             UserProfileScreen(
                                 state = state,
                                 onSwitchUser = traderViewModel::switchUserSession,
-                                onToggleLanguage = traderViewModel::toggleLanguage,
-                                onToggleTheme = traderViewModel::toggleTheme,
+                                onSignOut = onSignOut,
                                 onOpenSettings = { traderViewModel.navigateTo(TraderScreen.BUSINESS_SETTINGS) }
                             )
                         }
@@ -627,12 +622,9 @@ private fun TraderContent(traderViewModel: TraderViewModel) {
                         TraderScreen.BUSINESS_SETTINGS -> {
                             BusinessSettingsScreen(
                                 state = state,
-                                onSwitchUser = traderViewModel::switchUserSession,
                                 onToggleLanguage = traderViewModel::toggleLanguage,
                                 onToggleTheme = traderViewModel::toggleTheme,
-                                onSelectPaperWidth = traderViewModel::selectPaperWidth,
-                                onOpenPrinterSheet = { traderViewModel.setPrinterSheetOpen(true) },
-                                onOpenProfile = { traderViewModel.navigateTo(TraderScreen.USER_PROFILE) }
+                                onOpenPrinterSheet = { traderViewModel.setPrinterSheetOpen(true) }
                             )
                         }
                     }

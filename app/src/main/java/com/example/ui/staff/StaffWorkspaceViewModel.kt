@@ -1198,9 +1198,10 @@ class StaffWorkspaceViewModel(
         clearTransientCredentials()
         clearListsImmediately()
 
-        // Disable new login until local purge result is known
+        // Drop the merchant workspace before I/O. Logout may still be waiting on the server.
         _uiState.update {
             it.copy(
+                phase = StaffWorkspacePhase.INITIALIZING,
                 isSubmitting = true,
                 activeCompany = null,
                 staffActor = null,

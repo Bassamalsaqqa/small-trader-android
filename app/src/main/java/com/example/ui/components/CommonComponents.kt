@@ -1,13 +1,6 @@
 package com.example.ui.components
 
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -34,11 +27,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
-import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.sizeIn
-import androidx.compose.material.icons.filled.ExpandLess
-import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -55,49 +43,35 @@ import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AccountCircle
-import androidx.compose.material.icons.filled.AddShoppingCart
 import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.BluetoothConnected
-import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.Language
-import androidx.compose.material.icons.filled.LightMode
-import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.People
 import androidx.compose.material.icons.filled.PointOfSale
 import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.filled.ShoppingCart
 import androidx.compose.material.icons.filled.Store
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.People
 import androidx.compose.material.icons.outlined.PointOfSale
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Badge
-import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -105,7 +79,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TextFieldColors
-import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -121,12 +94,9 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
@@ -160,10 +130,7 @@ fun SmallTraderTopBar(
     state: TraderUiState,
     onNavigateBack: () -> Unit,
     onNavigateTo: (TraderScreen) -> Unit,
-    onToggleLanguage: () -> Unit,
-    onToggleTheme: () -> Unit = {},
-    onOpenScanner: () -> Unit = {},
-    onOpenPrinter: () -> Unit = {}
+    onToggleLanguage: () -> Unit
 ) {
     val lang = state.language
     var accountOpen by remember { mutableStateOf(false) }
@@ -280,7 +247,7 @@ fun SmallTraderTopBar(
                                     TraderScreen.SUPPLIER_DETAIL -> "حساب المورد"
                                     TraderScreen.EXPENSES -> "المصاريف"
                                     TraderScreen.FINANCIAL_REPORTS -> "التقارير والصندوق"
-                                    TraderScreen.USER_PROFILE -> "الملف والصلاحيات"
+                                    TraderScreen.USER_PROFILE -> "حسابي"
                                     TraderScreen.BUSINESS_SETTINGS -> "إعدادات المتجر"
                                     TraderScreen.PRODUCT_DETAIL -> "تفاصيل الصنف"
                                     TraderScreen.RECEIPT -> "إيصال البيع"
@@ -300,7 +267,7 @@ fun SmallTraderTopBar(
                                     TraderScreen.SUPPLIER_DETAIL -> "Supplier Account"
                                     TraderScreen.EXPENSES -> "Expenses"
                                     TraderScreen.FINANCIAL_REPORTS -> "Reports & Cash"
-                                    TraderScreen.USER_PROFILE -> "Profile & Role"
+                                    TraderScreen.USER_PROFILE -> "My account"
                                     TraderScreen.BUSINESS_SETTINGS -> "Settings"
                                     TraderScreen.PRODUCT_DETAIL -> "Product Detail"
                                     TraderScreen.RECEIPT -> "Receipt"
@@ -383,273 +350,73 @@ fun SmallTraderTopBar(
             onNavigateTo = { destination ->
                 accountOpen = false
                 onNavigateTo(destination)
-            },
-            onToggleTheme = onToggleTheme,
-            onToggleLanguage = onToggleLanguage
+            }
         )
     }
 }
 
-/**
- * Focused Account & Fast Settings Modal Bottom Sheet (Round 2 Design System).
- *
- * Contains:
- * 1. Sheet header with explicit >=48dp dismiss X button and system-back dismissal.
- * 2. Real identity card (User name, role badge, store name and icon).
- * 3. 4 role-gated navigation rows:
- *    - Profile & Role (USER_PROFILE)
- *    - Store Settings (BUSINESS_SETTINGS)
- *    - Reports & Cash Drawer (FINANCIAL_REPORTS, Owner/Manager gated)
- *    - Operating Expenses (EXPENSES, Owner/Manager gated)
- *
- * Selecting any destination dismisses the sheet before navigation.
- * No duplicate operational menus, no printer configuration (solely in Settings),
- * and no tutorial/invented version subtitles.
- */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AccountBottomSheet(
     state: TraderUiState,
     onDismissRequest: () -> Unit,
-    onNavigateTo: (TraderScreen) -> Unit,
-    onToggleTheme: () -> Unit = {},
-    onToggleLanguage: () -> Unit = {}
+    onNavigateTo: (TraderScreen) -> Unit
 ) {
     val lang = state.language
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-
-    val initials = remember(state.currentSession.name) {
-        val parts = state.currentSession.name.trim().split(" ").filter { it.isNotBlank() }
-        when {
-            parts.size >= 2 -> "${parts[0].first()}${parts[1].first()}"
-            parts.isNotEmpty() && parts[0].length >= 2 -> parts[0].take(2)
-            parts.isNotEmpty() -> parts[0].take(1)
-            else -> "أك"
-        }
-    }
-
+    val session = state.currentSession
     ModalBottomSheet(
         onDismissRequest = onDismissRequest,
-        sheetState = sheetState,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
         containerColor = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
         modifier = Modifier.testTag("account_bottom_sheet")
     ) {
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 24.dp)
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
+                .padding(start = 16.dp, end = 16.dp, bottom = 16.dp)
         ) {
-            // Header Row: Title & Subtitle + Explicit Dismiss X (>= 48dp)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    Text(
-                        text = lang.tr("الحساب والإعدادات السريعة", "Account & Quick Access"),
-                        style = MaterialTheme.typography.titleMedium.copy(
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 17.sp
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f).testTag("account_sheet_identity_card")) {
+                    if (state.isScopeInvalidated) {
+                        Text(lang.tr("يرجى تسجيل الدخول مجدداً.", "Please sign in again."))
+                    } else {
+                        Text(
+                            session.name.ifBlank { lang.tr("حسابي", "My account") },
+                            style = MaterialTheme.typography.titleLarge
                         )
-                    )
-                    Text(
-                        text = lang.tr("إدارة الجلسة والوصول المباشر للمتجر", "Session management & direct store access"),
-                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                        val store = state.businessInfo.name(lang)
+                        if (store.isNotBlank()) {
+                            Text(store, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        if (session.isDemoSession) {
+                            Text(session.role.label(lang), style = MaterialTheme.typography.bodySmall)
+                        }
+                    }
                 }
-
                 IconButton(
                     onClick = onDismissRequest,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .testTag("account_sheet_close_button")
+                    modifier = Modifier.size(48.dp).testTag("account_sheet_close_button")
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Close,
-                        contentDescription = lang.tr("إغلاق", "Close"),
-                        modifier = Modifier.size(24.dp),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                    Icon(Icons.Default.Close, lang.tr("إغلاق", "Close"))
                 }
             }
-
-            HorizontalDivider(
-                thickness = 0.5.dp,
-                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
-            )
-
-            // Identity Header Card (Truthful session identity, role badge, store info)
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("account_sheet_identity_card")
-            ) {
-                Row(
-                    modifier = Modifier.padding(14.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(14.dp)
-                ) {
-                    Surface(
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
-                        modifier = Modifier.size(48.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Text(
-                                text = initials,
-                                style = MaterialTheme.typography.titleMedium.copy(
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                            )
-                        }
-                    }
-
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(3.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Text(
-                                text = state.currentSession.name,
-                                style = MaterialTheme.typography.titleSmall.copy(
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 15.sp
-                                ),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Surface(
-                                shape = RoundedCornerShape(6.dp),
-                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.8f),
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.2f))
-                            ) {
-                                Text(
-                                    text = state.currentSession.role.label(lang),
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.onPrimaryContainer
-                                    ),
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                )
-                            }
-                        }
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Store,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(15.dp)
-                            )
-                            Text(
-                                text = state.businessInfo.name(lang),
-                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
+            if (!state.isScopeInvalidated) {
+                HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                AccountNavigationRow(
+                    Icons.Default.AccountCircle, lang.tr("حسابي", "My account"), "account_sheet_profile_row"
+                ) { onNavigateTo(TraderScreen.USER_PROFILE) }
+                AccountNavigationRow(
+                    Icons.Default.Settings, lang.tr("إعدادات المتجر", "Store settings"), "account_sheet_settings_row"
+                ) { onNavigateTo(TraderScreen.BUSINESS_SETTINGS) }
+                if (session.canViewReports()) {
+                    AccountNavigationRow(
+                        Icons.Default.PointOfSale, lang.tr("التقارير وجرد الصندوق", "Reports and cash count"),
+                        "account_sheet_reports_row"
+                    ) { onNavigateTo(TraderScreen.FINANCIAL_REPORTS) }
                 }
-            }
-
-            // Section: Destination Navigation List (4 Role-gated rows in grouped card)
-            Text(
-                text = lang.tr("الأقسام والعمليات", "Sections & Operations"),
-                style = MaterialTheme.typography.labelMedium.copy(
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                ),
-                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
-            )
-
-            Surface(
-                shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column {
-                    // Row 1: Profile & Permissions
+                if (session.canManageExpenses()) {
                     AccountNavigationRow(
-                        icon = Icons.Default.AccountCircle,
-                        iconContainerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
-                        iconTint = MaterialTheme.colorScheme.primary,
-                        title = lang.tr("الملف الشخصي والصلاحيات", "Profile & Permissions"),
-                        subtitle = lang.tr("بيانات الدخول، وتحديد صلاحيات الكاشير", "Login details & cashier permissions"),
-                        testTag = "account_sheet_profile_row",
-                        onClick = { onNavigateTo(TraderScreen.USER_PROFILE) }
-                    )
-
-                    HorizontalDivider(
-                        thickness = 0.5.dp,
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
-                    )
-
-                    // Row 2: General Store Settings
-                    AccountNavigationRow(
-                        icon = Icons.Default.Settings,
-                        iconContainerColor = MaterialTheme.colorScheme.surfaceVariant,
-                        iconTint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        title = lang.tr("إعدادات المتجر العامة", "General Store Settings"),
-                        subtitle = lang.tr("الرقم الضريبي، سياسات الفواتير والهوية", "Tax number, invoice policies & identity"),
-                        testTag = "account_sheet_settings_row",
-                        onClick = { onNavigateTo(TraderScreen.BUSINESS_SETTINGS) }
-                    )
-
-                    // Row 3: Financial Reports & Cash Drawer (Role guarded)
-                    if (state.currentSession.canViewReports()) {
-                        HorizontalDivider(
-                            thickness = 0.5.dp,
-                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
-                        )
-                        AccountNavigationRow(
-                            icon = Icons.Default.PointOfSale,
-                            iconContainerColor = TraderTheme.financial.incomeContainer.copy(alpha = 0.5f),
-                            iconTint = TraderTheme.financial.income,
-                            title = lang.tr("التقارير المالية وحركة الصندوق", "Financial Reports & Cash Drawer"),
-                            subtitle = lang.tr("ملخص اليوم وجرد النقد", "Daily summary and cash count"),
-                            testTag = "account_sheet_reports_row",
-                            onClick = { onNavigateTo(TraderScreen.FINANCIAL_REPORTS) }
-                        )
-                    }
-
-                    // Row 4: Operating Expenses (Role guarded)
-                    if (state.currentSession.canManageExpenses()) {
-                        HorizontalDivider(
-                            thickness = 0.5.dp,
-                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
-                        )
-                        AccountNavigationRow(
-                            icon = Icons.Default.AccountBalanceWallet,
-                            iconContainerColor = TraderTheme.financial.debitContainer.copy(alpha = 0.5f),
-                            iconTint = TraderTheme.financial.debit,
-                            title = lang.tr("المصاريف وسندات الصرف", "Expenses & Payment Vouchers"),
-                            subtitle = lang.tr("تسجيل النثريات، المشتريات والمدفوعات", "Petty cash, purchases & pay-outs"),
-                            testTag = "account_sheet_expenses_row",
-                            onClick = { onNavigateTo(TraderScreen.EXPENSES) }
-                        )
-                    }
+                        Icons.Default.AccountBalanceWallet, lang.tr("المصاريف", "Expenses"), "account_sheet_expenses_row"
+                    ) { onNavigateTo(TraderScreen.EXPENSES) }
                 }
             }
         }
@@ -657,78 +424,22 @@ fun AccountBottomSheet(
 }
 
 @Composable
-private fun AccountNavigationRow(
-    icon: ImageVector,
-    iconContainerColor: Color,
-    iconTint: Color,
-    title: String,
-    subtitle: String,
-    testTag: String,
-    onClick: () -> Unit
-) {
+private fun AccountNavigationRow(icon: ImageVector, title: String, testTag: String, onClick: () -> Unit) {
     Surface(
         onClick = onClick,
         color = Color.Transparent,
-        modifier = Modifier
-            .fillMaxWidth()
-            .heightIn(min = 54.dp)
-            .testTag(testTag)
+        modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp).testTag(testTag)
     ) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
+            Modifier.padding(vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Row(
-                modifier = Modifier.weight(1f),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = iconContainerColor,
-                    modifier = Modifier.size(38.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = icon,
-                            contentDescription = null,
-                            tint = iconTint,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                }
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    Text(
-                        text = title,
-                        style = MaterialTheme.typography.bodyMedium.copy(
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 14.sp
-                        ),
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = subtitle,
-                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-
+            Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(title, modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
             Icon(
-                imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.outline,
-                modifier = Modifier.size(18.dp)
+                Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(18.dp)
             )
         }
     }

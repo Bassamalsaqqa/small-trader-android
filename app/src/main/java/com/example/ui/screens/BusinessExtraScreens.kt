@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -22,43 +21,35 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
-import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.BluetoothConnected
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DarkMode
-import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.LocalShipping
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Payments
-import androidx.compose.material.icons.filled.Person
-import androidx.compose.material.icons.filled.PersonSearch
 import androidx.compose.material.icons.filled.PointOfSale
 import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.Receipt
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.ShoppingBag
 import androidx.compose.material.icons.filled.Store
 import androidx.compose.material.icons.filled.Storefront
 import androidx.compose.material.icons.filled.SwitchAccount
 import androidx.compose.material.icons.filled.VerifiedUser
-import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -67,19 +58,16 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -87,23 +75,21 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import com.example.BuildConfig
 import com.example.model.AppLanguage
 import com.example.model.ExpenseCategory
 import com.example.model.ExpenseEntry
-import com.example.model.Product
 import com.example.model.TraderScreen
 import com.example.viewmodel.ReadStatus
-import com.example.model.UserRole
 import com.example.model.UserSession
 import com.example.model.WesternFormatters
 import com.example.ui.components.SelectAllNumericOutlinedTextField
@@ -111,15 +97,10 @@ import com.example.ui.components.StitchBadge
 import com.example.ui.components.StitchBadgeTone
 import com.example.ui.components.StitchBidiUtils
 import com.example.ui.components.StitchCard
-import com.example.ui.components.StitchPrimaryButton
-import com.example.ui.components.StitchTonalButton
 import com.example.ui.theme.MonoFontFamily
 import com.example.ui.theme.TraderTheme
 import com.example.viewmodel.TraderUiState
 import java.math.BigDecimal
-import com.example.data.mobile.merchantread.LiveShiftSummary
-import com.example.data.mobile.merchantread.LiveTreasurySummary
-import com.example.data.mobile.merchantread.TreasuryAccountItem
 import kotlin.math.abs
 
 /**
@@ -1629,35 +1610,59 @@ internal fun DemoReports(
     }
 }
 
+// Production maps unknown role labels to cashier and repeats the business as the branch.
+// Only demo users have a role and branch suitable for display here.
 @Composable
-private fun ReportMetricRow(
-    label: String,
-    value: String,
-    valueColor: Color,
-    boldValue: Boolean = false
-) {
+private fun BusinessDetails(state: TraderUiState, showContacts: Boolean) {
+    val lang = state.language
+    val business = state.businessInfo
+    val session = state.currentSession
+    val name = business.name(lang)
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 3.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
+        Icon(Icons.Default.Storefront, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
         Text(
-            text = label,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.weight(1f)
-        )
-        Spacer(modifier = Modifier.width(12.dp))
-        Text(
-            text = value,
-            style = MaterialTheme.typography.bodyMedium.copy(
-                fontWeight = if (boldValue) FontWeight.Bold else FontWeight.SemiBold
-            ),
-            color = valueColor
+            text = name.ifBlank { lang.tr("اسم المتجر غير متاح", "Business name unavailable") },
+            style = MaterialTheme.typography.titleMedium
         )
     }
+    val branch = session.branch(lang)
+    if (session.isDemoSession && branch.isNotBlank() && branch != name) {
+        Text(branch, style = MaterialTheme.typography.bodyMedium)
+    }
+    val code = business.defaultCurrency.trim()
+    val currency = if (code.isEmpty()) lang.tr("غير متاحة", "Unavailable") else "\u2066$code\u2069"
+    Text(
+        text = lang.tr("العملة الأساسية", "Base currency") + " · " + currency,
+        modifier = Modifier.fillMaxWidth(),
+        style = MaterialTheme.typography.bodyLarge
+    )
+    if (showContacts && business.phone.isNotBlank()) {
+        Text(
+            text = lang.tr("الهاتف", "Phone") + " · \u2066${business.phone}\u2069",
+            style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.testTag("settings_phone_text")
+        )
+    }
+    if (showContacts && business.taxNumber.isNotBlank()) {
+        Text(
+            text = lang.tr("الرقم الضريبي", "Tax ID") + " · \u2066${business.taxNumber}\u2069",
+            style = MaterialTheme.typography.bodyMedium,
+            modifier = Modifier.testTag("settings_tax_id_text")
+        )
+    }
+}
+
+@Composable
+private fun AppVersion(lang: AppLanguage) {
+    Text(
+        text = lang.tr("إصدار التطبيق", "App version") +
+            " \u2066${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})\u2069",
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
 }
 
 // ============================================================================
@@ -1668,16 +1673,11 @@ private fun ReportMetricRow(
 fun UserProfileScreen(
     state: TraderUiState,
     onSwitchUser: (UserSession) -> Unit,
-    onToggleLanguage: () -> Unit = {},
-    onToggleTheme: () -> Unit = {},
-    onOpenSettings: () -> Unit = {}
+    onSignOut: (() -> Unit)? = null,
+    onOpenSettings: (() -> Unit)? = null
 ) {
     val lang = state.language
     val session = state.currentSession
-    val business = state.businessInfo
-    val financial = TraderTheme.financial
-    var showAdvancedDetails by rememberSaveable { mutableStateOf(false) }
-
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -1686,204 +1686,59 @@ fun UserProfileScreen(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // 1. Identity Header Hero Card (Card-Contained)
         item {
-            Card(
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(14.dp)
-                    ) {
-                        Surface(
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.primaryContainer,
-                            modifier = Modifier.size(56.dp)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                val initials = session.name.split(" ")
-                                    .take(2)
-                                    .mapNotNull { it.firstOrNull()?.toString() }
-                                    .joinToString("")
-                                    .ifEmpty { "أك" }
-                                Text(
-                                    text = initials,
-                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer
-                                )
-                            }
-                        }
-
-                        Column(modifier = Modifier.weight(1f)) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Text(
-                                    text = session.name,
-                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                StitchBadge(
-                                    text = session.role.label(lang),
-                                    tone = if (session.role == UserRole.OWNER) StitchBadgeTone.PRIMARY else StitchBadgeTone.NEUTRAL
-                                )
-                            }
-                            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                                Text(
-                                    text = "@${session.username}",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                    }
-
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Storefront,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(18.dp)
+            StitchCard(modifier = Modifier.testTag("profile_security_session_preview_card")) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (state.isScopeInvalidated) {
+                        Text(lang.tr("يرجى تسجيل الدخول مجدداً.", "Please sign in again."))
+                    } else {
+                        Text(
+                            text = if (session.isDemoSession) lang.tr("حساب تجريبي", "Demo account")
+                                else lang.tr("الحساب الحالي", "Signed in as"),
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Text(
-                            text = "${business.name(lang)} • ${session.branch(lang)}",
-                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                            color = MaterialTheme.colorScheme.onSurface
+                            text = session.name.ifBlank { lang.tr("الاسم غير متاح", "Name unavailable") },
+                            style = MaterialTheme.typography.titleLarge
                         )
+                        if (session.isDemoSession) {
+                            StitchBadge(text = session.role.label(lang))
+                        }
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        BusinessDetails(state, showContacts = false)
                     }
                 }
             }
         }
 
-        // 2. Operational Role & Scope Summary Card
-        item {
-            Card(
-                shape = RoundedCornerShape(12.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+        if (session.isDemoSession && !state.isScopeInvalidated) item {
+            var expanded by rememberSaveable { mutableStateOf(false) }
+            StitchCard(contentPadding = PaddingValues(8.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(
+                        onClick = { expanded = !expanded },
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
                     ) {
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
-                            modifier = Modifier.size(32.dp)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Default.VerifiedUser,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                        }
+                        Icon(Icons.Default.SwitchAccount, contentDescription = null)
+                        Spacer(Modifier.width(8.dp))
                         Text(
-                            text = lang.tr("نطاق الصلاحيات التشغيلية", "Operational Role & Scope"),
-                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                            color = MaterialTheme.colorScheme.onSurface
+                            text = if (expanded) lang.tr("إخفاء المستخدمين التجريبيين", "Hide demo users")
+                                else lang.tr("تبديل المستخدم التجريبي", "Switch demo user"),
+                            style = MaterialTheme.typography.bodyLarge
                         )
                     }
-
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = when (session.role) {
-                            UserRole.OWNER, UserRole.MANAGER -> financial.incomeContainer
-                            UserRole.CASHIER -> MaterialTheme.colorScheme.surfaceVariant
-                        }
-                    ) {
-                        Text(
-                            text = when (session.role) {
-                                UserRole.OWNER -> lang.tr("صلاحيات إدارية كاملة", "Full Owner Administrative Access")
-                                UserRole.MANAGER -> lang.tr("صلاحيات إدارة المبيعات والمخزون", "Sales & Inventory Management Access")
-                                UserRole.CASHIER -> lang.tr("صلاحيات نقطة البيع والتحصيل", "Cashier POS & Collection Access")
-                            },
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = when (session.role) {
-                                UserRole.OWNER, UserRole.MANAGER -> financial.income
-                                UserRole.CASHIER -> MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                        )
-                    }
-
-
-                    // Quick Scope Badges
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-                        ) {
-                            Text(
-                                text = lang.tr("إدارة الفواتير", "Invoicing"),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                            )
-                        }
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-                        ) {
-                            Text(
-                                text = if (session.canViewReports()) lang.tr("تسوية الوردية", "Shift Reconciliation") else lang.tr("وردية كاشير", "Cashier Shift"),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                            )
-                        }
-                        if (session.canManageSuppliers()) {
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-                            ) {
-                                Text(
-                                    text = lang.tr("سداد الموردين", "Suppliers"),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                )
-                            }
-                        }
-                        if (session.canViewReports()) {
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-                            ) {
-                                Text(
-                                    text = lang.tr("التقارير الشاملة", "Full Reports"),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    if (expanded) {
+                        Column(Modifier.testTag("demo_role_switcher_card")) {
+                            state.availableUsers.filter { it.isDemoSession }.forEach { user ->
+                                FilterChip(
+                                    selected = session.id == user.id,
+                                    onClick = { onSwitchUser(user) },
+                                    label = { Text("${user.name} (${user.role.label(lang)})") },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("switch_role_${user.id}")
                                 )
                             }
                         }
@@ -1891,169 +1746,107 @@ fun UserProfileScreen(
                 }
             }
         }
-
-        // 3. Session & Terminal Info Card
-        item {
-            Card(
-                shape = RoundedCornerShape(12.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("profile_security_session_preview_card")
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = lang.tr("بيانات الجلسة والتشغيل", "Session & System Information"),
-                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
-                        )
-
-                    }
-
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-
-                    ReportMetricRow(
-                        label = lang.tr("العملة المعتمدة", "Base Currency"),
-                        value = "₪ (${business.defaultCurrency})",
-                        valueColor = MaterialTheme.colorScheme.onSurface
-                    )
-                    ReportMetricRow(
-                        label = lang.tr("إصدار الواجهة", "UI Version"),
-                        value = com.example.BuildConfig.VERSION_NAME,
-                        valueColor = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
+        if (!state.isScopeInvalidated && onOpenSettings != null) item {
+            TextButton(
+                onClick = onOpenSettings,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("profile_open_settings")
+            ) { Text(lang.tr("إعدادات المتجر", "Store settings")) }
         }
-
-        // 4. Collapsible Advanced Permissions & Diagnostics Details
-        item {
-            Card(
-                shape = RoundedCornerShape(12.dp),
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
-                ),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(14.dp)) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { showAdvancedDetails = !showAdvancedDetails },
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.SwitchAccount,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Text(
-                                text = lang.tr("تفاصيل الصلاحيات وأداة التبديل", "Permission Details & Role Switcher"),
-                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                        }
-                        TextButton(
-                            onClick = { showAdvancedDetails = !showAdvancedDetails },
-                            modifier = Modifier.heightIn(min = 48.dp)
-                        ) {
-                            Text(
-                                text = if (showAdvancedDetails) lang.tr("إخفاء", "Hide") else lang.tr("عرض", "Show"),
-                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold)
-                            )
-                        }
-                    }
-
-                    if (showAdvancedDetails) {
-                        Spacer(modifier = Modifier.height(8.dp))
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-                        Spacer(modifier = Modifier.height(8.dp))
-
-                        // Demo Role Switcher
-                        Column(
-                            modifier = Modifier.testTag("demo_role_switcher_card"),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Text(
-                                text = lang.tr("تبديل الدور النشط:", "Active Role Switcher:"),
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                text = lang.tr(
-                                    "معاينة الفروق الميدانية بين صلاحيات المالك والكاشير داخل النظام.",
-                                    "Inspect field differences between Owner and Cashier permissions in the system."
-                                ),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                state.availableUsers.forEach { user ->
-                                    FilterChip(
-                                        selected = state.currentSession.id == user.id,
-                                        onClick = { onSwitchUser(user) },
-                                        label = {
-                                            Text("${user.name} (${user.role.label(lang)})")
-                                        },
-                                        modifier = Modifier
-                                            .heightIn(min = 48.dp)
-                                            .testTag("switch_role_${user.id}")
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+        if (!session.isDemoSession && !state.isScopeInvalidated && onSignOut != null) item {
+            ProfileSignOut(state, onSignOut)
         }
+        item { AppVersion(lang) }
     }
 }
 
 @Composable
-private fun PermissionRow(
-    label: String,
-    allowed: Boolean,
-    lang: AppLanguage
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 3.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier
-                .weight(1f)
-                .padding(end = 8.dp)
-        )
-        StitchBadge(
-            text = if (allowed) lang.tr("مسموح", "Allowed") else lang.tr("مقيد", "Restricted"),
-            tone = if (allowed) StitchBadgeTone.SUCCESS else StitchBadgeTone.NEUTRAL
+private fun ProfileSignOut(state: TraderUiState, onSignOut: () -> Unit) {
+    val lang = state.language
+    val busy = state.isSubmittingSale || state.isActionBusy || state.isOfflineSyncing || state.isResumingDraft ||
+        state.isSupplierPaymentSubmitting || state.isCustomerPaymentSubmitting ||
+        state.isShiftCloseSubmitting || state.submittingPurchaseFormId != null
+    var confirming by remember(state.currentSession) { mutableStateOf(false) }
+    val label = lang.tr("تسجيل الخروج", "Sign out")
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        OutlinedButton(
+            onClick = { confirming = true },
+            enabled = !busy,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("profile_sign_out")
+        ) { Text(label) }
+        if (busy) {
+            Text(
+                lang.tr("انتظر انتهاء العملية ثم سجّل الخروج.", "Wait for the current action to finish before signing out."),
+                style = MaterialTheme.typography.bodySmall
+            )
+        }
+    }
+    if (confirming) {
+        AlertDialog(
+            onDismissRequest = { confirming = false },
+            text = {
+                // Scroll the heading with the warnings so the actions stay reachable in short windows.
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        lang.tr("تسجيل الخروج من هذا الجهاز؟", "Sign out on this device?"),
+                        style = MaterialTheme.typography.titleLarge,
+                        modifier = Modifier.semantics { heading() }
+                    )
+                    if (state.savedDrafts.isNotEmpty()) {
+                        val count = "\u2066${state.savedDrafts.size}\u2069"
+                        Text(lang.tr(
+                            "ستفقد مسودات البيع المحفوظة في هذه الجلسة ($count).",
+                            "Saved sale drafts from this session ($count) will be lost."
+                        ), fontWeight = FontWeight.Bold)
+                    }
+                    Text(if (state.basket.isNotEmpty() && !state.isPaymentUnverifiedHold) {
+                        lang.tr("ستفقد السلة الحالية وأي تعديلات غير محفوظة.", "Your current basket and unsaved edits will be lost.")
+                    } else {
+                        lang.tr("ستفقد أي تعديلات غير محفوظة.", "Any unsaved edits will be lost.")
+                    })
+                    val pending = state.offlineQueue?.count ?: 0
+                    if (state.offlineQueueUnavailable) {
+                        Text(lang.tr("تعذّر التحقق من المبيعات المعلّقة.", "Could not check pending sales."))
+                    } else if (pending > 0) {
+                        val count = "\u2066$pending\u2069"
+                        Text(lang.tr(
+                            "ستبقى المبيعات المعلّقة ($count) على هذا الجهاز.",
+                            "Pending sales ($count) will stay on this device."
+                        ))
+                    }
+                    if (state.isPaymentUnverifiedHold) {
+                        Text(lang.tr("تحقّق من البيع السابق ولا تسجّله مرة أخرى.", "Check the previous sale. Do not enter it again."))
+                    }
+                    if (state.isPaymentUnverifiedHold || state.offlineQueueUnavailable || pending > 0) {
+                        Text(lang.tr(
+                            "لمراجعة المبيعات، سجّل الدخول مجددًا بنفس الحساب والمتجر.",
+                            "Sign back in to the same account and store to review sales."
+                        ))
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { confirming = false },
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("profile_sign_out_cancel")
+                ) {
+                    Text(lang.tr("إلغاء", "Cancel"))
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (confirming && !busy) {
+                            confirming = false
+                            onSignOut()
+                        }
+                    },
+                    enabled = !busy,
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("profile_sign_out_confirm")
+                ) { Text(label) }
+            }
         )
     }
 }
@@ -2065,16 +1858,12 @@ private fun PermissionRow(
 @Composable
 fun BusinessSettingsScreen(
     state: TraderUiState,
-    onSwitchUser: (UserSession) -> Unit,
-    onToggleLanguage: () -> Unit = {},
-    onToggleTheme: () -> Unit = {},
-    onSelectPaperWidth: (Int) -> Unit = {},
+    onToggleLanguage: () -> Unit,
+    onToggleTheme: () -> Unit,
     onOpenPrinterSheet: () -> Unit = {},
-    onOpenProfile: () -> Unit = {},
     onResetDemoData: (() -> Unit)? = null
 ) {
     val lang = state.language
-    val b = state.businessInfo
     val session = state.currentSession
     val financial = TraderTheme.financial
     var showResetDialog by remember { mutableStateOf(false) }
@@ -2087,263 +1876,76 @@ fun BusinessSettingsScreen(
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // 1. Store Header Hero Card (Card-Contained)
-        // Clean layout: removes duplicate branch context, unsupported active pill, and enforces Western LTR numeric formatting
         item {
-            Card(
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = MaterialTheme.colorScheme.primaryContainer,
-                            modifier = Modifier.size(44.dp)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Default.Storefront,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    modifier = Modifier.size(24.dp)
-                                )
-                            }
-                        }
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(
-                                text = b.name(lang),
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                text = session.branch(lang),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Text(
-                                text = lang.tr("هاتف:", "Phone:"),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                                Text(
-                                    text = b.phone,
-                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoFontFamily),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.testTag("settings_phone_text")
-                                )
-                            }
-                        }
-                        Text("•", color = MaterialTheme.colorScheme.outlineVariant)
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Text(
-                                text = lang.tr("الرقم الضريبي:", "Tax ID:"),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                                Text(
-                                    text = b.taxNumber,
-                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoFontFamily),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.testTag("settings_tax_id_text")
-                                )
-                            }
-                        }
-                    }
-
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Payments,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Text(
-                                    text = lang.tr("العملة المعتمدة: ₪ (${b.defaultCurrency})", "Base Currency: ₪ (${b.defaultCurrency})"),
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                            }
-                        }
-                        Text(
-                            text = lang.tr("الرئيسية", "Primary"),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+            StitchCard {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (state.isScopeInvalidated) {
+                        Text(lang.tr("يرجى تسجيل الدخول مجدداً.", "Please sign in again."))
+                    } else {
+                        BusinessDetails(state, showContacts = true)
                     }
                 }
             }
         }
 
-        // 2. Group 1: Display Preferences (Grouped Native Preference Rows)
         item {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
-                    text = lang.tr("تفضيلات الواجهة", "Display Preferences"),
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    text = lang.tr("العرض على هذا الجهاز", "Display on this device"),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.padding(horizontal = 4.dp)
                 )
-
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
+                StitchCard(contentPadding = PaddingValues(0.dp)) {
                     Column {
-                        // Dark Mode Row - Whole row toggleable, child Switch with no duplicate handler
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable(onClick = onToggleTheme)
-                                .padding(horizontal = 16.dp, vertical = 14.dp)
-                                .testTag("settings_theme_chip"),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                                .testTag("settings_theme_chip")
+                                .toggleable(
+                                    value = state.isDarkTheme,
+                                    role = Role.Switch,
+                                    onValueChange = { onToggleTheme() }
+                                )
+                                .heightIn(min = 48.dp)
+                                .padding(horizontal = 16.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Row(
-                                modifier = Modifier.weight(1f),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = MaterialTheme.colorScheme.surfaceVariant,
-                                    modifier = Modifier.size(40.dp)
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Icon(
-                                            imageVector = if (state.isDarkTheme) Icons.Default.DarkMode else Icons.Default.LightMode,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(20.dp)
-                                        )
-                                    }
-                                }
-                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Text(
-                                        text = lang.tr("الوضع الداكن", "Dark Mode"),
-                                        style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                    Text(
-                                        text = if (state.isDarkTheme) {
-                                            lang.tr("الوضع الداكن مفعل حالياً", "Dark Mode is currently active")
-                                        } else {
-                                            lang.tr("الوضع الفاتح مفعل حالياً", "Light Mode is currently active")
-                                        },
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
-                            // Switch child has onCheckedChange = null to prevent duplicate handling
-                            Switch(
-                                checked = state.isDarkTheme,
-                                onCheckedChange = null
+                            Icon(
+                                imageVector = if (state.isDarkTheme) Icons.Default.DarkMode else Icons.Default.LightMode,
+                                contentDescription = null
                             )
+                            Text(
+                                text = lang.tr("الوضع الداكن", "Dark mode"),
+                                modifier = Modifier.weight(1f),
+                                style = MaterialTheme.typography.bodyLarge
+                            )
+                            Switch(checked = state.isDarkTheme, onCheckedChange = null)
                         }
 
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-
-                        // Language Row
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 14.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                                .testTag("settings_language_chip")
+                                .clickable(role = Role.Button, onClick = onToggleLanguage)
+                                .heightIn(min = 48.dp)
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Row(
-                                modifier = Modifier.weight(1f),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Surface(
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = MaterialTheme.colorScheme.surfaceVariant,
-                                    modifier = Modifier.size(40.dp)
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Icon(
-                                            imageVector = Icons.Default.Language,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(20.dp)
-                                        )
-                                    }
-                                }
-                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Text(
-                                        text = lang.tr("لغة الواجهة", "Display Language"),
-                                        style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                    Text(
-                                        text = lang.tr("اللغة الحالية: العربية", "Current Language: English"),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
-                            OutlinedButton(
-                                onClick = onToggleLanguage,
-                                shape = RoundedCornerShape(8.dp),
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .testTag("settings_language_chip")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Language,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
+                            Icon(Icons.Default.Language, contentDescription = null)
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    text = lang.tr("لغة التطبيق · العربية", "App language · English"),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
-                                Spacer(modifier = Modifier.width(6.dp))
                                 Text(
                                     text = lang.tr("تبديل إلى الإنجليزية", "Switch to Arabic"),
-                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold)
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = MaterialTheme.colorScheme.primary
                                 )
                             }
                         }
@@ -2434,80 +2036,33 @@ fun BusinessSettingsScreen(
             }
         }
 
-        // 4. Group 3: System & Runtime Environment & In-Memory Reset
         item {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    text = lang.tr("النظام وبيئة التشغيل", "System & Runtime"),
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(horizontal = 4.dp)
-                )
+            StitchCard {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    AppVersion(lang)
 
-                Card(
-                    shape = RoundedCornerShape(12.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            verticalAlignment = Alignment.Top
+                    if (onResetDemoData != null) {
+                        OutlinedButton(
+                            onClick = { showResetDialog = true },
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                contentColor = MaterialTheme.colorScheme.error
+                            ),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
                         ) {
-                            Surface(
-                                shape = RoundedCornerShape(10.dp),
-                                color = MaterialTheme.colorScheme.surfaceVariant,
-                                modifier = Modifier.size(40.dp)
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Default.Info,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                }
-                            }
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Text(
-                                    text = lang.tr("التاجر الصغير — الإصدار 1.1", "Small Trader — v1.1"),
-                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                            }
-                        }
-
-                        if (onResetDemoData != null) {
-                            OutlinedButton(
-                                onClick = { showResetDialog = true },
-                                shape = RoundedCornerShape(10.dp),
-                                colors = ButtonDefaults.outlinedButtonColors(
-                                    contentColor = MaterialTheme.colorScheme.error
-                                ),
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(min = 48.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Refresh,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = lang.tr("إعادة ضبط البيانات المحلية", "Reset Local Session Data"),
-                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
-                                )
-                            }
+                            Icon(
+                                imageVector = Icons.Default.Refresh,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = lang.tr("إعادة ضبط البيانات المحلية", "Reset Local Session Data"),
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
+                            )
                         }
                     }
                 }

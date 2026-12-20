@@ -237,7 +237,14 @@ fun AuthenticatedTraderApp(
                             if (com.example.BuildConfig.OFFLINE_OWNER_PILOT) {
                                 OfflinePilotControls(trader.repository, trader.model)
                             }
-                            SmallTraderApp(traderViewModel = trader.model)
+                            SmallTraderApp(traderViewModel = trader.model, onSignOut = {
+                                if (workspace.entry === trader && !staffViewModel.uiState.value.isSubmitting &&
+                                    staffViewModel.getCoordinator() === identity.coordinator &&
+                                    identity.coordinator.currentGeneration == identity.generation
+                                ) {
+                                    staffViewModel.logout()
+                                }
+                            })
                         }
                     } else {
                         Box(
