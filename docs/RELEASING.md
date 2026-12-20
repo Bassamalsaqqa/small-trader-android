@@ -4,7 +4,7 @@ Use the private release record to match `com.aistudio.smalltrader.psdukx`, the s
 
 ## 1. Current Identity & Outbox Upgrade Rules
 
-The [private candidate](../README.md#current-release--verification-reality) follows signed 1.4.14 (20). Check the installed version and certificate SHA-256 `97cf2b6a04223f59903a502d252986705ccca610bf01ddd737954357ecd328fc`. Debug and release signatures differ. **Keep the installation and its data.** Only upgrade in place with the matching signer and a higher code. Stop on a mismatch. Never uninstall, downgrade, clear data or discard pending work. Ship a higher compatible version for a correction.
+Check the [version pair](../README.md#current-release--verification-reality), installed version and certificate SHA-256 `97cf2b6a04223f59903a502d252986705ccca610bf01ddd737954357ecd328fc`. Debug and release signatures differ. **Upgrade in place only.** Stop unless the signer matches and the code increases. Never uninstall, downgrade, clear data or discard pending work. Corrections require a higher compatible version.
 
 ## 2. Six-Step Release Procedure
 
@@ -16,6 +16,7 @@ The [private candidate](../README.md#current-release--verification-reality) foll
    ./gradlew :app:lintRelease :app:assembleRelease
    apk=app/build/outputs/apk/release/app-release.apk
    apksigner verify --verbose --print-certs "$apk"
+   apkanalyzer apk summary "$apk"
    sha256sum "$apk"
    ```
 4. On an approved test device, record the installed predecessor, signer, pending IDs and counts privately. Use a disposable business. Test the actual predecessor. If it differs from signed code 20, also test code 20 on a separate approved installation. Upgrade in place with `adb install -r "$apk"`. Check Keystore, Room migrations, pending records and auth locks. Restart offline, reauthenticate and reconnect. Verify one invoice, one intended payment and one stock effect for a single stock line. Repeat a lost acknowledgement without creating a second transaction.
@@ -45,5 +46,5 @@ Use a registered customer in a disposable test company. Repeat in Arabic and Eng
 
 1. At cash checkout, enter 4.37 ILS against a 12.50 ILS sale. Full cash confirmation stays disabled. Choose the customer and review the partial payment. Check the customer name, 4.37 received and 8.13 due. Cancel and verify the basket and cash entry remain intact.
 2. Confirm once. Match the receipt to one posted invoice, one cash payment and one inventory issue for the single stock line. Check that receivables increase by 8.13 and that the next sale uses refreshed credit capacity.
-3. Exercise a lost reply with the paired test harness. Check the original event after restart. Replaying that event must return the existing invoice and payment without further stock or ledger changes. Keep an uncertain sale on hold until its status is verified.
+3. In the paired harness, drop the reply after commit. After restart, confirm the status check sends no POST. Replay separately. Verify the same invoice and payment without further stock or ledger changes. Keep unresolved sales on hold.
 4. Verify that walk-ins, a disconnected device, an unknown balance with a configured limit, and a remainder over that limit cannot use partial settlement. Test exact payment, change and full credit separately. Offline capture still requires full cash.

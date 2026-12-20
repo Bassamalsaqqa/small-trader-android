@@ -4,9 +4,15 @@ An Arabic-first Kotlin and Compose client for [Account](https://github.com/Bassa
 
 ## Current Release & Verification Reality
 
-**1.4.15 (21)** is a private release candidate following **1.4.14 (20)**, merged at `14f5e2ff`. Check the signed artifact, exact source and tested API pair against the owner's private receipt. The b1.5 Account release merged at `9fcea743`. Online sales and recovery were available there. Offline sales and subscription enforcement stayed off. Check effective server flags for each installation. Install the compatible Account backend before distributing code 21. Creating products requires public unit IDs and durable replay of the original response. The b1.5 backend lacks that guarantee.
+Deploy and verify Account **b1.6** before distributing **1.4.15 (21)**. Product creation requires public unit IDs and replay protection.
 
-On a phone holding unsent work, keep the current installation and its data. Verify the signer before upgrading. [Physical acceptance](https://github.com/Bassamalsaqqa/small-trader-android/issues/26) requires a real device. Camera scanning, Bluetooth printing, mobile discounts and shift closure remain unavailable.
+The previous verified pair, **1.4.14 (20)** (`14f5e2ff`) and b1.5 (`9fcea743`), supported online sales and recovery. Offline sales and subscription enforcement were off. Recheck server flags.
+
+Before upgrading in place, match `git rev-parse HEAD`, [version and code](app/build.gradle.kts), API pair, APK hash and signer to the owner’s private receipt.
+
+**Check sale status** is read-only. If the server confirms no record, verify the amount before choosing **Retry original sale**. Never collect cash twice. Ask a manager to resolve persistent authentication locks. Never clear app data.
+
+[Physical acceptance](https://github.com/Bassamalsaqqa/small-trader-android/issues/26) requires separate real-device testing. Camera scanning, Bluetooth printing, mobile discounts and shift closure remain unavailable.
 
 | To do this | Start here |
 |---|---|

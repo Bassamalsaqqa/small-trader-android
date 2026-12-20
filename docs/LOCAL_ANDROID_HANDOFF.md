@@ -40,6 +40,6 @@ A blank or invalid origin shows setup. Demo requires an explicit debug entry. Th
 
 ## Protect work during troubleshooting
 
-- A session belongs to one company, actor and device. Keystore protects session data under `noBackupFilesDir`. Authentication denial can lock pending work. Reauthenticate in the original scope.
+- Keystore protects sessions under `noBackupFilesDir`. Reauthenticate with the same company, actor and device. A manager must resolve persistent authentication locks.
 - Room v3 migrates v1 → v2 → v3 in place. Keep encrypted event bytes, stable references, receipts and locks. Never clear storage to resolve a failed migration, signature mismatch or missing key. Follow the [upgrade procedure](RELEASING.md).
 - V1 serves sign-in, bootstrap, catalogue, documents and settlements. V2 owns online sale delivery and the gated offline path. Inspect [surface coverage](SURFACE_COVERAGE.md) before inferring support from a route or a demo.
