@@ -867,6 +867,37 @@ class PaymentOperationDurabilityAndRecoveryTest {
     }
 
     @Test
+    fun delayedStatementCannotReplaceTheAmountInTheAppCollectionDialog() {
+        server!!.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest) = MockResponse().setResponseCode(404).setBody("{}")
+        }
+        val db = OutboxDatabase.buildDatabase(context, dbFile.absolutePath, allowMainThreadQueries = true)
+        try {
+            val repo = newRepo(RoomMerchantCommandStore(db, cryptoEngine))
+            val vm = TraderViewModel(repo)
+            val party = Customer(customerA.value, "زبون", "Customer", balanceExact = BigDecimal("300"))
+            vm.openPaymentCollectionForCustomer(party)
+            composeTestRule.setContent { com.example.SmallTraderApp(vm) }
+            val amount = composeTestRule.onNodeWithTag("payment_amount_input")
+            amount.performScrollTo().performTextReplacement("80")
+            val field = ProductionTraderRepository::class.java.getDeclaredField("_customerTransactionsFlow")
+            field.isAccessible = true
+            @Suppress("UNCHECKED_CAST")
+            val history = field.get(repo) as kotlinx.coroutines.flow.MutableStateFlow<List<CustomerTransaction>>
+            history.value = listOf(CustomerTransaction("txn", party.id, "2026-11-01", "فاتورة", "Invoice",
+                debitExact = BigDecimal("300"), creditExact = BigDecimal.ZERO, runningBalanceExact = BigDecimal("300"), note = ""))
+            composeTestRule.waitUntil(5_000) {
+                org.robolectric.shadows.ShadowLooper.idleMainLooper()
+                vm.uiState.value.customerTransactions.isNotEmpty()
+            }
+            composeTestRule.waitForIdle()
+            amount.assertTextContains("80")
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
     fun supplierCreditIsIncludedInTheResultOfAnAdditionalPayment() {
         var supplier by mutableStateOf(Supplier(supplierA.value, "مورد", "Supplier",
             balanceOwedExact = BigDecimal.ZERO, advancesExact = BigDecimal("50.00")))

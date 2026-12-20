@@ -158,6 +158,63 @@ class PaymentPrecisionAndRefreshContractTest {
     """.trimIndent()
 
     @Test
+    fun verifyPendingPaymentNeedsNoDirectoryEntryAndNeverPostsEvenAfterAuthoritativeNotFound() = runBlocking {
+        for (supplier in listOf(true, false)) {
+            val form = if (supplier) "supplier_payment" else "customer_payment"
+            val field = if (supplier) "supplier_id" else "customer_id"
+            val party = if (supplier) supplierA.value else customerA.value
+            val store = InMemoryMerchantCommandStore()
+            var posts = 0
+            var lookups = 0
+            var phase = "conflict"
+            var originalKey = ""
+            val receipt = """{"id":"R-23","$field":"$party","amount_exact":"12.340000","currency":"ILS","allocations":[]}"""
+            val transport = object : ReadClientTransport {
+                override fun execute(request: TransportRequest): TransportResponse {
+                    if (request.method == HttpMethod.POST) {
+                        posts++
+                        originalKey = request.headers.getValue("Idempotency-Key")
+                        return TransportResponse(201, mapOf("IDEMPOTENCY-key" to "another"), receipt)
+                    }
+                    if (!request.path.endsWith("/receipts/status")) return TransportResponse(404, emptyMap(), "{}")
+                    lookups++
+                    val key = request.queryParams.getValue("idempotency_key")
+                    check(key == originalKey)
+                    return when (phase) {
+                        "missing" -> TransportResponse(404, emptyMap(), """{"error":{"code":"NOT_FOUND","message":"Not found"}}""")
+                        "wrong" -> TransportResponse(200, emptyMap(), """{"status":"completed","idempotency_key":"$key","command_type":"$form","result":${receipt.replace(party, "another-party")}}""")
+                        "approved" -> TransportResponse(200, emptyMap(), """{"status":"completed","idempotency_key":"$key","command_type":"$form","result":$receipt}""")
+                        else -> TransportResponse(503, emptyMap(), "{}")
+                    }
+                }
+            }
+            val writer = newRepo(transport, commandStore = store)
+            val operation = writer.getDraftOperationId(form)
+            val payment = if (supplier) writer.recordSupplierPayment(party, BigDecimal("12.34"), "Test", ownerSession, operation, cashAccountA.value, "2026-11-28")
+                else writer.recordCustomerPayment(party, BigDecimal("12.34"), "Test", operation, cashAccountA.value, "2026-11-28")
+            assertTrue("A conflicting acknowledgement cannot rotate $form", payment.isFailure)
+            val reader = newRepo(transport, commandStore = store)
+            val automaticLookups = lookups
+            assertEquals(operation, reader.getDraftOperationId(form))
+            assertEquals(CommandStatus.UNKNOWN_ACK, store.findCommand(companyA.value, actorA.value, deviceA.value, originalKey)?.status)
+            assertTrue(reader.verifyPendingPayment(form, "unrelated").isFailure)
+            assertEquals(automaticLookups, lookups)
+            phase = "missing"
+            assertFalse(reader.verifyPendingPayment(form, operation).getOrThrow())
+            assertEquals(operation, reader.getDraftOperationId(form))
+            phase = "wrong"
+            assertTrue(reader.verifyPendingPayment(form, operation).isFailure)
+            assertEquals(operation, reader.getDraftOperationId(form))
+            phase = "approved"
+            assertTrue(reader.verifyPendingPayment(form, operation).getOrThrow())
+            assertFalse(reader.isDraftRecovering(form))
+            assertNotEquals(operation, reader.getDraftOperationId(form))
+            assertEquals(1, posts)
+            assertEquals(automaticLookups + 3, lookups)
+        }
+    }
+
+    @Test
     fun onlyProofForTheSubmittedPaymentCanCompleteOrRotateItsOperation() = runBlocking {
         for (supplier in listOf(false, true)) {
             val form = if (supplier) "supplier_payment" else "customer_payment"

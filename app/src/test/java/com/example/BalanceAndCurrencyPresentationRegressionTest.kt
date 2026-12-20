@@ -3,7 +3,9 @@ package com.example
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -120,6 +122,72 @@ class BalanceAndCurrencyPresentationRegressionTest {
     // -------------------------------------------------------------------------
     // 1. Human 2dp & < 0.01 CCY Sub-Cent Formatting Rules (No 3dp, No 0.00 Lie)
     // -------------------------------------------------------------------------
+    @Test
+    fun directoryReadOnlyCustomerCanFindAPhoneWithoutBeingOfferedCreationOrCollection() {
+        val state = TraderUiState(
+            currentSession = ownerSession.copy(permissions = setOf("customers.view")),
+            language = AppLanguage.EN,
+            customers = listOf(
+                Customer("match", "علي", "Ali", phone = "059-123 4567", balanceExact = BigDecimal.TEN),
+                Customer("other", "نور", "Noor", phone = "0553334444", balanceExact = BigDecimal.ONE)
+            )
+        )
+        composeTestRule.setContent {
+            SmallTraderTheme {
+                CustomersScreen(state, {}, {}, {}, onQuickCollectPayment = {})
+            }
+        }
+        composeTestRule.onNodeWithTag("add_customer_button").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("customer_search_input").performTextInput("٠٥٩١٢٣٤")
+        composeTestRule.onNodeWithTag("customer_row_match").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("customer_row_other").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("quick_collect_match").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("customer_search_progress").assertDoesNotExist()
+    }
+
+    @Test
+    fun directoryVendorIdentityAccessDoesNotOfferMoneyFiltersOrBillCreation() {
+        val state = TraderUiState(
+            currentSession = ownerSession.copy(permissions = setOf("vendors.view")),
+            language = AppLanguage.EN,
+            suppliers = listOf(Supplier("private", "تاجر", "Merchant", balanceOwedExact = BigDecimal("59.64")))
+        )
+        composeTestRule.setContent { SmallTraderTheme { SuppliersScreen(state, {}, {}) } }
+        composeTestRule.onNodeWithTag("supplier_row_private").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("supplier_filter_PAYABLES").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("total_supplier_payables_value").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("add_supplier_button").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("record_purchase_bill_button").assertDoesNotExist()
+        composeTestRule.onNodeWithText("59.64", substring = true).assertDoesNotExist()
+    }
+
+    @Test
+    fun directoryLargeArabicTextKeepsSearchRowsAndCollectionReachable() {
+        var collected = ""
+        val state = TraderUiState(
+            currentSession = ownerSession.copy(permissions = ownerSession.permissions.orEmpty() + "customers.manage"),
+            language = AppLanguage.AR,
+            customers = List(12) { Customer("c$it", "شركة النخيل للتجارة والتوزيع $it", "Store $it",
+                phone = "0591234567", balanceExact = BigDecimal("63.40")) }
+        )
+        composeTestRule.setContent {
+            CompositionLocalProvider(
+                LocalLayoutDirection provides LayoutDirection.Rtl,
+                LocalDensity provides Density(LocalDensity.current.density, fontScale = 2f)
+            ) {
+                SmallTraderTheme(isRtl = true) {
+                    CustomersScreen(state, {}, {}, {}, onQuickCollectPayment = { collected = it.id })
+                }
+            }
+        }
+        val list = composeTestRule.onNodeWithTag("customers_directory_list")
+        list.assertIsDisplayed().performScrollToNode(hasTestTag("quick_collect_c11"))
+        composeTestRule.onNodeWithTag("quick_collect_c11").assertIsDisplayed().performClick()
+        assertEquals("c11", collected)
+        list.performScrollToNode(hasTestTag("customer_search_input"))
+        composeTestRule.onNodeWithTag("customer_search_input").assertIsDisplayed()
+    }
+
     @Test
     fun formatHumanMoney2dp_handlesSubCentZeroOneCentNullAndCurrencyIsolation() {
         assertEquals("< 0.01 JOD", WesternFormatters.formatHumanMoney2dp(BigDecimal("0.001"), "JOD", AppLanguage.EN))
