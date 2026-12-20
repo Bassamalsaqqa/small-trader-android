@@ -62,7 +62,7 @@ fun FinancialReportsScreen(
                 }
             }
         }
-        if (sales != null && home != null) item("sales") {
+        if (sales != null) item("sales") {
             ReportSection(lang.tr("فواتير البيع قبل المرتجعات", "Sales before returns"), home.today) {
                 ReportValue(money(sales, currency), "reports_today_sales_total")
                 home.salesTodayCount?.let { Text(lang.tr("عدد الفواتير ⁦$it⁩", "$it invoices")) }

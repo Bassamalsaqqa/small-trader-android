@@ -1471,7 +1471,7 @@ fun ReceivePurchaseBillDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    if (!isSubmitting && isFormValid && selectedSupplier != null) {
+                    if (!isSubmitting && isFormValid) {
                         // The structured callback acquires its ViewModel lock synchronously.
                         localSubmitting = billMode != PurchaseBillMode.STRUCTURED || onConfirmStructuredBillWithResult == null
                         inlineError = null
