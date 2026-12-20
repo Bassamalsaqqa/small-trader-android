@@ -743,6 +743,8 @@ internal fun PurchaseBillDetailView(
     onConfirmPhysicalGoodsReceiptResult: ((billId: String, productId: String, receivedQty: Int, batchNote: String, operationId: String, lineId: String?) -> Result<StockMovement>)? = null,
     onConfirmPhysicalGoodsReceiptWithResult: ((String, String, BigDecimal, String, String, String?, (Result<StockMovement>) -> Unit) -> Unit)? = null
 ) {
+    val party = supplier?.takeIf { it.id == bill.supplierId && state.currentSession.canManageSuppliers() }
+    val canReadAccount = state.currentSession.canReadVendorBalances()
     var isGrnDialogOpen by rememberSaveable(bill.id) { mutableStateOf(false) }
     var reviewLine by rememberSaveable(bill.id) { mutableStateOf<String?>(null) }
     val canReview = state.currentSession.canReceiveBills() && LocalReceiptSession.current != null &&
@@ -819,7 +821,7 @@ internal fun PurchaseBillDetailView(
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             val feedback = lang.tr(state.lastSupplierActionMessageAr.orEmpty(), state.lastSupplierActionMessageEn.orEmpty())
-            if (feedback.isNotBlank()) {
+            if (canReadAccount && feedback.isNotBlank()) {
                 Text(
                     text = feedback,
                     color = if (state.isSupplierActionError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
@@ -850,23 +852,23 @@ internal fun PurchaseBillDetailView(
                             )
                             Spacer(modifier = Modifier.height(2.dp))
                             Text(
-                                text = supplier?.name(lang) ?: lang.tr("مورد تجاري غير مقيد", "Unlinked Supplier"),
+                                text = party?.name(lang) ?: lang.tr("بيانات المورّد غير متاحة", "Supplier details unavailable"),
                                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                                 color = MaterialTheme.colorScheme.onSurface
                             )
-                            if (!supplier?.company(lang).isNullOrBlank()) {
+                            if (!party?.company(lang).isNullOrBlank()) {
                                 Text(
-                                    text = supplier?.company(lang) ?: "",
+                                    text = party?.company(lang) ?: "",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                         }
 
-                        if (!supplier?.phone.isNullOrBlank()) {
+                        if (!party?.phone.isNullOrBlank()) {
                             Surface(
                                 onClick = {
-                                    val phone = supplier?.phone.orEmpty()
+                                    val phone = party?.phone.orEmpty()
                                     if (phone.isNotBlank()) context.startActivity(android.content.Intent(android.content.Intent.ACTION_DIAL, android.net.Uri.fromParts("tel", phone, null)))
                                 },
                                 shape = RoundedCornerShape(10.dp),
@@ -886,36 +888,30 @@ internal fun PurchaseBillDetailView(
                         }
                     }
 
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
+                    if (canReadAccount) {
+                        val balance = party?.netBalanceExact
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
                         Text(
-                            text = lang.tr("رصيد حساب المورد الإجمالي:", "Supplier Total Account Balance:"),
-                            style = MaterialTheme.typography.bodySmall,
+                            text = when {
+                                balance == null -> lang.tr("رصيد المورّد غير متاح", "Balance unavailable")
+                                balance.signum() < 0 -> lang.tr("لنا عند المورّد", "Our credit with supplier")
+                                balance.signum() > 0 -> lang.tr("علينا للمورّد", "We owe the supplier")
+                                else -> lang.tr("حساب المورّد مسدّد", "Supplier account settled")
+                            },
+                            style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        Text(
-                            text = if (supplier != null) {
-                                val supAdvExact = when {
-                                    supplier.advancesExact != null && supplier.advancesExact > BigDecimal.ZERO -> supplier.advancesExact
-                                    supplier.balanceOwedExact != null && supplier.balanceOwedExact < BigDecimal.ZERO -> supplier.balanceOwedExact.abs()
-                                    else -> null
+                        if (balance != null) {
+                            Text(
+                                text = StitchBidiUtils.formatHumanMoney2dp(balance.abs(), state.businessInfo.defaultCurrency, lang),
+                                style = MaterialTheme.typography.titleMedium,
+                                color = when {
+                                    balance.signum() < 0 -> TraderTheme.financial.income
+                                    balance.signum() > 0 -> TraderTheme.financial.debit
+                                    else -> MaterialTheme.colorScheme.onSurface
                                 }
-                                when {
-                                    supAdvExact != null -> "${lang.tr("رصيد مقدم:", "Advance:")} ${StitchBidiUtils.formatHumanMoney2dp(supAdvExact, state.businessInfo.defaultCurrency, lang)}"
-                                    supplier.balanceOwedExact != null -> StitchBidiUtils.formatHumanMoney2dp(supplier.balanceOwedExact, state.businessInfo.defaultCurrency, lang)
-                                    else -> lang.tr("الرصيد غير متاح", "Balance unavailable")
-                                }
-                            } else {
-                                StitchBidiUtils.formatHumanMoney2dp(bill.remainingPayableExact, bill.currency, lang)
-                            },
-                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                            color = if ((supplier?.balanceOwedExact ?: bill.remainingPayableExact) > BigDecimal.ZERO) TraderTheme.financial.debit else MaterialTheme.colorScheme.onSurface
-                        )
+                            )
+                        }
                     }
                 }
             }

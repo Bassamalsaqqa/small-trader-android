@@ -807,13 +807,15 @@ fun QuickPartyPickerDialog(
                             }
                         } else {
                             items(suppliers, key = { it.id }) { supplier ->
-                                val advExact = supplier.advancesExact
-                                val owedExact = supplier.balanceOwedExact
-                                val effectiveBal = when {
-                                    advExact != null && advExact > BigDecimal.ZERO -> advExact.negate()
-                                    else -> owedExact
+                                val effectiveBal = supplier.netBalanceExact.takeIf { state.currentSession.canReadVendorBalances() }
+                                val balText = when {
+                                    effectiveBal == null -> lang.tr("غير متاح", "Unavailable")
+                                    effectiveBal.signum() < 0 -> lang.tr("لنا ", "Our credit ") +
+                                        StitchBidiUtils.formatHumanMoney2dp(effectiveBal.abs(), currency, lang)
+                                    effectiveBal.signum() > 0 -> lang.tr("علينا ", "We owe ") +
+                                        StitchBidiUtils.formatHumanMoney2dp(effectiveBal, currency, lang)
+                                    else -> lang.tr("خالص", "Settled")
                                 }
-                                val balText = StitchBidiUtils.formatHumanMoney2dp(effectiveBal, currency, lang)
                                 val balColor = when {
                                     effectiveBal == null -> MaterialTheme.colorScheme.onSurfaceVariant
                                     effectiveBal > BigDecimal.ZERO -> financial.warning

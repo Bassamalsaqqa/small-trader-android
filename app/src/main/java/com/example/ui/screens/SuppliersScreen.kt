@@ -117,7 +117,8 @@ fun SuppliersScreen(
         results = remember(state.supplierSearchResults, lang, canReadAmounts) { state.supplierSearchResults?.let(::contacts) },
         serverQuery = state.supplierSearchQuery, searching = state.isSearchingSuppliers, searchFailed = state.supplierSearchError != null,
         partial = state.suppliersHasMore, canReadBalance = canReadAmounts,
-        feedback = state.supplierPaymentCheck?.text(lang) ?: lang.tr(state.lastSupplierActionMessageAr.orEmpty(), state.lastSupplierActionMessageEn.orEmpty()),
+        feedback = state.supplierPaymentCheck?.text(lang)
+            ?: if (canReadAmounts) lang.tr(state.lastSupplierActionMessageAr.orEmpty(), state.lastSupplierActionMessageEn.orEmpty()) else "",
         onOpen = onSupplierClick, onSearch = onSearchSuppliers, onRetry = onRetryRefresh, onDismiss = onDismissFeedback,
         onCreate = if (canEdit && (onSaveSupplierWithResult != null || onSaveSupplier != null)) ({ isAddSupplierOpen = true }) else null,
         onBill = onOpenReceivePurchaseDialog.takeIf { state.currentSession.canRecordPurchase() || state.restrictedPurchasePending },
@@ -218,20 +219,14 @@ fun SupplierDetailScreen(
     var selectedBillId by rememberSaveable(state.currentSession.id, supplier.id) { mutableStateOf<String?>(null) }
 
     val currency = state.businessInfo.defaultCurrency
-    val owedExact = supplier.balanceOwedExact
-    val advExact = supplier.advancesExact
-    val effectiveAdvanceExact: BigDecimal? = when {
-        advExact != null && advExact > BigDecimal.ZERO -> advExact
-        owedExact != null && owedExact < BigDecimal.ZERO -> owedExact.abs()
-        else -> null
-    }
-    val isStoreAdvance = effectiveAdvanceExact != null
-    val isPayableOwed = !isStoreAdvance && owedExact != null && owedExact > BigDecimal.ZERO
+    val owedExact = supplier.netBalanceExact
+    val isStoreAdvance = owedExact != null && owedExact.signum() < 0
+    val isPayableOwed = owedExact != null && owedExact.signum() > 0
 
     val feedbackMessage = lang.tr(
         state.lastSupplierActionMessageAr ?: "",
         state.lastSupplierActionMessageEn ?: ""
-    ).takeIf { it.isNotBlank() }
+    ).takeIf { canReadAmounts && it.isNotBlank() }
 
     Column(
         modifier = Modifier
@@ -363,8 +358,7 @@ fun SupplierDetailScreen(
                 }
             }
 
-            // 1. Outstanding Payable Summary Card (ST-37 Specification)
-            item {
+            if (canReadAmounts) item {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
                     color = MaterialTheme.colorScheme.surface,
@@ -381,18 +375,16 @@ fun SupplierDetailScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = lang.tr(
-                                    "إجمالي المستحق للمورد (علينا)",
-                                    "Total Payable Owed to Supplier"
-                                ),
+                                text = lang.tr("رصيد المورّد", "Supplier balance"),
+                                modifier = Modifier.weight(1f),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             StitchBadge(
                                 text = when {
-                                    isStoreAdvance -> lang.tr("دفعة مقدمة لنا", "Store Advance")
+                                    isStoreAdvance -> lang.tr("دفعة مقدمة لنا", "Our credit")
                                     owedExact == null -> lang.tr("غير متاح", "Unavailable")
-                                    isPayableOwed -> lang.tr("قيد الاستحقاق", "Payable Due")
+                                    isPayableOwed -> lang.tr("علينا للمورّد", "We owe")
                                     else -> lang.tr("خالص", "Settled")
                                 },
                                 tone = when {
@@ -405,13 +397,9 @@ fun SupplierDetailScreen(
                             )
                         }
 
-                        // Big Dominant Amount
                         Text(
-                            text = when {
-                                isStoreAdvance -> StitchBidiUtils.formatHumanMoney2dp(effectiveAdvanceExact, currency, lang)
-                                owedExact == null -> lang.tr("غير متاح", "Unavailable")
-                                else -> StitchBidiUtils.formatHumanMoney2dp(owedExact, currency, lang)
-                            },
+                            text = if (owedExact == null) lang.tr("غير متاح", "Unavailable")
+                                else StitchBidiUtils.formatHumanMoney2dp(owedExact.abs(), currency, lang),
                             style = MaterialTheme.typography.displayLarge.copy(
                                 fontWeight = FontWeight.Bold
                             ),

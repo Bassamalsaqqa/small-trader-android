@@ -2,6 +2,12 @@ package com.example.viewmodel
 
 import com.example.data.PAYMENT_VERIFICATION_DENIED
 import com.example.model.AppLanguage
+import com.example.model.Customer
+import com.example.model.CustomerTransaction
+import com.example.model.Supplier
+import com.example.model.SupplierPayment
+import com.example.ui.components.StitchBidiUtils
+import java.math.BigDecimal
 
 internal fun paymentProblem(message: String, lang: AppLanguage): String = when {
     message == PAYMENT_VERIFICATION_DENIED || message.contains("permission to verify") || message.contains("صلاحية التحقق") ->
@@ -14,4 +20,60 @@ internal fun paymentProblem(message: String, lang: AppLanguage): String = when {
         lang.tr("ليست لديك صلاحية تسجيل هذه الدفعة.", "You don’t have permission to record this payment.")
     message.contains("allocation", ignoreCase = true) || message.contains("الفواتير") || message.contains("open bills") -> lang.tr("راجع رصيد الفواتير والمبالغ المرتبطة بها.", "Check the open bills and the amounts applied.")
     else -> lang.tr("لم نتأكد من تسجيل الدفعة. راجع الحركة قبل المحاولة من جديد.", "Payment unconfirmed. Check the account before trying again.")
+}
+
+private fun paymentConfirmation(
+    supplier: Boolean,
+    paid: BigDecimal,
+    applied: BigDecimal,
+    balance: BigDecimal?,
+    currency: String
+): PaymentCheckMessage {
+    fun text(lang: AppLanguage): String {
+        fun amount(value: BigDecimal) = StitchBidiUtils.formatHumanMoney2dp(value, currency, lang)
+        val action = if (supplier) lang.tr("دفعت للمورّد", "Paid supplier") else lang.tr("قبضت من الزبون", "Collected")
+        val allocation = when {
+            applied.signum() == 0 -> lang.tr("غير مخصصة لفاتورة", "Unapplied")
+            applied < paid -> lang.tr("المخصص ${amount(applied)}، غير المخصص ${amount(paid - applied)}",
+                "Applied ${amount(applied)}, unapplied ${amount(paid - applied)}")
+            else -> lang.tr("خُصصت بالكامل", "Fully applied")
+        }
+        val remaining = when {
+            balance == null -> lang.tr("الرصيد غير متاح", "Balance unavailable")
+            balance.signum() < 0 -> if (supplier) lang.tr("لنا عند المورّد", "Our credit") else lang.tr("للزبون", "Customer credit")
+            balance.signum() > 0 -> if (supplier) lang.tr("بقي علينا", "We still owe") else lang.tr("بقي على الزبون", "Customer still owes")
+            else -> lang.tr("الرصيد", "Balance")
+        }
+        return listOf("$action ${amount(paid)}", allocation, if (balance != null) "$remaining ${amount(balance.abs())}" else remaining)
+            .joinToString(" · ")
+    }
+    return PaymentCheckMessage(text(AppLanguage.AR), text(AppLanguage.EN))
+}
+
+internal data class PaymentUpdate<T>(
+    val selected: T?,
+    val results: List<T>?,
+    val message: PaymentCheckMessage?
+)
+
+internal fun TraderUiState.afterCustomerCollection(tx: CustomerTransaction): PaymentUpdate<Customer> {
+    val current = customers.firstOrNull { it.id == tx.customerId }
+    val balance = tx.runningBalanceExact ?: current?.balanceExact
+    fun refreshed(party: Customer) =
+        if (party.id == tx.customerId) (current ?: party).copy(balanceExact = balance) else party
+    val message = if (selectedCustomerForDetail == null || selectedCustomerForDetail.id == tx.customerId) {
+        paymentConfirmation(false, tx.creditExact, tx.allocatedAmountExact, balance, businessInfo.defaultCurrency)
+    } else null
+    return PaymentUpdate(selectedCustomerForDetail?.let(::refreshed), customerSearchResults?.map(::refreshed), message)
+}
+
+internal fun TraderUiState.afterSupplierPayment(payment: SupplierPayment, directory: List<Supplier>): PaymentUpdate<Supplier> {
+    val current = directory.firstOrNull { it.id == payment.supplierId }
+    fun refreshed(party: Supplier) = if (party.id != payment.supplierId) party
+        else current ?: party.copy(balanceOwedExact = null, advancesExact = null)
+    val sameParty = selectedSupplierForDetail == null || selectedSupplierForDetail.id == payment.supplierId
+    val message = if (sameParty && currentSession.canReadVendorBalances()) {
+        paymentConfirmation(true, payment.amountExact, payment.allocatedAmountExact, current?.netBalanceExact, businessInfo.defaultCurrency)
+    } else null
+    return PaymentUpdate(selectedSupplierForDetail?.let(::refreshed), supplierSearchResults?.map(::refreshed), message)
 }

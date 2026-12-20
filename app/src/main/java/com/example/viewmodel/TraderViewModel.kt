@@ -3238,83 +3238,19 @@ class TraderViewModel(
                     )
                 }
                 if (result.isSuccess) {
-                    val tx = result.getOrNull()
+                    val tx = result.getOrThrow()
                     syncCustomers()
                     _uiState.update { state ->
-                        val currency = state.businessInfo.defaultCurrency
-                        val inDirectory = state.customers.firstOrNull { it.id == customerId }
-                        val fallbackCust = state.selectedCustomerForDetail?.takeIf { it.id == customerId }
-                            ?: state.customerSearchResults?.firstOrNull { it.id == customerId }
-                        val updatedCust = when {
-                            inDirectory != null -> if (tx?.runningBalanceExact != null) inDirectory.copy(balanceExact = tx.runningBalanceExact) else inDirectory
-                            fallbackCust != null -> if (tx != null) fallbackCust.copy(balanceExact = tx.runningBalanceExact) else fallbackCust
-                            else -> null
-                        }
-                        val lang = state.language
-                        val paidStr = StitchBidiUtils.formatHumanMoney2dp(amountExact, currency, lang)
-                        val balExact = when {
-                            inDirectory != null -> tx?.runningBalanceExact ?: updatedCust?.balanceExact
-                            tx != null -> tx.runningBalanceExact
-                            else -> updatedCust?.balanceExact
-                        }
-                        val isBalKnown = balExact != null
-                        val hasAllocs = allocations.isNotEmpty()
-                        val totalAllocExact = allocations.fold(BigDecimal.ZERO) { acc, a -> acc.add(a.amountExact) }
-                        val allocStr = StitchBidiUtils.formatHumanMoney2dp(totalAllocExact, currency, lang)
-
-                        val msgAr = when {
-                            !hasAllocs -> {
-                                when {
-                                    balExact == null -> "تم قبض $paidStr نقداً (دفعة مقدمة غير مخصصة) — الرصيد الحالي غير متاح (يتطلب تحديث كشف الحساب)"
-                                    balExact > BigDecimal.ZERO -> "تم قبض $paidStr نقداً (دفعة غير مخصصة) — الرصيد الدفتري المتبقي: ${StitchBidiUtils.formatHumanMoney2dp(balExact, currency, lang)}"
-                                    balExact < BigDecimal.ZERO -> "تم قبض $paidStr نقداً — رصيد الزبون المقدم (دفعة غير مخصصة): ${StitchBidiUtils.formatHumanMoney2dp(balExact.negate(), currency, lang)}"
-                                    else -> "تم قبض $paidStr نقداً (دفعة غير مخصصة) — الرصيد الدفتري: ${StitchBidiUtils.formatHumanMoney2dp(BigDecimal.ZERO, currency, lang)}"
-                                }
-                            }
-                            else -> {
-                                val unallocExact = amountExact.subtract(totalAllocExact).coerceAtLeast(BigDecimal.ZERO)
-                                val unallocStr = StitchBidiUtils.formatHumanMoney2dp(unallocExact, currency, lang)
-                                val balDisplay = if (balExact == null) "غير متاح" else if (balExact < BigDecimal.ZERO) "رصيد مقدم ${StitchBidiUtils.formatHumanMoney2dp(balExact.abs(), currency, lang)}" else StitchBidiUtils.formatHumanMoney2dp(balExact, currency, lang)
-                                if (unallocExact > BigDecimal.ZERO) {
-                                    "تم قبض $paidStr نقداً (مخصص: $allocStr، دفعة مقدمة غير مخصصة: $unallocStr) — الرصيد الدفتري: $balDisplay"
-                                } else {
-                                    "تم قبض $paidStr نقداً وتخصيصها للذمم المحددة — الرصيد الدفتري المتبقي: $balDisplay"
-                                }
-                            }
-                        }
-
-                        val msgEn = when {
-                            !hasAllocs -> {
-                                when {
-                                    balExact == null -> "Collected $paidStr in cash (unapplied advance) — Current balance unavailable (statement refresh required)"
-                                    balExact > BigDecimal.ZERO -> "Collected $paidStr in cash (unapplied advance) — Remaining ledger balance: ${StitchBidiUtils.formatHumanMoney2dp(balExact, currency, lang)}"
-                                    balExact < BigDecimal.ZERO -> "Collected $paidStr in cash — Customer advance credit: ${StitchBidiUtils.formatHumanMoney2dp(balExact.negate(), currency, lang)}"
-                                    else -> "Collected $paidStr in cash (unapplied advance) — Ledger balance: ${StitchBidiUtils.formatHumanMoney2dp(BigDecimal.ZERO, currency, lang)}"
-                                }
-                            }
-                            else -> {
-                                val unallocExact = amountExact.subtract(totalAllocExact).coerceAtLeast(BigDecimal.ZERO)
-                                val unallocStr = StitchBidiUtils.formatHumanMoney2dp(unallocExact, currency, lang)
-                                val balDisplay = if (!isBalKnown) "unavailable" else if (balExact!! < BigDecimal.ZERO) "advance credit ${StitchBidiUtils.formatHumanMoney2dp(balExact.abs(), currency, lang)}" else StitchBidiUtils.formatHumanMoney2dp(balExact, currency, lang)
-                                if (unallocExact > BigDecimal.ZERO) {
-                                    "Collected $paidStr in cash (Allocated: $allocStr, Unapplied advance: $unallocStr) — Ledger balance: $balDisplay"
-                                } else {
-                                    "Collected $paidStr in cash applied to selected targets — Remaining ledger balance: $balDisplay"
-                                }
-                            }
-                        }
-
+                        val update = state.afterCustomerCollection(tx)
                         state.copy(
                             draftCustomerPaymentOperationId = repository.rotateDraftOperationId("customer_payment"),
                             isPaymentCollectionDialogOpen = false,
                             isCustomerPaymentSubmitting = false,
                             customerPaymentError = null,
-                            selectedCustomerForDetail = updatedCust,
-                            customerSearchResults = state.customerSearchResults?.map { existing ->
-                                if (existing.id == customerId && updatedCust != null) updatedCust else existing
-                            },
-                            lastCustomerPaymentMessageAr = msgAr,
-                            lastCustomerPaymentMessageEn = msgEn
+                            selectedCustomerForDetail = update.selected,
+                            customerSearchResults = update.results,
+                            lastCustomerPaymentMessageAr = update.message?.ar,
+                            lastCustomerPaymentMessageEn = update.message?.en
                         )
                     }
                 } else {
@@ -3351,7 +3287,7 @@ class TraderViewModel(
                     )
                 }
                 if (result.isSuccess) {
-                    val tx = result.getOrNull()
+                    val tx = result.getOrThrow()
                     syncCustomers()
                     val nextDraftId = if (repository is ProductionTraderRepository) {
                         repository.getDraftOperationId("customer_payment")
@@ -3361,69 +3297,7 @@ class TraderViewModel(
                     val nextActiveDraft = repository.getActiveDraftPayload("customer_payment")
                     val nextRecovering = repository.isDraftRecovering("customer_payment")
                     _uiState.update { state ->
-                        val currency = state.businessInfo.defaultCurrency
-                        val inDirectory = state.customers.firstOrNull { it.id == customerId }
-                        val fallbackCust = state.selectedCustomerForDetail?.takeIf { it.id == customerId }
-                            ?: state.customerSearchResults?.firstOrNull { it.id == customerId }
-                        val updatedCust = when {
-                            inDirectory != null -> if (tx?.runningBalanceExact != null) inDirectory.copy(balanceExact = tx.runningBalanceExact) else inDirectory
-                            fallbackCust != null -> if (tx != null) fallbackCust.copy(balanceExact = tx.runningBalanceExact) else fallbackCust
-                            else -> null
-                        }
-                        val lang = state.language
-                        val paidStr = StitchBidiUtils.formatHumanMoney2dp(amountExact, currency, lang)
-                        val balExact = when {
-                            inDirectory != null -> tx?.runningBalanceExact ?: updatedCust?.balanceExact
-                            tx != null -> tx.runningBalanceExact
-                            else -> updatedCust?.balanceExact
-                        }
-                        val isBalKnown = balExact != null
-                        val hasAllocs = allocations.isNotEmpty()
-                        val totalAllocExact = allocations.fold(BigDecimal.ZERO) { acc, a -> acc.add(a.amountExact) }
-                        val allocStr = StitchBidiUtils.formatHumanMoney2dp(totalAllocExact, currency, lang)
-
-                        val msgAr = when {
-                            !hasAllocs -> {
-                                when {
-                                    balExact == null -> "تم قبض $paidStr نقداً (دفعة مقدمة غير مخصصة) — الرصيد الحالي غير متاح (يتطلب تحديث كشف الحساب)"
-                                    balExact > BigDecimal.ZERO -> "تم قبض $paidStr نقداً (دفعة غير مخصصة) — الرصيد الدفتري المتبقي: ${StitchBidiUtils.formatHumanMoney2dp(balExact, currency, lang)}"
-                                    balExact < BigDecimal.ZERO -> "تم قبض $paidStr نقداً — رصيد الزبون المقدم (دفعة غير مخصصة): ${StitchBidiUtils.formatHumanMoney2dp(balExact.negate(), currency, lang)}"
-                                    else -> "تم قبض $paidStr نقداً (دفعة غير مخصصة) — الرصيد الدفتري: ${StitchBidiUtils.formatHumanMoney2dp(BigDecimal.ZERO, currency, lang)}"
-                                }
-                            }
-                            else -> {
-                                val unallocExact = amountExact.subtract(totalAllocExact).coerceAtLeast(BigDecimal.ZERO)
-                                val unallocStr = StitchBidiUtils.formatHumanMoney2dp(unallocExact, currency, lang)
-                                val balDisplay = if (balExact == null) "غير متاح" else if (balExact < BigDecimal.ZERO) "رصيد مقدم ${StitchBidiUtils.formatHumanMoney2dp(balExact.abs(), currency, lang)}" else StitchBidiUtils.formatHumanMoney2dp(balExact, currency, lang)
-                                if (unallocExact > BigDecimal.ZERO) {
-                                    "تم قبض $paidStr نقداً (مخصص: $allocStr، دفعة مقدمة غير مخصصة: $unallocStr) — الرصيد الدفتري: $balDisplay"
-                                } else {
-                                    "تم قبض $paidStr نقداً وتخصيصها للذمم المحددة — الرصيد الدفتري المتبقي: $balDisplay"
-                                }
-                            }
-                        }
-
-                        val msgEn = when {
-                            !hasAllocs -> {
-                                when {
-                                    balExact == null -> "Collected $paidStr in cash (unapplied advance) — Current balance unavailable (statement refresh required)"
-                                    balExact > BigDecimal.ZERO -> "Collected $paidStr in cash (unapplied advance) — Remaining ledger balance: ${StitchBidiUtils.formatHumanMoney2dp(balExact, currency, lang)}"
-                                    balExact < BigDecimal.ZERO -> "Collected $paidStr in cash — Customer advance credit: ${StitchBidiUtils.formatHumanMoney2dp(balExact.negate(), currency, lang)}"
-                                    else -> "Collected $paidStr in cash (unapplied advance) — Ledger balance: ${StitchBidiUtils.formatHumanMoney2dp(BigDecimal.ZERO, currency, lang)}"
-                                }
-                            }
-                            else -> {
-                                val unallocExact = amountExact.subtract(totalAllocExact).coerceAtLeast(BigDecimal.ZERO)
-                                val unallocStr = StitchBidiUtils.formatHumanMoney2dp(unallocExact, currency, lang)
-                                val balDisplay = if (!isBalKnown) "unavailable" else if (balExact!! < BigDecimal.ZERO) "advance credit ${StitchBidiUtils.formatHumanMoney2dp(balExact.abs(), currency, lang)}" else StitchBidiUtils.formatHumanMoney2dp(balExact, currency, lang)
-                                if (unallocExact > BigDecimal.ZERO) {
-                                    "Collected $paidStr in cash (Allocated: $allocStr, Unapplied advance: $unallocStr) — Ledger balance: $balDisplay"
-                                } else {
-                                    "Collected $paidStr in cash applied to selected targets — Remaining ledger balance: $balDisplay"
-                                }
-                            }
-                        }
-
+                        val update = state.afterCustomerCollection(tx)
                         state.copy(
                             draftCustomerPaymentOperationId = nextDraftId,
                             activeCustomerPaymentDraft = nextActiveDraft,
@@ -3431,12 +3305,10 @@ class TraderViewModel(
                             isCustomerPaymentSubmitting = false,
                             customerPaymentError = null,
                             isPaymentCollectionDialogOpen = false,
-                            selectedCustomerForDetail = updatedCust,
-                            customerSearchResults = state.customerSearchResults?.map { existing ->
-                                if (existing.id == customerId && updatedCust != null) updatedCust else existing
-                            },
-                            lastCustomerPaymentMessageAr = msgAr,
-                            lastCustomerPaymentMessageEn = msgEn
+                            selectedCustomerForDetail = update.selected,
+                            customerSearchResults = update.results,
+                            lastCustomerPaymentMessageAr = update.message?.ar,
+                            lastCustomerPaymentMessageEn = update.message?.en
                         )
                     }
                 } else {
@@ -4150,72 +4022,9 @@ class TraderViewModel(
                     val updatedSuppliers = repository.getSuppliers()
                     val updatedBills = repository.getPurchaseBills()
                     val updatedPayments = repository.getSupplierPayments()
-                    val updatedSup = updatedSuppliers.firstOrNull { it.id == supplierId }
-                    val currency = _uiState.value.businessInfo.defaultCurrency
-                    val lang = _uiState.value.language
-                    val paidStr = StitchBidiUtils.formatHumanMoney2dp(amountExact, currency, lang)
-                    val owedExact = updatedSup?.balanceOwedExact
-                    val advExact = updatedSup?.advancesExact
-                    val effectiveAdvanceExact = when {
-                        advExact != null && advExact > BigDecimal.ZERO -> advExact
-                        owedExact != null && owedExact < BigDecimal.ZERO -> owedExact.abs()
-                        else -> null
-                    }
-                    val hasAllocs = allocations.isNotEmpty()
-                    val totalAllocExact = allocations.fold(BigDecimal.ZERO) { acc, a -> acc.add(a.amountExact) }
-                    val allocStr = StitchBidiUtils.formatHumanMoney2dp(totalAllocExact, currency, lang)
-
-                    val msgAr = when {
-                        !hasAllocs -> {
-                            when {
-                                effectiveAdvanceExact != null -> "تم صرف $paidStr للمورد — أصبح لنا دفعة مقدمة عنده: ${StitchBidiUtils.formatHumanMoney2dp(effectiveAdvanceExact, currency, lang)}"
-                                owedExact == null -> "تم صرف $paidStr للمورد — الرصيد الحالي غير متاح (يتطلب تحديث البيانات)"
-                                owedExact > BigDecimal.ZERO -> "تم صرف $paidStr للمورد — المتبقي له علينا: ${StitchBidiUtils.formatHumanMoney2dp(owedExact, currency, lang)}"
-                                else -> "تم صرف $paidStr للمورد (دفعة غير مخصصة) — الرصيد الدفتري: ${StitchBidiUtils.formatHumanMoney2dp(BigDecimal.ZERO, currency, lang)}"
-                            }
-                        }
-                        else -> {
-                            val unallocExact = amountExact.subtract(totalAllocExact).coerceAtLeast(BigDecimal.ZERO)
-                            val unallocStr = StitchBidiUtils.formatHumanMoney2dp(unallocExact, currency, lang)
-                            val balDisplay = when {
-                                effectiveAdvanceExact != null -> "رصيد مقدم لنا ${StitchBidiUtils.formatHumanMoney2dp(effectiveAdvanceExact, currency, lang)}"
-                                owedExact == null -> "غير متاح"
-                                else -> StitchBidiUtils.formatHumanMoney2dp(owedExact, currency, lang)
-                            }
-                            if (unallocExact > BigDecimal.ZERO) {
-                                "تم صرف $paidStr للمورد (مخصص: $allocStr، دفعة مقدمة غير مخصصة: $unallocStr) — الرصيد: $balDisplay"
-                            } else {
-                                "تم صرف $paidStr للمورد وتخصيصها للذمم المحددة — الرصيد المتبقي له: $balDisplay"
-                            }
-                        }
-                    }
-
-                    val msgEn = when {
-                        !hasAllocs -> {
-                            when {
-                                effectiveAdvanceExact != null -> "Paid $paidStr to supplier — Store prepayment credit: ${StitchBidiUtils.formatHumanMoney2dp(effectiveAdvanceExact, currency, lang)}"
-                                owedExact == null -> "Paid $paidStr to supplier — Current balance unavailable"
-                                owedExact > BigDecimal.ZERO -> "Paid $paidStr to supplier — Remaining payable: ${StitchBidiUtils.formatHumanMoney2dp(owedExact, currency, lang)}"
-                                else -> "Paid $paidStr to supplier (unapplied advance) — Ledger balance: ${StitchBidiUtils.formatHumanMoney2dp(BigDecimal.ZERO, currency, lang)}"
-                            }
-                        }
-                        else -> {
-                            val unallocExact = amountExact.subtract(totalAllocExact).coerceAtLeast(BigDecimal.ZERO)
-                            val unallocStr = StitchBidiUtils.formatHumanMoney2dp(unallocExact, currency, lang)
-                            val balDisplay = when {
-                                effectiveAdvanceExact != null -> "store advance credit ${StitchBidiUtils.formatHumanMoney2dp(effectiveAdvanceExact, currency, lang)}"
-                                owedExact == null -> "unavailable"
-                                else -> StitchBidiUtils.formatHumanMoney2dp(owedExact, currency, lang)
-                            }
-                            if (unallocExact > BigDecimal.ZERO) {
-                                "Paid $paidStr to supplier (Allocated: $allocStr, Unapplied advance: $unallocStr) — Ledger balance: $balDisplay"
-                            } else {
-                                "Paid $paidStr to supplier applied to selected targets — Remaining payable: $balDisplay"
-                            }
-                        }
-                    }
-
+                    val payment = result.getOrThrow()
                     _uiState.update { state ->
+                        val update = state.afterSupplierPayment(payment, updatedSuppliers)
                         state.copy(
                             draftSupplierPaymentOperationId = repository.rotateDraftOperationId("supplier_payment"),
                             isSupplierPaymentSubmitting = false,
@@ -4223,9 +4032,10 @@ class TraderViewModel(
                             suppliers = updatedSuppliers,
                             purchaseBills = updatedBills,
                             supplierPayments = updatedPayments,
-                            selectedSupplierForDetail = updatedSup ?: state.selectedSupplierForDetail,
-                            lastSupplierActionMessageAr = msgAr,
-                            lastSupplierActionMessageEn = msgEn,
+                            selectedSupplierForDetail = update.selected,
+                            supplierSearchResults = update.results,
+                            lastSupplierActionMessageAr = update.message?.ar,
+                            lastSupplierActionMessageEn = update.message?.en,
                             isSupplierActionError = false
                         )
                     }
@@ -4279,71 +4089,7 @@ class TraderViewModel(
                     val updatedSuppliers = repository.getSuppliers()
                     val updatedBills = repository.getPurchaseBills()
                     val updatedPayments = repository.getSupplierPayments()
-                    val updatedSup = updatedSuppliers.firstOrNull { it.id == supplierId }
-                    val currency = _uiState.value.businessInfo.defaultCurrency
-                    val lang = _uiState.value.language
-                    val paidStr = StitchBidiUtils.formatHumanMoney2dp(amountExact, currency, lang)
-                    val owedExact = updatedSup?.balanceOwedExact
-                    val advExact = updatedSup?.advancesExact
-                    val effectiveAdvanceExact = when {
-                        advExact != null && advExact > BigDecimal.ZERO -> advExact
-                        owedExact != null && owedExact < BigDecimal.ZERO -> owedExact.abs()
-                        else -> null
-                    }
-                    val hasAllocs = allocations.isNotEmpty()
-                    val totalAllocExact = allocations.fold(BigDecimal.ZERO) { acc, a -> acc.add(a.amountExact) }
-                    val allocStr = StitchBidiUtils.formatHumanMoney2dp(totalAllocExact, currency, lang)
-
-                    val msgAr = when {
-                        !hasAllocs -> {
-                            when {
-                                effectiveAdvanceExact != null -> "تم صرف $paidStr للمورد — أصبح لنا دفعة مقدمة عنده: ${StitchBidiUtils.formatHumanMoney2dp(effectiveAdvanceExact, currency, lang)}"
-                                owedExact == null -> "تم صرف $paidStr للمورد — الرصيد الحالي غير متاح (يتطلب تحديث البيانات)"
-                                owedExact > BigDecimal.ZERO -> "تم صرف $paidStr للمورد — المتبقي له علينا: ${StitchBidiUtils.formatHumanMoney2dp(owedExact, currency, lang)}"
-                                else -> "تم صرف $paidStr للمورد (دفعة غير مخصصة) — الرصيد الدفتري: ${StitchBidiUtils.formatHumanMoney2dp(BigDecimal.ZERO, currency, lang)}"
-                            }
-                        }
-                        else -> {
-                            val unallocExact = amountExact.subtract(totalAllocExact).coerceAtLeast(BigDecimal.ZERO)
-                            val unallocStr = StitchBidiUtils.formatHumanMoney2dp(unallocExact, currency, lang)
-                            val balDisplay = when {
-                                effectiveAdvanceExact != null -> "رصيد مقدم لنا ${StitchBidiUtils.formatHumanMoney2dp(effectiveAdvanceExact, currency, lang)}"
-                                owedExact == null -> "غير متاح"
-                                else -> StitchBidiUtils.formatHumanMoney2dp(owedExact, currency, lang)
-                            }
-                            if (unallocExact > BigDecimal.ZERO) {
-                                "تم صرف $paidStr للمورد (مخصص: $allocStr، دفعة مقدمة غير مخصصة: $unallocStr) — الرصيد: $balDisplay"
-                            } else {
-                                "تم صرف $paidStr للمورد وتخصيصها للذمم المحددة — الرصيد المتبقي له: $balDisplay"
-                            }
-                        }
-                    }
-
-                    val msgEn = when {
-                        !hasAllocs -> {
-                            when {
-                                effectiveAdvanceExact != null -> "Paid $paidStr to supplier — Store prepayment credit: ${StitchBidiUtils.formatHumanMoney2dp(effectiveAdvanceExact, currency, lang)}"
-                                owedExact == null -> "Paid $paidStr to supplier — Current balance unavailable"
-                                owedExact > BigDecimal.ZERO -> "Paid $paidStr to supplier — Remaining payable: ${StitchBidiUtils.formatHumanMoney2dp(owedExact, currency, lang)}"
-                                else -> "Paid $paidStr to supplier (unapplied advance) — Ledger balance: ${StitchBidiUtils.formatHumanMoney2dp(BigDecimal.ZERO, currency, lang)}"
-                            }
-                        }
-                        else -> {
-                            val unallocExact = amountExact.subtract(totalAllocExact).coerceAtLeast(BigDecimal.ZERO)
-                            val unallocStr = StitchBidiUtils.formatHumanMoney2dp(unallocExact, currency, lang)
-                            val balDisplay = when {
-                                effectiveAdvanceExact != null -> "store advance credit ${StitchBidiUtils.formatHumanMoney2dp(effectiveAdvanceExact, currency, lang)}"
-                                owedExact == null -> "unavailable"
-                                else -> StitchBidiUtils.formatHumanMoney2dp(owedExact, currency, lang)
-                            }
-                            if (unallocExact > BigDecimal.ZERO) {
-                                "Paid $paidStr to supplier (Allocated: $allocStr, Unapplied advance: $unallocStr) — Ledger balance: $balDisplay"
-                            } else {
-                                "Paid $paidStr to supplier applied to selected targets — Remaining payable: $balDisplay"
-                            }
-                        }
-                    }
-
+                    val payment = result.getOrThrow()
                     val nextDraftId = if (repository is ProductionTraderRepository) {
                         repository.getDraftOperationId("supplier_payment")
                     } else {
@@ -4353,6 +4099,7 @@ class TraderViewModel(
                     val nextRecovering = repository.isDraftRecovering("supplier_payment")
 
                     _uiState.update { state ->
+                        val update = state.afterSupplierPayment(payment, updatedSuppliers)
                         state.copy(
                             draftSupplierPaymentOperationId = nextDraftId,
                             activeSupplierPaymentDraft = nextActiveDraft,
@@ -4362,9 +4109,10 @@ class TraderViewModel(
                             suppliers = updatedSuppliers,
                             purchaseBills = updatedBills,
                             supplierPayments = updatedPayments,
-                            selectedSupplierForDetail = updatedSup ?: state.selectedSupplierForDetail,
-                            lastSupplierActionMessageAr = msgAr,
-                            lastSupplierActionMessageEn = msgEn,
+                            selectedSupplierForDetail = update.selected,
+                            supplierSearchResults = update.results,
+                            lastSupplierActionMessageAr = update.message?.ar,
+                            lastSupplierActionMessageEn = update.message?.en,
                             isSupplierActionError = false
                         )
                     }
