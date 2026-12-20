@@ -229,11 +229,11 @@ class PaymentOperationDurabilityAndRecoveryTest {
                                 .setBody(
                                     """
                                     {
-                                      "status": "COMPLETED",
+                                      "status": "COMPLETED", "command_type": "customer_payment",
                                       "company_id": "${companyA.value}",
                                       "idempotency_key": "$key",
                                       "response_snapshot": {
-                                        "id": "01JCVPAYCUSTRECOVER000001",
+                                        "currency": "ILS", "id": "01JCVPAYCUSTRECOVER000001",
                                         "customer_id": "${customerA.value}",
                                         "amount": "125.50",
                                         "posted_at": "2026-11-27",
@@ -410,7 +410,7 @@ class PaymentOperationDurabilityAndRecoveryTest {
                                 .setBody(
                                     """
                                     {
-                                      "id": "01JCVPAYSUPRETRY00000001",
+                                      "currency": "ILS", "id": "01JCVPAYSUPRETRY00000001",
                                       "supplier_id": "${supplierA.value}",
                                       "amount": "300.00",
                                       "posted_at": "2026-11-27",
@@ -565,7 +565,7 @@ class PaymentOperationDurabilityAndRecoveryTest {
                     val path = request.path.orEmpty()
                     return if (request.method == "GET" && path.contains("/receipts/status")) {
                         MockResponse().setResponseCode(200).setBody(
-                            """{"status":"FOUND","response_snapshot":{"id":"01JCVPAYCUSTRECOVER000002","customer_id":"${customerA.value}","amount":"100.00","posted_at":"2026-11-26","balance":"0.00"}}"""
+                            """{"status":"FOUND","command_type":"customer_payment","idempotency_key":"${request.requestUrl!!.queryParameter("idempotency_key")}","response_snapshot":{"id":"01JCVPAYCUSTRECOVER000002","customer_id":"${customerA.value}","currency":"ILS","amount":"100.00","posted_at":"2026-11-26","balance":"0.00","allocations":[{"target_type":"invoice","target_id":"01JCVINV00000000000000001","amount":"60.00"}]}}"""
                         )
                     } else MockResponse().setResponseCode(500).setBody("{}")
                 }
@@ -645,7 +645,7 @@ class PaymentOperationDurabilityAndRecoveryTest {
                         postEntered.countDown()
                         releasePost.await(3, TimeUnit.SECONDS)
                         return MockResponse().setResponseCode(201).setHeader("Content-Type", "application/json")
-                            .setBody("""{"id":"01JCVPAYCONCURRENT000001","customer_id":"${customerA.value}","amount":"80.00","posted_at":"2026-11-27","balance":"120.00"}""")
+                            .setBody("""{"id":"01JCVPAYCONCURRENT000001","customer_id":"${customerA.value}","currency":"ILS","amount":"80.00","posted_at":"2026-11-27","balance":"120.00"}""")
                     }
                     return MockResponse().setResponseCode(200).setBody("{}")
                 }
@@ -1061,7 +1061,7 @@ class PaymentOperationDurabilityAndRecoveryTest {
                         postEntered.countDown()
                         releasePost.await(3, TimeUnit.SECONDS)
                         return MockResponse().setResponseCode(201).setHeader("Content-Type", "application/json")
-                            .setBody("""{"id":"01JCVPAYSUPCONCURRENT001","supplier_id":"${supplierA.value}","amount":"95.00","posted_at":"2026-11-27","balance_owed":"105.00"}""")
+                            .setBody("""{"id":"01JCVPAYSUPCONCURRENT001","supplier_id":"${supplierA.value}","currency":"ILS","amount":"95.00","posted_at":"2026-11-27","balance_owed":"105.00"}""")
                     }
                     return MockResponse().setResponseCode(200).setBody("{}")
                 }
@@ -1117,7 +1117,7 @@ class PaymentOperationDurabilityAndRecoveryTest {
                         } else if (committed) {
                             MockResponse().setResponseCode(200).setHeader("Content-Type", "application/json")
                                 .setBody(
-                                    """{"status":"FOUND","company_id":"${companyA.value}","idempotency_key":"${keys.first()}","response_snapshot":{"id":"01JCVPAYUIVERT000001","customer_id":"${customerA.value}","amount":"120.00","posted_at":"2026-11-27","balance":"80.00"}}"""
+                                    """{"status":"FOUND","command_type":"customer_payment","company_id":"${companyA.value}","idempotency_key":"${keys.first()}","response_snapshot":{"id":"01JCVPAYUIVERT000001","customer_id":"${customerA.value}","currency":"ILS","amount":"120.00","posted_at":"2026-11-27","balance":"80.00"}}"""
                                 )
                         } else {
                             MockResponse().setResponseCode(404).setBody("{}")
@@ -1264,7 +1264,7 @@ class PaymentOperationDurabilityAndRecoveryTest {
                             } else {
                                 MockResponse().setResponseCode(200)
                                     .setHeader("Content-Type", "application/json")
-                                    .setBody("""{"status":"FOUND","company_id":"${companyA.value}","idempotency_key":"$keyParam","response_snapshot":{"id":"01JCVPAYHTML403RECOV01","customer_id":"${customerA.value}","amount":"40.00","posted_at":"2026-11-27","balance":"60.00"}}""")
+                                    .setBody("""{"status":"FOUND","command_type":"customer_payment","company_id":"${companyA.value}","idempotency_key":"$keyParam","response_snapshot":{"id":"01JCVPAYHTML403RECOV01","customer_id":"${customerA.value}","currency":"ILS","amount":"40.00","posted_at":"2026-11-27","balance":"60.00"}}""")
                             }
                         } else {
                             supStatusCount.incrementAndGet()
@@ -1272,9 +1272,13 @@ class PaymentOperationDurabilityAndRecoveryTest {
                                 MockResponse().setResponseCode(503)
                                     .setBody("""{"error":{"code":"TEMPORARY_UNAVAILABLE","message":"Retry"}}""")
                             } else {
+                                val second = supStatusMode == "found-second"
+                                val receiptId = if (second) "01JCVSUPPAYUNSTRUCT02" else "01JCVSUPPAYUNSTRUCT01"
+                                val paid = if (second) "15.00" else "55.00"
+                                val remaining = if (second) "10.00" else "25.00"
                                 MockResponse().setResponseCode(200)
                                     .setHeader("Content-Type", "application/json")
-                                    .setBody("""{"status":"FOUND","company_id":"${companyA.value}","idempotency_key":"$keyParam","response_snapshot":{"id":"01JCVSUPPAYUNSTRUCT01","supplier_id":"${supplierA.value}","amount":"55.00","posted_at":"2026-11-27","balance_owed":"25.00"}}""")
+                                    .setBody("""{"status":"FOUND","command_type":"supplier_payment","company_id":"${companyA.value}","idempotency_key":"$keyParam","response_snapshot":{"id":"$receiptId","supplier_id":"${supplierA.value}","currency":"ILS","amount":"$paid","posted_at":"2026-11-27","balance_owed":"$remaining"}}""")
                             }
                         }
                     }
@@ -1341,6 +1345,10 @@ class PaymentOperationDurabilityAndRecoveryTest {
             assertEquals(CommandStatus.UNKNOWN_ACK, store.findCommand(companyA.value, actorA.value, deviceA.value, "suppay-$supOp2")?.status)
 
             supStatusMode = "found"
+            // The prior receipt is for 55, not this 15 payment. It cannot settle this operation.
+            assertTrue(repo.recordSupplierPayment(supplierA.value, BigDecimal("15.00"), "WAF 422", ownerSession, supOp2, cashAccountA.value, "2026-11-27").isFailure)
+            assertEquals(supOp2, repo.getDraftOperationId("supplier_payment"))
+            supStatusMode = "found-second"
             assertTrue(repo.recordSupplierPayment(supplierA.value, BigDecimal("15.00"), "WAF 422", ownerSession, supOp2, cashAccountA.value, "2026-11-27").isSuccess)
             assertNotEquals(supOp2, repo.getDraftOperationId("supplier_payment"))
 
@@ -1529,14 +1537,14 @@ class PaymentOperationDurabilityAndRecoveryTest {
                         request.getHeader("Idempotency-Key")?.let { custPostKeys.add(it) }
                         custPostBodies.add(request.body.readUtf8())
                         MockResponse().setResponseCode(201).setHeader("Content-Type", "application/json")
-                            .setBody("""{"id":"01JCVPAYPENDINGCUST01","customer_id":"${customerA.value}","amount":"50.00","posted_at":"2026-11-27","balance":"70.00"}""")
+                            .setBody("""{"id":"01JCVPAYPENDINGCUST01","customer_id":"${customerA.value}","currency":"ILS","amount":"50.00","posted_at":"2026-11-27","balance":"70.00"}""")
                     }
                     request.method == "POST" && path.endsWith("/suppliers/${supplierA.value}/payments") -> {
                         supPostCalls.incrementAndGet()
                         request.getHeader("Idempotency-Key")?.let { supPostKeys.add(it) }
                         supPostBodies.add(request.body.readUtf8())
                         MockResponse().setResponseCode(201).setHeader("Content-Type", "application/json")
-                            .setBody("""{"id":"01JCVPAYPENDINGSUPP01","supplier_id":"${supplierA.value}","amount":"75.00","posted_at":"2026-11-27","balance_owed":"125.00"}""")
+                            .setBody("""{"id":"01JCVPAYPENDINGSUPP01","supplier_id":"${supplierA.value}","currency":"ILS","amount":"75.00","posted_at":"2026-11-27","balance_owed":"125.00"}""")
                     }
                     else -> MockResponse().setResponseCode(200).setBody("{}")
                 }
@@ -1703,7 +1711,7 @@ class PaymentOperationDurabilityAndRecoveryTest {
                     request.method == "POST" && path.endsWith("/customers/${customerA.value}/payments") -> {
                         postCalls.incrementAndGet()
                         MockResponse().setResponseCode(201).setHeader("Content-Type", "application/json")
-                            .setBody("""{"id":"01JCVTWODBCONN0001","customer_id":"${customerA.value}","amount":"60.00","posted_at":"2026-11-27","balance":"40.00"}""")
+                            .setBody("""{"id":"01JCVTWODBCONN0001","customer_id":"${customerA.value}","currency":"ILS","amount":"60.00","posted_at":"2026-11-27","balance":"40.00"}""")
                     }
                     request.method == "GET" && path.contains("/receipts/status") ->
                         MockResponse().setResponseCode(404).setHeader("Content-Type", "application/json")

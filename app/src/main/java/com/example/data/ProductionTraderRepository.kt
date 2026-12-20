@@ -78,7 +78,6 @@ import com.example.model.BusinessInfo
 import com.example.model.Customer
 import com.example.model.CustomerTransaction
 import com.example.model.PaymentAllocationInput
-import com.example.model.PaymentAllocationResult
 import com.example.model.SettlementCurrencyTotal
 import com.example.model.SettlementTarget
 import com.example.model.SettlementTargetsResponse
@@ -301,14 +300,14 @@ class ProductionTraderRepository(
                         paymentForm, record, error.message ?: "Invalid cached payment response"
                     )
                 } else if (parsed.isFailure && isReceiptStatusChecked && record.responseSnapshot != null) {
-                    return checkReceiptStatusOnServer(scopeBefore.companyId, idempotencyKey, commandId, validateResponse)
+                    return checkReceiptStatusOnServer(scopeBefore.companyId, idempotencyKey, commandId, paymentFormType(commandType), validateResponse)
                         ?: validation
                 }
                 return validation
             }
 
             if (isReceiptStatusChecked && (record.status == CommandStatus.UNKNOWN_ACK || record.status == CommandStatus.SUBMITTED)) {
-                val statusCheck = checkReceiptStatusOnServer(scopeBefore.companyId, idempotencyKey, commandId, validateResponse)
+                val statusCheck = checkReceiptStatusOnServer(scopeBefore.companyId, idempotencyKey, commandId, paymentFormType(commandType), validateResponse)
                 if (statusCheck != null) {
                     return statusCheck
                 }
@@ -371,7 +370,7 @@ class ProductionTraderRepository(
             )
 
             if (!isDefinitiveFailure && isReceiptStatusChecked) {
-                val statusAfterError = checkReceiptStatusOnServer(scopeAfter.companyId, idempotencyKey, commandId, validateResponse)
+                val statusAfterError = checkReceiptStatusOnServer(scopeAfter.companyId, idempotencyKey, commandId, paymentFormType(commandType), validateResponse)
                 if (statusAfterError != null) {
                     if (statusAfterError.isFailure) {
                         val lookupErr = statusAfterError.exceptionOrNull()?.message ?: errMsg
@@ -429,28 +428,30 @@ class ProductionTraderRepository(
         companyId: ServerUlid,
         idempotencyKey: String,
         commandId: String,
-        validateResponse: ((StrictJsonObject) -> Result<StrictJsonObject>)? = null
+        paymentForm: String?,
+        validateResponse: ((StrictJsonObject) -> Result<StrictJsonObject>)?
     ): Result<StrictJsonObject>? {
         val before = requireActiveScope()
         val status = apiClient.getReceiptStatus(companyId, idempotencyKey)
         if (requireActiveScope() != before) throw SecurityException("Authenticated scope changed during status lookup")
         return when (status) {
             is MobileMerchantApiClient.ReceiptStatusResult.Found -> {
-                val respCompanyId = status.snapshot.properties["company_id"]?.asString()
-                if (respCompanyId != null && respCompanyId != companyId.value) {
-                    val secErr = SecurityException("Receipt status company mismatch: expected ${companyId.value}, got $respCompanyId")
-                    commandStore.markUnknownAck(companyId.value, commandId, secErr.message ?: "Receipt status company mismatch")
-                    return Result.failure(secErr)
+                val snapshot = runCatching {
+                    if (paymentForm != null) {
+                        status.snapshot.paymentResult(paymentForm, idempotencyKey, companyId.value)
+                    } else {
+                        val fields = status.snapshot.properties
+                        val company = fields["company_id"]?.asString()
+                        if (company != null && company != companyId.value) throw SecurityException("Receipt status company mismatch")
+                        val key = fields["idempotency_key"]?.asString()
+                        if (key != null && key != idempotencyKey) throw SecurityException("Receipt status idempotency key mismatch")
+                        fields["response_snapshot"]?.asObject() ?: fields["result"]?.asObject()
+                            ?: error("Receipt status omitted its authoritative result")
+                    }
+                }.getOrElse { error ->
+                    commandStore.markUnknownAck(companyId.value, commandId, error.message ?: "Invalid receipt status")
+                    return Result.failure(error)
                 }
-                val respIdempotencyKey = status.snapshot.properties["idempotency_key"]?.asString()
-                if (respIdempotencyKey != null && respIdempotencyKey != idempotencyKey) {
-                    val keyErr = SecurityException("Receipt status idempotency key mismatch: expected $idempotencyKey, got $respIdempotencyKey")
-                    commandStore.markUnknownAck(companyId.value, commandId, keyErr.message ?: "Receipt status key mismatch")
-                    return Result.failure(keyErr)
-                }
-                val snapshot = status.snapshot.properties["response_snapshot"]?.asObject()
-                    ?: status.snapshot.properties["result"]?.asObject()
-                    ?: return Result.failure(IllegalStateException("Receipt status omitted its authoritative result"))
                 if (validateResponse != null) {
                     val valRes = validateResponse(snapshot)
                     if (valRes.isFailure) {
@@ -468,7 +469,10 @@ class ProductionTraderRepository(
                 null
             }
             is MobileMerchantApiClient.ReceiptStatusResult.Error -> {
-                Result.failure(status.exception)
+                val error = status.exception
+                if (paymentForm != null && (error as? com.example.data.mobile.readclient.http.HttpTransportException)?.httpStatusCode == 403)
+                    Result.failure(IllegalStateException(PAYMENT_VERIFICATION_DENIED))
+                else Result.failure(error)
             }
         }
     }
@@ -3179,7 +3183,7 @@ class ProductionTraderRepository(
         if (!ServerUlid.isValid(customerId)) {
             return@withContext Result.failure(IllegalArgumentException("Invalid customer ULID: $customerId"))
         }
-        val (amountExact, totalAllocated) = validatePaymentAmount(amount, allocations).getOrElse {
+        val amountExact = validatePaymentAmount(amount, allocations).getOrElse {
             return@withContext Result.failure(it)
         }
 
@@ -3200,11 +3204,8 @@ class ProductionTraderRepository(
             return@withContext Result.failure(preparedRes.exceptionOrNull() ?: IllegalStateException("Payment preparation failed"))
         }
         val prepared = preparedRes.getOrThrow()
-        val commandId = prepared.commandId
-        val idempotencyKey = prepared.idempotencyKey
         val effectivePaymentDate = prepared.effectivePaymentDate
         val effectiveCashAccount = prepared.effectiveCashAccount
-        val payloadBytes = prepared.payloadBytes
 
         val inFlightCounter = customerInFlightPayments.computeIfAbsent(customerId) { java.util.concurrent.atomic.AtomicInteger(0) }
         inFlightCounter.incrementAndGet()
@@ -3224,46 +3225,13 @@ class ProductionTraderRepository(
             )
         }
 
-        val validatePaymentResponse: (StrictJsonObject) -> Result<StrictJsonObject> = { snap ->
-            validatePaymentSnapshotObject(
-                snap = snap,
-                isSupplier = false,
-                expectedPartyId = customerId,
-                expectedAmount = amountExact,
-                expectedAllocated = totalAllocated,
-                defaultAdvance = allocations.isEmpty()
-            )
-        }
-
+        val submitted = SubmittedPayment(false, customerId, baseCurrency, amountExact, allocations)
         try {
-            val durableRes = executeDurableCommand(
-                commandType = "customer.payment",
-                commandId = commandId,
-                idempotencyKey = idempotencyKey,
-                canonicalPayloadBytes = payloadBytes,
-                isReceiptStatusChecked = true,
-                validateResponse = validatePaymentResponse,
-                postAction = postCall
-            )
-
-            if (durableRes.isFailure) {
-                return@withContext Result.failure(durableRes.exceptionOrNull() ?: RuntimeException("Customer payment failed"))
+            val parsedFields = executePayment(prepared, submitted, postCall).getOrElse {
+                return@withContext Result.failure(it)
             }
-
-            if (prepared.activeDraft != null || commandId == prepared.persistedDraftId) {
-                rotateDraftOperationId("customer_payment")
-            }
-
-            val snapshot = durableRes.getOrThrow()
-            val officialId = snapshot.properties["id"].toNullableString()
-                ?: snapshot.properties["receipt_id"].toNullableString()
-                ?: return@withContext Result.failure(IllegalStateException("Server did not return payment ID"))
-            val parsedFields = parseCanonicalPaymentFields(
-                snapshot = snapshot,
-                fallbackAmount = amountExact,
-                fallbackAllocated = totalAllocated,
-                defaultAdvance = allocations.isEmpty()
-            )
+            val snapshot = parsedFields.source
+            val officialId = parsedFields.id
             val officialAmount = parsedFields.officialAmount
             val postedAt = snapshot.properties["posted_at"].toNullableString() ?: effectivePaymentDate
 
@@ -4632,7 +4600,7 @@ class ProductionTraderRepository(
         if (!ServerUlid.isValid(supplierId)) {
             return@withContext Result.failure(IllegalArgumentException("Invalid supplier ULID: $supplierId"))
         }
-        val (amountExact, totalAllocated) = validatePaymentAmount(amount, allocations).getOrElse {
+        val amountExact = validatePaymentAmount(amount, allocations).getOrElse {
             return@withContext Result.failure(it)
         }
 
@@ -4653,11 +4621,8 @@ class ProductionTraderRepository(
             return@withContext Result.failure(preparedRes.exceptionOrNull() ?: IllegalStateException("Payment preparation failed"))
         }
         val prepared = preparedRes.getOrThrow()
-        val commandId = prepared.commandId
-        val idempotencyKey = prepared.idempotencyKey
         val effectivePaymentDate = prepared.effectivePaymentDate
         val effectiveCashAccount = prepared.effectiveCashAccount
-        val payloadBytes = prepared.payloadBytes
 
         val inFlightCounter = supplierInFlightPayments.computeIfAbsent(supplierId) { java.util.concurrent.atomic.AtomicInteger(0) }
         inFlightCounter.incrementAndGet()
@@ -4677,47 +4642,13 @@ class ProductionTraderRepository(
             )
         }
 
-        val validatePaymentResponse: (StrictJsonObject) -> Result<StrictJsonObject> = { snap ->
-            validatePaymentSnapshotObject(
-                snap = snap,
-                isSupplier = true,
-                expectedPartyId = supplierId,
-                expectedAmount = amountExact,
-                expectedAllocated = totalAllocated,
-                defaultAdvance = allocations.isEmpty()
-            )
-        }
-
+        val submitted = SubmittedPayment(true, supplierId, baseCurrency, amountExact, allocations)
         try {
-            val durableRes = executeDurableCommand(
-                commandType = "supplier.payment",
-                commandId = commandId,
-                idempotencyKey = idempotencyKey,
-                canonicalPayloadBytes = payloadBytes,
-                isReceiptStatusChecked = true,
-                validateResponse = validatePaymentResponse,
-                postAction = postCall
-            )
-
-            if (durableRes.isFailure) {
-                return@withContext Result.failure(durableRes.exceptionOrNull() ?: RuntimeException("Supplier payment failed"))
+            val parsedFields = executePayment(prepared, submitted, postCall).getOrElse {
+                return@withContext Result.failure(it)
             }
-
-            if (prepared.activeDraft != null || commandId == prepared.persistedDraftId) {
-                rotateDraftOperationId("supplier_payment")
-            }
-
-            val snapshot = durableRes.getOrThrow()
-            val officialId = snapshot.properties["id"].toNullableString()
-                ?: snapshot.properties["voucher_id"].toNullableString()
-                ?: snapshot.properties["receipt_id"].toNullableString()
-                ?: return@withContext Result.failure(IllegalStateException("Server did not return payment ID"))
-            val parsedFields = parseCanonicalPaymentFields(
-                snapshot = snapshot,
-                fallbackAmount = amountExact,
-                fallbackAllocated = totalAllocated,
-                defaultAdvance = allocations.isEmpty()
-            )
+            val snapshot = parsedFields.source
+            val officialId = parsedFields.id
             val officialAmount = parsedFields.officialAmount
             val postedAt = snapshot.properties["posted_at"].toNullableString() ?: effectivePaymentDate
 
@@ -4791,35 +4722,6 @@ class ProductionTraderRepository(
         }
     }
 
-    private data class ParsedCanonicalPaymentFields(
-        val officialAmount: BigDecimal,
-        val isAdvance: Boolean,
-        val allocatedAmount: BigDecimal,
-        val unallocatedAmount: BigDecimal,
-        val allocations: List<PaymentAllocationResult>
-    )
-
-    private fun validatePaymentSnapshotObject(
-        snap: StrictJsonObject,
-        isSupplier: Boolean,
-        expectedPartyId: String,
-        expectedAmount: BigDecimal,
-        expectedAllocated: BigDecimal,
-        defaultAdvance: Boolean
-    ): Result<StrictJsonObject> = runCatching {
-        val id = snap.properties["id"].toNullableString()
-            ?: (if (isSupplier) snap.properties["voucher_id"].toNullableString() else null)
-            ?: snap.properties["receipt_id"].toNullableString()
-        check(!id.isNullOrBlank()) { "Server response missing payment id" }
-        val partyField = if (isSupplier) "supplier_id" else "customer_id"
-        val party = snap.properties[partyField]
-        if (party != null && party != StrictJsonNull) {
-            check(party.asString() == expectedPartyId) { "Server returned payment for a different $partyField" }
-        }
-        parseCanonicalPaymentFields(snap, expectedAmount, expectedAllocated, defaultAdvance)
-        snap
-    }
-
     private fun readCachedCommandResponse(record: MerchantCommandRecord): StrictJsonObject {
         val bytes = checkNotNull(commandStore.decryptSnapshot(record)) { "Cached command missing response snapshot" }
         return StrictJsonParser.parse(String(bytes, StandardCharsets.UTF_8)).asObject()
@@ -4834,19 +4736,10 @@ class ProductionTraderRepository(
     private fun cachedPaymentValidation(formType: String): ((MerchantCommandRecord) -> String?)? {
         val paymentForm = paymentFormType(formType) ?: return null
         val isSupplier = paymentForm == "supplier_payment"
-        val partyField = if (isSupplier) "supplier_id" else "customer_id"
         return { record ->
             runCatching {
                 val payload = checkNotNull(decryptDraftPayloadObject(record)) { "Invalid cached payment payload" }
-                val partyId = checkNotNull(payload.properties[partyField]).asString()
-                val amount = checkNotNull(payload.properties["amount"].toNullableBigDecimal())
-                val allocations = payload.properties["allocations"]?.asArray()?.elements.orEmpty()
-                val allocated = allocations.fold(BigDecimal.ZERO) { total, allocation ->
-                    total + checkNotNull(allocation.asObject().properties["amount"].toNullableBigDecimal())
-                }
-                validatePaymentSnapshotObject(
-                    readCachedCommandResponse(record), isSupplier, partyId, amount, allocated, allocations.isEmpty()
-                ).getOrThrow()
+                SubmittedPayment.fromDraft(isSupplier, payload).read(readCachedCommandResponse(record), record.idempotencyKey)
             }.exceptionOrNull()?.let { it.message ?: "Invalid cached payment response" }
         }
     }
@@ -4859,64 +4752,6 @@ class ProductionTraderRepository(
         ) ?: return
         val error = validate(completed) ?: return
         commandStore.reopenInvalidCompletedCommand(formType, completed, error)
-    }
-
-    private fun parseCanonicalPaymentFields(
-        snapshot: StrictJsonObject,
-        fallbackAmount: BigDecimal,
-        fallbackAllocated: BigDecimal,
-        defaultAdvance: Boolean
-    ): ParsedCanonicalPaymentFields {
-        fun validateExactFields(value: StrictJsonObject, keys: List<String>) {
-            for (key in keys) {
-                if (value.properties.containsKey(key) && value.properties[key].toNullableBigDecimal() == null) {
-                    throw IllegalStateException("Invalid canonical payment field: $key")
-                }
-            }
-        }
-        validateExactFields(snapshot, listOf("amount_exact", "allocated_amount_exact", "unallocated_amount_exact"))
-        val officialAmount = snapshot.properties["amount_exact"].toNullableBigDecimal()
-            ?: snapshot.properties["amount"].toNullableBigDecimal()
-            ?: fallbackAmount
-        val isAdvance = snapshot.properties["is_advance"]?.asBoolean() ?: defaultAdvance
-        val allocatedAmount = snapshot.properties["allocated_amount_exact"].toNullableBigDecimal()
-            ?: snapshot.properties["allocated_amount"].toNullableBigDecimal()
-            ?: fallbackAllocated
-        val unallocatedAmount = snapshot.properties["unallocated_amount_exact"].toNullableBigDecimal()
-            ?: snapshot.properties["unallocated_amount"].toNullableBigDecimal()
-            ?: (officialAmount - allocatedAmount).coerceAtLeast(BigDecimal.ZERO)
-
-        val parsedAllocations = mutableListOf<PaymentAllocationResult>()
-        val respAllocs = snapshot.properties["allocations"]
-        if (respAllocs is StrictJsonArray) {
-            for (el in respAllocs.elements) {
-                if (el is StrictJsonObject) {
-                    validateExactFields(el, listOf("allocated_amount_exact", "amount_exact"))
-                    val tType = el.properties["target_type"]?.asString() ?: ""
-                    val tId = el.properties["target_id"]?.asString() ?: ""
-                    val allocAmt = el.properties["allocated_amount_exact"].toNullableBigDecimal()
-                        ?: el.properties["amount_exact"].toNullableBigDecimal()
-                        ?: el.properties["allocated_amount"].toNullableBigDecimal()
-                        ?: el.properties["amount"].toNullableBigDecimal()
-                        ?: BigDecimal.ZERO
-                    val lineAmt = el.properties["amount_exact"].toNullableBigDecimal()
-                        ?: el.properties["allocated_amount_exact"].toNullableBigDecimal()
-                        ?: el.properties["amount"].toNullableBigDecimal()
-                        ?: el.properties["allocated_amount"].toNullableBigDecimal()
-                        ?: allocAmt
-                    if (tId.isNotBlank()) {
-                        parsedAllocations.add(PaymentAllocationResult(tType, tId, lineAmt, allocAmt))
-                    }
-                }
-            }
-        }
-        return ParsedCanonicalPaymentFields(
-            officialAmount = officialAmount,
-            isAdvance = isAdvance,
-            allocatedAmount = allocatedAmount,
-            unallocatedAmount = unallocatedAmount,
-            allocations = parsedAllocations
-        )
     }
 
     private fun parseSettlementTargetsResponse(
@@ -5493,6 +5328,34 @@ class ProductionTraderRepository(
         }
     }
 
+    // Direct, recovered and cached payments must all pass the same check before completion.
+    private suspend fun executePayment(
+        command: ResolvedPaymentCommand,
+        submitted: SubmittedPayment,
+        post: suspend (String) -> Result<StrictJsonObject>
+    ): Result<PaymentReceipt> {
+        var verified: PaymentReceipt? = null
+        executeDurableCommand(
+            commandType = submitted.commandType,
+            commandId = command.commandId,
+            idempotencyKey = command.idempotencyKey,
+            canonicalPayloadBytes = command.payloadBytes,
+            isReceiptStatusChecked = true,
+            validateResponse = { snapshot ->
+                runCatching {
+                    verified = submitted.read(snapshot, command.idempotencyKey)
+                    snapshot
+                }
+            },
+            postAction = post
+        ).getOrElse { return Result.failure(it) }
+        val receipt = checkNotNull(verified) { "Payment completed without verification" }
+        if (command.activeDraft != null || command.commandId == command.persistedDraftId) {
+            rotateDraftOperationId(checkNotNull(paymentFormType(submitted.commandType)))
+        }
+        return Result.success(receipt)
+    }
+
     private data class ResolvedPaymentCommand(
         val commandId: String,
         val idempotencyKey: String,
@@ -5515,7 +5378,7 @@ class ProductionTraderRepository(
     private fun validatePaymentAmount(
         amount: BigDecimal,
         allocations: List<PaymentAllocationInput>
-    ): Result<Pair<BigDecimal, BigDecimal>> {
+    ): Result<BigDecimal> {
         val amountExact = try {
             amount.setScale(currencyMinorUnits, RoundingMode.UNNECESSARY)
         } catch (e: ArithmeticException) {
@@ -5545,7 +5408,7 @@ class ProductionTraderRepository(
         if (totalAllocated > amountExact) {
             return Result.failure(IllegalArgumentException("Allocations ($totalAllocated) exceed total payment amount ($amountExact)"))
         }
-        return Result.success(amountExact to totalAllocated)
+        return Result.success(amountExact)
     }
 
     private fun prepareDurablePaymentSubmission(

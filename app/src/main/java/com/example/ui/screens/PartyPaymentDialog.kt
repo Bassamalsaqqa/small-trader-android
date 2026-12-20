@@ -79,8 +79,9 @@ private fun PaymentDialog(
     val byId = remember(settlementTargets) { settlementTargets.associateBy { it.link } }
     val fallback = rememberSaveable(party, id, currency, minorUnits) { UUID.randomUUID().toString() }
     val operation = operationId?.takeIf { it.isNotBlank() } ?: fallback
-    key(party, id, currency, minorUnits, operation) {
-        var edit by rememberSaveable(stateSaver = entrySaver) { mutableStateOf(PaymentEntry(full.orEmpty())) }
+    // A rejected payment gets a fresh idempotency key. Keep the merchant's correction in place.
+    key(party, id, currency, minorUnits) {
+        var edit by rememberSaveable(stateSaver = entrySaver) { mutableStateOf(PaymentEntry(if (isRecovering) "" else full.orEmpty())) }
         // Unconfirmed operations are read only. Never save decrypted recovery content as editable UI state.
         val entry = if (isRecovering) recovered ?: PaymentEntry("") else edit
         val review = remember(entry, byId, isRecovering) { entry.review(party, byId, currency, minorUnits, isRecovering) }
@@ -93,7 +94,9 @@ private fun PaymentDialog(
         val valid = !busy && !blocked && canSubmit && review.ready &&
             (entry.links.isEmpty() || (supportsLinks && (isRecovering || targetsError == null)))
         val scroll = rememberScrollState()
-        fun money(n: BigDecimal) = StitchBidiUtils.formatHumanMoney2dp(n, currency, lang)
+        fun money(n: BigDecimal) = if (isRecovering && n.stripTrailingZeros().scale() > 2)
+            "\u2066${n.recoveryText()} $currency\u2069"
+        else StitchBidiUtils.formatHumanMoney2dp(n, currency, lang)
         fun update(next: PaymentEntry) {
             if (editable) {
                 edit = next
@@ -107,11 +110,11 @@ private fun PaymentDialog(
         val title = if (collecting) lang.tr("قبض من", "Collect from") else lang.tr("دفع إلى", "Pay")
         val action = when {
             busy -> lang.tr("جارٍ التحقق…", "Checking…")
-            isRecovering -> lang.tr("تحقّق من الدفعة", "Check payment")
+            isRecovering -> lang.tr("إعادة إرسال الدفعة", "Retry payment")
             collecting -> lang.tr("قبض", "Collect")
             else -> lang.tr("دفع", "Pay")
         }
-        val submitLabel = if (review.total != null && !isRecovering && !busy && !review.unavailable)
+        val submitLabel = if (review.total != null && !busy && !review.unavailable)
             "$action ${money(review.total)}" else action
         fun submit() {
             if (!valid || waiting || review.total == null) return
@@ -120,6 +123,7 @@ private fun PaymentDialog(
             onPayment(review.total, entry.note, operation, review.requested) { failure ->
                 waiting = false
                 if (failure != null) error = failure.message.orEmpty()
+                else edit = PaymentEntry("")
             }
         }
 
@@ -146,7 +150,8 @@ private fun PaymentDialog(
                                 "${tag}_pay_blocked_banner", true
                             )
                             isRecovering -> PaymentNotice(
-                                lang.tr("لم نتأكد من الدفعة السابقة. سنتحقق بنفس المرجع.", "We’ll check the earlier payment using its original reference."),
+                                lang.tr("لم نتأكد من تسجيل الدفعة. قد نرسلها من جديد بنفس المرجع.",
+                                    "Payment unconfirmed. Retrying may send it again using the original reference."),
                                 "${tag}_pay_recovery_banner"
                             )
                             problem != null && !isRecovering -> PaymentNotice(paymentProblem(problem, lang), "${tag}_pay_inline_error", true)
@@ -519,7 +524,7 @@ fun PaySupplierDialog(
     inlineError: String? = null
 ) {
     PaymentDialog(
-        PaymentParty.Supplier, supplier.id, supplier.name(lang), supplier.balanceOwedExact, lang, onDismiss,
+        PaymentParty.Supplier, supplier.id, supplier.name(lang), supplier.netBalanceExact, lang, onDismiss,
         settlementTargets, isLoadingTargets, targetsError, targetsHasMore, onLoadMoreTargets, onRetryTargets,
         currency, minorUnits, operationId, initialDraft, isRecovering, isSubmitting, inlineError,
         canSubmit = true, supportsLinks = onPaySupplierExactWithResult != null

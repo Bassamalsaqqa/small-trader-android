@@ -41,6 +41,11 @@ internal fun cashValue(text: String, minorUnits: Int): BigDecimal? =
         ?.takeIf { PaymentDecimalConsistency.fitsCashEntry(it, minorUnits) }
         ?.setScale(minorUnits)
 
+// Pending commands predate the two-place cash input. Replay their exact original values.
+internal fun BigDecimal.recoveryText(): String = stripTrailingZeros().let {
+    it.setScale(maxOf(2, it.scale())).toPlainString()
+}
+
 /** Never drop a damaged link and turn a recovery into an unrelated advance. */
 internal fun recoverPayment(
     draft: StrictJsonObject?,
@@ -54,8 +59,8 @@ internal fun recoverPayment(
     val fields = draft.properties
     if (fields["${party.tag}_id"].toNullableString() != id) return null
     if ("currency" in fields && fields["currency"].toNullableString() != currency) return null
-    fun storedAmount(row: StrictJsonObject): BigDecimal? =
-        PaymentDecimalConsistency.parseAndValidateMonetaryAmount(row.properties["amount"].toNullableString(), minorUnits)
+    fun storedAmount(row: StrictJsonObject, scale: Int = minorUnits): BigDecimal? =
+        PaymentDecimalConsistency.parseAndValidateMonetaryAmount(row.properties["amount"].toNullableString(), scale)
             ?.takeIf { it.signum() > 0 }
     val amount = storedAmount(draft) ?: return null
     val note = when {
@@ -73,13 +78,13 @@ internal fun recoverPayment(
             val target = row.properties["target_id"].toNullableString() ?: return null
             val key = "$type:$target"
             if (!party.allows(type) || target.isBlank() || key in links) return null
-            val applied = storedAmount(row) ?: return null
+            val applied = storedAmount(row, 6) ?: return null
             sum += applied
             if (sum > amount) return null
-            links[key] = applied.cashText(minorUnits) ?: return null
+            links[key] = applied.recoveryText()
         }
     }
-    return PaymentEntry(amount.cashText(minorUnits) ?: return null, note, links, amountEdited = true)
+    return PaymentEntry(amount.recoveryText(), note, links, amountEdited = true)
 }
 
 internal data class LinkedPayment(
@@ -100,13 +105,16 @@ internal fun PaymentEntry.review(
     minorUnits: Int,
     recovering: Boolean
 ): LinkedPayment {
+    fun value(text: String, scale: Int): BigDecimal? = if (recovering) {
+        PaymentDecimalConsistency.parseAndValidateMonetaryAmount(text, scale)?.takeIf { it.signum() > 0 }
+    } else cashValue(text, minorUnits)
     val invalid = mutableSetOf<String>()
     val requested = mutableListOf<PaymentAllocationInput>()
     var unavailable = false
     for ((link, text) in links) {
         val type = link.substringBefore(':')
         val id = link.substringAfter(':', "")
-        val payment = cashValue(text, minorUnits)
+        val payment = value(text, 6)
         val target = targets[link]
         when {
             !party.allows(type) || id.isBlank() -> unavailable = true
@@ -118,5 +126,5 @@ internal fun PaymentEntry.review(
             else -> requested += PaymentAllocationInput(type, id, payment)
         }
     }
-    return LinkedPayment(cashValue(amount, minorUnits), requested, invalid, unavailable)
+    return LinkedPayment(value(amount, minorUnits), requested, invalid, unavailable)
 }

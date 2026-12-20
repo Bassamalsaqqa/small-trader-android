@@ -591,7 +591,7 @@ class DodyUiReviewRegressionTest {
                     method == "POST" && path.endsWith("/customers/$offPageCustomerId/payments") -> TransportResponse(
                         statusCode = 201,
                         headers = mapOf("Content-Type" to "application/json"),
-                        body = """{"id":"01JCVPAYOFFPAGE0000000001","customer_id":"$offPageCustomerId","amount":"40.00","posted_at":"2026-11-28","balance":null}"""
+                        body = """{"id":"01JCVPAYOFFPAGE0000000001","currency":"ILS","customer_id":"$offPageCustomerId","amount":"40.00","posted_at":"2026-11-28","balance":null}"""
                     )
                     method == "GET" && path.contains("/customers/$offPageCustomerId/statement") -> TransportResponse(
                         statusCode = 200,

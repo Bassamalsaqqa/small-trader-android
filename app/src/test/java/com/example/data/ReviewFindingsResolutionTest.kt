@@ -312,7 +312,7 @@ class ReviewFindingsResolutionTest {
                         TransportResponse(
                             statusCode = 201,
                             headers = emptyMap(),
-                            body = """{"id":"01JCV8X9M2NQW3TYZ4R5SPAY01","amount":"30.00","balance":"70.00","posted_at":"2026-11-22"}"""
+                            body = """{"id":"01JCV8X9M2NQW3TYZ4R5SPAY01","customer_id":"$custId","currency":"ILS","amount":"30.00","balance":"70.00","posted_at":"2026-11-22"}"""
                         )
                     }
                     request.method == HttpMethod.GET && request.path.endsWith("/customers/$custId") -> {
@@ -407,7 +407,7 @@ class ReviewFindingsResolutionTest {
                         TransportResponse(
                             statusCode = 201,
                             headers = mapOf("Content-Type" to "application/json"),
-                            body = """{"id":"01JCV8X9M2NQW3TYZ4R5SPAYNEW","amount":"50.00","balance":"100.00","posted_at":"2026-11-22"}"""
+                            body = """{"id":"01JCV8X9M2NQW3TYZ4R5SPAYNEW","customer_id":"$custId","currency":"ILS","amount":"50.00","balance":"100.00","posted_at":"2026-11-22"}"""
                         )
                     }
                     request.method == HttpMethod.GET && request.path.endsWith("/customers/$custId") -> {
@@ -1139,7 +1139,7 @@ class ReviewFindingsResolutionTest {
                             statusCode = 201,
                             headers = emptyMap(),
                             body = """{
-                                "id": "01JCV8X9M2NQW3TYZ4R5SSUPPAY01",
+                                "id": "01JCV8X9M2NQW3TYZ4R5SSUPPAY01", "supplier_id": "$supId", "currency": "ILS",
                                 "amount": "100.00",
                                 "balance_owed": "400.00",
                                 "owed": "400.00",
@@ -1274,7 +1274,7 @@ class ReviewFindingsResolutionTest {
                 return TransportResponse(
                     statusCode = 201,
                     headers = emptyMap(),
-                    body = """{"id":"01JCV8X9M2NQW3TYZ4R5SPAY88","amount":"100.00","balance":"0.00","posted_at":"2026-11-22"}"""
+                    body = """{"id":"01JCV8X9M2NQW3TYZ4R5SPAY88","customer_id":"$custId","currency":"ILS","amount":"100.00","balance":"0.00","posted_at":"2026-11-22"}"""
                 )
             }
         }

@@ -1327,7 +1327,7 @@ class CustomerSupplierDirectoryWireTest {
             TransportResponse(
                 statusCode = 200,
                 headers = mapOf("Content-Type" to "application/json"),
-                body = """{"id":"pay_123","amount":"100.00"}"""
+                body = """{"id":"pay_123","amount":"100.00","currency":"ILS","customer_id":"$customerId"}"""
             )
         )
         // 2. Subsequent GET customer detail fails with 500 error

@@ -1532,7 +1532,7 @@ class NativeMerchantWritesQualificationTest {
                             201,
                             body = """{
                                 "id": "01JCV8X9M2NQW3TYZ4R5S00007",
-                                "customer_id": "01JCV8X9M2NQW3TYZ4R5S00006",
+                                "customer_id": "01JCV8X9M2NQW3TYZ4R5S00006", "currency": "ILS",
                                 "amount": "100.00",
                                 "posted_at": "2026-11-19T03:30:00Z"
                             }"""
@@ -2746,7 +2746,7 @@ class NativeMerchantWritesQualificationTest {
         val transport = object : ReadClientTransport {
             override fun execute(request: TransportRequest): TransportResponse {
                 if (request.method == HttpMethod.POST && request.path.contains("/customers/$custId/payments")) {
-                    return TransportResponse(201, emptyMap(), """{"id":"01PAY000000000000000000001","amount":"200.00","posted_at":"2026-11-21","balance":"300.00"}""")
+                    return TransportResponse(201, emptyMap(), """{"id":"01PAY000000000000000000001","customer_id":"$custId","currency":"ILS","amount":"200.00","posted_at":"2026-11-21","balance":"300.00"}""")
                 }
                 if (request.method == HttpMethod.GET && request.path.contains("/customers/$custId")) {
                     if (getShouldWait) {
@@ -2759,7 +2759,7 @@ class NativeMerchantWritesQualificationTest {
                     return TransportResponse(200, emptyMap(), """{"id":"$custId","name_ar":"زبون رصيد","balance":"$currentBalance","credit_limit":"1000.00"}""")
                 }
                 if (request.method == HttpMethod.GET && request.path.contains("/receipts/status")) {
-                    return TransportResponse(200, emptyMap(), """{"status":"FOUND","response_snapshot":{"id":"01PAY000000000000000000001","amount":"200.00","posted_at":"2026-11-21","balance":"300.00"}}""")
+                    return TransportResponse(200, emptyMap(), """{"status":"FOUND","command_type":"customer_payment","idempotency_key":"${request.queryParams.getValue("idempotency_key")}","response_snapshot":{"id":"01PAY000000000000000000001","customer_id":"$custId","currency":"ILS","amount":"200.00","posted_at":"2026-11-21","balance":"300.00"}}""")
                 }
                 return TransportResponse(200, emptyMap(), "{}")
             }

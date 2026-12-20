@@ -183,6 +183,12 @@ class PaymentPrecisionAndRefreshContractTest {
                 correct.replace("$bill]", "$bill,$bill]"),
                 correct.replace("$bill]", "]"),
                 correct.replace("false", "true"),
+                correct.replace("""{"id":""", """{"payment_id":"OTHER","id":"""),
+                correct.replace("""{"id":""", """{"idempotency_key":"OTHER","id":"""),
+                correct.replace("""{"id":""", """{"command_type":"expense","id":"""),
+                correct.replace(""""amount_exact":"8.200000"""", """"amount_exact":"6.200000""""),
+                correct.replace(""""target_type":"$type"""", """"target_type":"opening_trade_item""""),
+                correct.replace(""""allocations":[$bill]""", """"allocations":null"""),
                 correct.replace("""{"id":""", """{"success":false,"id":""")
             )
             for ((index, invalid) in broken.withIndex()) {
@@ -228,6 +234,10 @@ class PaymentPrecisionAndRefreshContractTest {
                 }
                 assertTrue("$form direct invalid $index", submit().isFailure)
                 retained()
+                // A restart can expose an invalid snapshot completed by a previous version.
+                assertTrue(store.markCompleted(companyA.value, operation, invalid.toByteArray()))
+                retained()
+                assertEquals(0, reads)
                 val lookups = if (index == 0) listOf("invalid", "no-key", "no-kind", "wrong-kind", "wrong-status", "another-id", "different-results", "forbidden")
                     else listOf("invalid")
                 for (lookup in lookups) {
@@ -237,6 +247,8 @@ class PaymentPrecisionAndRefreshContractTest {
                     if (lookup == "forbidden") {
                         val message = com.example.viewmodel.paymentProblem(failure.exceptionOrNull()?.message.orEmpty(), com.example.model.AppLanguage.EN)
                         assertTrue(message, message.contains("verify", ignoreCase = true))
+                        val arabic = com.example.viewmodel.paymentProblem(message, com.example.model.AppLanguage.AR)
+                        assertTrue(arabic, arabic.contains("صلاحية التحقق"))
                     }
                     retained()
                 }
@@ -270,18 +282,21 @@ class PaymentPrecisionAndRefreshContractTest {
                             malformed
                         } else {
                             val key = request.queryParams["idempotency_key"]
-                            """{"status":"FOUND","company_id":"${companyA.value}","idempotency_key":"$key","response_snapshot":$malformed}"""
+                            """{"status":"FOUND","command_type":"${if (supplier) "supplier_payment" else "customer_payment"}","company_id":"${companyA.value}","idempotency_key":"$key","response_snapshot":$malformed}"""
                         }
                         return TransportResponse(200, mapOf("Content-Type" to "application/json"), body)
                     }
-                }, commandStore = store)
+                }, baseCurrency = "USD", minorUnits = 6, commandStore = store)
                 val form = if (supplier) "supplier_payment" else "customer_payment"
                 val op = repo.getDraftOperationId(form)
+                val links = listOf(PaymentAllocationInput(
+                    if (supplier) "purchase" else "invoice", if (supplier) targetPurA.value else targetInvA.value, BigDecimal("0.234567")
+                ))
                 repeat(2) {
                     val result = if (supplier) repo.recordSupplierPayment(
-                        supplierA.value, BigDecimal("1.23"), "Malformed exact", ownerSession, op, cashAccountA.value, "2026-11-28"
+                        supplierA.value, BigDecimal("1.234567"), "Malformed exact", ownerSession, op, cashAccountA.value, "2026-11-28", links
                     ) else repo.recordCustomerPayment(
-                        customerA.value, BigDecimal("1.23"), "Malformed exact", op, cashAccountA.value, "2026-11-28"
+                        customerA.value, BigDecimal("1.234567"), "Malformed exact", op, cashAccountA.value, "2026-11-28", links
                     )
                     assertTrue("$form/$field must fail before completion", result.isFailure)
                     assertEquals(op, repo.getDraftOperationId(form))
@@ -387,13 +402,13 @@ class PaymentPrecisionAndRefreshContractTest {
                                     TransportResponse(
                                         200,
                                         mapOf("Content-Type" to "application/json"),
-                                        """{"status":"FOUND","company_id":"${companyA.value}","idempotency_key":"$key","response_snapshot":$snap}"""
+                                        """{"status":"FOUND","command_type":"${if (supplier) "supplier_payment" else "customer_payment"}","company_id":"${companyA.value}","idempotency_key":"$key","response_snapshot":$snap}"""
                                     )
                                 }
                                 else -> TransportResponse(404, emptyMap(), """{"error":{"code":"NOT_FOUND","message":"Not found"}}""")
                             }
                         }
-                    }, commandStore = store)
+                    }, baseCurrency = "USD", minorUnits = 6, commandStore = store)
 
                     if (supplier) {
                         seedSupplier(repo, Supplier(id = supplierA.value, nameAr = "مورد أ", nameEn = "Sup A", balanceOwedExact = BigDecimal("10.00")))
@@ -408,17 +423,17 @@ class PaymentPrecisionAndRefreshContractTest {
                         PaymentAllocationInput(
                             if (supplier) "purchase" else "invoice",
                             if (supplier) targetPurA.value else targetInvA.value,
-                            BigDecimal("0.23")
+                            BigDecimal("0.234567")
                         )
                     )
 
                     suspend fun submit(): Result<*> = if (supplier) {
                         repo.recordSupplierPayment(
-                            supplierA.value, BigDecimal("1.23"), "Malformed $field=$label", ownerSession, op, cashAccountA.value, "2026-11-28", allocs
+                            supplierA.value, BigDecimal("1.234567"), "Malformed $field=$label", ownerSession, op, cashAccountA.value, "2026-11-28", allocs
                         )
                     } else {
                         repo.recordCustomerPayment(
-                            customerA.value, BigDecimal("1.23"), "Malformed $field=$label", op, cashAccountA.value, "2026-11-28", allocs
+                            customerA.value, BigDecimal("1.234567"), "Malformed $field=$label", op, cashAccountA.value, "2026-11-28", allocs
                         )
                     }
 
@@ -505,7 +520,7 @@ class PaymentPrecisionAndRefreshContractTest {
                             TransportResponse(503, emptyMap(), """{"message":"unavailable"}""")
                         }
                     }
-                }, commandStore = store)
+                }, baseCurrency = "USD", minorUnits = 6, commandStore = store)
 
                 if (supplier) {
                     seedSupplier(repo, Supplier(id = supplierA.value, nameAr = "مورد أ", nameEn = "Sup A", balanceOwedExact = BigDecimal("10.00")))
@@ -519,17 +534,17 @@ class PaymentPrecisionAndRefreshContractTest {
                     PaymentAllocationInput(
                         if (supplier) "purchase" else "invoice",
                         if (supplier) targetPurA.value else targetInvA.value,
-                        BigDecimal("0.23")
+                        BigDecimal("0.234567")
                     )
                 )
 
                 suspend fun invokePayment(): Result<*> = if (supplier) {
                     repo.recordSupplierPayment(
-                        supplierA.value, BigDecimal("1.23"), "Cached replay $idx", ownerSession, op, cashAccountA.value, "2026-11-28", allocs
+                        supplierA.value, BigDecimal("1.234567"), "Cached replay $idx", ownerSession, op, cashAccountA.value, "2026-11-28", allocs
                     )
                 } else {
                     repo.recordCustomerPayment(
-                        customerA.value, BigDecimal("1.23"), "Cached replay $idx", op, cashAccountA.value, "2026-11-28", allocs
+                        customerA.value, BigDecimal("1.234567"), "Cached replay $idx", op, cashAccountA.value, "2026-11-28", allocs
                     )
                 }
 
@@ -569,23 +584,23 @@ class PaymentPrecisionAndRefreshContractTest {
                         TransportResponse(404, emptyMap(), """{"error":{"code":"NOT_FOUND","message":"Not found"}}""")
                     }
                 }
-            }, commandStore = validStore)
+            }, baseCurrency = "USD", minorUnits = 6, commandStore = validStore)
             val validForm = if (supplier) "supplier_payment" else "customer_payment"
             val validOp = validRepo.getDraftOperationId(validForm)
             val validAllocs = listOf(
                 PaymentAllocationInput(
                     if (supplier) "purchase" else "invoice",
                     if (supplier) targetPurA.value else targetInvA.value,
-                    BigDecimal("0.23")
+                    BigDecimal("0.234567")
                 )
             )
             suspend fun invokeValid(): Result<*> = if (supplier) {
                 validRepo.recordSupplierPayment(
-                    supplierA.value, BigDecimal("1.23"), "Valid cached replay", ownerSession, validOp, cashAccountA.value, "2026-11-28", validAllocs
+                    supplierA.value, BigDecimal("1.234567"), "Valid cached replay", ownerSession, validOp, cashAccountA.value, "2026-11-28", validAllocs
                 )
             } else {
                 validRepo.recordCustomerPayment(
-                    customerA.value, BigDecimal("1.23"), "Valid cached replay", validOp, cashAccountA.value, "2026-11-28", validAllocs
+                    customerA.value, BigDecimal("1.234567"), "Valid cached replay", validOp, cashAccountA.value, "2026-11-28", validAllocs
                 )
             }
             assertTrue(invokeValid().isSuccess)
@@ -598,7 +613,7 @@ class PaymentPrecisionAndRefreshContractTest {
 
     @Test
     fun supplierPayment_omittedExactCompatFallback_acceptsDisplayFieldsBothDirectAndRecovery() = runBlocking {
-        val compatPayload = """{"id":"01JCVSUPCOMPAT001","supplier_id":"${supplierA.value}","amount":"1.23","allocated_amount":"0.23","unallocated_amount":"1.00","balance_owed":"8.77","is_advance":false,"allocations":[{"target_type":"purchase","target_id":"${targetPurA.value}","allocated_amount":"0.23"}]}"""
+        val compatPayload = """{"currency":"ILS","id":"01JCVSUPCOMPAT001","supplier_id":"${supplierA.value}","amount":"1.23","allocated_amount":"0.23","unallocated_amount":"1.00","balance_owed":"8.77","is_advance":false,"allocations":[{"target_type":"purchase","target_id":"${targetPurA.value}","allocated_amount":"0.23"}]}"""
         var directPosts = 0
         val directRepo = newRepo(object : ReadClientTransport {
             override fun execute(request: TransportRequest): TransportResponse {
@@ -633,7 +648,7 @@ class PaymentPrecisionAndRefreshContractTest {
                         TransportResponse(503, emptyMap(), """{"message":"unavailable"}""")
                     } else {
                         val key = request.queryParams["idempotency_key"].orEmpty()
-                        TransportResponse(200, mapOf("Content-Type" to "application/json"), """{"status":"FOUND","company_id":"${companyA.value}","idempotency_key":"$key","response_snapshot":$compatPayload}""")
+                        TransportResponse(200, mapOf("Content-Type" to "application/json"), """{"status":"FOUND","command_type":"supplier_payment","company_id":"${companyA.value}","idempotency_key":"$key","response_snapshot":$compatPayload}""")
                     }
                 }
             }
@@ -668,7 +683,7 @@ class PaymentPrecisionAndRefreshContractTest {
             targetId = targetPurA.value
         )
 
-        // 1A. Direct POST responses with display 1.23 + exact 1.234567 (even with currencyMinorUnits = 2)
+        // 1A. Direct POST responses with display 1.23 + exact 1.234567 (synthetic six-place currency policy)
         val directTransport = object : ReadClientTransport {
             override fun execute(request: TransportRequest): TransportResponse {
                 return when {
@@ -680,14 +695,14 @@ class PaymentPrecisionAndRefreshContractTest {
                 }
             }
         }
-        val directRepo = newRepo(directTransport, baseCurrency = "ILS", minorUnits = 2)
+        val directRepo = newRepo(directTransport, baseCurrency = "USD", minorUnits = 6)
         seedCustomer(directRepo, Customer(id = customerA.value, nameAr = "زبون أ", nameEn = "Cust A", balanceExact = BigDecimal("10.00")))
         seedSupplier(directRepo, Supplier(id = supplierA.value, nameAr = "مورد أ", nameEn = "Sup A", balanceOwedExact = BigDecimal("10.00")))
 
-        val custAllocInput = listOf(PaymentAllocationInput("invoice", targetInvA.value, BigDecimal("0.23")))
+        val custAllocInput = listOf(PaymentAllocationInput("invoice", targetInvA.value, BigDecimal("0.234567")))
         val custRes = directRepo.recordCustomerPayment(
             customerId = customerA.value,
-            amount = BigDecimal("1.23"),
+            amount = BigDecimal("1.234567"),
             note = "exact witness",
             paymentId = "op-cust-direct-exact",
             cashAccountId = cashAccountA.value,
@@ -703,10 +718,10 @@ class PaymentPrecisionAndRefreshContractTest {
         assertEquals(BigDecimal("0.234567"), custTx.allocations[0].amountExact)
         assertEquals(BigDecimal("0.234567"), custTx.allocations[0].allocatedAmountExact)
 
-        val supAllocInput = listOf(PaymentAllocationInput("purchase", targetPurA.value, BigDecimal("0.23")))
+        val supAllocInput = listOf(PaymentAllocationInput("purchase", targetPurA.value, BigDecimal("0.234567")))
         val supRes = directRepo.recordSupplierPayment(
             supplierId = supplierA.value,
-            amount = BigDecimal("1.23"),
+            amount = BigDecimal("1.234567"),
             note = "exact witness",
             operator = ownerSession,
             paymentId = "op-sup-direct-exact",
@@ -741,7 +756,7 @@ class PaymentPrecisionAndRefreshContractTest {
                             TransportResponse(
                                 200,
                                 mapOf("Content-Type" to "application/json"),
-                                """{"status":"FOUND","company_id":"${companyA.value}","idempotency_key":"$key","response_snapshot":$customerSnapshot}"""
+                                """{"status":"FOUND","command_type":"customer_payment","company_id":"${companyA.value}","idempotency_key":"$key","response_snapshot":$customerSnapshot}"""
                             )
                         }
                     }
@@ -749,16 +764,16 @@ class PaymentPrecisionAndRefreshContractTest {
                 }
             }
         }
-        val replayRepo = newRepo(replayTransport, baseCurrency = "ILS", minorUnits = 2)
+        val replayRepo = newRepo(replayTransport, baseCurrency = "USD", minorUnits = 6)
         seedCustomer(replayRepo, Customer(id = customerA.value, nameAr = "زبون أ", nameEn = "Cust A", balanceExact = BigDecimal("10.00")))
 
         assertTrue(
             replayRepo.recordCustomerPayment(
-                customerA.value, BigDecimal("1.23"), "replay", "op-cust-replay-1", cashAccountA.value, "2026-11-28", custAllocInput
+                customerA.value, BigDecimal("1.234567"), "replay", "op-cust-replay-1", cashAccountA.value, "2026-11-28", custAllocInput
             ).isFailure
         )
         val custReplayed = replayRepo.recordCustomerPayment(
-            customerA.value, BigDecimal("1.23"), "replay", "op-cust-replay-1", cashAccountA.value, "2026-11-28", custAllocInput
+            customerA.value, BigDecimal("1.234567"), "replay", "op-cust-replay-1", cashAccountA.value, "2026-11-28", custAllocInput
         )
         assertTrue(custReplayed.isSuccess)
         assertEquals(1, custPostCalls.get())
@@ -785,7 +800,7 @@ class PaymentPrecisionAndRefreshContractTest {
                             TransportResponse(
                                 200,
                                 mapOf("Content-Type" to "application/json"),
-                                """{"status":"FOUND","company_id":"${companyA.value}","idempotency_key":"$key","response_snapshot":$supplierSnapshot}"""
+                                """{"status":"FOUND","command_type":"supplier_payment","company_id":"${companyA.value}","idempotency_key":"$key","response_snapshot":$supplierSnapshot}"""
                             )
                         }
                     }
@@ -793,15 +808,15 @@ class PaymentPrecisionAndRefreshContractTest {
                 }
             }
         }
-        val supReplayRepo = newRepo(supReplayTransport, baseCurrency = "ILS", minorUnits = 2)
+        val supReplayRepo = newRepo(supReplayTransport, baseCurrency = "USD", minorUnits = 6)
         seedSupplier(supReplayRepo, Supplier(id = supplierA.value, nameAr = "مورد أ", nameEn = "Sup A", balanceOwedExact = BigDecimal("10.00")))
         assertTrue(
             supReplayRepo.recordSupplierPayment(
-                supplierA.value, BigDecimal("1.23"), "replay", ownerSession, "op-sup-replay-1", cashAccountA.value, "2026-11-28", supAllocInput
+                supplierA.value, BigDecimal("1.234567"), "replay", ownerSession, "op-sup-replay-1", cashAccountA.value, "2026-11-28", supAllocInput
             ).isFailure
         )
         val supReplayed = supReplayRepo.recordSupplierPayment(
-            supplierA.value, BigDecimal("1.23"), "replay", ownerSession, "op-sup-replay-1", cashAccountA.value, "2026-11-28", supAllocInput
+            supplierA.value, BigDecimal("1.234567"), "replay", ownerSession, "op-sup-replay-1", cashAccountA.value, "2026-11-28", supAllocInput
         )
         assertTrue(supReplayed.isSuccess)
         assertEquals(1, supPostCalls.get())
@@ -819,7 +834,7 @@ class PaymentPrecisionAndRefreshContractTest {
                         TransportResponse(
                             201,
                             mapOf("Content-Type" to "application/json"),
-                            """{"id":"01JCVPAYCOMPAT001","amount":"1.23","allocated_amount":"0.23","unallocated_amount":"1.00","balance":"8.77","allocations":[{"target_type":"invoice","target_id":"${targetInvA.value}","allocated_amount":"0.23"}]}"""
+                            """{"customer_id":"${customerA.value}","currency":"ILS","id":"01JCVPAYCOMPAT001","amount":"1.23","allocated_amount":"0.23","unallocated_amount":"1.00","balance":"8.77","allocations":[{"target_type":"invoice","target_id":"${targetInvA.value}","allocated_amount":"0.23"}]}"""
                         )
                     else -> TransportResponse(404, emptyMap(), """{"error":{"code":"NOT_FOUND","message":"Not found"}}""")
                 }
@@ -828,7 +843,7 @@ class PaymentPrecisionAndRefreshContractTest {
         val compatRepo = newRepo(compatTransport, baseCurrency = "ILS", minorUnits = 2)
         seedCustomer(compatRepo, Customer(id = customerA.value, nameAr = "زبون", nameEn = "Cust", balanceExact = BigDecimal("10.00")))
         val compatTx = compatRepo.recordCustomerPayment(
-            customerA.value, BigDecimal("1.23"), "compat", "op-compat", cashAccountA.value, "2026-11-28", custAllocInput
+            customerA.value, BigDecimal("1.23"), "compat", "op-compat", cashAccountA.value, "2026-11-28", listOf(PaymentAllocationInput("invoice", targetInvA.value, BigDecimal("0.23")))
         ).getOrThrow()
         assertEquals(BigDecimal("1.23"), compatTx.creditExact)
         assertEquals(BigDecimal("0.23"), compatTx.allocatedAmountExact)
@@ -846,7 +861,7 @@ class PaymentPrecisionAndRefreshContractTest {
                         TransportResponse(
                             201,
                             mapOf("Content-Type" to "application/json"),
-                            """{"id":"01JCVCUSTNULL01","amount":"20.00","balance":null,"posted_at":"2026-11-28"}"""
+                            """{"customer_id":"${customerA.value}","currency":"ILS","id":"01JCVCUSTNULL01","amount":"20.00","balance":null,"posted_at":"2026-11-28"}"""
                         )
                     request.method == HttpMethod.GET && request.path.endsWith("/customers/${customerA.value}") ->
                         TransportResponse(
@@ -880,7 +895,7 @@ class PaymentPrecisionAndRefreshContractTest {
             override fun execute(request: TransportRequest): TransportResponse {
                 return when {
                     request.method == HttpMethod.POST && request.path.endsWith("/customers/${customerA.value}/payments") ->
-                        TransportResponse(201, emptyMap(), """{"id":"01JCVCUSTFAIL01","amount":"20.00","posted_at":"2026-11-28"}""")
+                        TransportResponse(201, emptyMap(), """{"customer_id":"${customerA.value}","currency":"ILS","id":"01JCVCUSTFAIL01","amount":"20.00","posted_at":"2026-11-28"}""")
                     request.method == HttpMethod.GET && request.path.endsWith("/customers/${customerA.value}") ->
                         TransportResponse(500, emptyMap(), """{"message":"Server error"}""")
                     else -> TransportResponse(404, emptyMap(), """{"error":{"code":"NOT_FOUND","message":"Not found"}}""")
@@ -908,7 +923,7 @@ class PaymentPrecisionAndRefreshContractTest {
                     }
                     request.method == HttpMethod.POST && request.path.endsWith("/customers/${customerA.value}/payments") -> {
                         getStarted.await(5, TimeUnit.SECONDS)
-                        TransportResponse(201, mapOf("Content-Type" to "application/json"), """{"id":"01JCVOOOCUST01","amount":"30.00","balance":"70.00","posted_at":"2026-11-28"}""")
+                        TransportResponse(201, mapOf("Content-Type" to "application/json"), """{"customer_id":"${customerA.value}","currency":"ILS","id":"01JCVOOOCUST01","amount":"30.00","balance":"70.00","posted_at":"2026-11-28"}""")
                     }
                     else -> TransportResponse(404, emptyMap(), """{"error":{"code":"NOT_FOUND","message":"Not found"}}""")
                 }
@@ -950,7 +965,7 @@ class PaymentPrecisionAndRefreshContractTest {
                         TransportResponse(
                             201,
                             mapOf("Content-Type" to "application/json"),
-                            """{"id":"01JCVSUPREFRESH${System.nanoTime()}","amount":"25.00","posted_at":"2026-11-28"}"""
+                            """{"supplier_id":"${supplierA.value}","currency":"ILS","id":"01JCVSUPREFRESH${System.nanoTime()}","amount":"25.00","posted_at":"2026-11-28"}"""
                         )
                     request.method == HttpMethod.GET && request.path.endsWith("/suppliers/${supplierA.value}") ->
                         if (getStatus != 200) {
@@ -1037,7 +1052,7 @@ class PaymentPrecisionAndRefreshContractTest {
                     }
                     request.method == HttpMethod.POST && request.path.endsWith("/suppliers/${supplierA.value}/payments") -> {
                         getStarted.await(5, TimeUnit.SECONDS)
-                        TransportResponse(201, mapOf("Content-Type" to "application/json"), """{"id":"01JCVOOOSUP01","amount":"100.00","balance_owed":"400.00","advances":"10.00","posted_at":"2026-11-28"}""")
+                        TransportResponse(201, mapOf("Content-Type" to "application/json"), """{"supplier_id":"${supplierA.value}","currency":"ILS","id":"01JCVOOOSUP01","amount":"100.00","balance_owed":"400.00","advances":"10.00","posted_at":"2026-11-28"}""")
                     }
                     else -> TransportResponse(404, emptyMap(), """{"error":{"code":"NOT_FOUND","message":"Not found"}}""")
                 }

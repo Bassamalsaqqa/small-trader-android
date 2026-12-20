@@ -386,7 +386,7 @@ class SettlementTargetsAndPaymentAllocationTest {
                 val ackResponse = """
                     {
                         "payment_id": "spay_ack_002",
-                        "receipt_id": "spay_ack_002",
+                        "voucher_id": "spay_ack_002",
                         "id": "spay_ack_002",
                         "supplier_id": "${targetSupplierId.value}",
                         "amount_exact": "500.00",
@@ -1251,7 +1251,7 @@ class SettlementTargetsAndPaymentAllocationTest {
     @Test
     fun testProductionRepository_strictCurrencyScaleNormalization_andExcessPrecisionRejection() = runBlocking {
         val transport = RecordingTransport { _ ->
-            TransportResponse(200, mapOf("Content-Type" to "application/json"), "{\"id\":\"ack_1\"}")
+            TransportResponse(200, mapOf("Content-Type" to "application/json"), """{"id":"ack_1","currency":"JOD","customer_id":"${targetCustomerId.value}","amount":"50.000","allocations":[{"target_type":"invoice","target_id":"inv_1","amount":"50.000000"}]}""")
         }
         val apiClient = MobileMerchantApiClient(transport, baseOrigin) { validToken }
         val repo = ProductionTraderRepository.forTesting(

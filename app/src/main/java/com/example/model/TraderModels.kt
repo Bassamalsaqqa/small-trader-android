@@ -692,6 +692,10 @@ data class Supplier(
     val advancesExact: BigDecimal? = null,
     val code: String? = null
 ) {
+    // Current responses split advances from the payable. Legacy signed balances already include them.
+    val netBalanceExact: BigDecimal?
+        get() = balanceOwedExact?.let { if (it.signum() < 0) it else it - (advancesExact ?: BigDecimal.ZERO) }
+
     constructor(
         id: String,
         nameAr: String,

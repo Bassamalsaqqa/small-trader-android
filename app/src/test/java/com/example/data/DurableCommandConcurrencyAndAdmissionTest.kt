@@ -308,10 +308,10 @@ class DurableCommandConcurrencyAndAdmissionTest {
         val target = "01JCV8X9M2NQW3TYZ4R5S6789F"
         val targetType = if (supplier) "purchase" else "invoice"
         val balanceField = if (supplier) "balance_owed" else "balance"
-        val allocations = listOf(PaymentAllocationInput(targetType, target, BigDecimal("0.23")))
+        val allocations = listOf(PaymentAllocationInput(targetType, target, BigDecimal("0.234567")))
         val operator = UserSession(actorId.value, "Owner", "owner", UserRole.OWNER, "فرع", "Branch", false)
         val snapshot = """
-            {"id":"payment-1","$partyField":"$party","amount_exact":"1.234567",
+            {"id":"payment-1","$partyField":"$party","currency":"ILS","amount_exact":"1.234567",
              "allocated_amount_exact":"0.234567","unallocated_amount_exact":"1.000000",
              "$balanceField":"8.765433","is_advance":false,
              "allocations":[{"target_type":"$targetType","target_id":"$target",
@@ -349,6 +349,7 @@ class DurableCommandConcurrencyAndAdmissionTest {
             actorId = actorId,
             deviceId = deviceId,
             commandStore = store,
+            currencyMinorUnits = 6,
             authScopeProvider = { validScope }
         )
 
@@ -356,7 +357,7 @@ class DurableCommandConcurrencyAndAdmissionTest {
             repo: ProductionTraderRepository,
             id: String,
             partyId: String = party,
-            amount: BigDecimal = BigDecimal("1.23")
+            amount: BigDecimal = BigDecimal("1.234567")
         ): Result<*> = if (supplier) {
             repo.recordSupplierPayment(partyId, amount, "Test", operator, id, cash, "2026-11-28", allocations)
         } else {
@@ -452,9 +453,9 @@ class DurableCommandConcurrencyAndAdmissionTest {
         val repoCompany = companyId.value
         val repoActor = actorId.value
         val repoDevice = deviceId.value
-        val payload = """{"amount":"1.00","customer_id":"01JCV8X9M2NQW3TYZ4R5S6789C","notes":""}""".toByteArray()
+        val payload = """{"amount":"1.00","currency":"ILS","customer_id":"01JCV8X9M2NQW3TYZ4R5S6789C","notes":""}""".toByteArray()
         val digest = "sha256:" + MessageDigest.getInstance("SHA-256").digest(payload).joinToString("") { "%02x".format(it) }
-        val valid = """{"id":"payment-crash","amount_exact":"1.000000"}""".toByteArray()
+        val valid = """{"id":"payment-crash","amount_exact":"1.000000","currency":"ILS","customer_id":"01JCV8X9M2NQW3TYZ4R5S6789C"}""".toByteArray()
 
         lateinit var operation: String
         withDatabase { db1 ->
