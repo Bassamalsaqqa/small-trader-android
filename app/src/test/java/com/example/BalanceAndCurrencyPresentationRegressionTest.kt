@@ -888,6 +888,66 @@ class BalanceAndCurrencyPresentationRegressionTest {
     }
 
     @Test
+    fun validSupplierEnvelopeDoesNotAuthorizeRowsForAnotherCompany() = runBlocking {
+        var marker = "\"${companyA.value}\""
+        val repo = partyRepo { TransportResponse(200, emptyMap(),
+            """{"company_id":"${companyA.value}","has_more":false,"suppliers":[{"company_id":$marker,"id":"${supplierA.value}","name":"Local","balance_owed":"18.00","advances":"0"}]}""")
+        }
+        repo.refreshSuppliers().getOrThrow()
+        val original = repo.getSuppliers()
+        assertEquals(1, original.size)
+        for (invalid in listOf("null", "\"01JCV8X9M2NQW3TYZ4R5S6789Z\"")) {
+            marker = invalid
+            assertTrue(repo.searchSuppliers("Local").isFailure)
+            assertTrue(repo.refreshSuppliers().isFailure)
+            assertEquals(original, repo.getSuppliers())
+        }
+    }
+
+    @Test
+    fun aLateCreateResponseCannotDuplicateAPartyAlreadyObservedInTheDirectory() = runBlocking {
+        val customer = """{"id":"${customerA.value}","name":"New customer","phone":null,"code":"C-456","is_walk_in":false}"""
+        val supplier = """{"id":"${supplierA.value}","name":"New supplier","balance_owed":"15.00","advances":"0.00"}"""
+        val repo = partyRepo { request ->
+            val customers = request.path.endsWith("/customers")
+            if (request.method == com.example.data.mobile.readclient.HttpMethod.POST) TransportResponse(201, emptyMap(), if (customers) customer else supplier)
+            else TransportResponse(200, emptyMap(), if (customers)
+                """{"company_id":"${companyA.value}","generated_at":"2026-11-28T10:00:00Z","has_more":false,"next_cursor":null,"customers":[$customer]}"""
+                else """{"company_id":"${companyA.value}","has_more":false,"suppliers":[$supplier]}""")
+        }
+        repo.refreshCustomers().getOrThrow()
+        repo.refreshSuppliers().getOrThrow()
+        repo.createCustomer("New customer", "", "", "customer-duplicate").getOrThrow()
+        repo.createSupplier("New supplier", "", "", "supplier-duplicate").getOrThrow()
+        assertEquals(listOf(customerA.value), repo.getCustomers().map { it.id })
+        assertEquals(listOf(supplierA.value), repo.getSuppliers().map { it.id })
+    }
+
+    @Test
+    fun revokingCustomerAccessRetainsTheBasketButRequiresAnExplicitCustomerDecision() {
+        val vm = TraderViewModel()
+        val session = vm.uiState.value.currentSession
+        vm.addCustomQuickItem("Item", "12.50")
+        val account = vm.uiState.value.customers.first { !it.isWalkIn }
+        vm.assignCustomerToSale(account)
+        val basket = vm.uiState.value.basket
+        assertTrue(basket.isNotEmpty())
+        vm.switchUserSession(session.copy(permissions = setOf("sales.invoice.create")))
+        assertEquals(account.id, vm.uiState.value.selectedCustomerId)
+        assertNull(vm.uiState.value.selectedCustomer)
+        val checkout = com.example.model.TraderScreen.CASH_PAYMENT
+        vm.navigateTo(checkout)
+        assertTrue(vm.uiState.value.currentScreen != checkout)
+        vm.completeCashSale()
+        assertTrue(vm.uiState.value.checkoutErrorEn.orEmpty().contains("customer", ignoreCase = true))
+        assertEquals(basket, vm.uiState.value.basket)
+        vm.assignCustomerToSale(null)
+        assertNull(vm.uiState.value.selectedCustomerId)
+        vm.navigateTo(checkout)
+        assertEquals(checkout, vm.uiState.value.currentScreen)
+    }
+
+    @Test
     fun revokingDirectoryAccessClearsCustomersAndDoesNotRestoreThemOnSync() = runBlocking {
         val repo = partyRepo { request ->
             if (request.path.endsWith("/customers/${customerA.value}")) TransportResponse(200, emptyMap(),

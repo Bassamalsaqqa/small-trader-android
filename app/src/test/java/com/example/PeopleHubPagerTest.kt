@@ -60,6 +60,28 @@ class PeopleHubPagerTest {
     val composeTestRule = createComposeRule()
 
     @Test
+    fun supplierOnlyStaffNeverSeeCustomersAndNoGrantProducesARestrictedState() {
+        val base = TraderViewModel().uiState.value
+        var grants by androidx.compose.runtime.mutableStateOf(setOf("vendors.view"))
+        composeTestRule.setContent {
+            val session = base.currentSession.copy(isDemoSession = false, permissions = grants)
+            SmallTraderTheme {
+                PeopleHubScreen(
+                    base.copy(currentSession = session),
+                    customers = { Text("Customers", modifier = Modifier.testTag("restricted_customers")) },
+                    suppliers = { Text("Suppliers", modifier = Modifier.testTag("permitted_suppliers")) }
+                )
+            }
+        }
+        composeTestRule.onNodeWithTag("restricted_customers").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("permitted_suppliers").assertIsDisplayed()
+        composeTestRule.runOnIdle { grants = emptySet() }
+        composeTestRule.onNodeWithTag("restricted_customers").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("permitted_suppliers").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("people_hub_restricted").assertIsDisplayed()
+    }
+
+    @Test
     fun ownerSession_displaysSegmentedControl_withProperTabSemantics() {
         val repo = OfflineDemoTraderRepository()
         val viewModel = TraderViewModel(repo)

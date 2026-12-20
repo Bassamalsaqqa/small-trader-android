@@ -229,6 +229,8 @@ class PaymentPrecisionAndRefreshContractTest {
             val bill = """{"target_type":"$type","target_id":"$target","allocated_amount_exact":"8.200000","amount_exact":"8.200000"}"""
             val correct = """{"id":"PAY-17","$field":"$party","amount_exact":"10.200000","currency":"ILS","is_advance":false,"allocated_amount_exact":"8.200000","unallocated_amount_exact":"2.000000","allocations":[$bill]}"""
             val broken = listOf(
+                correct.replace("""{"id":""", """{"company_id":"01JCV8X9M2NQW3TYZ4R5S6789Z","id":"""),
+                correct.replace("""{"target_type":""", """{"company_id":null,"target_type":"""),
                 """{"id":"other"}""",
                 correct.replace(""""$field":"$party",""", ""),
                 correct.replace(party, "different-party"),
