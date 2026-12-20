@@ -408,6 +408,7 @@ class TraderViewModel(
                 isSupplierPaymentSubmitting = false,
                 supplierPaymentCheck = null,
                 supplierPaymentError = null,
+                supplierFeedback = null,
                 isAddCustomerDialogOpen = false,
                 isAddExpenseDialogOpen = false,
                 purchaseFormId = UUID.randomUUID().toString(),
@@ -3502,9 +3503,7 @@ class TraderViewModel(
                 val reads = if (confirmed) it.readStatus - screen else it.readStatus
                 if (supplier) it.copy(
                     readStatus = reads,
-                    lastSupplierActionMessageAr = null,
-                    lastSupplierActionMessageEn = null,
-                    isSupplierActionError = false,
+                    supplierFeedback = null,
                     supplierPaymentCheck = PaymentCheckMessage(ar, en)
                 ) else it.copy(
                     readStatus = reads,
@@ -3578,9 +3577,7 @@ class TraderViewModel(
         _uiState.update { state ->
             state.copy(
                 selectedSupplierForDetail = supplier,
-                lastSupplierActionMessageAr = null,
-                lastSupplierActionMessageEn = null,
-                isSupplierActionError = false,
+                supplierFeedback = null,
                 currentScreen = TraderScreen.SUPPLIER_DETAIL,
                 screenHistory = (state.screenHistory + state.currentScreen).takeLast(8)
             )
@@ -3604,9 +3601,7 @@ class TraderViewModel(
         _uiState.update {
             it.copy(
                 supplierPaymentCheck = null,
-                lastSupplierActionMessageAr = null,
-                lastSupplierActionMessageEn = null,
-                isSupplierActionError = false
+                supplierFeedback = null
             )
         }
     }
@@ -3738,9 +3733,13 @@ class TraderViewModel(
                         purchaseFormId = UUID.randomUUID().toString(),
                         isReceivePurchaseDialogOpen = false,
                         selectedSupplierForDetail = state.suppliers.firstOrNull { it.id == supplierId },
-                        lastSupplierActionMessageAr = "تم قيد فاتورة الشراء $billCode (المتبقي للمورد: $remStr)$stockNoteAr",
-                        lastSupplierActionMessageEn = "Purchase bill $billCode recorded (Payable added: $remStr)$stockNoteEn",
-                        isSupplierActionError = false
+                        supplierPaymentCheck = null,
+                        supplierFeedback = SupplierFeedback(
+                            SupplierFeedback.Action.PURCHASE,
+                            "تم قيد فاتورة الشراء $billCode (المتبقي للمورد: $remStr)$stockNoteAr",
+                            "Purchase bill $billCode recorded (Payable added: $remStr)$stockNoteEn",
+                            supplierId = supplierId, billId = bill?.id
+                        )
                     )
                 }
                 true
@@ -3751,9 +3750,13 @@ class TraderViewModel(
                 val errEn = parts.getOrNull(1)?.trim().takeUnless { it.isNullOrEmpty() } ?: rawErr
                 _uiState.update {
                     it.copy(
-                        lastSupplierActionMessageAr = errAr,
-                        lastSupplierActionMessageEn = errEn,
-                        isSupplierActionError = true
+                        supplierPaymentCheck = null,
+                        supplierFeedback = SupplierFeedback(
+                            SupplierFeedback.Action.PURCHASE,
+                            errAr,
+                            errEn,
+                            supplierId = supplierId, isError = true
+                        )
                     )
                 }
                 showBanner(errAr, errEn, isError = true)
@@ -3828,9 +3831,13 @@ class TraderViewModel(
                             suppliers = updatedSuppliers,
                             purchaseBills = updatedBills,
                             selectedSupplierForDetail = updatedSup ?: state.selectedSupplierForDetail,
-                            lastSupplierActionMessageAr = "تم اعتماد فاتورة الشراء #${created?.billNumber ?: ""} بنجاح",
-                            lastSupplierActionMessageEn = "Purchase bill #${created?.billNumber ?: ""} recorded successfully",
-                            isSupplierActionError = false
+                            supplierPaymentCheck = null,
+                            supplierFeedback = SupplierFeedback(
+                                SupplierFeedback.Action.PURCHASE,
+                                "تم اعتماد فاتورة الشراء #${created?.billNumber ?: ""} بنجاح",
+                                "Purchase bill #${created?.billNumber ?: ""} recorded successfully",
+                                supplierId = supplierId, billId = created?.id
+                            )
                         )
                     }
                 } else if (repository.needsPurchaseRecovery()) {
@@ -3842,9 +3849,13 @@ class TraderViewModel(
                     val errEn = parts.getOrNull(1)?.trim().takeUnless { it.isNullOrEmpty() } ?: rawErr
                     _uiState.update {
                         it.copy(
-                            lastSupplierActionMessageAr = errAr,
-                            lastSupplierActionMessageEn = errEn,
-                            isSupplierActionError = true
+                            supplierPaymentCheck = null,
+                            supplierFeedback = SupplierFeedback(
+                                SupplierFeedback.Action.PURCHASE,
+                                errAr,
+                                errEn,
+                                supplierId = supplierId, isError = true
+                            )
                         )
                     }
                     showBanner(errAr, errEn, isError = true)
@@ -3875,9 +3886,13 @@ class TraderViewModel(
                             suppliers = updatedSuppliers,
                             purchaseBills = updatedBills,
                             selectedSupplierForDetail = updatedSup ?: state.selectedSupplierForDetail,
-                            lastSupplierActionMessageAr = "تم اعتماد فاتورة الشراء #${created?.billNumber ?: ""} بنجاح",
-                            lastSupplierActionMessageEn = "Purchase bill #${created?.billNumber ?: ""} recorded successfully",
-                            isSupplierActionError = false
+                            supplierPaymentCheck = null,
+                            supplierFeedback = SupplierFeedback(
+                                SupplierFeedback.Action.PURCHASE,
+                                "تم اعتماد فاتورة الشراء #${created?.billNumber ?: ""} بنجاح",
+                                "Purchase bill #${created?.billNumber ?: ""} recorded successfully",
+                                supplierId = supplierId, billId = created?.id
+                            )
                         )
                     }
                 } else if (repository.needsPurchaseRecovery()) {
@@ -3895,9 +3910,13 @@ class TraderViewModel(
                         it.copy(
                             draftPurchaseOperationId = if (it.draftPurchaseOperationId == opId && next != null) next
                                 else it.draftPurchaseOperationId,
-                            lastSupplierActionMessageAr = errAr,
-                            lastSupplierActionMessageEn = errEn,
-                            isSupplierActionError = true
+                            supplierPaymentCheck = null,
+                            supplierFeedback = SupplierFeedback(
+                                SupplierFeedback.Action.PURCHASE,
+                                errAr,
+                                errEn,
+                                supplierId = supplierId, isError = true
+                            )
                         )
                     }
                     showBanner(errAr, errEn, isError = true)
@@ -4039,9 +4058,10 @@ class TraderViewModel(
                             supplierPayments = updatedPayments,
                             selectedSupplierForDetail = update.selected,
                             supplierSearchResults = update.results,
-                            lastSupplierActionMessageAr = update.message?.ar,
-                            lastSupplierActionMessageEn = update.message?.en,
-                            isSupplierActionError = false
+                            supplierPaymentCheck = null,
+                            supplierFeedback = update.message?.let { message ->
+                                SupplierFeedback(SupplierFeedback.Action.PAYMENT, message.ar, message.en, supplierId = supplierId)
+                            }
                         )
                     }
                 } else {
@@ -4052,9 +4072,13 @@ class TraderViewModel(
                         it.copy(
                             isSupplierPaymentSubmitting = false,
                             supplierPaymentError = PaymentFormError(supplierId, it.language.tr(errAr, errEn)),
-                            lastSupplierActionMessageAr = errAr,
-                            lastSupplierActionMessageEn = errEn,
-                            isSupplierActionError = true
+                            supplierPaymentCheck = null,
+                            supplierFeedback = SupplierFeedback(
+                                SupplierFeedback.Action.PAYMENT,
+                                errAr,
+                                errEn,
+                                supplierId = supplierId, isError = true
+                            )
                         )
                     }
                     showBanner(errAr, errEn, isError = true)
@@ -4116,9 +4140,10 @@ class TraderViewModel(
                             supplierPayments = updatedPayments,
                             selectedSupplierForDetail = update.selected,
                             supplierSearchResults = update.results,
-                            lastSupplierActionMessageAr = update.message?.ar,
-                            lastSupplierActionMessageEn = update.message?.en,
-                            isSupplierActionError = false
+                            supplierPaymentCheck = null,
+                            supplierFeedback = update.message?.let { message ->
+                                SupplierFeedback(SupplierFeedback.Action.PAYMENT, message.ar, message.en, supplierId = supplierId)
+                            }
                         )
                     }
                 } else {
@@ -4137,9 +4162,13 @@ class TraderViewModel(
                             isSupplierPaymentSubmitting = false,
                             supplierPaymentError = PaymentFormError(supplierId, it.language.tr(errAr, errEn),
                                 (result.exceptionOrNull() as? ProductionTraderRepository.PaymentRejected)?.operationId),
-                            lastSupplierActionMessageAr = errAr,
-                            lastSupplierActionMessageEn = errEn,
-                            isSupplierActionError = true
+                            supplierPaymentCheck = null,
+                            supplierFeedback = SupplierFeedback(
+                                SupplierFeedback.Action.PAYMENT,
+                                errAr,
+                                errEn,
+                                supplierId = supplierId, isError = true
+                            )
                         )
                     }
                     showBanner(errAr, errEn, isError = true)
@@ -5675,9 +5704,13 @@ class TraderViewModel(
                             activeSupplierCreateDraft = if (supplierId == null) null else state.activeSupplierCreateDraft,
                             isSupplierCreateRecovering = if (supplierId == null) false else state.isSupplierCreateRecovering,
                             selectedSupplierForDetail = saved ?: state.selectedSupplierForDetail,
-                            lastSupplierActionMessageAr = msgAr,
-                            lastSupplierActionMessageEn = msgEn,
-                            isSupplierActionError = false
+                            supplierPaymentCheck = null,
+                            supplierFeedback = SupplierFeedback(
+                                SupplierFeedback.Action.CONTACT,
+                                msgAr,
+                                msgEn,
+                                supplierId = saved?.id ?: supplierId
+                            )
                         )
                     }
                     true
@@ -5688,9 +5721,13 @@ class TraderViewModel(
                     val errEn = parts.getOrNull(1)?.trim().takeUnless { it.isNullOrEmpty() } ?: rawErr
                     _uiState.update {
                         it.copy(
-                            lastSupplierActionMessageAr = errAr,
-                            lastSupplierActionMessageEn = errEn,
-                            isSupplierActionError = true
+                            supplierPaymentCheck = null,
+                            supplierFeedback = SupplierFeedback(
+                                SupplierFeedback.Action.CONTACT,
+                                errAr,
+                                errEn,
+                                supplierId = supplierId, isError = true
+                            )
                         )
                     }
                     showBanner(errAr, errEn, isError = true)
@@ -5721,9 +5758,13 @@ class TraderViewModel(
                             activeSupplierCreateDraft = if (supplierId == null) null else state.activeSupplierCreateDraft,
                             isSupplierCreateRecovering = if (supplierId == null) false else state.isSupplierCreateRecovering,
                             selectedSupplierForDetail = saved ?: state.selectedSupplierForDetail,
-                            lastSupplierActionMessageAr = msgAr,
-                            lastSupplierActionMessageEn = msgEn,
-                            isSupplierActionError = false
+                            supplierPaymentCheck = null,
+                            supplierFeedback = SupplierFeedback(
+                                SupplierFeedback.Action.CONTACT,
+                                msgAr,
+                                msgEn,
+                                supplierId = saved?.id ?: supplierId
+                            )
                         )
                     }
                     true
@@ -5734,9 +5775,13 @@ class TraderViewModel(
                     val errEn = parts.getOrNull(1)?.trim().takeUnless { it.isNullOrEmpty() } ?: rawErr
                     _uiState.update {
                         it.copy(
-                            lastSupplierActionMessageAr = errAr,
-                            lastSupplierActionMessageEn = errEn,
-                            isSupplierActionError = true
+                            supplierPaymentCheck = null,
+                            supplierFeedback = SupplierFeedback(
+                                SupplierFeedback.Action.CONTACT,
+                                errAr,
+                                errEn,
+                                supplierId = supplierId, isError = true
+                            )
                         )
                     }
                     showBanner(errAr, errEn, isError = true)
@@ -5750,9 +5795,13 @@ class TraderViewModel(
                 val errEn = parts.getOrNull(1)?.trim().takeUnless { it.isNullOrEmpty() } ?: rawErr
                 _uiState.update {
                     it.copy(
-                        lastSupplierActionMessageAr = errAr,
-                        lastSupplierActionMessageEn = errEn,
-                        isSupplierActionError = true
+                        supplierPaymentCheck = null,
+                        supplierFeedback = SupplierFeedback(
+                            SupplierFeedback.Action.CONTACT,
+                            errAr,
+                            errEn,
+                            supplierId = supplierId, isError = true
+                        )
                     )
                 }
                 showBanner(errAr, errEn, isError = true)
@@ -6033,9 +6082,13 @@ class TraderViewModel(
                             suppliers = updatedSuppliers,
                             purchaseBills = updatedBills,
                             supplierPayments = repository.getSupplierPayments(),
-                            lastSupplierActionMessageAr = "تم اعتماد سند الاستلام المخزني",
-                            lastSupplierActionMessageEn = "Physical Goods Receipt confirmed",
-                            isSupplierActionError = false
+                            supplierPaymentCheck = null,
+                            supplierFeedback = SupplierFeedback(
+                                SupplierFeedback.Action.RECEIPT,
+                                "تم اعتماد سند الاستلام المخزني",
+                                "Physical Goods Receipt confirmed",
+                                billId = billId
+                            )
                         )
                     }
                 } else {
@@ -6045,9 +6098,13 @@ class TraderViewModel(
                     val errEn = parts.getOrNull(1)?.trim().takeUnless { it.isNullOrEmpty() } ?: rawErr
                     _uiState.update {
                         it.copy(
-                            lastSupplierActionMessageAr = errAr,
-                            lastSupplierActionMessageEn = errEn,
-                            isSupplierActionError = true
+                            supplierPaymentCheck = null,
+                            supplierFeedback = SupplierFeedback(
+                                SupplierFeedback.Action.RECEIPT,
+                                errAr,
+                                errEn,
+                                billId = billId, isError = true
+                            )
                         )
                     }
                     showBanner(errAr, errEn, isError = true)
@@ -6083,9 +6140,13 @@ class TraderViewModel(
                             suppliers = updatedSuppliers,
                             purchaseBills = updatedBills,
                             supplierPayments = repository.getSupplierPayments(),
-                            lastSupplierActionMessageAr = "تم اعتماد سند الاستلام المخزني",
-                            lastSupplierActionMessageEn = "Physical Goods Receipt confirmed",
-                            isSupplierActionError = false
+                            supplierPaymentCheck = null,
+                            supplierFeedback = SupplierFeedback(
+                                SupplierFeedback.Action.RECEIPT,
+                                "تم اعتماد سند الاستلام المخزني",
+                                "Physical Goods Receipt confirmed",
+                                billId = billId
+                            )
                         )
                     }
                 } else {
@@ -6095,9 +6156,13 @@ class TraderViewModel(
                     val errEn = parts.getOrNull(1)?.trim().takeUnless { it.isNullOrEmpty() } ?: rawErr
                     _uiState.update {
                         it.copy(
-                            lastSupplierActionMessageAr = errAr,
-                            lastSupplierActionMessageEn = errEn,
-                            isSupplierActionError = true
+                            supplierPaymentCheck = null,
+                            supplierFeedback = SupplierFeedback(
+                                SupplierFeedback.Action.RECEIPT,
+                                errAr,
+                                errEn,
+                                billId = billId, isError = true
+                            )
                         )
                     }
                     showBanner(errAr, errEn, isError = true)

@@ -65,7 +65,9 @@ import com.example.ui.theme.TraderTheme
 import com.example.ui.navigation.MerchantAction
 import com.example.ui.navigation.allowed
 import com.example.ui.navigation.canVerifyPayment
+import com.example.viewmodel.SupplierFeedback
 import com.example.viewmodel.TraderUiState
+import com.example.viewmodel.supplierNotice
 import java.math.BigDecimal
 import kotlin.math.abs
 
@@ -117,8 +119,8 @@ fun SuppliersScreen(
         results = remember(state.supplierSearchResults, lang, canReadAmounts) { state.supplierSearchResults?.let(::contacts) },
         serverQuery = state.supplierSearchQuery, searching = state.isSearchingSuppliers, searchFailed = state.supplierSearchError != null,
         partial = state.suppliersHasMore, canReadBalance = canReadAmounts,
-        feedback = state.supplierPaymentCheck?.text(lang)
-            ?: if (canReadAmounts) lang.tr(state.lastSupplierActionMessageAr.orEmpty(), state.lastSupplierActionMessageEn.orEmpty()) else "",
+        feedback = state.supplierPaymentCheck?.takeIf { state.currentSession.canVerifyPayment(true) }?.text(lang)
+            ?: state.supplierNotice()?.text(lang).orEmpty(),
         onOpen = onSupplierClick, onSearch = onSearchSuppliers, onRetry = onRetryRefresh, onDismiss = onDismissFeedback,
         onCreate = if (canEdit && (onSaveSupplierWithResult != null || onSaveSupplier != null)) ({ isAddSupplierOpen = true }) else null,
         onBill = onOpenReceivePurchaseDialog.takeIf { state.currentSession.canRecordPurchase() || state.restrictedPurchasePending },
@@ -223,10 +225,8 @@ fun SupplierDetailScreen(
     val isStoreAdvance = owedExact != null && owedExact.signum() < 0
     val isPayableOwed = owedExact != null && owedExact.signum() > 0
 
-    val feedbackMessage = lang.tr(
-        state.lastSupplierActionMessageAr ?: "",
-        state.lastSupplierActionMessageEn ?: ""
-    ).takeIf { canReadAmounts && it.isNotBlank() }
+    val feedback = state.supplierNotice(supplier.id)
+    val feedbackMessage = feedback?.text(lang)?.takeIf { it.isNotBlank() }
 
     Column(
         modifier = Modifier
@@ -303,7 +303,7 @@ fun SupplierDetailScreen(
         ) {
             if (feedbackMessage != null) {
                 item {
-                    val isError = state.isSupplierActionError
+                    val isError = feedback?.isError == true
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = if (isError) MaterialTheme.colorScheme.errorContainer else TraderTheme.financial.incomeContainer,
@@ -670,7 +670,10 @@ fun SupplierDetailScreen(
                             isPayDialogOpen = false
                             Result.success(SupplierPayment("sp_legacy", sup.id, "today", amount, ""))
                         } else {
-                            Result.failure(Exception(state.supplierActionMessage(lang).ifBlank { "Supplier payment failed" }))
+                            val problem = state.supplierNotice(supplier.id)?.takeIf {
+                                it.action == SupplierFeedback.Action.PAYMENT && it.isError
+                            }
+                            Result.failure(Exception(problem?.text(lang) ?: lang.tr("تعذّر تسجيل الدفعة", "Payment failed")))
                         }
                     }
                 },

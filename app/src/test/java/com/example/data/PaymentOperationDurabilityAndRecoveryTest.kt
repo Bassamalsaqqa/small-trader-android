@@ -978,8 +978,8 @@ class PaymentOperationDurabilityAndRecoveryTest {
             composeTestRule.onNodeWithTag("${party}_action_feedback_banner").assertExists()
             if (inspectFeedback) {
                 assertFalse(vm.uiState.value.isSupplierActionError)
-                assertNull(vm.uiState.value.lastSupplierActionMessageAr)
-                assertNull(vm.uiState.value.lastSupplierActionMessageEn)
+                assertNull(vm.uiState.value.supplierFeedback?.ar)
+                assertNull(vm.uiState.value.supplierFeedback?.en)
             }
             if (!deny) {
                 if (rejectOther) {

@@ -82,7 +82,9 @@ import com.example.ui.components.StitchPrimaryButton
 import com.example.ui.components.StitchTonalButton
 import com.example.ui.theme.MonoFontFamily
 import com.example.ui.theme.TraderTheme
+import com.example.viewmodel.SupplierFeedback
 import com.example.viewmodel.TraderUiState
+import com.example.viewmodel.purchaseNotice
 
 internal fun openPayablesByCurrency(bills: List<PurchaseBill>): Map<String, BigDecimal> {
     val totals = sortedMapOf<String, BigDecimal>()
@@ -241,7 +243,13 @@ private fun PurchasesListView(
                     .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                // Top Row: Title & New Purchase Button
+                state.purchaseNotice()?.let { notice ->
+                    Text(
+                        notice.text(lang),
+                        color = if (notice.isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.testTag("purchase_action_feedback")
+                    )
+                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -745,6 +753,8 @@ internal fun PurchaseBillDetailView(
 ) {
     val party = supplier?.takeIf { it.id == bill.supplierId && state.currentSession.canManageSuppliers() }
     val canReadAccount = state.currentSession.canReadVendorBalances()
+    val notice = state.purchaseNotice(bill.id)
+    val receiptError = notice?.takeIf { it.action == SupplierFeedback.Action.RECEIPT && it.isError }?.text(lang)
     var isGrnDialogOpen by rememberSaveable(bill.id) { mutableStateOf(false) }
     var reviewLine by rememberSaveable(bill.id) { mutableStateOf<String?>(null) }
     val canReview = state.currentSession.canReceiveBills() && LocalReceiptSession.current != null &&
@@ -820,11 +830,10 @@ internal fun PurchaseBillDetailView(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            val feedback = lang.tr(state.lastSupplierActionMessageAr.orEmpty(), state.lastSupplierActionMessageEn.orEmpty())
-            if (canReadAccount && feedback.isNotBlank()) {
+            if (notice != null) {
                 Text(
-                    text = feedback,
-                    color = if (state.isSupplierActionError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+                    text = notice.text(lang),
+                    color = if (notice.isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.testTag("purchase_receipt_feedback")
                 )
             }
@@ -1297,7 +1306,7 @@ internal fun PurchaseBillDetailView(
                 products = state.products,
                 lang = lang,
                 onDismiss = { isGrnDialogOpen = false },
-                errorMessage = if (state.isSupplierActionError) lang.tr(state.lastSupplierActionMessageAr.orEmpty(), state.lastSupplierActionMessageEn.orEmpty()).takeIf { it.isNotBlank() } else null,
+                errorMessage = receiptError,
                 onConfirmGrnResult = { operationId, productId, receivedQty, batchNote, lineId ->
                     if (onConfirmPhysicalGoodsReceiptResult != null) {
                         val res = onConfirmPhysicalGoodsReceiptResult(bill.id, productId, receivedQty, batchNote, operationId, lineId)
@@ -1321,7 +1330,7 @@ internal fun PurchaseBillDetailView(
                 products = state.products,
                 lang = lang,
                 onDismiss = { isGrnDialogOpen = false },
-                errorMessage = if (state.isSupplierActionError) lang.tr(state.lastSupplierActionMessageAr.orEmpty(), state.lastSupplierActionMessageEn.orEmpty()).takeIf { it.isNotBlank() } else null,
+                errorMessage = receiptError,
                 onConfirmGrn = { productId, receivedQty, batchNote ->
                     val success = onConfirmPhysicalGoodsReceipt?.invoke(bill.id, productId, receivedQty, batchNote) == true
                     if (success) {

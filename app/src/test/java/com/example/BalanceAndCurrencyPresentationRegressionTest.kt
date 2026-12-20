@@ -59,6 +59,7 @@ import com.example.ui.screens.PaySupplierDialog
 import com.example.ui.screens.SupplierDetailScreen
 import com.example.ui.screens.SuppliersScreen
 import com.example.ui.theme.SmallTraderTheme
+import com.example.viewmodel.SupplierFeedback
 import com.example.viewmodel.TraderUiState
 import com.example.viewmodel.TraderViewModel
 import kotlinx.coroutines.runBlocking
@@ -626,7 +627,7 @@ class BalanceAndCurrencyPresentationRegressionTest {
         val state = TraderUiState(
             currentSession = ownerSession.copy(permissions = setOf("vendors.view", "money.vendor_payment.create")),
             language = AppLanguage.EN, businessInfo = jodBusiness, suppliers = listOf(supplier), selectedSupplierForDetail = supplier,
-            lastSupplierActionMessageEn = "Paid 914.25 JOD"
+            supplierFeedback = SupplierFeedback(SupplierFeedback.Action.PAYMENT, "دفعة 914.25 JOD", "Paid 914.25 JOD", supplierId = supplier.id)
         )
         var prepared = false
         composeTestRule.setContent {
@@ -903,20 +904,20 @@ class BalanceAndCurrencyPresentationRegressionTest {
         val state = vm.uiState.value
         if (switchParties) {
             assertEquals(other, state.selectedSupplierForDetail)
-            assertNull(state.lastSupplierActionMessageAr)
-            assertNull(state.lastSupplierActionMessageEn)
+            assertNull(state.supplierFeedback?.ar)
+            assertNull(state.supplierFeedback?.en)
             return@runBlocking
         }
         assertEquals(party.id, state.selectedSupplierForDetail?.id)
         if (withBalance) {
             assertEquals(0, requireNotNull(state.selectedSupplierForDetail?.netBalanceExact).compareTo(BigDecimal("105")))
-            assertTrue(state.lastSupplierActionMessageEn.orEmpty().contains("105.00"))
-            assertTrue(state.lastSupplierActionMessageAr.orEmpty().contains("105.00"))
+            assertTrue(state.supplierFeedback?.en.orEmpty().contains("105.00"))
+            assertTrue(state.supplierFeedback?.ar.orEmpty().contains("105.00"))
             return@runBlocking
         }
         assertNull(state.selectedSupplierForDetail?.netBalanceExact)
-        assertTrue(state.lastSupplierActionMessageEn.orEmpty().contains("unavailable", ignoreCase = true))
-        assertTrue(state.lastSupplierActionMessageAr.orEmpty().contains("غير متاح"))
+        assertTrue(state.supplierFeedback?.en.orEmpty().contains("unavailable", ignoreCase = true))
+        assertTrue(state.supplierFeedback?.ar.orEmpty().contains("غير متاح"))
     }
 
     @Test
@@ -1020,8 +1021,8 @@ class BalanceAndCurrencyPresentationRegressionTest {
             supDone.await()
         }
         assertTrue("Supplier payment should succeed: ${supRes.exceptionOrNull()?.message}", supRes.isSuccess)
-        val supMsgEn = vm.uiState.value.lastSupplierActionMessageEn.orEmpty()
-        val supMsgAr = vm.uiState.value.lastSupplierActionMessageAr.orEmpty()
+        val supMsgEn = vm.uiState.value.supplierFeedback?.en.orEmpty()
+        val supMsgAr = vm.uiState.value.supplierFeedback?.ar.orEmpty()
         assertTrue("Expected < 0.01 JOD advance in EN feedback: $supMsgEn", supMsgEn.contains("< 0.01 JOD"))
         assertTrue("Expected < 0.01 JOD advance in AR feedback: $supMsgAr", supMsgAr.contains("< 0.01 JOD"))
         assertFalse("Must NOT hardcode ₪: $supMsgEn", supMsgEn.contains("₪"))

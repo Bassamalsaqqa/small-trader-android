@@ -83,6 +83,7 @@ import com.example.ui.components.StitchBidiUtils
 import com.example.ui.theme.MonoFontFamily
 import com.example.ui.theme.TraderTheme
 import com.example.viewmodel.TraderUiState
+import com.example.viewmodel.purchaseNotice
 import java.math.BigDecimal
 import com.example.data.mobile.contract.v2.PaymentDecimalConsistency
 import java.util.UUID
@@ -1516,7 +1517,7 @@ fun ReceivePurchaseBillDialog(
                                     if (success) {
                                         onDismiss()
                                     } else {
-                                        inlineError = state.supplierActionMessage(lang).ifBlank {
+                                        inlineError = state.purchaseNotice()?.takeIf { it.isError && it.supplierId == selectedSupplier.id }?.text(lang).orEmpty().ifBlank {
                                             lang.tr("فشل قيد الفاتورة، يُرجى المحاولة مرة أخرى", "Failed to record bill, please retry")
                                         }
                                     }
@@ -1534,7 +1535,7 @@ fun ReceivePurchaseBillDialog(
                                 if (success) {
                                     onDismiss()
                                 } else {
-                                    inlineError = state.supplierActionMessage(lang).ifBlank {
+                                    inlineError = state.purchaseNotice()?.takeIf { it.isError && it.supplierId == selectedSupplier.id }?.text(lang).orEmpty().ifBlank {
                                         lang.tr("فشل قيد الفاتورة، يُرجى المحاولة مرة أخرى", "Failed to record bill, please retry")
                                     }
                                 }

@@ -240,9 +240,7 @@ data class TraderUiState(
     val purchaseBills: List<PurchaseBill> = emptyList(),
     val supplierPayments: List<SupplierPayment> = emptyList(),
     val selectedSupplierForDetail: Supplier? = null,
-    val lastSupplierActionMessageAr: String? = null,
-    val lastSupplierActionMessageEn: String? = null,
-    val isSupplierActionError: Boolean = false,
+    val supplierFeedback: SupplierFeedback? = null,
 
     // Expenses
     val expenses: List<ExpenseEntry> = emptyList(),
@@ -987,8 +985,7 @@ data class TraderUiState(
         )
     }
 
-    fun supplierActionMessage(lang: AppLanguage): String =
-        if (lang == AppLanguage.AR) lastSupplierActionMessageAr.orEmpty() else lastSupplierActionMessageEn.orEmpty()
+    val isSupplierActionError: Boolean get() = supplierFeedback?.isError == true
 
     companion object {
         val ROOT_DESTINATIONS = setOf(
