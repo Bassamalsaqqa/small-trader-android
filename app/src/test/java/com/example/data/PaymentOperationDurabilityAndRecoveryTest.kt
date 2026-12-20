@@ -18,6 +18,7 @@ import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
+import androidx.lifecycle.viewModelScope
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.mobile.client.MobileMerchantApiClient
 import com.example.data.mobile.contract.CanonicalJsonSerializer
@@ -29,6 +30,7 @@ import com.example.data.mobile.contract.StrictJsonParser
 import com.example.data.mobile.contract.StrictJsonString
 import com.example.data.mobile.contract.toNullableString
 import com.example.data.mobile.outbox.CommandStatus
+import com.example.data.mobile.outbox.InMemoryMerchantCommandStore
 import com.example.data.mobile.outbox.MerchantCommandRecord
 import com.example.data.mobile.outbox.MerchantCommandStore
 import com.example.data.mobile.outbox.OutboxDatabase
@@ -55,10 +57,13 @@ import com.example.ui.screens.SupplierEditorDialog
 import com.example.ui.theme.SmallTraderTheme
 import com.example.viewmodel.TraderViewModel
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
@@ -89,8 +94,10 @@ import java.math.RoundingMode
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.CoroutineContext
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -866,6 +873,154 @@ class PaymentOperationDurabilityAndRecoveryTest {
             assertEquals(1, posts.get())
         } finally {
             db.close()
+        }
+    }
+
+    @Test
+    fun directCollectionUsesOnlyCurrentFeedbackAfterReturningFromIo() {
+        for (change in DirectChange.values()) delayedDirectFeedback(false, change)
+    }
+
+    @Test
+    fun directSupplierPaymentUsesOnlyCurrentFeedbackAfterReturningFromIo() {
+        for (change in DirectChange.values()) delayedDirectFeedback(true, change)
+    }
+
+    private enum class DirectChange { DENIED, REOPENED, AMOUNT, REDACTED, OFF_PAGE_AMOUNT, OFF_PAGE_REDACTED }
+
+    private fun delayedDirectFeedback(supplier: Boolean, change: DirectChange) {
+        val party = if (supplier) "supplier" else "customer"
+        val id = if (supplier) supplierA.value else customerA.value
+        val form = "${party}_payment"
+        val denied = change == DirectChange.DENIED || change == DirectChange.REOPENED
+        val hidden = change == DirectChange.REDACTED || change == DirectChange.OFF_PAGE_REDACTED
+        val offPage = change == DirectChange.OFF_PAGE_AMOUNT || change == DirectChange.OFF_PAGE_REDACTED
+        val calls = AtomicInteger()
+        val posts = AtomicInteger()
+        val details = AtomicInteger()
+        val pages = AtomicInteger()
+        val store = InMemoryMerchantCommandStore()
+        val repo = newRepo(store, object : ReadClientTransport {
+            override fun execute(request: TransportRequest): TransportResponse {
+                calls.incrementAndGet()
+                if (request.method == HttpMethod.POST && request.path.endsWith("/${party}s/$id/payments")) {
+                    posts.incrementAndGet()
+                    val old = if (supplier) """"balance_owed":"235.00","advances":"15.00"""" else """"balance":"220.00""""
+                    return TransportResponse(201, emptyMap(),
+                        """{"id":"R-23","${party}_id":"$id","amount":"80.00","currency":"ILS","allocations":[],$old}""")
+                }
+                if (request.path.endsWith("/${party}s/$id")) {
+                    details.incrementAndGet()
+                    val fields = when {
+                        hidden -> """"balance":null,"balance_owed":null,"advances":null"""
+                        supplier -> """"balance_owed":"187.25","advances":"7.25""""
+                        else -> """"balance":"180.00""""
+                    }
+                    return TransportResponse(200, emptyMap(), """{"id":"$id","name":"Latest","currency":"ILS",$fields}""")
+                }
+                check(request.path.endsWith("/${party}s")) { request.path }
+                if (pages.incrementAndGet() == 1 && denied) return TransportResponse(403, emptyMap(),
+                    """{"error":{"code":"FORBIDDEN","message":"Denied"}}""")
+                return TransportResponse(200, emptyMap(),
+                    """{"company_id":"${companyA.value}","generated_at":"2026-11-28T10:00:00Z","has_more":false,"next_cursor":null,"${party}s":[]}""")
+            }
+        })
+
+        // Hold only the payment coroutine's return to Main. Let directory collectors
+        // and the newly selected detail finish first, without sleeps or network races.
+        val main = LinkedBlockingQueue<Pair<Job?, Runnable>>()
+        Dispatchers.setMain(object : CoroutineDispatcher() {
+            override fun dispatch(context: CoroutineContext, block: Runnable) {
+                main.add(context[Job] to block)
+            }
+        })
+        fun next() = checkNotNull(main.poll(5, TimeUnit.SECONDS)) { "$form $change timed out" }
+        fun drain() {
+            while (true) (main.poll() ?: return).second.run()
+        }
+        val vm = TraderViewModel(repo)
+        try {
+            drain()
+            fun draft() = vm.uiState.value.let {
+                if (supplier) it.draftSupplierPaymentOperationId else it.draftCustomerPaymentOperationId
+            }
+            val original = draft()
+            var completed = 0
+            if (supplier) vm.paySupplierAmountExactResult(id, BigDecimal("80"), "", original) {
+                it.getOrThrow()
+                completed++
+            } else vm.confirmCustomerCollectionResult(id, BigDecimal("80"), "", original) {
+                it.getOrThrow()
+                completed++
+            }
+            val (paymentJob, submit) = next()
+            submit.run()
+            var resume = next()
+            while (resume.first !== paymentJob) {
+                resume.second.run()
+                resume = next()
+            }
+            val key = if (supplier) "suppay-$original" else "custpay-$original"
+            assertEquals(CommandStatus.COMPLETED, store.findCommand(companyA.value, actorA.value, deviceA.value, key)?.status)
+            assertEquals(0, completed)
+            if (supplier) vm.selectSupplierForDetail(Supplier(id, "مورد", "Supplier"))
+            else vm.selectCustomerForDetail(Customer(id, "زبون", "Customer"))
+            fun selectedName() = vm.uiState.value.let {
+                if (supplier) it.selectedSupplierForDetail?.nameEn else it.selectedCustomerForDetail?.nameEn
+            }
+            while (selectedName() != "Latest" || vm.uiState.value.isLoadingCustomerStatement) next().second.run()
+            if (denied || offPage) runBlocking {
+                suspend fun refresh() = if (supplier) repo.refreshSuppliers() else repo.refreshCustomers()
+                if (denied) assertTrue(refresh().isFailure)
+                if (offPage || change == DirectChange.REOPENED) refresh().getOrThrow()
+            }
+            drain()
+            if (denied) assertNull(selectedName())
+            resume.second.run()
+            val state = vm.uiState.value
+            assertEquals(1, completed)
+            assertNotEquals(original, draft())
+            assertEquals(repo.getDraftOperationId(form), draft())
+            assertFalse(if (supplier) state.isSupplierPaymentSubmitting else state.isCustomerPaymentSubmitting)
+            assertFalse(if (supplier) state.isSupplierPaymentRecovering else state.isCustomerPaymentRecovering)
+            assertNull(if (supplier) state.activeSupplierPaymentDraft else state.activeCustomerPaymentDraft)
+            assertEquals(1, posts.get())
+            assertEquals(1, details.get())
+            assertEquals(if (change == DirectChange.REOPENED) 2 else if (denied || offPage) 1 else 0, pages.get())
+            assertEquals(2 + pages.get(), calls.get())
+            val en = if (supplier) state.supplierFeedback?.en else state.lastCustomerPaymentMessageEn
+            val ar = if (supplier) state.supplierFeedback?.ar else state.lastCustomerPaymentMessageAr
+            if (denied) {
+                assertNull(selectedName())
+                if (!supplier) assertNotEquals(TraderScreen.CUSTOMER_DETAIL, state.currentScreen)
+                assertNull("$form $change", en)
+                assertNull("$form $change", ar)
+                return
+            }
+            assertEquals("Latest", selectedName())
+            if (supplier) {
+                val selected = checkNotNull(state.selectedSupplierForDetail)
+                assertEquals(if (hidden) null else BigDecimal("187.25"), selected.balanceOwedExact)
+                assertEquals(if (hidden) null else BigDecimal("7.25"), selected.advancesExact)
+                assertEquals(!offPage, state.suppliers.any { it.id == id })
+            } else {
+                assertEquals(if (hidden) null else BigDecimal("180.00"), state.selectedCustomerForDetail?.balanceExact)
+                assertEquals(!offPage, state.customers.any { it.id == id })
+            }
+            requireNotNull(en)
+            requireNotNull(ar)
+            for (message in listOf(en, ar)) {
+                assertTrue(message, message.substringBefore(" · ").contains("80.00"))
+                assertFalse(message, message.contains("220.00"))
+            }
+            assertTrue(en.contains("Unapplied"))
+            assertTrue(ar.contains("غير مخصصة"))
+            assertTrue(en.contains(if (hidden) "Balance unavailable" else "180.00"))
+            assertTrue(ar.contains(if (hidden) "الرصيد غير متاح" else "180.00"))
+        } finally {
+            vm.viewModelScope.cancel()
+            drain()
+            Dispatchers.resetMain()
         }
     }
 

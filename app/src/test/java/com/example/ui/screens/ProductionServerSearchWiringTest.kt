@@ -496,7 +496,11 @@ class ProductionServerSearchWiringTest {
     fun detailCanMarkAPreviouslyOrdinaryCustomerAsWalkIn() =
         verifyWalkIn("01JMB000000000000000000082", designatedOnDetail = true)
 
-    private fun verifyWalkIn(walkIn: String, designatedOnDetail: Boolean = false) = runTest(testDispatcher) {
+    @Test
+    fun latestDetailMarksAnAlreadyCachedCustomerAsWalkIn() =
+        verifyWalkIn("01JMB000000000000000000086", designatedOnDetail = true, preload = true)
+
+    private fun verifyWalkIn(walkIn: String, designatedOnDetail: Boolean = false, preload: Boolean = false) = runTest(testDispatcher) {
         val repo = partyRepository(object : ReadClientTransport {
             override fun execute(request: TransportRequest): TransportResponse {
                 val data = if (request.path.endsWith("/customers")) {
@@ -508,6 +512,10 @@ class ProductionServerSearchWiringTest {
                 return TransportResponse(200, emptyMap(), data)
             }
         })
+        if (preload) {
+            repo.refreshCustomers().getOrThrow()
+            assertFalse(repo.getCustomers().single().isWalkIn)
+        }
         val vm = TraderViewModel(repo)
         vm.searchCustomers("Cash")
         advanceUntilIdle()
