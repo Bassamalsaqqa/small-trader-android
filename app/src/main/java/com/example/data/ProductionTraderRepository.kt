@@ -290,6 +290,7 @@ class ProductionTraderRepository(
             if ((singleGroup == "purchase" || commandType == "purchase.grn") && record.status == CommandStatus.FAILED) {
                 return Result.failure(IllegalStateException("Purchase operation is closed"))
             }
+            val receiptForm = receiptFormType(commandType)
             if (record.status == CommandStatus.COMPLETED) {
                 val activeScope = requireActiveScope()
                 if (record.companyId != activeScope.companyId.value ||
@@ -298,26 +299,25 @@ class ProductionTraderRepository(
                 ) {
                     throw SecurityException("Cached command belongs to different authenticated scope")
                 }
-                val paymentForm = paymentFormType(commandType)
                 val parsed = runCatching { readCachedCommandResponse(record) }
                 val validation = parsed.fold(
                     onSuccess = { validateResponse?.invoke(it) ?: Result.success(it) },
                     onFailure = { Result.failure(it) }
                 )
                 val error = validation.exceptionOrNull() ?: return validation.also { onLocalReplay?.invoke() }
-                if (paymentForm != null) {
+                if (receiptForm != null) {
                     commandStore.reopenInvalidCompletedCommand(
-                        paymentForm, record, error.message ?: "Invalid cached payment response"
+                        receiptForm, record, error.message ?: "Invalid cached receipt"
                     )
                 } else if (parsed.isFailure && isReceiptStatusChecked && record.responseSnapshot != null) {
-                    return checkReceiptStatusOnServer(scopeBefore.companyId, idempotencyKey, commandId, paymentFormType(commandType), validateResponse)
+                    return checkReceiptStatusOnServer(scopeBefore.companyId, idempotencyKey, commandId, receiptForm, validateResponse)
                         ?: validation
                 }
                 return validation
             }
 
             if (isReceiptStatusChecked && (record.status == CommandStatus.UNKNOWN_ACK || record.status == CommandStatus.SUBMITTED)) {
-                val statusCheck = checkReceiptStatusOnServer(scopeBefore.companyId, idempotencyKey, commandId, paymentFormType(commandType), validateResponse)
+                val statusCheck = checkReceiptStatusOnServer(scopeBefore.companyId, idempotencyKey, commandId, receiptForm, validateResponse)
                 if (statusCheck != null) {
                     return statusCheck
                 }
@@ -364,8 +364,8 @@ class ProductionTraderRepository(
                 }
                 val snapBytes = CanonicalJsonSerializer.serialize(snapshot).toByteArray(StandardCharsets.UTF_8)
                 val persisted = commandStore.markCompleted(scopeAfter.companyId.value, commandId, snapBytes)
-                if (!persisted && paymentFormType(commandType) != null) {
-                    return Result.failure(IllegalStateException("Could not confirm payment locally"))
+                if (!persisted && receiptForm != null) {
+                    return Result.failure(IllegalStateException("Could not confirm receipt locally"))
                 }
                 return Result.success(snapshot)
             }
@@ -383,7 +383,7 @@ class ProductionTraderRepository(
             )
 
             if (!isDefinitiveFailure && isReceiptStatusChecked) {
-                val statusAfterError = checkReceiptStatusOnServer(scopeAfter.companyId, idempotencyKey, commandId, paymentFormType(commandType), validateResponse)
+                val statusAfterError = checkReceiptStatusOnServer(scopeAfter.companyId, idempotencyKey, commandId, receiptForm, validateResponse)
                 if (statusAfterError != null) {
                     if (statusAfterError.isFailure) {
                         val lookupErr = statusAfterError.exceptionOrNull()?.message ?: errMsg
@@ -449,9 +449,10 @@ class ProductionTraderRepository(
         companyId: ServerUlid,
         idempotencyKey: String,
         commandId: String,
-        paymentForm: String?,
+        receiptForm: String?,
         validateResponse: ((StrictJsonObject) -> Result<StrictJsonObject>)?
     ): Result<StrictJsonObject>? {
+        val paymentForm = receiptForm?.let(::paymentFormType)
         val before = requireActiveScope()
         val status = apiClient.getReceiptStatus(companyId, idempotencyKey)
         if (requireActiveScope() != before) throw SecurityException("Authenticated scope changed during status lookup")
@@ -484,8 +485,8 @@ class ProductionTraderRepository(
                 }
                 val snapBytes = CanonicalJsonSerializer.serialize(snapshot).toByteArray(StandardCharsets.UTF_8)
                 val persisted = commandStore.markCompleted(companyId.value, commandId, snapBytes)
-                if (!persisted && paymentForm != null) {
-                    return Result.failure(IllegalStateException("Could not confirm payment locally"))
+                if (!persisted && receiptForm != null) {
+                    return Result.failure(IllegalStateException("Could not confirm receipt locally"))
                 }
                 Result.success(snapshot)
             }
@@ -670,7 +671,10 @@ class ProductionTraderRepository(
 
     // History and categories can load independently. A denial invalidates both reads
     // and closes the receipt window until a fresh history response is authorized.
-    private class ExpenseRead { var generation = 0L }
+    private class ExpenseRead {
+        var generation = 0L
+        var lastPublished = 0L
+    }
     private val expenseLock = Any()
     private val expenseHistoryRead = ExpenseRead()
     private val expenseCategoriesRead = ExpenseRead()
@@ -743,10 +747,17 @@ class ProductionTraderRepository(
 
     private val _customersHasMoreFlow = MutableStateFlow<Boolean>(false)
     override val customersHasMoreFlow: StateFlow<Boolean> = _customersHasMoreFlow.asStateFlow()
-    // A search can find a newly designated walk-in outside the first directory page.
-    @Volatile private var directoryWalkInId: String? = null
+    // A late page can omit a walk-in or report a previous designation. Remember only
+    // positive IDs from accepted reads, even when their rows leave the directory.
+    private val directoryWalkInIds = ConcurrentHashMap.newKeySet<String>()
+
+    private fun Customer.resolveWalkIn(): Customer {
+        if (isWalkIn) directoryWalkInIds.add(id)
+        return if (!isWalkIn && id in directoryWalkInIds) copy(isWalkIn = true) else this
+    }
+
     private val customerReads = DirectoryAccess {
-        directoryWalkInId = null
+        directoryWalkInIds.clear()
         _customersFlow.value = emptyList()
         _customersHasMoreFlow.value = true
     }
@@ -857,10 +868,16 @@ class ProductionTraderRepository(
             }
             val context = currentCoroutineContext()
             synchronized(expenseLock) {
-                check(source.generation == generation && requireActiveScope() == active) { "Stale expense read" }
-                clearDeniedExpenses(response.exceptionOrNull())
+                check(requireActiveScope() == active) { "Expense session changed" }
+                // A newer timeout (including a replay refresh) cannot invalidate a denial.
+                // Only a newer authorized snapshot supersedes it.
+                if (generation > source.lastPublished) clearDeniedExpenses(response.exceptionOrNull())
                 context.ensureActive()
-                response.getOrThrow().also { publish(it, prior) }
+                val value = response.getOrThrow()
+                check(source.generation == generation) { "Stale expense read" }
+                publish(value, prior)
+                source.lastPublished = generation
+                value
             }
         }
     }
@@ -965,12 +982,12 @@ class ProductionTraderRepository(
                 )
             }
             customerReads.publish(revision) {
-                page.customers.firstOrNull { it.isWalkIn }?.let { directoryWalkInId = it.id.value }
+                val rows = mapped.map { it.resolveWalkIn() }
                 // Directory rows carry metadata only. Merge from the current
                 // page at commit time so a redaction or denial cannot be undone.
                 _customersFlow.update { current ->
                     val known = current.associateBy(Customer::id)
-                    mapped.map { it.copy(balanceExact = known[it.id]?.balanceExact) }
+                    rows.map { it.copy(balanceExact = known[it.id]?.balanceExact) }
                 }
                 _customersHasMoreFlow.value = page.hasMore
             }
@@ -999,27 +1016,26 @@ class ProductionTraderRepository(
                 check(requireActiveScope() == before) { "Session changed during customer search" }
                 val page = res.getOrThrow()
                 require(page.companyId == companyId) { "Customer directory company mismatch" }
-                val known = _customersFlow.value.associateBy(Customer::id)
-                val list = page.customers.map { item ->
-                    val existing = known[item.id.value]
-                    Customer(
-                        id = item.id.value,
-                        nameAr = item.name,
-                        nameEn = item.name,
-                        phone = item.phone,
-                        addressAr = existing?.addressAr,
-                        addressEn = existing?.addressEn,
-                        balanceExact = existing?.balanceExact,
-                        creditLimitExact = existing?.creditLimitExact,
-                        totalPurchasesExact = existing?.totalPurchasesExact,
-                        isWalkIn = item.isWalkIn || item.id == walkInCustomerId,
-                        code = item.code,
-                        isDetailLoaded = existing?.isDetailLoaded ?: false
-                    )
-                }
                 val next = page.nextCursor.takeIf { page.hasMore && it != cursor }
                 customerReads.publish(revision) {
-                    page.customers.firstOrNull { it.isWalkIn }?.let { directoryWalkInId = it.id.value }
+                    val known = _customersFlow.value.associateBy(Customer::id)
+                    val list = page.customers.map { item ->
+                        val existing = known[item.id.value]
+                        Customer(
+                            id = item.id.value,
+                            nameAr = item.name,
+                            nameEn = item.name,
+                            phone = item.phone,
+                            addressAr = existing?.addressAr,
+                            addressEn = existing?.addressEn,
+                            balanceExact = existing?.balanceExact,
+                            creditLimitExact = existing?.creditLimitExact,
+                            totalPurchasesExact = existing?.totalPurchasesExact,
+                            isWalkIn = item.isWalkIn || item.id == walkInCustomerId,
+                            code = item.code,
+                            isDetailLoaded = existing?.isDetailLoaded ?: false
+                        ).resolveWalkIn()
+                    }
                     val matches = list.associateBy(Customer::id)
                     _customersFlow.update { rows ->
                         rows.map { row ->
@@ -3051,7 +3067,7 @@ class ProductionTraderRepository(
 
         // A retained event above belongs to its original sale. New debt needs a personal account.
         if (settlementMode != "full" && (targetCustomerId == walkInCustomerId ||
-                targetCustomerId.value == directoryWalkInId ||
+                targetCustomerId.value in directoryWalkInIds ||
                 _customersFlow.value.any { it.id == targetCustomerId.value && it.isWalkIn })) {
             return@withContext Result.failure(IllegalArgumentException(
                 "اختر حساب الزبون لتسجيل الدين | Choose the customer's own account for credit."
@@ -3829,12 +3845,12 @@ class ProductionTraderRepository(
                     creditLimitExact = resolvedCreditLimit,
                     balanceExact = resolvedBalance,
                     isWalkIn = (obj.properties["is_walk_in"] as? StrictJsonBoolean)?.value == true ||
-                        currentCust?.isWalkIn == true || id == walkInCustomerId.value || id == directoryWalkInId,
+                        currentCust?.isWalkIn == true || id == walkInCustomerId.value,
                     isDetailLoaded = canPublishBalance || currentCust?.isDetailLoaded == true
                 )
                 customerBalanceReads.publish(read, listOf(built)) { rows ->
-                    val latest = rows.single()
                     customerReads.publish(access) {
+                        val latest = rows.single().resolveWalkIn()
                         _customersFlow.update { list ->
                             if (list.none { it.id == id }) list + latest
                             else list.map { c ->
@@ -3854,8 +3870,8 @@ class ProductionTraderRepository(
                                 } else c
                             }
                         }
+                        latest
                     }
-                    latest
                 }
             }
             Result.success(detail)
@@ -4902,19 +4918,29 @@ class ProductionTraderRepository(
         else -> null
     }
 
-    private fun cachedPaymentValidation(formType: String): ((MerchantCommandRecord) -> String?)? {
-        val paymentForm = paymentFormType(formType) ?: return null
-        val isSupplier = paymentForm == "supplier_payment"
+    private fun receiptFormType(type: String): String? = when (type) {
+        "expense", "expense.create" -> "expense"
+        else -> paymentFormType(type)
+    }
+
+    private fun cachedReceiptValidation(formType: String): ((MerchantCommandRecord) -> String?)? {
+        val form = receiptFormType(formType) ?: return null
         return { record ->
             runCatching {
-                val payload = checkNotNull(decryptDraftPayloadObject(record)) { "Invalid cached payment payload" }
-                SubmittedPayment.fromDraft(isSupplier, payload).read(readCachedCommandResponse(record), record.idempotencyKey, companyId.value)
-            }.exceptionOrNull()?.let { it.message ?: "Invalid cached payment response" }
+                val payload = checkNotNull(decryptDraftPayloadObject(record)) { "Invalid cached receipt request" }
+                val snapshot = readCachedCommandResponse(record)
+                if (form == "expense") {
+                    // The original draft does not store the shop's currency. It may have changed since posting.
+                    validateExpenseReceipt(snapshot, payload, record.idempotencyKey, expectedCurrency = null)
+                } else {
+                    SubmittedPayment.fromDraft(form == "supplier_payment", payload).read(snapshot, record.idempotencyKey, companyId.value)
+                }
+            }.exceptionOrNull()?.let { it.message ?: "Invalid cached receipt" }
         }
     }
 
-    private fun ensureCachedPaymentCompletionValidated(scope: CurrentAuthScope, formType: String) {
-        val validate = cachedPaymentValidation(formType) ?: return
+    private fun ensureCachedReceiptValidated(scope: CurrentAuthScope, formType: String) {
+        val validate = cachedReceiptValidation(formType) ?: return
         requireActiveScope()
         val completed = commandStore.peekCompletedCommandForDraft(
             scope.companyId.value, scope.actorId.value, scope.deviceId.value, formType
@@ -4946,6 +4972,34 @@ class ProductionTraderRepository(
     // -------------------------------------------------------------------------
 
     override fun getExpenses(): List<ExpenseEntry> = _expensesFlow.value
+
+    private fun validateExpenseReceipt(
+        snapshot: StrictJsonObject,
+        request: StrictJsonObject,
+        key: String,
+        expectedCurrency: String?
+    ): StrictJsonObject {
+        val fields = snapshot.properties
+        val id = fields.getValue("id").asString()
+        require(ServerUlid.isValid(id))
+        val amount = request.properties.getValue("amount").asString().toBigDecimal()
+        val category = request.properties.getValue("expense_category_id").asString()
+        fun checkAmount(raw: String) {
+            require(ContractConstants.POSITIVE_DECIMAL_REGEX.matches(raw) && raw.toBigDecimal().compareTo(amount) == 0)
+        }
+        checkAmount(fields.getValue("amount").asString())
+        fields["amount_ils"]?.let { checkAmount(it.asString()) }
+        fields["currency"]?.asString()?.let {
+            require(ContractConstants.CURRENCY_CODE_REGEX.matches(it) && (expectedCurrency == null || it == expectedCurrency))
+        }
+        fields["company_id"]?.let { require(it.asString() == companyId.value) }
+        fields["idempotency_key"]?.let { require(it.asString() == key) }
+        fields["expense_id"]?.let { require(it.asString() == id) }
+        fields["expense_category_id"]?.let { require(it.asString() == category) }
+        fields["category_id"]?.let { require(it.asString() == category) }
+        fields["success"]?.let { require(it.asBoolean()) }
+        return snapshot
+    }
 
     override suspend fun recordExpense(
         title: String,
@@ -5011,21 +5065,20 @@ class ProductionTraderRepository(
             idempotencyKey = idempotencyKey,
             canonicalPayloadBytes = canonicalPayloadBytes,
             isReceiptStatusChecked = true,
+            validateResponse = { receipt ->
+                runCatching { validateExpenseReceipt(receipt, payloadObject, idempotencyKey, baseCurrency) }
+            },
             postAction = postCall
         ).onFailure(::clearIfDenied)
 
         val snapshot = durableRes.getOrElse { return@withContext Result.failure(it) }
-        val officialId = snapshot.properties["id"]?.asString()
-            ?: return@withContext Result.failure(IllegalStateException("Server did not return expense ID"))
-        val officialAmount = snapshot.properties["amount"]?.asString()?.let { BigDecimal(it) } ?: amountExact
-
         val entry = ExpenseEntry(
-            id = officialId,
+            id = snapshot.properties.getValue("id").asString(),
             date = receiptDay(snapshot),
             titleAr = title,
             titleEn = title,
             category = category,
-            amountExact = officialAmount,
+            amountExact = snapshot.properties.getValue("amount").asString().toBigDecimal(),
             currency = snapshot.properties["currency"]?.asString() ?: baseCurrency,
             categoryName = snapshot.properties["category_name"].toNullableString(),
             categoryNameEn = snapshot.properties["category_name_en"].toNullableString(),
@@ -5158,14 +5211,14 @@ class ProductionTraderRepository(
         val scope = requireActiveScope()
         if (formType == "purchase") completedPurchase()?.let { return it.commandId }
         return commandStore.getDraftOperationId(
-            scope.companyId.value, scope.actorId.value, scope.deviceId.value, formType, cachedPaymentValidation(formType)
+            scope.companyId.value, scope.actorId.value, scope.deviceId.value, formType, cachedReceiptValidation(formType)
         )
     }
 
     override fun rotateDraftOperationId(formType: String): String {
         val scope = requireActiveScope()
         return commandStore.rotateDraftOperationId(
-            scope.companyId.value, scope.actorId.value, scope.deviceId.value, formType, cachedPaymentValidation(formType)
+            scope.companyId.value, scope.actorId.value, scope.deviceId.value, formType, cachedReceiptValidation(formType)
         )
     }
 
@@ -5175,13 +5228,13 @@ class ProductionTraderRepository(
 
     override fun getActiveDraftPayload(formType: String): StrictJsonObject? {
         val scope = authScopeProvider?.invoke() ?: return null
-        ensureCachedPaymentCompletionValidated(scope, formType)
+        ensureCachedReceiptValidated(scope, formType)
         return commandStore.getActiveDraftPayload(scope.companyId.value, scope.actorId.value, scope.deviceId.value, formType)
     }
 
     override fun getActiveDraftRecord(formType: String): MerchantCommandRecord? {
         val scope = authScopeProvider?.invoke() ?: return null
-        ensureCachedPaymentCompletionValidated(scope, formType)
+        ensureCachedReceiptValidated(scope, formType)
         return commandStore.getActiveDraftRecord(scope.companyId.value, scope.actorId.value, scope.deviceId.value, formType)
     }
 
@@ -5448,7 +5501,7 @@ class ProductionTraderRepository(
 
     override fun isDraftRecovering(formType: String): Boolean {
         val scope = authScopeProvider?.invoke() ?: return false
-        ensureCachedPaymentCompletionValidated(scope, formType)
+        ensureCachedReceiptValidated(scope, formType)
         val record = commandStore.getActiveDraftRecord(scope.companyId.value, scope.actorId.value, scope.deviceId.value, formType) ?: return false
         return record.status == CommandStatus.PENDING ||
             record.status == CommandStatus.SUBMITTED ||
