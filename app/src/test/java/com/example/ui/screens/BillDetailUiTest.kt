@@ -12,6 +12,7 @@ import com.example.model.*
 import com.example.ui.theme.SmallTraderTheme
 import com.example.viewmodel.ReceiptSession
 import com.example.viewmodel.TraderUiState
+import com.example.viewmodel.TraderViewModel
 import kotlinx.coroutines.*
 import org.junit.Assert.*
 import org.junit.Rule
@@ -34,6 +35,60 @@ class BillDetailUiTest {
     private val state = TraderUiState(language = AppLanguage.EN, products = listOf(product),
         purchaseBills = listOf(summary), currentSession = repo.getCurrentSession().copy(isDemoSession = false,
             permissions = setOf("vendors.view", "purchasing.cost.view", "purchasing.purchase.view", "inventory.stock.transfer")))
+
+    @Test fun supplierManagerCanSeeSavesWithoutPaymentAccessInBothLanguages() {
+        val vm = TraderViewModel(repo)
+        assertTrue(vm.saveSupplier(null, "Sana", "Grocery", "0598445566"))
+        val role = state.currentSession.copy(permissions = setOf("vendors.view", "vendors.manage"))
+        val current = mutableStateOf(vm.uiState.value.copy(language = AppLanguage.AR, currentSession = role))
+        ui.setContent {
+            SmallTraderTheme(darkTheme = false, isRtl = current.value.language == AppLanguage.AR) {
+                SuppliersScreen(current.value, {}, {})
+            }
+        }
+        ui.onNodeWithText("تمت إضافة المورد", substring = true).assertExists()
+        ui.runOnIdle { current.value = current.value.copy(language = AppLanguage.EN) }
+        ui.onNodeWithText("Added supplier Sana", substring = true).assertExists()
+        ui.runOnIdle { current.value = current.value.copy(currentSession = state.currentSession) }
+        ui.onNodeWithText("Added supplier", substring = true).assertDoesNotExist()
+    }
+
+    @Test fun receiverSeesOnlyTheReceiptForThatBillInBothLanguages() {
+        val vm = TraderViewModel(repo)
+        assertTrue(vm.confirmPhysicalGoodsReceipt("pb_03", "p_rice_medium", 12, "LOT-RICE-GRN303"))
+        val receipt = vm.uiState.value.copy(currentSession = state.currentSession)
+        val bill = mutableStateOf(receipt.purchaseBills.single { it.id == "pb_03" })
+        val language = mutableStateOf(AppLanguage.AR)
+        ui.setContent {
+            SmallTraderTheme(darkTheme = false, isRtl = language.value == AppLanguage.AR) {
+                PurchaseBillDetailView(bill.value, null, receipt, language.value, {}, {}, null)
+            }
+        }
+        ui.onNodeWithText("تم اعتماد سند الاستلام المخزني").assertExists()
+        ui.runOnIdle { language.value = AppLanguage.EN }
+        ui.onNodeWithText("Physical Goods Receipt confirmed").assertExists()
+        ui.runOnIdle { bill.value = bill.value.copy(id = "unrelated") }
+        ui.onNodeWithTag("purchase_receipt_feedback").assertDoesNotExist()
+    }
+
+    @Test fun purchaseWriterGetsConfirmationWithoutAccessToVendorStatements() {
+        val vm = TraderViewModel(repo)
+        val role = state.currentSession.copy(permissions = state.currentSession.permissions.orEmpty() +
+            setOf("purchasing.purchase.create", "purchasing.purchase.post"))
+        val input = PurchaseLineItem(productId = "p_olive_oil", quantity = 2, unitCostIls = 10.0)
+        val posted = vm.recordStructuredPurchaseBill(repo.getSuppliers().first().id, listOf(input), BigDecimal.ZERO).getOrThrow()
+        val current = mutableStateOf(vm.uiState.value.copy(currentSession = role, language = AppLanguage.AR))
+        ui.setContent {
+            SmallTraderTheme(darkTheme = false, isRtl = current.value.language == AppLanguage.AR) {
+                PurchasesScreen(current.value, {}, {})
+            }
+        }
+        ui.onNodeWithText("تم اعتماد فاتورة الشراء #" + posted.billNumber, substring = true).assertExists()
+        ui.runOnIdle { current.value = current.value.copy(language = AppLanguage.EN) }
+        ui.onNodeWithText("Purchase bill #" + posted.billNumber, substring = true).assertExists()
+        ui.runOnIdle { current.value = current.value.copy(currentSession = state.currentSession) }
+        ui.onNodeWithText("Purchase bill #", substring = true).assertDoesNotExist()
+    }
 
     @Test fun incompleteHistoryKeepsRowsAndWithholdsTotalsUntilComplete() {
         val current = mutableStateOf(state.copy(purchaseHistoryStatus = PurchaseHistoryStatus.INCOMPLETE))
