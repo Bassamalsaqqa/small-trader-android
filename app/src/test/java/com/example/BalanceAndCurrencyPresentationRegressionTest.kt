@@ -843,6 +843,96 @@ class BalanceAndCurrencyPresentationRegressionTest {
     // -------------------------------------------------------------------------
     // 6. TraderViewModel Payment Feedback & Statement Formatting + CashPayment Bill Chip Exactness
     // -------------------------------------------------------------------------
+    private fun partyRepo(respond: (TransportRequest) -> TransportResponse): ProductionTraderRepository {
+        val transport = object : ReadClientTransport {
+            override fun execute(request: TransportRequest) = respond(request)
+        }
+        return ProductionTraderRepository.forTesting(
+            apiClient = MobileMerchantApiClient(transport, "https://api.example.com") { validToken },
+            companyId = companyA, actorId = actorA, deviceId = deviceA,
+            commandStore = InMemoryMerchantCommandStore(), permissions = ownerSession.permissions!!
+        )
+    }
+
+    private fun awaitParty(ready: () -> Boolean) {
+        composeTestRule.waitUntil(7_000) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+                .idleFor(300, java.util.concurrent.TimeUnit.MILLISECONDS)
+            ready()
+        }
+    }
+
+    @Test
+    fun collectionAfterBackUsesTheBalanceJustReadInCustomerDetail() = runBlocking {
+        val id = customerA.value
+        val balance = java.util.concurrent.atomic.AtomicInteger(120)
+        val repo = partyRepo { request ->
+            when {
+                request.path.endsWith("/customers/$id") -> TransportResponse(200, emptyMap(),
+                    """{"id":"$id","name":"Customer","balance":"${balance.get()}"}""")
+                request.path.endsWith("/customers") -> TransportResponse(200, emptyMap(),
+                    """{"company_id":"${companyA.value}","generated_at":"2026-11-28T10:00:00Z","has_more":false,"next_cursor":null,"customers":[{"id":"$id","name":"Customer","phone":"0599000111","code":"C-001","is_walk_in":false}]}""")
+                else -> TransportResponse(404, emptyMap(), "{}")
+            }
+        }
+        val vm = TraderViewModel(repo)
+        vm.switchUserSession(ownerSession)
+        vm.navigateTo(com.example.model.TraderScreen.CUSTOMERS)
+        vm.loadScreen(com.example.model.TraderScreen.CUSTOMERS)
+        awaitParty { vm.uiState.value.customers.any { it.id == id } }
+        repo.getCustomerDetail(id).getOrThrow()
+        vm.searchCustomers("Customer")
+        awaitParty { vm.uiState.value.customerSearchResults?.isNotEmpty() == true }
+        val result = vm.uiState.value.customerSearchResults!!.single()
+        assertEquals(BigDecimal("120"), result.balanceExact)
+        balance.set(20)
+        vm.selectCustomerForDetail(result)
+        awaitParty { vm.uiState.value.selectedCustomerForDetail?.balanceExact == BigDecimal("20") }
+        assertTrue(vm.navigateBack())
+        vm.openPaymentCollectionForCustomer(vm.uiState.value.customerSearchResults!!.single())
+        assertEquals(BigDecimal("20"), vm.uiState.value.selectedCustomerForDetail?.balanceExact)
+    }
+
+    @Test
+    fun delayedSupplierDirectoryCannotOverwriteQuickPaySelection() {
+        val started = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val repo = partyRepo { request ->
+            if (request.path.endsWith("/suppliers")) {
+                val search = request.queryParams.containsKey("search")
+                if (!search) {
+                    started.countDown()
+                    check(release.await(12, java.util.concurrent.TimeUnit.SECONDS))
+                }
+                val amount = if (search) "20" else "120"
+                TransportResponse(200, emptyMap(),
+                    """{"company_id":"${companyA.value}","has_more":false,"suppliers":[{"id":"${supplierA.value}","name":"Vendor","balance_owed":"$amount","advances":"0"}]}""")
+            } else TransportResponse(503, emptyMap(), "{}")
+        }
+        val vm = TraderViewModel(repo)
+        vm.switchUserSession(ownerSession)
+        try {
+            vm.navigateTo(com.example.model.TraderScreen.SUPPLIERS)
+            vm.loadScreen(com.example.model.TraderScreen.SUPPLIERS)
+            awaitParty { started.count == 0L }
+            vm.searchSuppliers("Vendor")
+            awaitParty { vm.uiState.value.supplierSearchResults?.isNotEmpty() == true }
+            val result = vm.uiState.value.supplierSearchResults!!.single()
+            assertEquals(BigDecimal("20"), result.netBalanceExact)
+            vm.openSupplierPayment(result)
+            release.countDown()
+            awaitParty { vm.uiState.value.suppliers.any { it.id == result.id } }
+            assertEquals(BigDecimal("20"), vm.uiState.value.selectedSupplierForDetail?.netBalanceExact)
+            assertEquals(BigDecimal("20"), vm.uiState.value.suppliers.single().netBalanceExact)
+        } finally {
+            release.countDown()
+        }
+    }
+
+    @Test
+    fun delayedSupplierDetailCannotEraseAVerifiedOffPageBalance() =
+        confirmPaymentOutsideDirectory(switchParties = false, withBalance = true, delayedDetail = true)
+
     @Test
     fun paymentOutsideTheLoadedDirectoryDoesNotLeaveThePreviousSupplierDebtVisible() =
         confirmPaymentOutsideDirectory(switchParties = false)
@@ -855,11 +945,23 @@ class BalanceAndCurrencyPresentationRegressionTest {
     fun paymentOutsideTheLoadedDirectoryUsesTheVerifiedBalanceFromTheReceipt() =
         confirmPaymentOutsideDirectory(switchParties = false, withBalance = true)
 
-    private fun confirmPaymentOutsideDirectory(switchParties: Boolean, withBalance: Boolean = false) = runBlocking {
+    private fun confirmPaymentOutsideDirectory(
+        switchParties: Boolean,
+        withBalance: Boolean = false,
+        delayedDetail: Boolean = false
+    ) = runBlocking {
+        val detailStarted = java.util.concurrent.CountDownLatch(1)
+        val sendDetail = java.util.concurrent.CountDownLatch(1)
         val posted = java.util.concurrent.CountDownLatch(1)
         val release = java.util.concurrent.CountDownLatch(if (switchParties) 1 else 0)
         val transport = object : ReadClientTransport {
             override fun execute(request: TransportRequest): TransportResponse {
+                if (delayedDetail && request.path.endsWith("/suppliers/${supplierA.value}")) {
+                    detailStarted.countDown()
+                    check(sendDetail.await(12, java.util.concurrent.TimeUnit.SECONDS))
+                    return TransportResponse(200, emptyMap(),
+                        """{"id":"${supplierA.value}","name":"Supplier","balance_owed":"120","advances":"0"}""")
+                }
                 if (request.method == HttpMethod.POST && request.path.endsWith("/suppliers/${supplierA.value}/payments")) {
                     posted.countDown()
                     check(release.await(10, java.util.concurrent.TimeUnit.SECONDS))
@@ -879,6 +981,7 @@ class BalanceAndCurrencyPresentationRegressionTest {
         vm.switchUserSession(ownerSession)
         val party = Supplier(supplierA.value, "مورد", "Supplier", balanceOwedExact = BigDecimal("120"))
         vm.openSupplierPayment(party)
+        if (delayedDetail) awaitParty { detailStarted.count == 0L }
         assertEquals(party.id, vm.uiState.value.selectedSupplierForDetail?.id)
         val done = kotlinx.coroutines.CompletableDeferred<Result<com.example.model.SupplierPayment>>()
         vm.paySupplierAmountExactResult(party.id, BigDecimal("15.00"), "partial", vm.uiState.value.draftSupplierPaymentOperationId) {
@@ -901,6 +1004,11 @@ class BalanceAndCurrencyPresentationRegressionTest {
             done.isCompleted
         }
         assertTrue(done.await().isSuccess)
+        if (delayedDetail) {
+            sendDetail.countDown()
+            awaitParty { vm.uiState.value.suppliers.any { it.id == party.id } }
+            assertEquals(0, requireNotNull(repo.getSuppliers().single().netBalanceExact).compareTo(BigDecimal("105")))
+        }
         val state = vm.uiState.value
         if (switchParties) {
             assertEquals(other, state.selectedSupplierForDetail)

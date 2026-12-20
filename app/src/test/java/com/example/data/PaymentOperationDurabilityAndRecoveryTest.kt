@@ -888,7 +888,8 @@ class PaymentOperationDurabilityAndRecoveryTest {
         leaveForDetail: Boolean = false,
         deny: Boolean = false,
         rejectOther: Boolean = false,
-        inspectFeedback: Boolean = false
+        inspectFeedback: Boolean = false,
+        saveDuringVerification: Boolean = false
     ) {
         val party = if (supplierSide) "supplier" else "customer"
         val prefix = if (supplierSide) "supplier_pay" else "payment"
@@ -911,6 +912,9 @@ class PaymentOperationDurabilityAndRecoveryTest {
                     }
                     return TransportResponse(201, mapOf("Idempotency-Key" to "conflicting"), receipt)
                 }
+                if (request.method == HttpMethod.PUT && request.path.endsWith("/suppliers/$id")) {
+                    return TransportResponse(200, emptyMap(), """{"id":"$id","name":"Updated vendor"}""")
+                }
                 if (!request.path.endsWith("/receipts/status")) return TransportResponse(404, emptyMap(), "{}")
                 if (!verify.get()) return TransportResponse(503, emptyMap(), "{}")
                 started.countDown()
@@ -924,6 +928,9 @@ class PaymentOperationDurabilityAndRecoveryTest {
         val db = OutboxDatabase.buildDatabase(context, dbFile.absolutePath, allowMainThreadQueries = true)
         try {
             val vm = TraderViewModel(newRepo(RoomMerchantCommandStore(db, cryptoEngine), transport))
+            if (saveDuringVerification) {
+                vm.switchUserSession(ownerSession.copy(permissions = ownerSession.permissions.orEmpty() + "vendors.manage"))
+            }
             vm.setLanguage(AppLanguage.EN)
             fun open() {
                 if (supplierSide) vm.openSupplierPayment(supplier) else vm.openPaymentCollectionForCustomer(customer)
@@ -959,6 +966,10 @@ class PaymentOperationDurabilityAndRecoveryTest {
             verify.set(true)
             composeTestRule.onNodeWithTag("${party}_verify_pending").performClick()
             waitFor { started.count == 0L }
+            if (saveDuringVerification) {
+                composeTestRule.runOnIdle { vm.saveSupplier(id, "Updated vendor", "", "") }
+                waitFor { vm.uiState.value.supplierFeedback?.en?.contains("Updated vendor") == true }
+            }
             if (leaveForDetail) {
                 composeTestRule.runOnIdle {
                     if (supplierSide) vm.selectSupplierForDetail(supplier.copy(id = supplierB.value, nameEn = "Supplier B"))
@@ -976,6 +987,12 @@ class PaymentOperationDurabilityAndRecoveryTest {
                 composeTestRule.waitForIdle()
             }
             composeTestRule.onNodeWithTag("${party}_action_feedback_banner").assertExists()
+            if (saveDuringVerification) {
+                assertTrue(vm.uiState.value.supplierFeedback?.en?.contains("Updated vendor") == true)
+                composeTestRule.onNodeWithText("Updated supplier Updated vendor", substring = true).assertExists()
+                assertEquals(1, posts.get())
+                return
+            }
             if (inspectFeedback) {
                 assertFalse(vm.uiState.value.isSupplierActionError)
                 assertNull(vm.uiState.value.supplierFeedback?.ar)
@@ -1011,6 +1028,10 @@ class PaymentOperationDurabilityAndRecoveryTest {
             db.close()
         }
     }
+
+    @Test
+    fun verificationPreservesAContactSavedWhileTheCheckWasPending() =
+        verifyFromDirectory(supplierSide = true, saveDuringVerification = true)
 
     @Test
     fun verificationRetiresUnconfirmedSupplierFeedback() =
