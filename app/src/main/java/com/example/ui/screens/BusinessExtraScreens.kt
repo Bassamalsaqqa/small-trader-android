@@ -89,6 +89,7 @@ import com.example.model.AppLanguage
 import com.example.model.ExpenseCategory
 import com.example.model.ExpenseEntry
 import com.example.model.TraderScreen
+import com.example.viewmodel.ExpenseRecovery
 import com.example.viewmodel.ReadStatus
 import com.example.model.UserSession
 import com.example.model.WesternFormatters
@@ -229,10 +230,12 @@ fun ExpensesScreen(
                                     .heightIn(min = 48.dp)
                                     .testTag("add_expense_button")
                             ) {
-                                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                                val pending = state.expenseRecovery != null
+                                Icon(if (pending) Icons.Default.Refresh else Icons.Default.Add, null, Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
-                                    text = lang.tr("تسجيل مصروف", "Add Expense"),
+                                    text = if (pending) lang.tr("تحقّق من المصروف", "Check expense")
+                                        else lang.tr("تسجيل مصروف", "Add expense"),
                                     style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold)
                                 )
                             }
@@ -725,6 +728,52 @@ fun ExpensesScreen(
 // ============================================================================
 
 @Composable
+private fun ExpenseRecoveryDialog(
+    state: TraderUiState,
+    recovery: ExpenseRecovery,
+    onDismiss: () -> Unit,
+    onRetry: () -> Unit,
+    onConfirmExpense: (String, ExpenseCategory, BigDecimal, String?) -> Unit
+) {
+    val lang = state.language
+    val retry = recovery as? ExpenseRecovery.Retry
+    val busy = state.isActionBusy
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(lang.tr("تأكيد المصروف السابق", "Check previous expense")) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                when {
+                    busy -> Text(lang.tr("جارٍ التحقق من السند…", "Checking the voucher…"))
+                    retry != null -> {
+                        Text(lang.tr("لم نجد سندًا. راجع المصروف قبل إعادة إرساله.",
+                            "No voucher found. Review this expense before sending it again."))
+                        Text(retry.description, style = MaterialTheme.typography.titleMedium)
+                        Text(retry.category.name(lang))
+                        Text(WesternFormatters.formatCurrency(retry.amount, state.businessInfo.defaultCurrency),
+                            style = MaterialTheme.typography.headlineSmall)
+                    }
+                    recovery == ExpenseRecovery.MissingCategory -> Text(lang.tr(
+                        "لم نجد السند وتصنيف المصروف غير متاح. اطلب من صاحب المحل تفعيل التصنيف ثم تحقّق مجددًا.",
+                        "No voucher found. Ask the owner to restore the expense category, then check again."))
+                    else -> Text(lang.tr("تعذّر تأكيد السند. تحقّق من الاتصال والصلاحيات ثم أعد التحقق.",
+                        "We couldn’t confirm the voucher. Check your connection and access, then try again."))
+                }
+            }
+        },
+        confirmButton = {
+            Button(enabled = !busy, modifier = Modifier.heightIn(min = 48.dp), onClick = {
+                if (retry == null) onRetry()
+                else onConfirmExpense(retry.description, ExpenseCategory.OTHER, retry.amount, retry.category.id)
+            }) {
+                Text(if (retry == null) lang.tr("تحقّق مجددًا", "Check again") else lang.tr("أعد إرسال المصروف", "Resend expense"))
+            }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(lang.tr("إغلاق", "Close")) } }
+    )
+}
+
+@Composable
 fun AddExpenseDialog(
     state: TraderUiState,
     onDismiss: () -> Unit,
@@ -732,6 +781,11 @@ fun AddExpenseDialog(
     onConfirmExpense: (String, ExpenseCategory, BigDecimal, String?) -> Unit
 ) {
     val lang = state.language
+    val recovery = state.expenseRecovery
+    if (recovery != null) {
+        ExpenseRecoveryDialog(state, recovery, onDismiss, onRetry, onConfirmExpense)
+        return
+    }
     val financial = TraderTheme.financial
     var titleText by rememberSaveable { mutableStateOf("") }
     var selectedCategory by rememberSaveable { mutableStateOf(ExpenseCategory.TRANSPORT) }
@@ -753,11 +807,11 @@ fun AddExpenseDialog(
         title = {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
-                    text = lang.tr("تسجيل مصروف تشغيلي", "Record Operating Expense"),
+                    text = lang.tr("تسجيل مصروف", "Record expense"),
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
                 )
                 Text(
-                    text = lang.tr("سند صرف نقدي فوري مباشر", "Direct cash drawer disbursement"),
+                    text = lang.tr("يُخصم المبلغ من الصندوق عند التأكيد.", "Confirming takes the money from the cash drawer."),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

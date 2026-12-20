@@ -44,6 +44,7 @@ import com.example.data.mobile.session.JvmAesGcmCryptoEngine
 import com.example.model.AppLanguage
 import com.example.model.Customer
 import com.example.model.CustomerTransaction
+import com.example.model.ExpenseCategory
 import com.example.model.PaymentAllocationInput
 import com.example.model.SettlementTarget
 import com.example.model.Supplier
@@ -195,6 +196,124 @@ class PaymentOperationDurabilityAndRecoveryTest {
             permissions = ownerSession.permissions.orEmpty(),
             authScopeProvider = scopeProvider
         )
+    }
+
+    @Test
+    fun expense_lostAckAndUnavailableStatus_reopenWithoutCategories_verifiesOriginalCommandOnce() = runBlocking {
+        val categoryId = "01JMB000000000000000000011"
+        val expenseId = "01JMB000000000000000000012"
+        val companyPath = "/api/mobile/v1/companies/${companyA.value}"
+        val post = HttpMethod.POST to "$companyPath/expenses"
+        val status = HttpMethod.GET to "$companyPath/receipts/status"
+        val history = HttpMethod.GET to "$companyPath/expenses"
+        val calls = CopyOnWriteArrayList<TransportRequest>()
+
+        fun expenseRepo(store: MerchantCommandStore, lookup: TransportResponse): ProductionTraderRepository {
+            val transport = object : ReadClientTransport {
+                override fun execute(request: TransportRequest): TransportResponse {
+                    calls.add(request)
+                    return when (request.method to request.path) {
+                        post -> throw java.net.SocketTimeoutException("Expense committed, acknowledgement lost")
+                        status -> lookup
+                        history -> TransportResponse(200, emptyMap(), """{"company_id":"${companyA.value}","shop_today":"2026-11-27","expenses":[]}""")
+                        else -> throw AssertionError("Unexpected ${request.method} ${request.path}")
+                    }
+                }
+            }
+            return ProductionTraderRepository.forTesting(
+                apiClient = MobileMerchantApiClient(transport, baseOrigin) { validScope.token },
+                companyId = companyA, actorId = actorA, deviceId = deviceA,
+                commandStore = store, authScopeProvider = { validScope },
+                permissions = setOf("money.expense.manage", "money.expense.view")
+            )
+        }
+
+        val db1 = OutboxDatabase.buildDatabase(context, dbFile.absolutePath, allowMainThreadQueries = true)
+        val pending = try {
+            val store = RoomMerchantCommandStore(db1, cryptoEngine)
+            val unavailable = TransportResponse(
+                503, emptyMap(), """{"error":{"code":"UNAVAILABLE","message":"Receipt lookup unavailable"}}"""
+            )
+            val repo = expenseRepo(store, unavailable)
+            val operationId = repo.getDraftOperationId("expense")
+            val key = "exp-$operationId"
+            val submission = repo.recordExpense(
+                "Shop rent", ExpenseCategory.RENT, BigDecimal("125.50"), ownerSession, categoryId, operationId
+            )
+            assertTrue(submission.isFailure)
+            assertEquals(listOf(post, status), calls.map { it.method to it.path })
+            assertEquals(key, calls.first().headers["Idempotency-Key"])
+            assertEquals(mapOf("idempotency_key" to key), calls.last().queryParams)
+            val body = StrictJsonParser.parseObject(checkNotNull(calls.first().body))
+            assertEquals(categoryId, body.require("expense_category_id").asString())
+            assertEquals("125.500000", body.require("amount").asString())
+            assertEquals(operationId, repo.getDraftOperationId("expense"))
+            val record = checkNotNull(store.findCommand(companyA.value, actorA.value, deviceA.value, key))
+            assertEquals(operationId, record.commandId)
+            assertEquals("expense.create", record.commandType)
+            assertEquals(CommandStatus.UNKNOWN_ACK, record.status)
+            record
+        } finally {
+            db1.close()
+        }
+
+        val snapshot = """
+            {
+              "id":"$expenseId","expense_number":"EXP-21","amount":"125.50","amount_ils":"125.50","currency":"ILS",
+              "expense_date":"2026-11-27","posted_at":"2026-11-27T00:00:00Z",
+              "category_id":"$categoryId","expense_category_id":"$categoryId",
+              "category_name":"Rent","category_name_en":"Rent","description":"Shop rent","success":true
+            }
+        """.trimIndent()
+        val completed = """
+            {
+              "idempotency_key":"${pending.idempotencyKey}","command_type":"expense","status":"completed",
+              "request_hash":"dc7e8ef59b3bc0cabccaf9e9440626dc225a6422fdceb198b30885ef8930c05d",
+              "entity_type":"expense","entity_public_id":"$expenseId","created_at":"2026-11-27T10:00:00Z",
+              "result":$snapshot,"outcome":"replay","response_snapshot":$snapshot
+            }
+        """.trimIndent()
+
+        val db2 = OutboxDatabase.buildDatabase(context, dbFile.absolutePath, allowMainThreadQueries = true)
+        try {
+            val store = RoomMerchantCommandStore(db2, cryptoEngine)
+            val repo = expenseRepo(store, TransportResponse(200, emptyMap(), completed))
+            assertTrue(repo.getServerExpenseCategories().isEmpty())
+            assertEquals(pending.commandId, repo.getDraftOperationId("expense"))
+            val restored = checkNotNull(repo.getActiveDraftRecord("expense"))
+            assertEquals(pending, restored)
+            val plaintext = store.decryptPayload(restored)
+            assertFalse(restored.payloadBytes.contentEquals(plaintext))
+            assertEquals(sha256Digest(plaintext), restored.payloadDigest)
+            val payload = StrictJsonParser.parseObject(plaintext.decodeToString())
+            assertEquals(categoryId, payload.require("expense_category_id").asString())
+            assertEquals("125.500000", payload.require("amount").asString())
+            assertEquals("Shop rent", payload.require("description").asString())
+            assertEquals(2, calls.size)
+
+            assertTrue(repo.verifyPendingExpense(pending.commandId).getOrThrow())
+            assertNull(repo.getActiveDraftRecord("expense"))
+            val nextId = repo.getDraftOperationId("expense")
+            assertNotEquals(pending.commandId, nextId)
+            assertEquals(nextId, repo.getDraftOperationId("expense"))
+
+            val routes = calls.map { it.method to it.path }
+            assertEquals(listOf(post, status, status), routes.take(3))
+            assertTrue(routes.drop(3).all { it == history })
+            assertEquals(mapOf("idempotency_key" to pending.idempotencyKey), calls[2].queryParams)
+            val confirmed = checkNotNull(
+                store.findCommand(companyA.value, actorA.value, deviceA.value, pending.idempotencyKey)
+            )
+            assertEquals(pending.commandId, confirmed.commandId)
+            assertEquals(CommandStatus.COMPLETED, confirmed.status)
+            val receipt = checkNotNull(store.decryptSnapshot(confirmed))
+            assertEquals(StrictJsonParser.parseObject(snapshot), StrictJsonParser.parseObject(receipt.decodeToString()))
+            db2.openHelper.readableDatabase.query("SELECT command_id FROM merchant_commands").use { rows ->
+                assertEquals(1, rows.count)
+            }
+        } finally {
+            db2.close()
+        }
     }
 
     // -------------------------------------------------------------------------

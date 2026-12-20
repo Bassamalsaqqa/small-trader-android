@@ -113,6 +113,10 @@ class TraderViewModel(
             savedDrafts = if (initialSession.isDemoSession) SampleCatalog.initialSaleDrafts(initialProducts) else emptyList(),
             saleTaxOptions = productionRepository?.bootstrapTaxes.orEmpty(),
             draftExpenseOperationId = repository.getDraftOperationId("expense"),
+            expenseDenialRevision = productionRepository?.expenseDenialRevision?.value ?: 0,
+            expenseRecovery = if (initialSession.canRecordExpense() && repository.isDraftRecovering("expense")) {
+                ExpenseRecovery.Check
+            } else null,
             draftStockAdjustOperationId = repository.getDraftOperationId("inventory.adjustment"),
             draftPurchaseOperationId = repository.getDraftOperationId("purchase"),
             restrictedPurchasePending = initialSession.canManageSuppliers() &&
@@ -593,6 +597,7 @@ class TraderViewModel(
                 _uiState.update { current ->
                     current.copy(
                         expenseDenialRevision = revision,
+                        expenseRecovery = current.expenseRecovery?.let { ExpenseRecovery.Check },
                         expenses = live.getExpenses(),
                         expenseShopToday = live.expenseShopToday.value,
                         serverExpenseCategories = live.getServerExpenseCategories(),
@@ -4382,6 +4387,14 @@ class TraderViewModel(
     fun openAddExpenseDialog(open: Boolean) {
         val state = _uiState.value
         if (open && (!state.currentSession.canRecordExpense() || !ensureActiveScope())) return
+        if (!open && state.expenseRecovery != null) {
+            _uiState.update { it.copy(isAddExpenseDialogOpen = false, expenseRecovery = ExpenseRecovery.Check) }
+            return
+        }
+        if (open && state.expenseRecovery != null) {
+            checkExpense(state.draftExpenseOperationId)
+            return
+        }
         if (open && !state.currentSession.isDemoSession && state.expenseCategoryStatus != ReadStatus.LOADING) {
             _uiState.update { it.copy(expenseCategoryStatus = ReadStatus.LOADING, serverExpenseCategories = emptyList()) }
             val revision = productionRepository?.expenseDenialRevision?.value
@@ -4395,6 +4408,51 @@ class TraderViewModel(
             }
         }
         _uiState.update { it.copy(isAddExpenseDialogOpen = open) }
+    }
+
+    private fun checkExpense(operationId: String) {
+        val live = productionRepository ?: return
+        if (!acquireActionLock()) return
+        val revision = live.expenseDenialRevision.value
+        _uiState.update { it.copy(isAddExpenseDialogOpen = true, expenseRecovery = ExpenseRecovery.Check) }
+        viewModelScope.launch {
+            try {
+                val confirmed = live.verifyPendingExpense(operationId).getOrThrow()
+                if (!ensureActiveScope()) return@launch
+                if (confirmed) {
+                    val next = live.getDraftOperationId("expense")
+                    _uiState.update { it.copy(
+                        draftExpenseOperationId = next, expenseFormId = next, isAddExpenseDialogOpen = false,
+                        expenseRecovery = null, expenses = live.getExpenses(), isExpenseActionError = false,
+                        lastExpenseActionMessageAr = "تم تأكيد سند المصروف",
+                        lastExpenseActionMessageEn = "Expense voucher confirmed"
+                    ) }
+                    return@launch
+                }
+                // Only an authoritative not-found permits a review of the original request.
+                val categories = live.loadExpenseCategories().getOrThrow()
+                val retry = withContext(Dispatchers.IO) {
+                    val data = live.pendingExpenseRequest(operationId).properties
+                    val id = data.getValue("expense_category_id").asString()
+                    val category = categories.singleOrNull { it.id == id }
+                    if (category == null) ExpenseRecovery.MissingCategory
+                    else ExpenseRecovery.Retry(data.getValue("description").asString(),
+                        data.getValue("amount").asString().toBigDecimal(), category)
+                }
+                if (!ensureActiveScope() || revision != live.expenseDenialRevision.value) return@launch
+                _uiState.update {
+                    if (!it.isAddExpenseDialogOpen || it.draftExpenseOperationId != operationId || it.expenseDenialRevision != revision) it
+                    else it.copy(expenseRecovery = retry)
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // No positive answer. Keep the operation and offer only another status lookup.
+                if (ensureActiveScope()) _uiState.update { it.copy(expenseRecovery = ExpenseRecovery.Check) }
+            } finally {
+                releaseActionLock()
+            }
+        }
     }
 
     fun dismissExpenseFeedback() {
@@ -4424,7 +4482,10 @@ class TraderViewModel(
         operationId: String = "",
         onComplete: (Boolean) -> Unit = {}
     ): Boolean {
-        if (!_uiState.value.currentSession.canRecordExpense() || !acquireActionLock()) {
+        val current = _uiState.value
+        if (!current.currentSession.canRecordExpense() ||
+            (operationId.isNotBlank() && operationId != current.draftExpenseOperationId) ||
+            !acquireActionLock()) {
             onComplete(false)
             return false
         }
@@ -4486,6 +4547,10 @@ class TraderViewModel(
                 }
             } else null
             if (!ensureActiveScope()) return
+            val pending = nextId == null && withContext(Dispatchers.IO) {
+                runCatching { repository.isDraftRecovering("expense") }.getOrDefault(true)
+            }
+            if (!ensureActiveScope()) return
             val status = (error as? HttpTransportException)?.httpStatusCode
             val (ar, en) = when {
                 status == 401 || status == 403 ->
@@ -4498,6 +4563,7 @@ class TraderViewModel(
             }
             _uiState.update { it.copy(
                 draftExpenseOperationId = nextId ?: it.draftExpenseOperationId,
+                expenseRecovery = if (pending) ExpenseRecovery.Check else null,
                 lastExpenseActionMessageAr = ar, lastExpenseActionMessageEn = en, isExpenseActionError = true
             ) }
             showBanner(ar, en, isError = true)
@@ -4517,6 +4583,7 @@ class TraderViewModel(
                     }
                     state.copy(
                         expenses = rows,
+                        expenseRecovery = null,
                         draftExpenseOperationId = nextId,
                         expenseFormId = nextId,
                         isAddExpenseDialogOpen = false,

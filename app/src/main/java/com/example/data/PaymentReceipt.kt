@@ -30,7 +30,7 @@ internal data class PaymentReceipt(
 )
 
 private fun StrictJsonObject.text(key: String): String =
-    checkNotNull(properties[key].toNullableString()?.takeIf { it.isNotBlank() }) { "Missing payment field: $key" }
+    checkNotNull(properties[key].toNullableString()?.takeIf { it.isNotBlank() }) { "Missing receipt field: $key" }
 
 private fun StrictJsonObject.decimal(key: String): BigDecimal = checkNotNull(
     PaymentDecimalConsistency.parseAndValidateMonetaryAmount(properties[key].toNullableString(), 6)
@@ -74,7 +74,7 @@ internal class SubmittedPayment(
     val commandType get() = if (supplier) "supplier.payment" else "customer.payment"
 
     fun read(snapshot: StrictJsonObject, key: String, company: String): PaymentReceipt = with(snapshot) {
-        requirePaymentCompany(company)
+        requireReceiptCompany(company)
         if ("idempotency_key" in properties) check(text("idempotency_key") == key) { "Different payment key" }
         if ("command_type" in properties) check(text("command_type") == commandType.replace('.', '_')) { "Different payment type" }
         val id = identifier(supplier)
@@ -88,7 +88,7 @@ internal class SubmittedPayment(
         val allocated = value("allocated_amount")
         val remainder = value("unallocated_amount")
         val applied = lines().map { row ->
-            row.requirePaymentCompany(company)
+            row.requireReceiptCompany(company)
             val exactKeys = listOf("amount_exact", "allocated_amount_exact").filter { it in row.properties }
             val keys = exactKeys.ifEmpty { listOf("amount", "allocated_amount").filter { it in row.properties } }
             val values = keys.map(row::decimal)
@@ -116,21 +116,35 @@ internal class SubmittedPayment(
     }
 }
 
+private fun StrictJsonObject.requireReceiptCompany(company: String) {
+    check("company_id" !in properties || text("company_id") == company) { "Receipt company mismatch" }
+}
+
 /** A status lookup is authoritative only for the command and entity it names. */
-private fun StrictJsonObject.requirePaymentCompany(company: String) {
-    check("company_id" !in properties || text("company_id") == company) { "Payment company mismatch" }
+private fun StrictJsonObject.confirmedResult(form: String, key: String, company: String): StrictJsonObject {
+    requireReceiptCompany(company)
+    check(text("idempotency_key") == key) { "Receipt status idempotency key mismatch" }
+    check(text("command_type") == form) { "Receipt command mismatch" }
+    val status = text("status").lowercase()
+    check(status == "completed" || (form != "expense" && status == "found")) { "Command is not complete" }
+    val response = properties["response_snapshot"]?.asObject()
+    val result = properties["result"]?.asObject()
+    check(response == null || result == null || response == result) { "Conflicting receipt results" }
+    return checkNotNull(response ?: result) { "Missing authoritative receipt result" }
+}
+
+internal fun StrictJsonObject.expenseResult(key: String, company: String): StrictJsonObject {
+    val snapshot = confirmedResult("expense", key, company)
+    check(text("entity_type") == "expense") { "Different expense type" }
+    check(text("entity_public_id") == snapshot.text("id")) { "Different expense ID" }
+    check("outcome" !in properties || text("outcome") == "replay") { "Invalid expense lookup outcome" }
+    check(properties["success"]?.asBoolean() != false) { "Unsuccessful expense lookup" }
+    return snapshot
 }
 
 internal fun StrictJsonObject.paymentResult(form: String, key: String, company: String): StrictJsonObject {
     val supplier = form == "supplier_payment"
-    requirePaymentCompany(company)
-    check(text("idempotency_key") == key) { "Receipt status idempotency key mismatch" }
-    check(text("command_type") == form) { "Receipt command mismatch" }
-    check(text("status").lowercase() in setOf("completed", "found")) { "Payment is not complete" }
-    val response = properties["response_snapshot"]?.asObject()
-    val result = properties["result"]?.asObject()
-    check(response == null || result == null || response == result) { "Conflicting payment results" }
-    val snapshot = checkNotNull(response ?: result) { "Missing authoritative payment result" }
+    val snapshot = confirmedResult(form, key, company)
     if ("entity_type" in properties) {
         check(text("entity_type") == if (supplier) "vendor_payment" else "customer_payment") { "Different payment type" }
     }

@@ -55,6 +55,16 @@ enum class MissingProductEditStatus { CONFIRMED, UNCONFIRMED }
 
 enum class ReadStatus { LOADING, FAILED, READY }
 
+sealed interface ExpenseRecovery {
+    data object Check : ExpenseRecovery
+    data object MissingCategory : ExpenseRecovery
+    data class Retry(
+        val description: String,
+        val amount: BigDecimal,
+        val category: com.example.model.ServerExpenseCategory
+    ) : ExpenseRecovery
+}
+
 data class PaymentFormError(val partyId: String, val message: String, val rejectedOperationId: String? = null)
 
 /** Directory checks can finish after navigation, including for inactive parties. */
@@ -253,6 +263,7 @@ data class TraderUiState(
     val expenses: List<ExpenseEntry> = emptyList(),
     val expenseShopToday: String? = null,
     val expenseDenialRevision: Long = 0,
+    val expenseRecovery: ExpenseRecovery? = null,
     val expenseCategoryStatus: ReadStatus? = null,
     val serverExpenseCategories: List<com.example.model.ServerExpenseCategory> = emptyList(),
     val lastExpenseActionMessageAr: String? = null,

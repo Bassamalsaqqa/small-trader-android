@@ -461,6 +461,8 @@ class ProductionTraderRepository(
                 val snapshot = runCatching {
                     if (paymentForm != null) {
                         status.snapshot.paymentResult(paymentForm, idempotencyKey, companyId.value)
+                    } else if (receiptForm == "expense") {
+                        status.snapshot.expenseResult(idempotencyKey, companyId.value)
                     } else {
                         val fields = status.snapshot.properties
                         val company = fields["company_id"]?.asString()
@@ -495,6 +497,9 @@ class ProductionTraderRepository(
             }
             is MobileMerchantApiClient.ReceiptStatusResult.Error -> {
                 val error = status.exception
+                if (receiptForm == "expense") {
+                    commandStore.markUnknownAck(companyId.value, commandId, error.message ?: "Expense status unknown")
+                }
                 if (paymentForm != null && (error as? com.example.data.mobile.readclient.http.HttpTransportException)?.httpStatusCode == 403)
                     Result.failure(IllegalStateException(PAYMENT_VERIFICATION_DENIED))
                 else Result.failure(error)
@@ -4994,11 +4999,64 @@ class ProductionTraderRepository(
         }
         fields["company_id"]?.let { require(it.asString() == companyId.value) }
         fields["idempotency_key"]?.let { require(it.asString() == key) }
+        fields["command_type"]?.let { require(it.asString() == "expense") }
+        fields["entity_type"]?.let { require(it.asString() == "expense") }
+        fields["entity_public_id"]?.let { require(it.asString() == id) }
         fields["expense_id"]?.let { require(it.asString() == id) }
         fields["expense_category_id"]?.let { require(it.asString() == category) }
         fields["category_id"]?.let { require(it.asString() == category) }
         fields["success"]?.let { require(it.asBoolean()) }
         return snapshot
+    }
+
+    internal fun pendingExpenseRequest(operationId: String): StrictJsonObject {
+        val active = requireActiveScope()
+        val record = checkNotNull(getActiveDraftRecord("expense"))
+        check(record.commandId == operationId && record.companyId == active.companyId.value &&
+            record.actorId == active.actorId.value && record.deviceId == active.deviceId.value)
+        return checkNotNull(decryptDraftPayloadObject(record)).also { check(requireActiveScope() == active) }
+    }
+
+    /** A cold start can confirm the saved voucher even if its category no longer exists. */
+    internal suspend fun verifyPendingExpense(operationId: String): Result<Boolean> = withContext(ioDispatcher) {
+        runCatching {
+            val active = requireActiveScope()
+            val lock = "${active.companyId.value}:${active.actorId.value}:${active.deviceId.value}:expense"
+            check(inFlightFormTypes.add(lock)) { "Expense in progress" }
+            try {
+                val record = checkNotNull(getActiveDraftRecord("expense")) { "No expense to verify" }
+                check(record.commandId == operationId && receiptFormType(record.commandType) == "expense" &&
+                    record.companyId == active.companyId.value && record.actorId == active.actorId.value &&
+                    record.deviceId == active.deviceId.value && requireActiveScope() == active)
+                val request = checkNotNull(decryptDraftPayloadObject(record))
+                val (window, generation) = synchronized(expenseLock) {
+                    expenseReceiptWindow to expenseHistoryRead.generation
+                }
+                val status = checkReceiptStatusOnServer(active.companyId, record.idempotencyKey, operationId, "expense") { snapshot ->
+                    runCatching {
+                        validateExpenseReceipt(snapshot, request, record.idempotencyKey, expectedCurrency = null)
+                        if (record.status == CommandStatus.PENDING) {
+                            check(commandStore.transitionStatus(record.companyId, operationId, CommandStatus.PENDING, CommandStatus.SUBMITTED))
+                        }
+                        snapshot
+                    }
+                } ?: return@runCatching false
+                status.onFailure { error ->
+                    synchronized(expenseLock) {
+                        if (historyScope() == active && window === expenseReceiptWindow) clearDeniedExpenses(error)
+                    }
+                }.getOrThrow()
+                check(requireActiveScope() == active)
+                getDraftOperationId("expense")
+                readExpenseHistory { scope ->
+                    scope == active && window === expenseReceiptWindow && generation == expenseHistoryRead.generation
+                }
+                check(requireActiveScope() == active)
+                true
+            } finally {
+                inFlightFormTypes.remove(lock)
+            }
+        }
     }
 
     override suspend fun recordExpense(

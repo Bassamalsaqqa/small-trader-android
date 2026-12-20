@@ -794,7 +794,7 @@ private fun TraderContent(traderViewModel: TraderViewModel, onSignOut: (() -> Un
                         onDismiss = { traderViewModel.openAddExpenseDialog(false) },
                         onRetry = { traderViewModel.openAddExpenseDialog(true) },
                         onConfirmExpense = { title, category, amountIls, categoryId ->
-                            traderViewModel.addExpense(title, category, amountIls, categoryId)
+                            traderViewModel.addExpense(title, category, amountIls, categoryId, state.draftExpenseOperationId)
                         }
                     )
                     }

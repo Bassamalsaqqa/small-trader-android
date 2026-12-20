@@ -64,6 +64,16 @@ class MobileMerchantApiClient(
         return headers
     }
 
+    // Echoes are optional on status GETs. Every supplied alias must agree with the request.
+    private fun TransportResponse.hasReceiptConflict(key: String, company: String?): Boolean =
+        headers.any { (name, value) ->
+            when (name.lowercase()) {
+                "idempotency-key", "x-idempotency-key" -> value != key
+                "company-id", "x-company-id" -> company != null && value != company
+                else -> false
+            }
+        }
+
     private fun execute(
         method: HttpMethod,
         path: String,
@@ -82,11 +92,11 @@ class MobileMerchantApiClient(
         )
         return try {
             val response = transport.execute(request)
+            val conflictingReceipt = idempotencyKey != null && (path.endsWith("/payments") || path.endsWith("/expenses")) &&
+                response.hasReceiptConflict(idempotencyKey, extractCompanyIdFromPath(path))
             if (response.statusCode in 200..299) {
-                if (idempotencyKey != null && path.endsWith("/payments") && response.headers.any { (name, value) ->
-                        name.equals("Idempotency-Key", ignoreCase = true) && value != idempotencyKey
-                    }) {
-                    return Result.failure(IllegalStateException("Payment acknowledgement key mismatch"))
+                if (conflictingReceipt) {
+                    return Result.failure(IllegalStateException("Receipt acknowledgement mismatch"))
                 }
                 val parsed = if (response.body.isBlank()) {
                     Result.success(StrictJsonObject(emptyMap()))
@@ -102,7 +112,7 @@ class MobileMerchantApiClient(
                 parsed
             } else {
                 val requestCompanyId = extractCompanyIdFromPath(path)
-                val rejection = parseAuthoritativeRejection(
+                val rejection = if (conflictingReceipt) null else parseAuthoritativeRejection(
                     response = response,
                     requestCompanyId = requestCompanyId,
                     requestIdempotencyKey = idempotencyKey
@@ -870,12 +880,13 @@ class MobileMerchantApiClient(
             val response = transport.execute(request)
             when (response.statusCode) {
                 200 -> {
+                    check(!response.hasReceiptConflict(idempotencyKey, companyId.value)) { "Receipt status header mismatch" }
                     val obj = StrictJsonParser.parseObject(response.body)
                     ReceiptStatusResult.Found(obj)
                 }
                 404 -> {
                     val rejection = parseAuthoritativeRejection(response, companyId.value, idempotencyKey)
-                    if (rejection?.code == "NOT_FOUND") {
+                    if (rejection?.code == "NOT_FOUND" && !response.hasReceiptConflict(idempotencyKey, companyId.value)) {
                         ReceiptStatusResult.NotFound
                     } else {
                         ReceiptStatusResult.Error(

@@ -1880,6 +1880,62 @@ class ProductionTraderRepositoryReadWireTest {
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     @Test
+    fun reopenedExpenseChecksTheSavedKeyBeforeOfferingAnIdenticalRetry(): Unit = runBlocking {
+        Dispatchers.setMain(Dispatchers.Unconfined)
+        val wire = QueueMockTransport()
+        val commands = InMemoryMerchantCommandStore()
+        val (previous, _) = createRepository(wire, commands = commands)
+        val draft = previous.getDraftOperationId("expense")
+        try {
+            wire.defaultResponse = TransportResponse(504, body = "{}")
+            assertTrue(runCatching { previous.submitTaxi(draft) }.isFailure)
+        } finally {
+            previous.close()
+        }
+        val (repo, _) = createRepository(wire, commands = commands)
+        try {
+            val vm = TraderViewModel(repo)
+            suspend fun checkSaved() = withTimeout(5_000) {
+                vm.openAddExpenseDialog(true)
+                vm.uiState.first { !it.isActionBusy }
+            }
+            assertEquals(draft, vm.uiState.value.draftExpenseOperationId)
+            assertTrue(vm.uiState.value.expenseRecovery != null)
+            wire.responseQueue += expenseError(404, "NOT_FOUND")
+            wire.responseQueue += expenseCategories(productId.value)
+            val inactive = checkSaved()
+            assertTrue(inactive.isAddExpenseDialogOpen)
+            assertEquals(com.example.viewmodel.ExpenseRecovery.MissingCategory, inactive.expenseRecovery)
+            assertEquals(1, wire.requests.count { it.method == HttpMethod.POST })
+            wire.responseQueue += expenseError(404, "NOT_FOUND")
+            wire.responseQueue += expenseCategories(actorId.value)
+            val ready = checkSaved()
+            val retry = ready.expenseRecovery as com.example.viewmodel.ExpenseRecovery.Retry
+            assertEquals("Taxi", retry.description)
+            assertEquals(actorId.value, retry.category.id)
+            assertEquals(0, retry.amount.compareTo(BigDecimal("4.25")))
+            assertEquals(1, wire.requests.count { it.method == HttpMethod.POST })
+            wire.responseQueue += expenseError(403, "FORBIDDEN")
+            assertTrue(repo.refreshExpenses().isFailure)
+            withTimeout(5_000) { vm.uiState.first { it.expenseDenialRevision > 0 } }
+            assertFalse(vm.uiState.value.expenseRecovery is com.example.viewmodel.ExpenseRecovery.Retry)
+            assertEquals(draft, repo.getDraftOperationId("expense"))
+            wire.responseQueue += taxiStatus(draft)
+            wire.responseQueue += expenseHistory(listOf(productId.value))
+            val checked = checkSaved()
+            assertNull(checked.expenseRecovery)
+            assertFalse(checked.isAddExpenseDialogOpen)
+            assertTrue(checked.draftExpenseOperationId != draft)
+            assertEquals(1, wire.requests.count { it.method == HttpMethod.POST })
+            assertEquals(2, wire.requests.count { it.path.endsWith("/expenses/categories") })
+        } finally {
+            repo.close()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
     fun expenseCorrectionUsesANewDurableKeyOnlyAfterConfirmedRejection(): Unit = runBlocking {
         Dispatchers.setMain(Dispatchers.Unconfined)
         val wire = QueueMockTransport()

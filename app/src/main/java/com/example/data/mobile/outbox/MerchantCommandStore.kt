@@ -366,6 +366,7 @@ internal fun singleDraftFormGroup(commandType: String): String? {
     if (commandType == "product_create" || commandType.startsWith("product.edit.")) return commandType
     return when (commandType) {
         "purchase", "purchase.bill" -> "purchase"
+        "expense", "expense.create" -> "expense"
         "customer_payment", "customer.payment" -> "customer_payment"
         "supplier_payment", "supplier.payment" -> "supplier_payment"
         "shift_close", "shift.close" -> "shift_close"
