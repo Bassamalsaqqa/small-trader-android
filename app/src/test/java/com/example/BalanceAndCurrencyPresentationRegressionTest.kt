@@ -150,7 +150,95 @@ class BalanceAndCurrencyPresentationRegressionTest {
     }
 
     @Test
-    fun directoryArabicPhoneSurvivesAnEmptyLiveSearchAndUsesFreshRowsForDuplicateIds() {
+    fun localInternationalPhoneRequiresAPrefixEvenWithPersianDigits() {
+        val state = TraderUiState(
+            currentSession = ownerSession, language = AppLanguage.AR,
+            customers = listOf(
+                Customer("domestic", "علي", "Ali", phone = "0599-703 015"),
+                Customer("foreign", "علي", "Ali", phone = "+٩٧٠ (٥٩٩) ٧٠٣ ٠١٥")
+            )
+        )
+        composeTestRule.setContent { SmallTraderTheme { CustomersScreen(state, {}, {}, {}) } }
+        val input = composeTestRule.onNodeWithTag("customer_search_input")
+        input.performTextInput("+۹۷۰")
+        composeTestRule.onNodeWithTag("customer_row_foreign").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("customer_row_domestic").assertDoesNotExist()
+        input.performTextClearance()
+        input.performTextInput("9+70")
+        composeTestRule.onNodeWithTag("customer_row_foreign").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("customer_row_domestic").assertDoesNotExist()
+    }
+
+    @Test
+    fun collectionPickerCannotUseACachedPhoneWhileWaitingOrAfterASearchFailure() {
+        val old = Customer("previous", "حسن", "Hasan", phone = "059-1234567")
+        val fresh = old.copy(id = "current", phone = "0591234567")
+        var state by androidx.compose.runtime.mutableStateOf(TraderUiState(
+            currentSession = ownerSession, language = AppLanguage.EN, customers = listOf(old)
+        ))
+        var chosen: String? = null
+        composeTestRule.setContent {
+            SmallTraderTheme {
+                com.example.ui.shell.QuickPartyPickerDialog(
+                    state, com.example.ui.navigation.MerchantAction.COLLECT, {},
+                    onSearchCustomers = { state = state.copy(customerSearchQuery = it, isSearchingCustomers = true) },
+                    onSearchSuppliers = {}, onSelectCustomer = { chosen = it.id }, onSelectSupplier = {}
+                )
+            }
+        }
+        composeTestRule.onNodeWithTag("quick_party_search_input").performTextInput("٠٥٩١٢٣٤")
+        val prior = composeTestRule.onNodeWithTag("quick_party_option_previous")
+        prior.assertDoesNotExist()
+        composeTestRule.runOnIdle {
+            state = state.copy(customerSearchResults = emptyList(), isSearchingCustomers = false, customerSearchError = "denied")
+        }
+        prior.assertDoesNotExist()
+        composeTestRule.onNodeWithTag("quick_party_search_retry").performClick()
+        prior.assertDoesNotExist()
+        composeTestRule.runOnIdle {
+            state = state.copy(customerSearchResults = listOf(fresh), isSearchingCustomers = false, customerSearchError = null)
+        }
+        prior.assertDoesNotExist()
+        composeTestRule.onNodeWithTag("quick_party_option_current").performClick()
+        assertEquals("current", chosen)
+    }
+
+    @Test
+    fun invoicePickerAcceptsServerPhoneMatchesAndOffersRetryForAnUnavailableSearch() {
+        val old = Customer("old", "علي", "Ali", phone = "0591234567")
+        val found = old.copy(id = "found", phone = "059-123 4567")
+        var state by androidx.compose.runtime.mutableStateOf(TraderUiState(
+            currentSession = ownerSession, language = AppLanguage.EN, customers = listOf(old)
+        ))
+        var chosen: String? = null
+        var calls = 0
+        composeTestRule.setContent {
+            SmallTraderTheme {
+                com.example.ui.screens.CustomerPickerModalSheet(
+                    listOf(old), null, 10.0, AppLanguage.EN, {}, { chosen = it?.id }, state,
+                    onSearchCustomers = {
+                        calls++
+                        state = state.copy(customerSearchQuery = it, isSearchingCustomers = true, customerSearchError = null)
+                    }
+                )
+            }
+        }
+        composeTestRule.onNodeWithTag("customer_picker_search_input").performTextInput("۰۵۹۱۲۳۴")
+        composeTestRule.onNodeWithTag("customer_option_old").assertDoesNotExist()
+        composeTestRule.runOnIdle {
+            state = state.copy(customerSearchResults = emptyList(), isSearchingCustomers = false, customerSearchError = "not connected")
+        }
+        composeTestRule.onNodeWithTag("customer_picker_retry").performClick()
+        composeTestRule.runOnIdle {
+            assertEquals(2, calls)
+            state = state.copy(customerSearchResults = listOf(found), isSearchingCustomers = false)
+        }
+        composeTestRule.onNodeWithTag("customer_option_found").performClick()
+        assertEquals("found", chosen)
+    }
+
+    @Test
+    fun directoryArabicPhoneHonorsAnEmptyLiveSearchAndUsesFreshRowsForDuplicateIds() {
         val match = Customer("match", "علي", "Ali", phone = "059-123 4567", balanceExact = BigDecimal.TEN)
         var state by androidx.compose.runtime.mutableStateOf(TraderUiState(
             currentSession = ownerSession.copy(permissions = setOf("customers.view")),
@@ -172,9 +260,10 @@ class BalanceAndCurrencyPresentationRegressionTest {
             state = state.copy(customerSearchResults = emptyList(), isSearchingCustomers = false)
         }
         val row = composeTestRule.onNodeWithTag("customer_row_match")
-        row.assertIsDisplayed()
+        // A missing match on the server can mean the number was reassigned or the account archived.
+        row.assertDoesNotExist()
         composeTestRule.onNodeWithTag("customer_row_other").assertDoesNotExist()
-        composeTestRule.onNodeWithTag("customer_zero_results").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("customer_zero_results").assertExists()
         composeTestRule.runOnIdle {
             state = state.copy(customerSearchResults = listOf(match.copy(nameEn = "Fresh name", balanceExact = null)))
         }

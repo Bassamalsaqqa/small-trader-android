@@ -288,11 +288,28 @@ class ProductionServerSearchWiringTest {
         )
 
         var customerSearchedQuery: String? = null
+        val pageRequests = mutableListOf<String?>()
         val mockTransport = object : ReadClientTransport {
             override fun execute(request: TransportRequest): TransportResponse {
                 if (request.method == HttpMethod.GET && request.path.endsWith("/customers")) {
                     val search = request.queryParams["search"]
                     customerSearchedQuery = search
+                    if (search == "name") {
+                        val cursor = request.queryParams["cursor"]
+                        pageRequests += cursor
+                        if (cursor == "cur_c2") {
+                            return TransportResponse(
+                                200, emptyMap(),
+                                """{"company_id":"${companyId.value}","generated_at":"2026-11-22T10:00:00Z","customers":[${specialCustomer.toJsonString()}],"has_more":false,"next_cursor":null}"""
+                            )
+                        }
+                    }
+                    if (search == "changed") {
+                        return TransportResponse(
+                            200, emptyMap(),
+                            """{"company_id":"${companyId.value}","generated_at":"2026-11-22T10:00:00Z","customers":[{"id":"01JMBCST000000000000000001","code":null,"phone":null,"name":"changed","is_walk_in":false}],"has_more":false,"next_cursor":null}"""
+                        )
+                    }
                     if (search != null && (search.contains("طارق") || search.contains("0599887766"))) {
                         val itemsJson = specialCustomer.toJsonString()
                         return TransportResponse(
@@ -302,7 +319,7 @@ class ProductionServerSearchWiringTest {
                         )
                     }
                     val itemsJson = (1..30).joinToString(",") { i ->
-                        """{"id":"01JMBCST0%017d","code":"CUST-%05d","name":"زبون عادي $i","is_walk_in":false}""".format(i, i)
+                        """{"id":"01JMBCST0%017d","code":"CUST-%05d","phone":"0595555678","name":"زبون عادي $i","is_walk_in":false}""".format(i, i)
                     }
                     return TransportResponse(
                         200,
@@ -333,6 +350,13 @@ class ProductionServerSearchWiringTest {
         advanceUntilIdle()
         assertEquals(30, vm.uiState.value.customers.size)
         assertTrue(vm.uiState.value.customersHasMore)
+
+        // The server can return an explicit deletion, even for an already-loaded customer.
+        vm.searchCustomers("changed")
+        advanceUntilIdle()
+        val changed = vm.uiState.value.customerSearchResults!!.single()
+        assertEquals(null, changed.phone)
+        assertEquals(null, changed.code)
 
         // Search customers on server
         vm.searchCustomers("طارق")

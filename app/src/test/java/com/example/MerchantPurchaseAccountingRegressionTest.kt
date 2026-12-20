@@ -5,6 +5,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -53,6 +54,41 @@ class MerchantPurchaseAccountingRegressionTest {
 
     @get:Rule
     val composeTestRule = createComposeRule()
+
+    @Test
+    fun choosingASupplierOutsideTheFirstPageSurvivesClearingSearchButNotCompanyAccess() {
+        val demo = TraderViewModel(OfflineDemoTraderRepository()).uiState.value
+        val session = demo.currentSession.copy(isDemoSession = false, permissions = setOf(
+            "vendors.view", "purchasing.purchase.create", "purchasing.purchase.post",
+            "purchasing.purchase.view", "purchasing.cost.view"
+        ))
+        val first = Supplier("first", "الندى", "Nada", phone = "0599000000")
+        val other = first.copy(id = "second", code = "V-200")
+        val state = androidx.compose.runtime.mutableStateOf(
+            demo.copy(currentSession = session, suppliers = listOf(first), suppliersHasMore = true)
+        )
+        composeTestRule.setContent {
+            SmallTraderTheme {
+                ReceivePurchaseBillDialog(state.value, {}, onSearchSuppliers = { text ->
+                    state.value = state.value.copy(
+                        supplierSearchQuery = text,
+                        supplierSearchResults = if (text.isNotBlank()) listOf(other) else null
+                    )
+                })
+            }
+        }
+        fun node(tag: String) = composeTestRule.onNodeWithTag(tag)
+        node("purchase_supplier_chip_first").assertIsNotSelected()
+        val search = node("purchase_supplier_search_input")
+        search.performTextInput("V-200")
+        val choice = node("purchase_supplier_chip_second")
+        choice.performSemanticsAction(SemanticsActions.OnClick)
+        search.performTextClearance()
+        choice.assertIsSelected().assertTextContains("V-200", substring = true)
+        composeTestRule.runOnIdle { state.value = state.value.copy(isScopeInvalidated = true) }
+        choice.assertDoesNotExist()
+        node("confirm_purchase_bill_button").assertDoesNotExist()
+    }
 
     @Test
     fun billUsesOpeningSupplierEvenWhenDetailIsLeftBeforeComposition() {
