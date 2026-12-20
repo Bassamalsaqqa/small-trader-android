@@ -29,6 +29,23 @@ internal class BalanceReads<Row, Balance>(
         pending.forEach { it.newer[id] = balance }
     }
 
+    // A payment follow-up can concern a party outside the loaded page. Resolve
+    // the same ordered observation for its caller and for all older reads.
+    @Synchronized
+    fun publishBalance(read: Read, key: String, observed: Balance?, commit: (Balance?) -> Boolean): Balance? {
+        val current = if (read.newer.containsKey(key)) read.newer[key] else observed
+        if (!commit(current)) return null
+        forward(read, key, current)
+        return current
+    }
+
+    private fun forward(read: Read, key: String, balance: Balance?) {
+        for (older in pending) {
+            if (older === read) break
+            older.newer[key] = balance
+        }
+    }
+
     // Resolve and publish together so a receipt cannot interleave the two.
     @Synchronized
     fun <T> publish(read: Read, rows: List<Row>, commit: (List<Row>) -> T): T {
@@ -36,10 +53,11 @@ internal class BalanceReads<Row, Balance>(
             val key = id(row)
             if (read.newer.containsKey(key)) replace(row, read.newer[key]) else row
         }
-        for (older in pending) {
-            if (older === read) break
-            for (row in current) older.newer[id(row)] = amount(row)
+        // A rejected directory publication must not influence older reads.
+        val result = commit(current)
+        if (pending.firstOrNull() !== read) {
+            for (row in current) forward(read, id(row), amount(row))
         }
-        return commit(current)
+        return result
     }
 }

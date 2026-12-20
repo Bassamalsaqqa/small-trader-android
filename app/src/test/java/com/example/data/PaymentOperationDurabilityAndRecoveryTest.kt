@@ -895,7 +895,9 @@ class PaymentOperationDurabilityAndRecoveryTest {
         finishSaveLast: Boolean = false,
         editCurrentCustomer: Boolean = false,
         furtherPayment: Boolean = false,
-        unavailableDetail: Boolean = false
+        unavailableDetail: Boolean = false,
+        reopenDuringBalanceRead: Boolean = false,
+        editCurrentSupplier: Boolean = false
     ) {
         val party = if (supplierSide) "supplier" else "customer"
         val prefix = if (supplierSide) "supplier_pay" else "payment"
@@ -909,6 +911,8 @@ class PaymentOperationDurabilityAndRecoveryTest {
         val verify = java.util.concurrent.atomic.AtomicBoolean(false)
         val saveStarted = CountDownLatch(1)
         val saveGate = CountDownLatch(if (finishSaveLast) 1 else 0)
+        val balanceStarted = CountDownLatch(1)
+        val balanceGate = CountDownLatch(if (reopenDuringBalanceRead) 1 else 0)
         val balance = when {
             !balanceIncluded -> ""
             supplierSide -> ""","balance_owed":"235.00","advances":"15.00""""
@@ -926,6 +930,10 @@ class PaymentOperationDurabilityAndRecoveryTest {
                     return TransportResponse(201, mapOf("Idempotency-Key" to "conflicting"), receipt)
                 }
                 if (request.method == HttpMethod.GET && request.path.endsWith("/${party}s/$id") && gate.count == 0L) {
+                    if (balanceStarted.count != 0L) {
+                        balanceStarted.countDown()
+                        check(balanceGate.await(15, TimeUnit.SECONDS))
+                    }
                     if (unavailableDetail) return TransportResponse(403, emptyMap(), "{}")
                     val current = if (!furtherPayment) balance else if (supplierSide)
                         ""","balance_owed":"195.00","advances":"15.00"""" else ""","balance":"180.00""""
@@ -937,7 +945,7 @@ class PaymentOperationDurabilityAndRecoveryTest {
                         check(saveGate.await(15, TimeUnit.SECONDS))
                         return TransportResponse(200, emptyMap(), """{"id":"$id","name":"Updated contact"}""")
                     }
-                    return TransportResponse(200, emptyMap(), """{"id":"$id","name":"Customer A","balance":"300.00"}""")
+                    return TransportResponse(200, emptyMap(), """{"id":"$id","currency":"ILS","name":"Customer A","balance":"300.00"}""")
                 }
                 if (editCurrentCustomer && request.path.endsWith("/customers") && gate.count == 0L) {
                     return TransportResponse(200, emptyMap(),
@@ -947,6 +955,10 @@ class PaymentOperationDurabilityAndRecoveryTest {
                     saveStarted.countDown()
                     check(saveGate.await(15, TimeUnit.SECONDS))
                     return TransportResponse(201, emptyMap(), """{"id":"${customerB.value}","name":"New customer","code":"C-42"}""")
+                }
+                if (editCurrentSupplier && request.method == HttpMethod.GET && request.path.endsWith("/suppliers")) {
+                    return TransportResponse(200, emptyMap(),
+                        """{"company_id":"${companyA.value}","has_more":false,"suppliers":[]}""")
                 }
                 if (request.method == HttpMethod.PUT && request.path.endsWith("/suppliers/$id")) {
                     saveStarted.countDown()
@@ -1031,8 +1043,42 @@ class PaymentOperationDurabilityAndRecoveryTest {
                 composeTestRule.waitForIdle()
             }
             gate.countDown()
+            if (reopenDuringBalanceRead) {
+                waitFor { balanceStarted.count == 0L }
+                composeTestRule.runOnIdle { open() }
+                try {
+                    assertEquals(original, operation())
+                    assertTrue(busy())
+                    amount.performScrollTo().assertTextContains("80.00").assertIsNotEnabled()
+                } finally {
+                    balanceGate.countDown()
+                }
+            }
             waitFor { !busy() }
             if (deny) assertEquals(original, operation()) else assertNotEquals(original, operation())
+            if (reopenDuringBalanceRead) {
+                val state = vm.uiState.value
+                assertNotNull(if (supplierSide) state.supplierPaymentCheck else state.customerPaymentCheck)
+                assertEquals(1, posts.get())
+                return
+            }
+            if (editCurrentSupplier) {
+                // A detail GET may seed the first page. Explicitly page away before the late PUT returns.
+                runBlocking { repository.refreshSuppliers().getOrThrow() }
+                assertTrue(repository.getSuppliers().none { it.id == id })
+                saveGate.countDown()
+                waitFor { saved() }
+                assertTrue(repository.getSuppliers().none { it.id == id })
+                val selected = checkNotNull(vm.uiState.value.selectedSupplierForDetail)
+                assertEquals(if (leaveForDetail) supplierB.value else id, selected.id)
+                if (!leaveForDetail) {
+                    assertEquals("Updated vendor", selected.nameEn)
+                    assertEquals(BigDecimal("235.00"), selected.balanceOwedExact)
+                    assertEquals(BigDecimal("15.00"), selected.advancesExact)
+                }
+                assertEquals(1, posts.get())
+                return
+            }
             if (editCurrentCustomer) {
                 waitFor { repository.getCustomers().isEmpty() }
                 saveGate.countDown()
@@ -1102,10 +1148,29 @@ class PaymentOperationDurabilityAndRecoveryTest {
             assertEquals(if (rejectOther) 2 else 1, posts.get())
         } finally {
             gate.countDown()
+            balanceGate.countDown()
             saveGate.countDown()
             db.close()
         }
     }
+
+    @Test
+    fun customerReopenBetweenConfirmationAndBalanceKeepsOperation() =
+        verifyFromDirectory(supplierSide = false, balanceIncluded = true, reopenDuringBalanceRead = true)
+
+    @Test
+    fun supplierReopenBetweenConfirmationAndBalanceKeepsOperation() =
+        verifyFromDirectory(supplierSide = true, balanceIncluded = true, reopenDuringBalanceRead = true)
+
+    @Test
+    fun lateSupplierEditDoesNotClearAnOffPageVerificationOrItsAdvance() =
+        verifyFromDirectory(supplierSide = true, verifyWhileOpen = true, saveDuringVerification = true,
+            balanceIncluded = true, finishSaveLast = true, editCurrentSupplier = true)
+
+    @Test
+    fun lateSupplierEditDoesNotSelectThePreviousSupplier() =
+        verifyFromDirectory(supplierSide = true, leaveForDetail = true, saveDuringVerification = true,
+            balanceIncluded = true, finishSaveLast = true, editCurrentSupplier = true)
 
     @Test
     fun aLateCustomerEditCannotRestoreTheBalanceFromBeforeVerification() =

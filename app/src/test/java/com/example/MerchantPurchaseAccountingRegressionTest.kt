@@ -3,6 +3,7 @@ package com.example
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -30,6 +31,7 @@ import com.example.model.PurchaseBill
 import com.example.model.PurchaseLineItem
 import com.example.model.Supplier
 import com.example.model.TraderScreen
+import com.example.model.UserRole
 import com.example.model.UserSession
 import com.example.ui.navigation.MerchantAction
 import com.example.ui.navigation.allowed
@@ -108,6 +110,101 @@ class MerchantPurchaseAccountingRegressionTest {
         confirm.assertIsNotEnabled()
         composeTestRule.runOnIdle { state.value = state.value.copy(suppliers = listOf(supplier)) }
         choice.assertIsNotSelected()
+    }
+
+    @Test
+    fun reopenedBillKeepsOnlyTheLatestOffPageChoiceInTheSameAuthorizedScope() {
+        val first = Supplier("one", "ندى", "Nada", phone = "0599000000", code = "V-100")
+        val second = first.copy(id = "two", code = "V-200")
+        val product = OfflineDemoTraderRepository().getProducts().first { it.isStockTracked }
+        val state = mutableStateOf(livePurchaseState().copy(
+            language = AppLanguage.EN, isReceivePurchaseDialogOpen = true,
+            products = listOf(product), suppliersHasMore = true
+        ))
+        var posts = 0
+        val restoration = StateRestorationTester(composeTestRule)
+        restoration.setContent {
+            val current = state.value
+            val bills = rememberSaveableStateHolder()
+            SmallTraderTheme(isRtl = current.language.isRtl) {
+                if (current.isReceivePurchaseDialogOpen) bills.SaveableStateProvider(current.purchaseFormId) {
+                    ReceivePurchaseBillDialog(current, onDismiss = {
+                        state.value = state.value.copy(isReceivePurchaseDialogOpen = false)
+                    }, onSearchSuppliers = { query ->
+                        state.value = state.value.copy(
+                            supplierSearchQuery = query,
+                            supplierSearchResults = if (query.isBlank()) null else listOf(first, second).filter { it.code == query }
+                        )
+                    }, onConfirmStructuredBillWithResult = { _, _, _, _, _ -> posts++ })
+                }
+            }
+        }
+        fun node(tag: String) = composeTestRule.onNodeWithTag(tag)
+        fun choose(supplier: Supplier) {
+            node("purchase_supplier_search_input").performTextInput(requireNotNull(supplier.code))
+            val chip = node("purchase_supplier_chip_${supplier.id}")
+            chip.assertIsNotSelected().performSemanticsAction(SemanticsActions.OnClick)
+            chip.assertIsSelected()
+        }
+        val confirm = node("confirm_purchase_bill_button")
+        fun reopen(change: (TraderUiState) -> TraderUiState) {
+            composeTestRule.onNodeWithText(state.value.language.tr("إلغاء", "Cancel"))
+                .performSemanticsAction(SemanticsActions.OnClick)
+            confirm.assertDoesNotExist()
+            composeTestRule.runOnIdle {
+                state.value = change(state.value).copy(isReceivePurchaseDialogOpen = true)
+            }
+        }
+        node("chip_product_${product.id}").performSemanticsAction(SemanticsActions.OnClick)
+        node("purchase_bill_unit_cost_input").apply { performTextClearance() }.performTextInput("10")
+        node("add_purchase_bill_line_button").assertIsEnabled().performSemanticsAction(SemanticsActions.OnClick)
+        choose(first)
+        reopen { it }
+        node("purchase_supplier_chip_one").assertIsSelected().assertTextContains("Nada")
+        choose(second)
+        reopen { it.copy(language = AppLanguage.AR) }
+        val secondChip = node("purchase_supplier_chip_two")
+        secondChip.assertIsSelected().assertTextContains("ندى").assertTextContains("V-200", substring = true)
+        restoration.emulateSavedInstanceStateRestore()
+        secondChip.assertIsSelected()
+        node("purchase_supplier_chip_one").assertDoesNotExist()
+        confirm.assertIsEnabled()
+
+        fun assertCleared() {
+            secondChip.assertDoesNotExist()
+            node("purchase_supplier_chip_one").assertDoesNotExist()
+            node("structured_purchase_lines_container").assertExists()
+            confirm.assertIsNotEnabled()
+        }
+        composeTestRule.runOnIdle { state.value = state.value.copy(suppliers = listOf(second.copy(code = "V-201"))) }
+        secondChip.assertIsSelected().assertTextContains("V-201", substring = true)
+        reopen { it.copy(suppliers = emptyList()) }
+        assertCleared()
+        choose(second)
+        reopen { it.copy(supplierDirectoryRevision = it.supplierDirectoryRevision + 1) }
+        assertCleared()
+        choose(second)
+        reopen { it.copy(currentSession = it.currentSession.copy(id = "new-actor")) }
+        assertCleared()
+        choose(second)
+        reopen { it.copy(currentSession = it.currentSession.copy(
+            role = if (it.currentSession.role == UserRole.MANAGER) UserRole.OWNER else UserRole.MANAGER
+        )) }
+        assertCleared()
+        choose(second)
+        val permitted = state.value.currentSession
+        reopen { it.copy(currentSession = permitted.copy(permissions = emptySet())) }
+        confirm.assertDoesNotExist()
+        secondChip.assertDoesNotExist()
+        composeTestRule.runOnIdle { state.value = state.value.copy(currentSession = permitted) }
+        secondChip.assertDoesNotExist()
+        confirm.assertIsNotEnabled()
+        choose(second)
+        reopen { it.copy(purchaseFormId = "another-form") }
+        secondChip.assertDoesNotExist()
+        node("structured_purchase_lines_container").assertDoesNotExist()
+        confirm.assertIsNotEnabled()
+        composeTestRule.runOnIdle { assertEquals(0, posts) }
     }
 
     @Test

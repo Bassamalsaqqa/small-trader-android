@@ -444,8 +444,14 @@ class ProductionServerSearchWiringTest {
         advanceUntilIdle()
         val customer = vm.uiState.value.customers.single()
         val vendor = vm.uiState.value.suppliers.single()
-        if (supplier) vm.selectSupplierForDetail(vendor) else vm.assignCustomerToSale(customer)
+        if (supplier) vm.selectSupplierForDetail(vendor) else {
+            vm.assignCustomerToSale(customer)
+            vm.selectCustomerForDetail(customer)
+        }
         advanceUntilIdle()
+        vm.navigateTo(TraderScreen.USER_PROFILE)
+        val detail = if (supplier) TraderScreen.SUPPLIER_DETAIL else TraderScreen.CUSTOMER_DETAIL
+        assertTrue(detail in vm.uiState.value.screenHistory)
         deny = true
         fun search(term: String) = if (supplier) vm.searchSuppliers(term) else vm.searchCustomers(term)
         search("Nour")
@@ -454,6 +460,9 @@ class ProductionServerSearchWiringTest {
         search("")
         advanceUntilIdle()
         assertFalse(vm.uiState.value.isScopeInvalidated)
+        assertFalse(detail in vm.uiState.value.screenHistory)
+        vm.navigateBack()
+        assertFalse(vm.uiState.value.currentScreen == detail)
         if (supplier) {
             assertTrue(repo.getSuppliers().isEmpty())
             assertTrue(vm.uiState.value.suppliers.isEmpty())
@@ -476,8 +485,14 @@ class ProductionServerSearchWiringTest {
     }
 
     @Test
-    fun walkInFromSearchRemainsWalkInWhenItsUncachedDetailOmitsTheFlag() = runTest(testDispatcher) {
-        val walkIn = "01JMB000000000000000000005"
+    fun walkInFromSearchRemainsWalkInWhenItsUncachedDetailOmitsTheFlag() =
+        verifyWalkIn("01JMB000000000000000000005")
+
+    @Test
+    fun newlyDesignatedWalkInOutsideThePageIsNotEligibleForCreditAfterDetail() =
+        verifyWalkIn("01JMB000000000000000000078")
+
+    private fun verifyWalkIn(walkIn: String) = runTest(testDispatcher) {
         val repo = partyRepository(object : ReadClientTransport {
             override fun execute(request: TransportRequest): TransportResponse {
                 val data = if (request.path.endsWith("/customers")) {

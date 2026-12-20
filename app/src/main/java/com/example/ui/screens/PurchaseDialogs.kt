@@ -56,6 +56,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.mapSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.SnapshotStateList
@@ -696,6 +697,47 @@ val PurchaseLineListSaver: Saver<SnapshotStateList<PurchaseLineItem>, Any> = lis
     }
 )
 
+private data class BillSupplierChoice(
+    val id: String? = null,
+    val offPage: Supplier? = null,
+    val query: String = ""
+)
+
+// SaveableStateProvider can restore after the dialog left composition. rememberSaveable
+// inputs alone do not validate the scope of that restored value.
+private fun billSupplierSaver(state: TraderUiState, allowed: Boolean): Saver<BillSupplierChoice, Any> {
+    val session = state.currentSession
+    val scope = mapOf(
+        "form" to state.purchaseFormId, "opening" to state.purchaseFormSupplierId,
+        "actor" to session.id, "role" to session.role.name, "demo" to session.isDemoSession,
+        "company" to state.activeWarehouseScope?.companyId, "generation" to state.activeWarehouseScope?.generation,
+        "revision" to state.supplierDirectoryRevision
+    )
+    return mapSaver(
+        save = { choice ->
+            // Only the identity shown on an off-page chip. Never serialize a Supplier or its balances.
+            scope + mapOf(
+                "id" to choice.id, "query" to choice.query,
+                "ar" to choice.offPage?.nameAr, "en" to choice.offPage?.nameEn,
+                "code" to choice.offPage?.code, "phone" to choice.offPage?.phone
+            )
+        },
+        restore = { saved ->
+            if (!allowed || scope.any { (key, value) -> saved[key] != value }) {
+                BillSupplierChoice()
+            } else {
+                val id = saved["id"] as? String
+                val ar = saved["ar"] as? String
+                val en = saved["en"] as? String
+                val offPage = if (id != null && ar != null && en != null) {
+                    Supplier(id, ar, en, code = saved["code"] as? String, phone = saved["phone"] as? String)
+                } else null
+                BillSupplierChoice(id, offPage, (saved["query"] as? String).orEmpty())
+            }
+        }
+    )
+}
+
 @Composable
 private fun BillSupplierPicker(
     state: TraderUiState,
@@ -797,23 +839,31 @@ fun ReceivePurchaseBillDialog(
     onSearchSuppliers: ((String) -> Unit)? = null,
     onSearchProducts: ((String) -> Unit)? = null
 ) {
-    if (!state.currentSession.canRecordPurchase() || state.isScopeInvalidated) return
-    val lang = state.language
+    val allowed = state.currentSession.canRecordPurchase() && !state.isScopeInvalidated
     val suppliers = state.suppliers
-
     val supportsFinancialOnly = state.currentSession.isDemoSession
-    var billMode by rememberSaveable { mutableStateOf(PurchaseBillMode.STRUCTURED) }
     val openingId = state.purchaseFormSupplierId
-    var selectedSupplierId by rememberSaveable(state.purchaseFormId, state.currentSession, openingId, state.supplierDirectoryRevision) {
-        mutableStateOf(openingId ?: suppliers.firstOrNull()?.id?.takeIf { supportsFinancialOnly })
+    val choiceSaver = remember(
+        state.purchaseFormId, openingId, state.currentSession, state.supplierDirectoryRevision, allowed,
+        state.activeWarehouseScope?.companyId, state.activeWarehouseScope?.generation
+    ) {
+        billSupplierSaver(state, allowed)
     }
-    var wasListed by rememberSaveable(state.purchaseFormId, state.currentSession, openingId, selectedSupplierId) {
-        mutableStateOf(suppliers.any { it.id == selectedSupplierId })
+    // Consume and discard a restored choice even if access was lost while the dialog was closed.
+    var choice by rememberSaveable(choiceSaver, stateSaver = choiceSaver) {
+        val id = when {
+            !allowed -> null
+            openingId != null -> openingId
+            supportsFinancialOnly -> suppliers.firstOrNull()?.id
+            else -> null
+        }
+        val detail = state.selectedSupplierForDetail?.takeIf { it.id == id && suppliers.none { row -> row.id == id } }
+        mutableStateOf(BillSupplierChoice(id, detail))
     }
-    var outsideDirectory by remember(state.purchaseFormId, state.currentSession, openingId, state.supplierDirectoryRevision) {
-        mutableStateOf(state.selectedSupplierForDetail?.takeIf { it.id == openingId && !wasListed })
-    }
-    var supplierQuery by rememberSaveable(state.purchaseFormId, state.currentSession, openingId) { mutableStateOf("") }
+    if (!allowed) return
+    val lang = state.language
+    val supplierQuery = choice.query
+    var billMode by rememberSaveable { mutableStateOf(PurchaseBillMode.STRUCTURED) }
     var purchaseDesc by rememberSaveable { mutableStateOf("") }
     var freeformTotal by rememberSaveable { mutableStateOf("") }
     var purchasePaid by rememberSaveable { mutableStateOf("0") }
@@ -867,15 +917,12 @@ fun ReceivePurchaseBillDialog(
 
     // A live search or detail choice can be newer than the directory, even before its first read.
     // Once listed, only the directory can supply the row. Withdrawal requires a new choice.
-    val listedSupplier = suppliers.firstOrNull { it.id == selectedSupplierId }
-    val selectedSupplier = listedSupplier ?: outsideDirectory?.takeIf { !wasListed && it.id == selectedSupplierId }
-    if (listedSupplier != null && !wasListed) {
-        SideEffect {
-            wasListed = true
-            outsideDirectory = null
-        }
-    } else if (selectedSupplier == null && selectedSupplierId != null) {
-        SideEffect { selectedSupplierId = null }
+    val listedSupplier = suppliers.firstOrNull { it.id == choice.id }
+    val selectedSupplier = listedSupplier ?: choice.offPage
+    if (listedSupplier != null && choice.offPage != null) {
+        SideEffect { choice = choice.copy(offPage = null) }
+    } else if (selectedSupplier == null && choice.id != null) {
+        SideEffect { choice = choice.copy(id = null) }
     }
     val isFormValid = supplierQuery.isBlank() && selectedSupplier != null && selectedSupplier.id.isNotBlank() && (if (billMode == PurchaseBillMode.STRUCTURED) {
         structuredLines.isNotEmpty() && totalVal > BigDecimal.ZERO && isPaidValid && effectiveDesc.isNotBlank()
@@ -962,14 +1009,11 @@ fun ReceivePurchaseBillDialog(
 
                 BillSupplierPicker(
                     state, selectedSupplier, supplierQuery, isSubmitting, onSearchSuppliers,
-                    onQueryChange = { supplierQuery = it },
+                    onQueryChange = { choice = choice.copy(query = it) },
                     onSelect = { supplier ->
-                        selectedSupplierId = supplier.id
-                        outsideDirectory = supplier.takeIf { row -> suppliers.none { it.id == row.id } }
-                        if (supplierQuery.isNotEmpty()) {
-                            supplierQuery = ""
-                            onSearchSuppliers?.invoke("")
-                        }
+                        val offPage = supplier.takeIf { row -> suppliers.none { it.id == row.id } }
+                        choice = BillSupplierChoice(supplier.id, offPage)
+                        if (supplierQuery.isNotEmpty()) onSearchSuppliers?.invoke("")
                         inlineError = null
                     }
                 )

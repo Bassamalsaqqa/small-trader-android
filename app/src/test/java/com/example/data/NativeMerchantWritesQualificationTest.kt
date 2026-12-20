@@ -1209,6 +1209,104 @@ class NativeMerchantWritesQualificationTest {
         reject(2, "1", "100000000000000")
     }
 
+    private val billSupplier = "01JCV8X9M2NQW3TYZ4R5S00015"
+    private val otherSupplier = "01JCV8X9M2NQW3TYZ4R5S00016"
+
+    private fun supplierRow(id: String, name: String, owed: String) = """
+        {"company_id":"${companyId.value}","id":"$id","name":"$name","currency":"ILS",
+         "balance_owed":"$owed","advances":"0.00"}
+    """
+
+    private fun confirmedPurchaseWithSupplierDetail(
+        detail: TransportResponse
+    ): Pair<ProductionTraderRepository, List<Supplier>> = runBlocking {
+        val product = "01JCV8X9M2NQW3TYZ4R5S00014"
+        val billId = "01JCV8X9M2NQW3TYZ4R5S00071"
+        val root = "/api/mobile/v1/companies/${companyId.value}"
+        val directory = HttpMethod.GET to "$root/suppliers"
+        val post = HttpMethod.POST to "$root/purchases"
+        val purchase = HttpMethod.GET to "$root/purchases/$billId"
+        val supplier = HttpMethod.GET to "$root/suppliers/$billSupplier"
+        val calls = mutableListOf<Pair<HttpMethod, String>>()
+        val transport = object : ReadClientTransport {
+            override fun execute(request: TransportRequest): TransportResponse {
+                val call = request.method to request.path
+                calls.add(call)
+                return when (call) {
+                    directory -> TransportResponse(200, body = """{"has_more":false,"suppliers":[
+                        ${supplierRow(billSupplier, "Mill", "4.00")},${supplierRow(otherSupplier, "Farm", "7.00")}
+                    ]}""")
+                    post -> TransportResponse(201, body = """{"id":"$billId","bill_number":"P1","status":"posted",
+                        "total_ils":"10.00","posted_at":"2026-01-01T00:00:00Z"}""")
+                    purchase -> TransportResponse(200, body = """{"id":"$billId","bill_number":"P1","status":"posted",
+                        "date":"2026-01-01","supplier_id":"$billSupplier","supplier_name":"Mill","currency":"ILS",
+                        "total_exact":"10.00","paid_exact":"0.00","lines":[{"id":"01JCV8X9M2NQW3TYZ4R5S00012",
+                        "product_id":"$product","product_name":"Flour","ordered_quantity":"1","unit_cost_exact":"10.000000"}]}""")
+                    supplier -> detail
+                    else -> throw AssertionError("Unexpected request $call")
+                }
+            }
+        }
+        val store = InMemoryMerchantCommandStore()
+        val repo = ProductionTraderRepository.forTesting(
+            apiClient = MobileMerchantApiClient(transport, "https://api.test.example") { "test-token" },
+            companyId = companyId, actorId = actorId, deviceId = deviceId,
+            warehouseId = warehouseId, commandStore = store
+        )
+        repo.refreshSuppliers().getOrThrow()
+        val before = repo.getSuppliers()
+        assertEquals(listOf(billSupplier, otherSupplier), before.map { it.id })
+        assertEquals(listOf(BigDecimal("4.00"), BigDecimal("7.00")), before.map { it.balanceOwedExact })
+        assertFalse(repo.supplierDirectoryAccess.value.denied)
+        assertFalse(repo.suppliersHasMoreFlow.value)
+
+        val op = repo.getDraftOperationId("purchase")
+        val bill = repo.recordStructuredPurchaseBill(billSupplier,
+            listOf(PurchaseLineItem(productId = product, quantity = 1, unitCostExact = BigDecimal("10.00"))),
+            BigDecimal.ZERO, testSession, "", op).getOrThrow()
+        assertEquals(billId, bill.id)
+        assertEquals(billSupplier, bill.supplierId)
+        assertEquals(BigDecimal("10.00"), bill.totalExact)
+        assertEquals(BigDecimal("10.000000"), bill.lines.single().unitCostExact)
+        assertEquals(listOf(bill), repo.getPurchaseBills())
+        assertTrue(repo.isScopeActive())
+        val command = store.findCommand(companyId.value, actorId.value, deviceId.value, "purch-$op")
+        assertEquals(CommandStatus.COMPLETED, command?.status)
+        assertNull(repo.purchaseReview(op))
+        repo.rotateDraftOperationId("purchase")
+        assertFalse(repo.needsPurchaseRecovery())
+        assertEquals(listOf(directory, post, purchase, supplier), calls)
+        repo to before
+    }
+
+    @Test
+    fun confirmedPurchaseRetiresSupplierDirectoryOnForbiddenDetail() {
+        val (repo, _) = confirmedPurchaseWithSupplierDetail(TransportResponse(403, body = """{"message":"Forbidden"}"""))
+        assertTrue(repo.supplierDirectoryAccess.value.denied)
+        assertTrue(repo.getSuppliers().isEmpty())
+        assertTrue(repo.suppliersHasMoreFlow.value)
+        assertFalse(repo.customerDirectoryAccess.value.denied)
+    }
+
+    @Test
+    fun confirmedPurchaseIgnoresDetailForAnotherSupplier() {
+        val (repo, before) = confirmedPurchaseWithSupplierDetail(
+            TransportResponse(200, body = supplierRow(otherSupplier, "Farm", "99.00"))
+        )
+        assertFalse(repo.supplierDirectoryAccess.value.denied)
+        assertEquals(before, repo.getSuppliers())
+    }
+
+    @Test
+    fun confirmedPurchaseRefreshesOnlyMatchingSupplier() {
+        val (repo, before) = confirmedPurchaseWithSupplierDetail(
+            TransportResponse(200, body = supplierRow(billSupplier, "Mill", "14.00"))
+        )
+        assertFalse(repo.supplierDirectoryAccess.value.denied)
+        val updated = before.first().copy(balanceOwedExact = BigDecimal("14.00"))
+        assertEquals(listOf(updated, before.last()), repo.getSuppliers())
+    }
+
     @Test
     fun restartPurchaseRequiresReviewedReplayThenOnlyReadsDetail(): Unit = runBlocking {
         for (lost in listOf(true, false)) {

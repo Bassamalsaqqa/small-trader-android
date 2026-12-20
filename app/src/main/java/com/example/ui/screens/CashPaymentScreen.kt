@@ -979,26 +979,20 @@ fun CashPaymentScreen(
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                        ) {
-                                            val phone = selectedCustomer.phone
-                                            if (!phone.isNullOrBlank()) {
-                                                Text(
-                                                    text = phone,
-                                                    style = MaterialTheme.typography.bodySmall.copy(
-                                                        fontSize = 12.sp,
-                                                        fontFamily = MonoFontFamily
-                                                    ),
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                )
-                                            }
-                                            StitchBadge(
-                                                text = lang.tr("زبون معتمد", "Verified Customer"),
-                                                tone = StitchBadgeTone.SUCCESS
-                                            )
-                                        }
+                                        Text(
+                                            text = partyReference(
+                                                selectedCustomer.id, selectedCustomer.code, selectedCustomer.phone
+                                            ),
+                                            style = MaterialTheme.typography.bodySmall.copy(
+                                                fontSize = 12.sp,
+                                                fontFamily = MonoFontFamily
+                                            ),
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        StitchBadge(
+                                            text = lang.tr("زبون معتمد", "Verified Customer"),
+                                            tone = StitchBadgeTone.SUCCESS
+                                        )
                                     }
                                 }
 

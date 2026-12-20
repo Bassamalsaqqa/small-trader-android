@@ -158,6 +158,159 @@ class PaymentPrecisionAndRefreshContractTest {
         }
     """.trimIndent()
 
+    private enum class Confirmation { VERIFY, RETRY, DIRECT_WITHOUT_BALANCE }
+
+    @Test
+    fun laterPartyDetailWinsOverDelayedPaymentBalanceIncludingRedaction() = runBlocking {
+        for (supplier in listOf(false, true)) {
+            for (confirmation in Confirmation.values()) {
+                for (redacted in listOf(false, true)) {
+                    delayedPaymentBalance(supplier, confirmation, redacted, detailLast = false)
+                    delayedPaymentBalance(supplier, confirmation, redacted, detailLast = true)
+                }
+            }
+        }
+    }
+
+    private suspend fun delayedPaymentBalance(
+        supplier: Boolean, confirmation: Confirmation, redacted: Boolean, detailLast: Boolean
+    ) = kotlinx.coroutines.coroutineScope {
+        val type = if (supplier) "supplier" else "customer"
+        val party = if (supplier) supplierA.value else customerA.value
+        val form = "${type}_payment"
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val detailStarted = CountDownLatch(1)
+        val releaseDetail = CountDownLatch(1)
+        var ready = false
+        val posts = AtomicInteger()
+        val details = AtomicInteger()
+        val calls = AtomicInteger()
+        val old = if (supplier) """"balance_owed":"235.00","advances":"15.00"""" else """"balance":"220.00""""
+        val latest = when {
+            supplier && redacted -> """"balance_owed":null,"advances":null"""
+            supplier -> """"balance_owed":"187.25","advances":"7.25""""
+            redacted -> """"balance":null"""
+            else -> """"balance":"180.00""""
+        }
+        val receipt = """{"id":"R-23","${type}_id":"$party","amount":"80.00","currency":"ILS","allocations":[]}"""
+        val snapshot = if (supplier) """"balance_owed":"265.00","advances":"5.00"""" else """"balance":"260.00""""
+        val historical = receipt.dropLast(1) + ",$snapshot}"
+        val repo = newRepo(object : ReadClientTransport {
+            override fun execute(request: TransportRequest): TransportResponse {
+                calls.incrementAndGet()
+                return when {
+                    request.method == HttpMethod.POST -> {
+                        posts.incrementAndGet()
+                        if (confirmation == Confirmation.DIRECT_WITHOUT_BALANCE) TransportResponse(201, emptyMap(), receipt)
+                        else TransportResponse(201, mapOf("Idempotency-Key" to "conflict"), historical)
+                    }
+                    request.path.endsWith("/receipts/status") && ready -> {
+                        val key = request.queryParams.getValue("idempotency_key")
+                        TransportResponse(200, emptyMap(),
+                            """{"status":"completed","idempotency_key":"$key","command_type":"$form","result":$historical}""")
+                    }
+                    request.path.endsWith("/${type}s/$party") -> {
+                        val first = details.incrementAndGet() == 1
+                        if (first) {
+                            started.countDown()
+                            check(release.await(10, TimeUnit.SECONDS))
+                        } else if (detailLast) {
+                            detailStarted.countDown()
+                            check(releaseDetail.await(10, TimeUnit.SECONDS))
+                        }
+                        val fields = if (first) old else latest
+                        TransportResponse(200, emptyMap(), """{"id":"$party","name":"Party","currency":"ILS",$fields}""")
+                    }
+                    else -> TransportResponse(503, emptyMap(), "{}")
+                }
+            }
+        })
+        val op = repo.getDraftOperationId(form)
+        suspend fun submit(): Result<BigDecimal?> = if (supplier) {
+            repo.recordSupplierPayment(party, BigDecimal("80"), "", ownerSession, op, cashAccountA.value, "2026-11-28")
+                .map { it.refreshedBalance?.net }
+        } else {
+            repo.recordCustomerPayment(party, BigDecimal("80"), "", op, cashAccountA.value, "2026-11-28")
+                .map { it.runningBalanceExact }
+        }
+        if (confirmation != Confirmation.DIRECT_WITHOUT_BALANCE) {
+            assertTrue(submit().isFailure)
+            ready = true
+        }
+        val payment = async(Dispatchers.IO) {
+            if (confirmation != Confirmation.VERIFY) submit().getOrThrow()
+            else when (val verified = repo.verifyPendingPayment(form, op).getOrThrow()) {
+                is VerifiedPayment.Collection -> verified.balance
+                is VerifiedPayment.Disbursement -> verified.balance.net
+                null -> error("Payment missing")
+            }
+        }
+        val expected = if (redacted) null else BigDecimal("180.00")
+        try {
+            assertTrue(started.await(5, TimeUnit.SECONDS))
+            val detail = async(Dispatchers.IO) {
+                if (supplier) repo.getSupplierDetail(party).getOrThrow().netBalanceExact
+                else repo.getCustomerDetail(party).getOrThrow().balanceExact
+            }
+            if (detailLast) {
+                assertTrue(detailStarted.await(5, TimeUnit.SECONDS))
+                release.countDown()
+                assertEquals("$form $confirmation before detail", BigDecimal("220.00"), payment.await())
+                releaseDetail.countDown()
+            }
+            assertEquals("$form $confirmation detail", expected, detail.await())
+        } finally {
+            release.countDown()
+            releaseDetail.countDown()
+        }
+        if (!detailLast) assertEquals("$form $confirmation result", expected, payment.await())
+        fun checkDirectory() {
+            if (supplier) {
+                val row = repo.getSuppliers().single()
+                assertEquals(if (redacted) null else BigDecimal("187.25"), row.balanceOwedExact)
+                assertEquals(if (redacted) null else BigDecimal("7.25"), row.advancesExact)
+            } else assertEquals(expected, repo.getCustomers().single().balanceExact)
+        }
+        checkDirectory()
+        assertEquals(1, posts.get())
+        assertEquals(2, details.get())
+        val beforeReplay = calls.get()
+        submit().getOrThrow()
+        assertEquals("Local replay must stay offline", beforeReplay, calls.get())
+        checkDirectory()
+    }
+
+    @Test
+    fun customerDirectoryUpdatesMetadataWithoutRestoringRedactedOrDeniedBalances() = runBlocking {
+        val id = customerA.value
+        val directory = """{"company_id":"${companyA.value}","generated_at":"2026-11-28T10:00:00Z","has_more":false,
+            "next_cursor":null,"customers":[{"id":"$id","name":"Updated","code":"C1","is_walk_in":false},
+            {"id":"${customerB.value}","name":"Other","code":"C2","is_walk_in":false}]}"""
+        var detail = TransportResponse(200, emptyMap(), """{"id":"$id","currency":"ILS","balance":"180.000001"}""")
+        val repo = newRepo(object : ReadClientTransport {
+            override fun execute(request: TransportRequest): TransportResponse =
+                if (request.path.endsWith("/customers/$id")) detail else TransportResponse(200, emptyMap(), directory)
+        })
+        suspend fun refresh(expected: BigDecimal?) {
+            repo.refreshCustomers().getOrThrow()
+            val row = repo.getCustomers().single { it.id == id }
+            assertEquals("Updated", row.nameEn)
+            assertEquals(expected, row.balanceExact)
+            assertNull(repo.getCustomers().single { it.id == customerB.value }.balanceExact)
+        }
+        repo.getCustomerDetail(id).getOrThrow()
+        refresh(BigDecimal("180.000001"))
+        detail = TransportResponse(200, emptyMap(), """{"id":"$id","currency":"ILS","balance":null}""")
+        repo.getCustomerDetail(id).getOrThrow()
+        refresh(null)
+        seedCustomer(repo, Customer(id, "زبون", "Customer", balanceExact = BigDecimal("220.00")))
+        detail = TransportResponse(403, emptyMap(), "{}")
+        assertTrue(repo.getCustomerDetail(id).isFailure)
+        assertTrue(repo.getCustomers().isEmpty())
+        refresh(null)
+    }
+
     @Test
     fun completedPaymentsIgnoreADifferentPartyCompanyOrCurrencyInTheBalanceRead() = runBlocking {
         for (supplier in listOf(false, true)) {
@@ -165,11 +318,13 @@ class PaymentPrecisionAndRefreshContractTest {
             val type = if (supplier) "supplier" else "customer"
             val form = "${type}_payment"
             for (identity in listOf(
-                """"id":"${customerB.value}"""",
-                """"id":"$party","company_id":"other"""",
-                """"id":"$party","company_id":null""",
+                """"id":"${customerB.value}","currency":"ILS"""",
+                """"id":"$party","company_id":"other","currency":"ILS"""",
+                """"id":"$party","company_id":null,"currency":"ILS"""",
+                """"id":"$party"""",
+                """"id":"$party","currency":null""",
                 """"id":"$party","currency":"USD"""",
-                """"name":"Missing ID""""
+                """"name":"Missing ID","currency":"ILS""""
             )) {
                 var posts = 0
                 val transport = object : ReadClientTransport {
@@ -208,6 +363,53 @@ class PaymentPrecisionAndRefreshContractTest {
     }
 
     @Test
+    fun delayedSupplierEditCannotPublishIntoADeniedOrNewlyAuthorizedDirectory() = runBlocking {
+        for (authorizedAgain in listOf(false, true)) {
+            val id = supplierA.value
+            val saving = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            val puts = AtomicInteger()
+            val lists = AtomicInteger()
+            val repo = newRepo(object : ReadClientTransport {
+                override fun execute(request: TransportRequest): TransportResponse {
+                    if (request.method == HttpMethod.PUT && request.path.endsWith("/suppliers/$id")) {
+                        puts.incrementAndGet()
+                        saving.countDown()
+                        check(release.await(10, TimeUnit.SECONDS))
+                        return TransportResponse(200, emptyMap(), """{"id":"$id","name":"Earlier edit","code":"OLD"}""")
+                    }
+                    if (lists.incrementAndGet() > 1) {
+                        return TransportResponse(200, emptyMap(),
+                            """{"company_id":"${companyA.value}","generated_at":"2026-11-28T10:00:00Z","suppliers":[{"id":"$id","name":"Updated elsewhere","code":"NEXT","currency":"ILS"}],"has_more":false,"next_cursor":null}""")
+                    }
+                    return TransportResponse(403, emptyMap(), """{"error":{"code":"FORBIDDEN","message":"Denied"}}""")
+                }
+            })
+            seedSupplier(repo, Supplier(id, "مورد", "Original", balanceOwedExact = BigDecimal("100")))
+            val save = async(Dispatchers.IO) { repo.saveSupplier(id, "Earlier edit", "", "", ownerSession) }
+            try {
+                assertTrue(saving.await(10, TimeUnit.SECONDS))
+                assertTrue(repo.refreshSuppliers().isFailure)
+                assertTrue(repo.getSuppliers().isEmpty())
+                assertTrue(repo.supplierDirectoryAccess.value.denied)
+                if (authorizedAgain) {
+                    repo.refreshSuppliers().getOrThrow()
+                    assertFalse(repo.supplierDirectoryAccess.value.denied)
+                }
+            } finally {
+                release.countDown()
+            }
+            save.await()
+            assertEquals(1, puts.get())
+            assertTrue(repo.isScopeActive())
+            if (authorizedAgain) {
+                assertEquals("Updated elsewhere", repo.getSuppliers().single().nameEn)
+                assertEquals("NEXT", repo.getSuppliers().single().code)
+            } else assertTrue(repo.getSuppliers().isEmpty())
+        }
+    }
+
+    @Test
     fun slowCustomerDetailCannotEraseAConfirmationAfterTheDirectoryBecomesEmpty() = runBlocking {
         val party = customerA.value
         val started = CountDownLatch(1)
@@ -233,7 +435,7 @@ class PaymentPrecisionAndRefreshContractTest {
                         check(release.await(10, TimeUnit.SECONDS))
                     }
                     val amount = if (stale) "300.00" else "220.00"
-                    TransportResponse(200, emptyMap(), """{"id":"$party","name":"Ali","balance":"$amount"}""")
+                    TransportResponse(200, emptyMap(), """{"currency":"ILS","id":"$party","name":"Ali","balance":"$amount"}""")
                 }
                 request.path.endsWith("/customers") -> TransportResponse(200, emptyMap(),
                     """{"company_id":"${companyA.value}","generated_at":"2026-11-28T10:00:00Z","has_more":false,"next_cursor":null,"customers":[]}""")
@@ -815,7 +1017,7 @@ class PaymentPrecisionAndRefreshContractTest {
                     TransportResponse(500, emptyMap(), """{"message":"timeout"}""")
                 } else if (request.path.endsWith("/suppliers/${supplierA.value}")) {
                     balanceReads++
-                    TransportResponse(200, emptyMap(), """{"id":"${supplierA.value}","balance_owed":"5.27","advances":"0.02"}""")
+                    TransportResponse(200, emptyMap(), """{"currency":"ILS","id":"${supplierA.value}","balance_owed":"5.27","advances":"0.02"}""")
                 } else {
                     recStatusCalls++
                     if (recStatusCalls == 1) {
@@ -1043,7 +1245,7 @@ class PaymentPrecisionAndRefreshContractTest {
                         TransportResponse(
                             200,
                             mapOf("Content-Type" to "application/json"),
-                            """{"id":"${customerA.value}","name_ar":"زبون","name_en":"Customer","balance":null,"credit_limit":"500.00"}"""
+                            """{"currency":"ILS","id":"${customerA.value}","name_ar":"زبون","name_en":"Customer","balance":null,"credit_limit":"500.00"}"""
                         )
                     else -> TransportResponse(404, emptyMap(), """{"error":{"code":"NOT_FOUND","message":"Not found"}}""")
                 }
@@ -1095,7 +1297,7 @@ class PaymentPrecisionAndRefreshContractTest {
                     request.method == HttpMethod.GET && request.path.endsWith("/customers/${customerA.value}") -> {
                         getStarted.countDown()
                         payCommitted.await(5, TimeUnit.SECONDS)
-                        TransportResponse(200, mapOf("Content-Type" to "application/json"), """{"id":"${customerA.value}","name_ar":"زبون","balance":null}""")
+                        TransportResponse(200, mapOf("Content-Type" to "application/json"), """{"currency":"ILS","id":"${customerA.value}","name_ar":"زبون","balance":null}""")
                     }
                     request.method == HttpMethod.POST && request.path.endsWith("/customers/${customerA.value}/payments") -> {
                         getStarted.await(5, TimeUnit.SECONDS)
@@ -1150,7 +1352,7 @@ class PaymentPrecisionAndRefreshContractTest {
                             TransportResponse(
                                 200,
                                 mapOf("Content-Type" to "application/json"),
-                                """{"id":"${supplierA.value}","name_ar":"مورد","balance_owed":$nextOwedJson,"owed":$nextOwedJson,"advances":$nextAdvJson}"""
+                                """{"currency":"ILS","id":"${supplierA.value}","name_ar":"مورد","balance_owed":$nextOwedJson,"owed":$nextOwedJson,"advances":$nextAdvJson}"""
                             )
                         }
                     else -> TransportResponse(404, emptyMap(), """{"error":{"code":"NOT_FOUND","message":"Not found"}}""")
@@ -1224,7 +1426,7 @@ class PaymentPrecisionAndRefreshContractTest {
                     request.method == HttpMethod.GET && request.path.endsWith("/suppliers/${supplierA.value}") -> {
                         getStarted.countDown()
                         payCommitted.await(5, TimeUnit.SECONDS)
-                        TransportResponse(200, mapOf("Content-Type" to "application/json"), """{"id":"${supplierA.value}","name_ar":"مورد","balance_owed":null,"advances":null}""")
+                        TransportResponse(200, mapOf("Content-Type" to "application/json"), """{"currency":"ILS","id":"${supplierA.value}","name_ar":"مورد","balance_owed":null,"advances":null}""")
                     }
                     request.method == HttpMethod.POST && request.path.endsWith("/suppliers/${supplierA.value}/payments") -> {
                         getStarted.await(5, TimeUnit.SECONDS)

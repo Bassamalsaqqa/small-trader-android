@@ -506,6 +506,7 @@ class TraderViewModel(
                         isSearchingCustomers = false, selectedCustomerForDetail = null,
                         selectedCustomerStatement = null, isLoadingCustomerStatement = false,
                         isPaymentCollectionDialogOpen = false,
+                        screenHistory = state.screenHistory.filterNot { it == TraderScreen.CUSTOMER_DETAIL },
                         currentScreen = if (state.currentScreen == TraderScreen.CUSTOMER_DETAIL)
                             TraderScreen.CUSTOMERS else state.currentScreen,
                         readStatus = state.readStatus + (TraderScreen.CUSTOMERS to ReadStatus.FAILED)
@@ -525,6 +526,7 @@ class TraderViewModel(
                         supplierSearchResults = null, supplierSearchHasMore = false,
                         isSearchingSuppliers = false, selectedSupplierForDetail = null,
                         purchaseFormSupplierId = null,
+                        screenHistory = state.screenHistory.filterNot { it == TraderScreen.SUPPLIER_DETAIL },
                         currentScreen = if (state.currentScreen == TraderScreen.SUPPLIER_DETAIL)
                             TraderScreen.SUPPLIERS else state.currentScreen,
                         readStatus = state.readStatus + (TraderScreen.SUPPLIERS to ReadStatus.FAILED)
@@ -577,9 +579,9 @@ class TraderViewModel(
 
     fun syncFromRepository() {
         val updatedProducts = repository.getProducts()
-        val canReadCustomers = _uiState.value.currentSession.canReadCustomers()
+        val canReadCustomers = !customersDenied && _uiState.value.currentSession.canReadCustomers()
         val updatedCustomers = if (canReadCustomers) repository.getCustomers() else emptyList()
-        val updatedSuppliers = repository.getSuppliers()
+        val updatedSuppliers = if (suppliersDenied) emptyList() else repository.getSuppliers()
         _uiState.update { current ->
             current.copy(
                 products = updatedProducts,
@@ -2391,7 +2393,8 @@ class TraderViewModel(
                 state.customers.none { it.id == customer.id } -> state.customers + customer
                 else -> state.customers.map {
                     if (it.id == customer.id) it.copy(
-                        nameAr = customer.nameAr, nameEn = customer.nameEn, phone = customer.phone, code = customer.code
+                        nameAr = customer.nameAr, nameEn = customer.nameEn, phone = customer.phone, code = customer.code,
+                        isWalkIn = customer.isWalkIn || it.isWalkIn
                     ) else it
                 }
             }
@@ -3141,48 +3144,24 @@ class TraderViewModel(
             return
         }
         if (!ensureActiveScope()) return
-        if (customersDenied || !MerchantAction.COLLECT.allowed(_uiState.value.currentSession)) return
-        val customer = _uiState.value.selectedCustomerForDetail
-        if (customer != null) {
-            loadCustomerSettlementTargets(customer.id, resetPagination = true)
-        }
-        val draftId = repository.getDraftOperationId("customer_payment")
-        val draftPayload = repository.getActiveDraftPayload("customer_payment")
-        val recovering = repository.isDraftRecovering("customer_payment")
-        _uiState.update {
-            it.copy(
-                isPaymentCollectionDialogOpen = true,
-                lastCustomerPaymentMessageAr = null,
-                lastCustomerPaymentMessageEn = null,
-                customerPaymentCheck = null,
-                draftCustomerPaymentOperationId = draftId,
-                activeCustomerPaymentDraft = draftPayload,
-                isCustomerPaymentRecovering = recovering,
-                customerPaymentError = null
-            )
-        }
+        showCustomerCollection(_uiState.value.selectedCustomerForDetail)
     }
 
     fun openPaymentCollectionForCustomer(customer: Customer) {
-        if (customersDenied) return
-        if (!_uiState.value.currentSession.canReadCustomers()) return
-        if (!ensureActiveScope()) return
-        if (!MerchantAction.COLLECT.allowed(_uiState.value.currentSession)) return
-        loadCustomerSettlementTargets(customer.id, resetPagination = true)
-        val draftId = repository.getDraftOperationId("customer_payment")
-        val draftPayload = repository.getActiveDraftPayload("customer_payment")
-        val recovering = repository.isDraftRecovering("customer_payment")
+        if (!_uiState.value.currentSession.canReadCustomers() || !ensureActiveScope()) return
+        showCustomerCollection(customer)
+    }
+
+    private fun showCustomerCollection(customer: Customer?) {
+        if (customersDenied || !MerchantAction.COLLECT.allowed(_uiState.value.currentSession)) return
+        if (customer != null) loadCustomerSettlementTargets(customer.id, resetPagination = true)
+        prepareCustomerPaymentDraft()
         _uiState.update { state ->
             state.copy(
                 selectedCustomerForDetail = customer,
                 isPaymentCollectionDialogOpen = true,
                 lastCustomerPaymentMessageAr = null,
-                lastCustomerPaymentMessageEn = null,
-                customerPaymentCheck = null,
-                draftCustomerPaymentOperationId = draftId,
-                activeCustomerPaymentDraft = draftPayload,
-                isCustomerPaymentRecovering = recovering,
-                customerPaymentError = null
+                lastCustomerPaymentMessageEn = null
             )
         }
     }
@@ -3508,8 +3487,10 @@ class TraderViewModel(
         }
 
         val editingSession = _uiState.value.currentSession
+        val access = productionRepository?.customerDirectoryAccess?.value
         viewModelScope.launch {
-            fun stillEditing() = ensureActiveScope() && _uiState.value.currentSession == editingSession
+            fun stillEditing() = ensureActiveScope() && _uiState.value.currentSession == editingSession &&
+                !customersDenied && productionRepository?.customerDirectoryAccess?.value == access
             try {
                 val result = kotlinx.coroutines.withContext(Dispatchers.IO) {
                     repository.createCustomer(name, phone, address, opId)
@@ -3642,6 +3623,8 @@ class TraderViewModel(
     }
 
     fun prepareCustomerPaymentDraft() {
+        // Status confirmation may be waiting for the current balance after the command completed.
+        if (_uiState.value.isCustomerPaymentSubmitting) return
         val draftId = repository.getDraftOperationId("customer_payment")
         val payload = repository.getActiveDraftPayload("customer_payment")
         val isRecovering = repository.isDraftRecovering("customer_payment")
@@ -3657,6 +3640,8 @@ class TraderViewModel(
     }
 
     fun prepareSupplierPaymentDraft() {
+        // Status confirmation may be waiting for the current balance after the command completed.
+        if (_uiState.value.isSupplierPaymentSubmitting) return
         val draftId = repository.getDraftOperationId("supplier_payment")
         val payload = repository.getActiveDraftPayload("supplier_payment")
         val isRecovering = repository.isDraftRecovering("supplier_payment")
@@ -5605,8 +5590,10 @@ class TraderViewModel(
         }
 
         val editingSession = _uiState.value.currentSession
+        val access = productionRepository?.customerDirectoryAccess?.value
         viewModelScope.launch {
-            fun stillEditing() = ensureActiveScope() && _uiState.value.currentSession == editingSession
+            fun stillEditing() = ensureActiveScope() && _uiState.value.currentSession == editingSession &&
+                !customersDenied && productionRepository?.customerDirectoryAccess?.value == access
             try {
                 val result = kotlinx.coroutines.withContext(Dispatchers.IO) {
                     repository.updateCustomer(
@@ -5633,7 +5620,7 @@ class TraderViewModel(
                             selectedCustomerForDetail = state.selectedCustomerForDetail?.let { selected ->
                                 if (selected.id != updated?.id) selected
                                 else selected.copy(
-                                    nameAr = updated.nameAr, nameEn = updated.nameEn, phone = updated.phone,
+                                    nameAr = updated.nameAr, nameEn = updated.nameEn, phone = updated.phone, code = updated.code,
                                     addressAr = updated.addressAr, addressEn = updated.addressEn,
                                     creditLimitExact = if (updateCreditLimit) updated.creditLimitExact else selected.creditLimitExact
                                 )
@@ -5876,8 +5863,10 @@ class TraderViewModel(
         }
 
         val editingSession = _uiState.value.currentSession
+        val access = productionRepository?.supplierDirectoryAccess?.value
         viewModelScope.launch {
-            fun stillEditing() = ensureActiveScope() && _uiState.value.currentSession == editingSession
+            fun stillEditing() = ensureActiveScope() && _uiState.value.currentSession == editingSession &&
+                !suppliersDenied && productionRepository?.supplierDirectoryAccess?.value == access
             try {
                 val session = _uiState.value.currentSession
                 val result = kotlinx.coroutines.withContext(Dispatchers.IO) {
@@ -5895,7 +5884,16 @@ class TraderViewModel(
                             draftSupplierCreateOperationId = nextOpId,
                             activeSupplierCreateDraft = if (supplierId == null) null else state.activeSupplierCreateDraft,
                             isSupplierCreateRecovering = if (supplierId == null) false else state.isSupplierCreateRecovering,
-                            selectedSupplierForDetail = saved ?: state.selectedSupplierForDetail,
+                            selectedSupplierForDetail = when {
+                                supplierId == null -> saved ?: state.selectedSupplierForDetail
+                                saved == null -> state.selectedSupplierForDetail
+                                else -> state.selectedSupplierForDetail?.let { selected ->
+                                    if (selected.id != saved.id) selected else selected.copy(
+                                        nameAr = saved.nameAr, nameEn = saved.nameEn,
+                                        phone = saved.phone, code = saved.code
+                                    )
+                                }
+                            },
                             supplierFeedback = SupplierFeedback(
                                 SupplierFeedback.Action.CONTACT,
                                 msgAr,

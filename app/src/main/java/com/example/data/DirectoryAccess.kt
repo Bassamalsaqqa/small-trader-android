@@ -25,6 +25,12 @@ internal class DirectoryAccess(private val clear: () -> Unit) {
         return response
     }
 
+    // A successful edit is not permission to reopen a denied directory.
+    @Synchronized
+    fun ifCurrent(revision: Long, update: () -> Unit) {
+        if (current.value == State(revision)) update()
+    }
+
     @Synchronized
     fun <T> publish(revision: Long, result: () -> T): T {
         if (revision != start()) throw SecurityException("Directory access changed")

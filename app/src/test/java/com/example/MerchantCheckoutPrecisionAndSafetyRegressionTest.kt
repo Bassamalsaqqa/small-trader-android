@@ -2,6 +2,7 @@ package com.example
 
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -95,6 +96,38 @@ class MerchantCheckoutPrecisionAndSafetyRegressionTest {
         composeTestRule.onNodeWithText("\u2066C-200\u2069 · \u20660599000000\u2069", substring = true)
             .assertIsDisplayed()
         composeTestRule.onNodeWithText("C-100", substring = true).assertDoesNotExist()
+    }
+
+    @Test
+    fun fullCreditIdentifiesNamesakesByCodeInEnglish() = checkFullCreditReference(AppLanguage.EN, "C-200")
+
+    @Test
+    fun fullCreditIdentifiesNamesakesByIdInArabic() = checkFullCreditReference(AppLanguage.AR, "#S67892")
+
+    private fun checkFullCreditReference(language: AppLanguage, reference: String) {
+        val state = mutableStateOf(namesakeSale(language).copy(cashInputText = ""))
+        composeTestRule.setContent {
+            SmallTraderTheme(isRtl = language.isRtl) {
+                CashPaymentScreen(state.value, onSetExactAmount = {}, onSelectDenomination = {},
+                    onCompleteSale = { fail("Unexpected cash sale") },
+                    onCompleteCreditSale = { fail("Unexpected credit sale") })
+            }
+        }
+        composeTestRule.onNodeWithTag("payment_mode_credit_tab").performScrollTo().performClick()
+        val selected = composeTestRule.onNodeWithText("\u2066$reference\u2069 · \u20660599000000\u2069")
+        val other = composeTestRule.onNodeWithText("\u2066C-100\u2069 · \u20660599000000\u2069")
+        selected.performScrollTo().assertIsDisplayed()
+        other.assertDoesNotExist()
+        composeTestRule.runOnIdle {
+            state.value = state.value.copy(selectedCustomerId = state.value.customers.first().id)
+        }
+        selected.assertDoesNotExist()
+        other.performScrollTo().assertIsDisplayed()
+        composeTestRule.runOnIdle {
+            state.value = state.value.copy(currentSession = state.value.currentSession.copy(permissions = emptySet()))
+        }
+        other.assertDoesNotExist()
+        composeTestRule.onNodeWithTag("complete_credit_sale_button").assertDoesNotExist()
     }
 
     @Test
