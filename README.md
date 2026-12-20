@@ -4,7 +4,7 @@ An Arabic-first Kotlin and Compose client for [Account](https://github.com/Bassa
 
 ## Current Release & Verification Reality
 
-**1.4.15 (21)** is the next private build over **1.4.14 (20)**, merged at `14f5e2ff`. Check the signed artifact, exact source and tested API pair against the owner's private receipt. The b1.5 Account release merged at `9fcea743`. Online sales and recovery were available there. Offline sales and subscription enforcement stayed off. Check effective server flags for each installation.
+**1.4.15 (21)** is a private release candidate following **1.4.14 (20)**, merged at `14f5e2ff`. Check the signed artifact, exact source and tested API pair against the owner's private receipt. The b1.5 Account release merged at `9fcea743`. Online sales and recovery were available there. Offline sales and subscription enforcement stayed off. Check effective server flags for each installation. Install the compatible Account backend before distributing code 21. Creating products requires public unit IDs and durable replay of the original response. The b1.5 backend lacks that guarantee.
 
 On a phone holding unsent work, keep the current installation and its data. Verify the signer before upgrading. [Physical acceptance](https://github.com/Bassamalsaqqa/small-trader-android/issues/26) requires a real device. Camera scanning, Bluetooth printing, mobile discounts and shift closure remain unavailable.
 
@@ -18,7 +18,7 @@ On a phone holding unsent work, keep the current installation and its data. Veri
 
 ## Historical build reports
 
-For the exact prototype briefs, research, implementation notes or early Gradle, lint and test reports, use a checkout with the original history. Each extraction uses a new directory. The [release record](https://github.com/Bassamalsaqqa/account/issues/112#issuecomment-7373955277) tracks later work.
+The first manifest covers design briefs, checkout and shell reviews, acceptance reports and historical integration notes. The second covers earlier build and test outputs. Use a checkout with the original history. Each extraction uses a new directory. The [release record](https://github.com/Bassamalsaqqa/account/issues/112#issuecomment-7373955277) tracks later work.
 
 ```bash
 restore_trader_records() {

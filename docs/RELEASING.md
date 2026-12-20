@@ -4,12 +4,13 @@ Use the private release record to match `com.aistudio.smalltrader.psdukx`, the s
 
 ## 1. Current Identity & Outbox Upgrade Rules
 
-The [current release](../README.md#current-release--verification-reality) follows signed 1.4.14 (20). Check the installed version and certificate SHA-256 `97cf2b6a04223f59903a502d252986705ccca610bf01ddd737954357ecd328fc`. Debug and release signatures differ. **Never uninstall, clear data, downgrade or replace an installation holding pending work.** Stop on a signer mismatch. Ship a higher compatible version for a correction.
+The [private candidate](../README.md#current-release--verification-reality) follows signed 1.4.14 (20). Check the installed version and certificate SHA-256 `97cf2b6a04223f59903a502d252986705ccca610bf01ddd737954357ecd328fc`. Debug and release signatures differ. **Keep the installation and its data.** Only upgrade in place with the matching signer and a higher code. Stop on a mismatch. Never uninstall, downgrade, clear data or discard pending work. Ship a higher compatible version for a correction.
 
 ## 2. Six-Step Release Procedure
 
 1. Check the reviewed commit, version name, increasing version code, HTTPS origin and disabled pilot, loopback and debug-signing flags. Keep the staff read workspace off. Record Android, API revision and Account versions independently.
 2. Run the [local gates](LOCAL_ANDROID_HANDOFF.md), release lint and [paired HTTP checks](../tools/paired/README.md). Record exact tree IDs, test counts and skips.
+   Verify product creation against the paired Account backend before distribution. Lose the response to a successful create on a disposable business, retry with the same operation and confirm one product, the chosen unit and no stock movement. Reject a changed payload under that key.
 3. Supply the private upload keystore through `KEYSTORE_PATH` or `MYAPP_UPLOAD_STORE_FILE`, alias `upload`, `STORE_PASSWORD` and `KEY_PASSWORD`. Keep secrets outside Git and logs. Verify the actual APK. Never distribute a benchmark or debug-signed build.
    ```bash
    ./gradlew :app:lintRelease :app:assembleRelease
@@ -17,7 +18,7 @@ The [current release](../README.md#current-release--verification-reality) follow
    apksigner verify --verbose --print-certs "$apk"
    sha256sum "$apk"
    ```
-4. On an approved test device, record the installed predecessor, signer, pending IDs and counts privately. Use a disposable business. Test the actual predecessor and signed code 20 separately. Upgrade in place with `adb install -r "$apk"`. Check Keystore, Room migrations, pending records and auth locks. Restart offline, reauthenticate and reconnect. Verify one invoice, one intended payment and one stock effect for a single stock line. Repeat a lost acknowledgement without creating a second transaction.
+4. On an approved test device, record the installed predecessor, signer, pending IDs and counts privately. Use a disposable business. Test the actual predecessor. If it differs from signed code 20, also test code 20 on a separate approved installation. Upgrade in place with `adb install -r "$apk"`. Check Keystore, Room migrations, pending records and auth locks. Restart offline, reauthenticate and reconnect. Verify one invoice, one intended payment and one stock effect for a single stock line. Repeat a lost acknowledgement without creating a second transaction.
 5. Compare Arabic and English receipts and statements with their source. Cancel the chooser and return. Expiry or revocation must block both Copy and Share without altering the clipboard or pending work. Check TalkBack, IME, large text and supported external input on hardware. Check Purchases and Supplier Detail separately with existing bills, failed pagination, retry, retained drafts and no duplicate rows.
 6. Submit the record for approval before tagging the verified commit `v<version>` or distributing the APK privately. Never attach a signed APK to a public release. Keep [device acceptance](https://github.com/Bassamalsaqqa/small-trader-android/issues/26) open while evidence is missing.
 

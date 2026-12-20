@@ -27,3 +27,4 @@ debug.keystore
 *.log
 **/TEST-*.xml
 **/lint-results-*.xml
+/.venv/

@@ -2,14 +2,24 @@
 
 Open the repository root in Android Studio. Use JDK 21, Android SDK 36.1, the checked-in Gradle wrapper and a local SDK path. Keep credentials, local properties, build products and device records out of Git. [The app build](../app/build.gradle.kts) owns SDK levels, package identity and flags. [The version catalogue](../gradle/libs.versions.toml) owns dependencies.
 
+Use Python 3.10 or newer and the [pinned validator packages](../tools/requirements-validator.txt). The debug build expects an ignored `debug.keystore` at the repository root. Reuse the matching development key for an in-place debug upgrade. On a fresh workstation, generate a disposable debug key only if none exists. Keep it separate from release signing.
+
 ```bash
+python3 -m venv .venv
+. .venv/bin/activate
+python3 -m pip install -r tools/requirements-validator.txt
+if [ ! -e debug.keystore ]; then
+    keytool -genkeypair -keystore debug.keystore -alias androiddebugkey \
+      -storepass android -keypass android -keyalg RSA -keysize 2048 \
+      -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+fi
 ./gradlew :app:assembleDebug
 ./gradlew :app:testDebugUnitTest :app:lintDebug
 python3 tools/validate-mobile-contract.py
 python3 -O tools/validate-mobile-contract.py
 ```
 
-Use Python 3.10 or newer with the validator's dependencies. Run the [paired HTTP harness](../tools/paired/README.md) separately with exact Account and Android commits. For the optional 1,000-record outbox test, use a disposable workspace.
+Run the [paired HTTP harness](../tools/paired/README.md) separately with exact Account and Android commits. For the optional 1,000-record outbox test, use a disposable workspace.
 
 ```bash
 OUTBOX_BENCHMARK_ENABLED=true ./gradlew :app:testDebugUnitTest \
