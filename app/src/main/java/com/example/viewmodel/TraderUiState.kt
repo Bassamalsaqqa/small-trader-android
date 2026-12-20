@@ -138,6 +138,8 @@ data class TraderUiState(
     val isActionBusy: Boolean = false,
     val currentSaleClientEventId: String = java.util.UUID.randomUUID().toString(),
     val draftExpenseOperationId: String = java.util.UUID.randomUUID().toString(),
+    // A corrected submission changes the command key, but keeps the same editable form.
+    val expenseFormId: String = draftExpenseOperationId,
     val draftStockAdjustOperationId: String = java.util.UUID.randomUUID().toString(),
     val purchaseReview: com.example.data.PurchaseReview? = null,
     // Only the retained ViewModel owns a running submission. Never persist this in saved state.

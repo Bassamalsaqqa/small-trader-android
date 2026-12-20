@@ -788,7 +788,7 @@ private fun TraderContent(traderViewModel: TraderViewModel, onSignOut: (() -> Un
 
                 // Add Expense Dialog
                 if (state.isAddExpenseDialogOpen) {
-                    screenStates.SaveableStateProvider("form_expense_${state.draftExpenseOperationId}") {
+                    screenStates.SaveableStateProvider("form_expense_${state.expenseFormId}") {
                     AddExpenseDialog(
                         state = state,
                         onDismiss = { traderViewModel.openAddExpenseDialog(false) },

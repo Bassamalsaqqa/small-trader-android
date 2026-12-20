@@ -45,6 +45,7 @@ import com.example.model.SettlementTarget
 import com.example.model.SettlementTargetsResponse
 import com.example.model.StockMovement
 import com.example.model.Supplier
+import com.example.model.SupplierBalance
 import com.example.model.SupplierPayment
 import com.example.model.TraderScreen
 import com.example.model.UserRole
@@ -3242,6 +3243,7 @@ class TraderViewModel(
             onComplete(Result.failure(SecurityException("Unauthorized or inactive session")))
             return false
         }
+        val access = productionRepository?.customerDirectoryAccess?.value
         return recordCustomerPayment(
             customerId = customerId,
             amount = amount,
@@ -3251,7 +3253,7 @@ class TraderViewModel(
             paymentDate = null,
             allocations = allocations
         ) { res ->
-            if (res.isSuccess) {
+            if (res.isSuccess && !customersDenied && productionRepository?.customerDirectoryAccess?.value == access) {
                 navigateTo(TraderScreen.CUSTOMER_DETAIL)
                 if (repository !is OfflineDemoTraderRepository && !_uiState.value.currentSession.isDemoSession) {
                     loadCustomerStatement(customerId)
@@ -3371,7 +3373,7 @@ class TraderViewModel(
                     val tx = result.getOrThrow()
                     syncCustomers()
                     _uiState.update { state ->
-                        val update = state.afterCustomerCollection(tx)
+                        val update = state.afterCustomerCollection(tx, tx.runningBalanceExact)
                         state.copy(
                             draftCustomerPaymentOperationId = repository.rotateDraftOperationId("customer_payment"),
                             isPaymentCollectionDialogOpen = false,
@@ -3403,6 +3405,8 @@ class TraderViewModel(
             )
         }
 
+        val session = _uiState.value.currentSession
+        val feedback = productionRepository?.customerPaymentFeedback(customerId)
         viewModelScope.launch {
             try {
                 val result = kotlinx.coroutines.withContext(Dispatchers.IO) {
@@ -3418,7 +3422,6 @@ class TraderViewModel(
                 }
                 if (result.isSuccess) {
                     val tx = result.getOrThrow()
-                    syncCustomers()
                     val nextDraftId = if (repository is ProductionTraderRepository) {
                         repository.getDraftOperationId("customer_payment")
                     } else {
@@ -3427,20 +3430,33 @@ class TraderViewModel(
                     val nextActiveDraft = repository.getActiveDraftPayload("customer_payment")
                     val nextRecovering = repository.isDraftRecovering("customer_payment")
                     _uiState.update { state ->
-                        val update = state.afterCustomerCollection(tx)
                         state.copy(
                             draftCustomerPaymentOperationId = nextDraftId,
                             activeCustomerPaymentDraft = nextActiveDraft,
                             isCustomerPaymentRecovering = nextRecovering,
                             isCustomerPaymentSubmitting = false,
                             customerPaymentError = null,
-                            isPaymentCollectionDialogOpen = false,
-                            selectedCustomerForDetail = update.selected,
-                            customerSearchResults = update.results,
-                            lastCustomerPaymentMessageAr = update.message?.ar,
-                            lastCustomerPaymentMessageEn = update.message?.en
+                            isPaymentCollectionDialogOpen = false
                         )
                     }
+                    fun show(balance: BigDecimal?) {
+                        val directory = repository.getCustomers()
+                        _uiState.update { state ->
+                            if (state.currentSession != session || !session.canReadCustomers()) return@update state
+                            val latest = state.copy(
+                                customers = directory, customerTransactions = repository.getCustomerTransactions()
+                            )
+                            val update = latest.afterCustomerCollection(tx, balance)
+                            latest.copy(
+                                selectedCustomerForDetail = update.selected,
+                                customerSearchResults = update.results,
+                                lastCustomerPaymentMessageAr = update.message?.ar,
+                                lastCustomerPaymentMessageEn = update.message?.en
+                            )
+                        }
+                    }
+                    if (feedback == null) show(tx.runningBalanceExact)
+                    else if (repository.isScopeActive()) feedback.publish(::show)
                 } else {
                     val err = result.exceptionOrNull()?.message.orEmpty()
                     val isScopeActive = repository.isScopeActive()
@@ -3480,7 +3496,7 @@ class TraderViewModel(
             } finally {
                 releaseActionLock()
             }
-        }
+        }.invokeOnCompletion { feedback?.close() }
         return true
     }
 
@@ -4203,7 +4219,7 @@ class TraderViewModel(
                     val updatedPayments = repository.getSupplierPayments()
                     val payment = result.getOrThrow()
                     _uiState.update { state ->
-                        val update = state.afterSupplierPayment(payment, updatedSuppliers)
+                        val update = state.afterSupplierPayment(payment, updatedSuppliers, payment.refreshedBalance)
                         state.copy(
                             draftSupplierPaymentOperationId = repository.rotateDraftOperationId("supplier_payment"),
                             isSupplierPaymentSubmitting = false,
@@ -4254,6 +4270,7 @@ class TraderViewModel(
             )
         }
 
+        val feedback = productionRepository?.supplierPaymentFeedback(supplierId)
         viewModelScope.launch {
             var completionResult: Result<SupplierPayment>? = null
             try {
@@ -4270,9 +4287,6 @@ class TraderViewModel(
                     )
                 }
                 if (result.isSuccess) {
-                    val updatedSuppliers = repository.getSuppliers()
-                    val updatedBills = repository.getPurchaseBills()
-                    val updatedPayments = repository.getSupplierPayments()
                     val payment = result.getOrThrow()
                     val nextDraftId = if (repository is ProductionTraderRepository) {
                         repository.getDraftOperationId("supplier_payment")
@@ -4283,24 +4297,34 @@ class TraderViewModel(
                     val nextRecovering = repository.isDraftRecovering("supplier_payment")
 
                     _uiState.update { state ->
-                        val update = state.afterSupplierPayment(payment, updatedSuppliers)
                         state.copy(
                             draftSupplierPaymentOperationId = nextDraftId,
                             activeSupplierPaymentDraft = nextActiveDraft,
                             isSupplierPaymentRecovering = nextRecovering,
                             isSupplierPaymentSubmitting = false,
                             supplierPaymentError = null,
-                            suppliers = updatedSuppliers,
-                            purchaseBills = updatedBills,
-                            supplierPayments = updatedPayments,
-                            selectedSupplierForDetail = update.selected,
-                            supplierSearchResults = update.results,
-                            supplierPaymentCheck = null,
-                            supplierFeedback = update.message?.let { message ->
-                                SupplierFeedback(SupplierFeedback.Action.PAYMENT, message.ar, message.en, supplierId = supplierId)
-                            }
+                            purchaseBills = repository.getPurchaseBills(),
+                            supplierPayments = repository.getSupplierPayments()
                         )
                     }
+                    fun show(balance: SupplierBalance?) {
+                        val directory = repository.getSuppliers()
+                        _uiState.update { state ->
+                            if (state.currentSession != session || !session.canReadVendorBalances()) return@update state
+                            val update = state.afterSupplierPayment(payment, directory, balance)
+                            state.copy(
+                                suppliers = directory,
+                                selectedSupplierForDetail = update.selected,
+                                supplierSearchResults = update.results,
+                                supplierPaymentCheck = null,
+                                supplierFeedback = update.message?.let { message ->
+                                    SupplierFeedback(SupplierFeedback.Action.PAYMENT, message.ar, message.en, supplierId = supplierId)
+                                }
+                            )
+                        }
+                    }
+                    if (feedback == null) show(payment.refreshedBalance)
+                    else if (repository.isScopeActive()) feedback.publish(::show)
                 } else {
                     val message = result.exceptionOrNull()?.message.orEmpty()
                     val errAr = paymentProblem(message, AppLanguage.AR)
@@ -4351,7 +4375,7 @@ class TraderViewModel(
                 releaseActionLock()
             }
             completionResult?.let { onComplete(it) }
-        }
+        }.invokeOnCompletion { feedback?.close() }
         return Result.failure(IllegalStateException("Action in progress"))
     }
 
@@ -4417,9 +4441,11 @@ class TraderViewModel(
                     val recorded = result.getOrNull()
                     syncExpenses()
                     val amtStr = WesternFormatters.formatIls(recorded?.amountExact ?: amountIls)
+                    val nextId = repository.rotateDraftOperationId("expense")
                     _uiState.update {
                         it.copy(
-                            draftExpenseOperationId = repository.rotateDraftOperationId("expense"),
+                            draftExpenseOperationId = nextId,
+                            expenseFormId = nextId,
                             isAddExpenseDialogOpen = false,
                             lastExpenseActionMessageAr = "تم تسجيل وصرف $amtStr (${category.labelAr}) من نقد الصندوق لليوم",
                             lastExpenseActionMessageEn = "Recorded and disbursed $amtStr (${category.labelEn}) from today's cash drawer",
@@ -4449,18 +4475,29 @@ class TraderViewModel(
             }
         }
 
-        fun failed(error: Throwable) {
+        suspend fun failed(error: Throwable) {
             if (error is CancellationException) throw error
             if (!ensureActiveScope()) return
-            val (ar, en) = when ((error as? HttpTransportException)?.httpStatusCode) {
-                401, 403 -> "لا تملك صلاحية تسجيل المصروف. راجع صاحب المحل." to
+            val rejected = error as? ProductionTraderRepository.ExpenseRejected
+            val nextId = if (rejected?.operationId == opId && _uiState.value.draftExpenseOperationId == opId) {
+                // The store retires only terminal intents and preserves any unresolved command.
+                kotlinx.coroutines.withContext(Dispatchers.IO) {
+                    runCatching { repository.getDraftOperationId("expense") }.getOrNull()
+                }
+            } else null
+            if (!ensureActiveScope()) return
+            val status = (error as? HttpTransportException)?.httpStatusCode
+            val (ar, en) = when {
+                status == 401 || status == 403 ->
+                    "لا تملك صلاحية تسجيل المصروف. راجع صاحب المحل." to
                     "You need permission to record expenses. Check with the owner."
-                422 -> "راجع المبلغ والتصنيف ورصيد الصندوق." to
+                nextId != null -> "راجع المبلغ والتصنيف ورصيد الصندوق." to
                     "Check the amount, category and available cash."
                 else -> "تعذّر تأكيد المصروف. تحقّق من السجل قبل المحاولة مجددًا." to
                     "Expense unconfirmed. Check the expense list before retrying."
             }
             _uiState.update { it.copy(
+                draftExpenseOperationId = nextId ?: it.draftExpenseOperationId,
                 lastExpenseActionMessageAr = ar, lastExpenseActionMessageEn = en, isExpenseActionError = true
             ) }
             showBanner(ar, en, isError = true)
@@ -4481,6 +4518,7 @@ class TraderViewModel(
                     state.copy(
                         expenses = rows,
                         draftExpenseOperationId = nextId,
+                        expenseFormId = nextId,
                         isAddExpenseDialogOpen = false,
                         lastExpenseActionMessageAr = amount?.let { "تم تسجيل مصروف بقيمة $it" } ?: "تم تأكيد سند المصروف",
                         lastExpenseActionMessageEn = amount?.let { "Expense recorded: $it" } ?: "Expense voucher confirmed",

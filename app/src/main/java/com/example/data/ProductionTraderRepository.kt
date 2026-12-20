@@ -240,6 +240,9 @@ class ProductionTraderRepository(
     internal class PurchaseRejected(val operationId: String, cause: Throwable) :
         RuntimeException(cause.message, cause)
 
+    internal class ExpenseRejected(val operationId: String, cause: Throwable) :
+        RuntimeException(cause.message, cause)
+
     internal class PaymentRejected(val operationId: String, cause: Throwable) :
         RuntimeException(cause.message, cause)
 
@@ -390,10 +393,15 @@ class ProductionTraderRepository(
                 }
             }
 
-            if (isDefinitiveFailure) {
+            // Keep a denied expense bound to its original intent across a new session.
+            val expenseDenied = commandType == "expense.create" && httpErr?.httpStatusCode == 403
+            if (isDefinitiveFailure && !expenseDenied) {
                 val failed = commandStore.markFailed(scopeAfter.companyId.value, commandId, errMsg)
                 if (failed && paymentFormType(commandType) != null) {
                     return Result.failure(PaymentRejected(commandId, checkNotNull(err)))
+                }
+                if (failed && commandType == "expense.create") {
+                    return Result.failure(ExpenseRejected(commandId, checkNotNull(err)))
                 }
                 if (failed && commandType == "purchase.bill") {
                     return Result.failure(PurchaseRejected(commandId, checkNotNull(err)))
@@ -831,6 +839,7 @@ class ProductionTraderRepository(
 
     private suspend fun <T> readExpenseData(
         source: ExpenseRead,
+        admit: (CurrentAuthScope) -> Boolean = { true },
         request: () -> Result<StrictJsonObject>,
         decode: (StrictJsonObject) -> T,
         publish: (T, List<ExpenseEntry>) -> Unit
@@ -838,6 +847,7 @@ class ProductionTraderRepository(
         runCatching {
             val active = requireActiveScope()
             val (generation, prior) = synchronized(expenseLock) {
+                check(admit(active)) { "Expense recovery superseded" }
                 source.generation++
                 source.generation to _expensesFlow.value
             }
@@ -1476,8 +1486,11 @@ class ProductionTraderRepository(
         }.getOrNull().orEmpty()
     }
 
-    override suspend fun refreshExpenses(): Result<Unit> = readExpenseData(
+    override suspend fun refreshExpenses(): Result<Unit> = readExpenseHistory { true }
+
+    private suspend fun readExpenseHistory(admit: (CurrentAuthScope) -> Boolean): Result<Unit> = readExpenseData(
         expenseHistoryRead,
+        admit = admit,
         request = { apiClient.getExpenses(companyId) },
         decode = { root ->
             val rows = (root.properties["expenses"] ?: root.properties["data"]) as StrictJsonArray
@@ -3833,6 +3846,7 @@ class ProductionTraderRepository(
                                         code = if ("code" in obj.properties) code else c.code,
                                         addressAr = address ?: c.addressAr,
                                         addressEn = address ?: c.addressEn,
+                                        isWalkIn = latest.isWalkIn || c.isWalkIn,
                                         creditLimitExact = resolvedCreditLimit,
                                         balanceExact = latest.balanceExact,
                                         isDetailLoaded = canPublishBalance || currentCust?.isDetailLoaded == true
@@ -4942,7 +4956,9 @@ class ProductionTraderRepository(
         operationId: String
     ): Result<ExpenseEntry> = withContext(ioDispatcher) {
         val active = requireActiveScope()
-        val window = synchronized(expenseLock) { expenseReceiptWindow }
+        val (window, historyGeneration) = synchronized(expenseLock) {
+            expenseReceiptWindow to expenseHistoryRead.generation
+        }
         val amountExact = amountIls.setScale(currencyMinorUnits, RoundingMode.HALF_UP)
         if (amountExact <= BigDecimal.ZERO) {
             return@withContext Result.failure(IllegalArgumentException("Expense amount must be strictly positive"))
@@ -4975,13 +4991,15 @@ class ProductionTraderRepository(
             if (historyScope() == active && window === expenseReceiptWindow) clearDeniedExpenses(error)
         }
 
+        var created = false
         val postCall: suspend (String) -> Result<StrictJsonObject> = { key ->
             apiClient.createExpense(
                 companyId = companyId,
                 amount = amountExact,
                 categoryId = resolvedCategoryId,
                 description = title,
-                idempotencyKey = key
+                idempotencyKey = key,
+                onCreated = { created = true }
             ).onFailure(::clearIfDenied)
         }
 
@@ -5013,12 +5031,19 @@ class ProductionTraderRepository(
             categoryNameEn = snapshot.properties["category_name_en"].toNullableString(),
             voucherNumber = snapshot.properties["expense_number"].toNullableString()
         )
+        // A status lookup or HTTP 200 can confirm a voucher older than the latest page.
+        // History is best effort and cannot turn a confirmed receipt into a failed post.
+        if (!created && !localReplay && window != null) {
+            readExpenseHistory { scope ->
+                scope == active && window === expenseReceiptWindow && historyGeneration == expenseHistoryRead.generation
+            }
+        }
         synchronized(expenseLock) {
             if (historyScope() != active) {
                 return@withContext Result.failure(SecurityException("Expense session changed"))
             }
             val rows = _expensesFlow.value
-            if (!localReplay && window != null && window === expenseReceiptWindow && rows.none { it.id == entry.id }) {
+            if (created && window != null && window === expenseReceiptWindow && rows.none { it.id == entry.id }) {
                 _expensesFlow.value = (listOf(entry) + rows).take(expenseHistoryLimit)
             }
         }
@@ -5250,6 +5275,36 @@ class ProductionTraderRepository(
             supplier?.let(supplierBalanceReads::finish)
         }
     }
+
+    // The UI may resume after a newer detail (even a null balance), a page
+    // change or a denial. Follow the same ordered publications as verification
+    // until the caller has applied feedback. Never read back a historical voucher.
+    internal class PaymentFeedback<Row, Balance>(
+        private val id: String,
+        private val order: BalanceReads<Row, Balance>,
+        private val directory: DirectoryAccess,
+        private val liveBalance: () -> Balance? = { null }
+    ) : java.io.Closeable {
+        private val access = directory.state.value
+        private val read = order.start(id)
+
+        fun publish(show: (Balance?) -> Unit) {
+            synchronized(order) {
+                directory.ifCurrent(access.revision) {
+                    if (!access.denied) show(read.current(id, liveBalance()))
+                }
+            }
+        }
+
+        override fun close() = order.finish(read)
+    }
+
+    internal fun customerPaymentFeedback(id: String) = PaymentFeedback(id, customerBalanceReads, customerReads) {
+        // A local replay adds no observation. Only a current row can supply its balance.
+        getCustomers().firstOrNull { it.id == id }?.balanceExact
+    }
+
+    internal fun supplierPaymentFeedback(id: String) = PaymentFeedback(id, supplierBalanceReads, supplierReads)
 
     private fun publishVerifiedBalance(
         id: String,

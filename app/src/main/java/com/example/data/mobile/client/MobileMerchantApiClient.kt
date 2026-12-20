@@ -69,7 +69,8 @@ class MobileMerchantApiClient(
         path: String,
         body: String? = null,
         idempotencyKey: String? = null,
-        queryParams: Map<String, String> = emptyMap()
+        queryParams: Map<String, String> = emptyMap(),
+        onCreated: (() -> Unit)? = null
     ): Result<StrictJsonObject> {
         val request = TransportRequest(
             method = method,
@@ -87,7 +88,7 @@ class MobileMerchantApiClient(
                     }) {
                     return Result.failure(IllegalStateException("Payment acknowledgement key mismatch"))
                 }
-                if (response.body.isBlank()) {
+                val parsed = if (response.body.isBlank()) {
                     Result.success(StrictJsonObject(emptyMap()))
                 } else {
                     val root = StrictJsonParser.parse(response.body)
@@ -97,6 +98,8 @@ class MobileMerchantApiClient(
                         Result.success(StrictJsonObject(mapOf("data" to root)))
                     }
                 }
+                if (response.statusCode == 201) onCreated?.invoke()
+                parsed
             } else {
                 val requestCompanyId = extractCompanyIdFromPath(path)
                 val rejection = parseAuthoritativeRejection(
@@ -824,7 +827,8 @@ class MobileMerchantApiClient(
         amount: BigDecimal,
         categoryId: ServerUlid,
         description: String,
-        idempotencyKey: String? = null
+        idempotencyKey: String? = null,
+        onCreated: (() -> Unit)? = null
     ): Result<StrictJsonObject> {
         val path = "/api/mobile/v1/companies/${companyId.value}/expenses"
         val payload = buildString {
@@ -836,7 +840,7 @@ class MobileMerchantApiClient(
             append("}")
         }
         val key = idempotencyKey ?: UUID.randomUUID().toString()
-        return execute(HttpMethod.POST, path, body = payload, idempotencyKey = key)
+        return execute(HttpMethod.POST, path, body = payload, idempotencyKey = key, onCreated = onCreated)
     }
 
     // -------------------------------------------------------------------------

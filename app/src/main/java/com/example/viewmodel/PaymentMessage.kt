@@ -6,6 +6,7 @@ import com.example.model.AppLanguage
 import com.example.model.Customer
 import com.example.model.CustomerTransaction
 import com.example.model.Supplier
+import com.example.model.SupplierBalance
 import com.example.model.SupplierPayment
 import com.example.ui.components.StitchBidiUtils
 import java.math.BigDecimal
@@ -57,9 +58,11 @@ internal data class PaymentUpdate<T>(
     val message: PaymentCheckMessage?
 )
 
-internal fun TraderUiState.afterCustomerCollection(tx: CustomerTransaction): PaymentUpdate<Customer> {
+internal fun TraderUiState.afterCustomerCollection(
+    tx: CustomerTransaction,
+    balance: BigDecimal?
+): PaymentUpdate<Customer> {
     val current = customers.firstOrNull { it.id == tx.customerId }
-    val balance = tx.runningBalanceExact ?: current?.balanceExact
     fun refreshed(party: Customer) =
         if (party.id == tx.customerId) (current ?: party).copy(balanceExact = balance) else party
     val message = if (selectedCustomerForDetail == null || selectedCustomerForDetail.id == tx.customerId) {
@@ -68,14 +71,18 @@ internal fun TraderUiState.afterCustomerCollection(tx: CustomerTransaction): Pay
     return PaymentUpdate(selectedCustomerForDetail?.let(::refreshed), customerSearchResults?.map(::refreshed), message)
 }
 
-internal fun TraderUiState.afterSupplierPayment(payment: SupplierPayment, directory: List<Supplier>): PaymentUpdate<Supplier> {
+internal fun TraderUiState.afterSupplierPayment(
+    payment: SupplierPayment,
+    directory: List<Supplier>,
+    offPageBalance: SupplierBalance?
+): PaymentUpdate<Supplier> {
     val current = directory.firstOrNull { it.id == payment.supplierId }
     fun refreshed(party: Supplier) = if (party.id != payment.supplierId) party
-        else current ?: party.withBalance(payment.refreshedBalance)
+        else current ?: party.withBalance(offPageBalance)
     val sameParty = selectedSupplierForDetail == null || selectedSupplierForDetail.id == payment.supplierId
     val message = if (sameParty && currentSession.canReadVendorBalances()) {
         paymentConfirmation(true, payment.amountExact, payment.allocatedAmountExact,
-            if (current == null) payment.refreshedBalance?.net else current.netBalanceExact, businessInfo.defaultCurrency)
+            if (current == null) offPageBalance?.net else current.netBalanceExact, businessInfo.defaultCurrency)
     } else null
     return PaymentUpdate(selectedSupplierForDetail?.let(::refreshed), supplierSearchResults?.map(::refreshed), message)
 }
