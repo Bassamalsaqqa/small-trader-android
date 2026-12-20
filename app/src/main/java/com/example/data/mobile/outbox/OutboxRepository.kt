@@ -1388,13 +1388,21 @@ class OutboxRepositoryImpl(
         val state = record.deliveryState
         if (record.status == OutboxStatus.REJECTED || record.status == OutboxStatus.REJECTION_ACKNOWLEDGED) return@runInTransaction claimToken == null
         if (state.invoiceUlid != null || state.paymentUlid != null || state.serverUlid != null || state.serverAcknowledgedAt != null) return@runInTransaction false
+        val now = clock()
         if (claimToken != null) {
             if (record.status != OutboxStatus.IN_FLIGHT || state.claimToken != claimToken ||
-                (state.claimExpiresAt ?: 0L) <= clock()) return@runInTransaction false
-        } else if (record.status !in setOf(OutboxStatus.PENDING, OutboxStatus.UNKNOWN_ACK, OutboxStatus.CONFLICT)) return@runInTransaction false
+                (state.claimExpiresAt ?: 0L) <= now) return@runInTransaction false
+        } else if (record.status == OutboxStatus.IN_FLIGHT) {
+            // A status check after process death may retire an expired online claim.
+            // It cannot take ownership from a live sender, or post the sale again.
+            val expiry = state.claimExpiresAt ?: return@runInTransaction false
+            if (state.claimToken == null || expiry > now) return@runInTransaction false
+        } else if (record.status !in setOf(OutboxStatus.PENDING, OutboxStatus.UNKNOWN_ACK, OutboxStatus.CONFLICT)) {
+            return@runInTransaction false
+        }
         database.openHelper.writableDatabase.execSQL(
             "UPDATE outbox_delivery_states SET status='rejected', claim_token=NULL, claim_expires_at=NULL, error_message='ONLINE_SALE_REJECTED', updated_at=? WHERE company_id=? AND actor_id=? AND device_id=? AND client_event_id=?",
-            arrayOf<Any>(clock(), companyId.value, actorId.value, deviceId.value, receipt.clientEventId.value))
+            arrayOf<Any>(now, companyId.value, actorId.value, deviceId.value, receipt.clientEventId.value))
         true
     }
 

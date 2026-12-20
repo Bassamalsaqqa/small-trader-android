@@ -127,10 +127,20 @@ class ProductionSaleRecoveryTest {
     }
 
     @Test
-    fun terminalRejectionReopensWithCashHoldAndRequiresDurableAcknowledgementBeforeNewEvent() = withFixture { server, file ->
+    fun terminalRejectionReopensWithCashHoldAndRequiresDurableAcknowledgementBeforeNewEvent() =
+        checkRejectionRecovery(interruptedClaim = false)
+
+    @Test
+    fun verifiedRejectionAfterRestartWaitsForTheInterruptedClaimToExpireWithoutPostingAgain() =
+        checkRejectionRecovery(interruptedClaim = true)
+
+    private fun checkRejectionRecovery(interruptedClaim: Boolean) = withFixture { server, file ->
+        var now = System.currentTimeMillis()
+        fun timedOutbox(db: OutboxDatabase) =
+            OutboxRepositoryImpl(db, clock = { now }, payloadCipher = OutboxPayloadCipher(crypto))
         val eventId = ClientUuid.random()
         val digest = withDatabase(file) { db ->
-            val repo = repository(server, outbox(db))
+            val repo = repository(server, timedOutbox(db))
             try {
                 server.enqueue(json(catalog(null, "10.00")))
                 runBlocking { repo.refreshProducts().getOrThrow() }
@@ -145,18 +155,39 @@ class ProductionSaleRecoveryTest {
                 server.enqueue(MockResponse().setResponseCode(500))
                 val held = runBlocking { repo.recordSale(sale).getOrThrow() }
                 take(server); take(server)
+                if (interruptedClaim) {
+                    val batch = timedOutbox(db).claimNextBatch(company, actor, device,
+                        leaseDurationMillis = 30_000L, onlyEventId = eventId)
+                    assertEquals(OutboxStatus.IN_FLIGHT, batch.records.single().status)
+                }
                 held.salePayloadDigest!!
             } finally { repo.close() }
         }
         withDatabase(file) { db ->
-            val outbox = outbox(db)
+            val outbox = timedOutbox(db)
             val repo = repository(server, outbox)
             try {
                 val rejection = """{"company_id":"${company.value}","client_event_id":"${eventId.value}","payload_digest":"$digest","status":"parked_conflict","official_invoice":null,"conflict":{"resolution_status":"rejected"}}"""
+                if (interruptedClaim) {
+                    val requests = server.requestCount
+                    server.enqueue(json(rejection))
+                    runBlocking { repo.checkHeldSaleStatus(eventId.value) }
+                    assertEquals("GET", take(server).method)
+                    val active = requireNotNull(outbox.getRecord(company, actor, device, eventId))
+                    assertEquals(OutboxStatus.IN_FLIGHT, active.status)
+                    assertEquals(now + 30_000L, active.deliveryState.claimExpiresAt)
+                    assertEquals(requests + 1, server.requestCount)
+                    now += 30_000L
+                }
+                val requests = server.requestCount
                 server.enqueue(json(rejection))
                 val rejected = runBlocking { repo.checkHeldSaleStatus(eventId.value).getOrThrow() }
                 assertEquals("GET", take(server).method)
+                assertEquals(requests + 1, server.requestCount)
                 assertEquals("rejected", rejected.outboxStatus)
+                val finalState = requireNotNull(outbox.getRecord(company, actor, device, eventId)).deliveryState
+                assertNull(finalState.claimToken)
+                assertNull(finalState.claimExpiresAt)
                 assertEquals("rejected", repo.invoicesFlow.value.firstOrNull { it.clientEventId == eventId.value }?.outboxStatus)
                 assertNull(rejected.serverInvoiceUlid)
                 assertNull(rejected.serverPaymentUlid)
