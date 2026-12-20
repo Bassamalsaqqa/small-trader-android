@@ -13,6 +13,9 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
@@ -38,6 +41,7 @@ import com.example.model.AppLanguage
 import com.example.model.Customer
 import com.example.model.CustomerTransaction
 import com.example.model.PaymentAllocationInput
+import com.example.model.SettlementTarget
 import com.example.model.Supplier
 import com.example.model.SupplierPayment
 import com.example.model.UserRole
@@ -780,6 +784,135 @@ class PaymentOperationDurabilityAndRecoveryTest {
     // 7. Compose UI Guards & Recovery Banners (Customer Payment, Pay Supplier, Supplier Editor)
     // -------------------------------------------------------------------------
     @Test
+    fun rejectedCollectionKeepsTheEnteredAmountBillAndNoteOnTheNewKey() = rejectedDraft(false)
+
+    @Test
+    fun rejectedSupplierPaymentKeepsTheEnteredAmountBillAndNoteOnTheNewKey() = rejectedDraft(true)
+
+    private fun rejectedDraft(supplierSide: Boolean) {
+        val posts = AtomicInteger()
+        server!!.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                if (request.method != "POST") return MockResponse().setResponseCode(404).setBody("{}")
+                posts.incrementAndGet()
+                return MockResponse().setResponseCode(422).setHeader("Content-Type", "application/json")
+                    .setBody("""{"error":{"code":"VALIDATION_FAILED","message":"Insufficient cash in register"}}""")
+            }
+        }
+        val db = OutboxDatabase.buildDatabase(context, dbFile.absolutePath, allowMainThreadQueries = true)
+        val vm = TraderViewModel(newRepo(RoomMerchantCommandStore(db, cryptoEngine)))
+        val kind = if (supplierSide) "purchase" else "invoice"
+        val party = if (supplierSide) "supplier" else "customer"
+        val prefix = if (supplierSide) "supplier_pay" else "payment"
+        val document = SettlementTarget(
+            kind, "01JCVINV00000000000000001", "A-1", "2026-12-01", originalAmountExact = BigDecimal("50"),
+            allocatedAmountExact = BigDecimal.ZERO, remainingAmountExact = BigDecimal("50")
+        )
+        val customer = Customer(customerA.value, "زبون", "Customer", balanceExact = BigDecimal("300"))
+        val supplier = Supplier(supplierA.value, "مورد", "Supplier", balanceOwedExact = BigDecimal("300"))
+        fun operation() = vm.uiState.value.let { if (supplierSide) it.draftSupplierPaymentOperationId else it.draftCustomerPaymentOperationId }
+        try {
+            if (supplierSide) vm.prepareSupplierPaymentDraft() else vm.openPaymentCollectionForCustomer(customer)
+            val before = operation()
+            composeTestRule.setContent {
+                val state by vm.uiState.collectAsState()
+                SmallTraderTheme {
+                    if (supplierSide) {
+                        PaySupplierDialog(
+                            supplier = supplier, lang = AppLanguage.EN, onDismiss = {},
+                            onPaySupplier = { _, _, _ -> error("must use exact payment") },
+                            onPaySupplierExactWithResult = { party, total, note, operation, bills, done ->
+                                vm.paySupplierAmountExactResult(party.id, total, note, operation, allocations = bills, onComplete = done)
+                            },
+                            settlementTargets = listOf(document),
+                            operationId = state.draftSupplierPaymentOperationId,
+                            isSubmitting = state.isSupplierPaymentSubmitting,
+                            isRecovering = state.isSupplierPaymentRecovering,
+                            inlineError = state.supplierPaymentError
+                        )
+                    } else {
+                        CustomerPaymentCollectionDialog(
+                            customer = customer, lang = AppLanguage.EN, onDismiss = {},
+                            onConfirmPaymentExactWithResult = { id, total, note, operation, bills, done ->
+                                vm.confirmCustomerCollectionResult(id, total, note, operation, bills, done)
+                            },
+                            settlementTargets = listOf(document),
+                            operationId = state.draftCustomerPaymentOperationId,
+                            isSubmitting = state.isCustomerPaymentSubmitting,
+                            isRecovering = state.isCustomerPaymentRecovering,
+                            inlineError = state.customerPaymentError
+                        )
+                    }
+                }
+            }
+            val amount = composeTestRule.onNodeWithTag("${prefix}_amount_input")
+            val note = composeTestRule.onNodeWithTag("${prefix}_note_input")
+            val bill = composeTestRule.onNodeWithTag("target_checkbox_${kind}_${document.targetId}")
+            amount.performScrollTo().performTextReplacement("80")
+            bill.performScrollTo().performClick()
+            note.performScrollTo().performTextInput("partial")
+            composeTestRule.onNodeWithTag("confirm_${party}_payment_button").assertIsEnabled().performClick()
+            composeTestRule.waitUntil(5_000) {
+                org.robolectric.shadows.ShadowLooper.idleMainLooper()
+                posts.get() == 1 && operation() != before && operation().isNotBlank()
+            }
+            composeTestRule.waitForIdle()
+            amount.performScrollTo().assertTextContains("80")
+            note.performScrollTo().assertTextContains("partial")
+            bill.performScrollTo().assertIsOn()
+            assertEquals(1, posts.get())
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun supplierCreditIsIncludedInTheResultOfAnAdditionalPayment() {
+        var supplier by mutableStateOf(Supplier(supplierA.value, "مورد", "Supplier",
+            balanceOwedExact = BigDecimal.ZERO, advancesExact = BigDecimal("50.00")))
+        composeTestRule.setContent {
+            SmallTraderTheme {
+                PaySupplierDialog(supplier, AppLanguage.EN, {}, onPaySupplier = { _, _, _ -> error("preview only") })
+            }
+        }
+        composeTestRule.onNodeWithTag("supplier_pay_amount_input").performScrollTo().performTextReplacement("20")
+        val banner = composeTestRule.onNodeWithTag("supplier_payment_projected_balance_banner")
+        banner.performScrollTo().assertTextContains("70.00 ₪", substring = true)
+        supplier = supplier.copy(balanceOwedExact = BigDecimal("-50.00"))
+        banner.assertTextContains("70.00 ₪", substring = true)
+        supplier = supplier.copy(balanceOwedExact = null, advancesExact = null)
+        banner.assertDoesNotExist()
+        supplier = supplier.copy(balanceOwedExact = BigDecimal("50.00"))
+        banner.assertTextContains("30.00 ₪", substring = true)
+    }
+
+    @Test
+    fun pendingPaymentCanRetryExactLegacyValuesWithoutConvertingThemIntoNewCashInput() {
+        val draft = StrictJsonParser.parseObject(
+            """{"customer_id":"${customerA.value}","amount":"1.234000","currency":"JOD","allocations":[{"target_type":"invoice","target_id":"A1","amount":"0.234567"}]}"""
+        )
+        var submitted = false
+        composeTestRule.setContent {
+            SmallTraderTheme {
+                CustomerPaymentCollectionDialog(
+                    Customer(customerA.value, "زبون", "Customer"), AppLanguage.EN, {},
+                    onConfirmPaymentExactWithResult = { _, total, _, key, links, _ ->
+                        assertTrue(total.compareTo(BigDecimal("1.234")) == 0)
+                        assertTrue(links.single().amountExact.compareTo(BigDecimal("0.234567")) == 0)
+                        assertEquals("legacy-jod", key)
+                        submitted = true
+                    }, isRecovering = true, initialDraft = draft, operationId = "legacy-jod", currency = "JOD", minorUnits = 3
+                )
+            }
+        }
+        composeTestRule.onNodeWithTag("payment_amount_input").assertIsNotEnabled().assertTextContains("1.234")
+        composeTestRule.onNodeWithTag("confirm_customer_payment_button")
+            .assertTextContains("1.234 JOD", substring = true).assertTextContains("Retry", substring = true)
+            .assertIsEnabled().performClick()
+        assertTrue(submitted)
+    }
+
+    @Test
     fun composeDialogs_recoveryLocksFieldsKeepRetryEnabled_blocksOtherParty_andGuardsDoubleSubmit() {
         val recoveryDraft = StrictJsonObject(
             mapOf(
@@ -815,7 +948,8 @@ class PaymentOperationDurabilityAndRecoveryTest {
         composeTestRule.onNodeWithTag("customer_pay_recovery_banner").assertIsDisplayed()
         composeTestRule.onNodeWithTag("payment_amount_input").assertIsNotEnabled()
         composeTestRule.onNodeWithTag("payment_note_input").assertIsNotEnabled()
-        composeTestRule.onNodeWithTag("confirm_customer_payment_button").assertIsEnabled()
+        composeTestRule.onNodeWithTag("confirm_customer_payment_button")
+            .assertIsEnabled().assertTextContains("Retry", substring = true).assertTextContains("175.00 ₪", substring = true)
 
         // Rapid double click during in-flight callback must only dispatch ONCE
         composeTestRule.onNodeWithTag("confirm_customer_payment_button").performClick()

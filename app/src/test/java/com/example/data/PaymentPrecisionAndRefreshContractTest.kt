@@ -158,6 +158,98 @@ class PaymentPrecisionAndRefreshContractTest {
     """.trimIndent()
 
     @Test
+    fun onlyProofForTheSubmittedPaymentCanCompleteOrRotateItsOperation() = runBlocking {
+        for (supplier in listOf(false, true)) {
+            val form = if (supplier) "supplier_payment" else "customer_payment"
+            val entity = if (supplier) "vendor_payment" else "customer_payment"
+            val prefix = if (supplier) "suppay" else "custpay"
+            val party = if (supplier) supplierA.value else customerA.value
+            val field = if (supplier) "supplier_id" else "customer_id"
+            val type = if (supplier) "purchase" else "invoice"
+            val target = if (supplier) targetPurA.value else targetInvA.value
+            val bill = """{"target_type":"$type","target_id":"$target","allocated_amount_exact":"8.200000","amount_exact":"8.200000"}"""
+            val correct = """{"id":"PAY-17","$field":"$party","amount_exact":"10.200000","currency":"ILS","is_advance":false,"allocated_amount_exact":"8.200000","unallocated_amount_exact":"2.000000","allocations":[$bill]}"""
+            val broken = listOf(
+                """{"id":"other"}""",
+                correct.replace(""""$field":"$party",""", ""),
+                correct.replace(party, "different-party"),
+                correct.replace(""""currency":"ILS",""", ""),
+                correct.replace("ILS", "USD"),
+                correct.replace(""""amount_exact":"10.200000",""", ""),
+                correct.replace("10.200000", "10.210000"),
+                correct.replace("2.000000", "1.000000"),
+                correct.replace("8.200000", "8.100000").replace("2.000000", "2.100000"),
+                correct.replace(target, "another-bill"),
+                correct.replace("$bill]", "$bill,$bill]"),
+                correct.replace("$bill]", "]"),
+                correct.replace("false", "true"),
+                correct.replace("""{"id":""", """{"success":false,"id":""")
+            )
+            for ((index, invalid) in broken.withIndex()) {
+                val store = InMemoryMerchantCommandStore()
+                var posts = 0
+                var reads = 0
+                var mode = "invalid"
+                val repo = newRepo(object : ReadClientTransport {
+                    override fun execute(request: TransportRequest): TransportResponse {
+                        if (request.method == HttpMethod.POST) {
+                            posts++
+                            return TransportResponse(201, emptyMap(), invalid)
+                        }
+                        if (!request.path.endsWith("/receipts/status")) return TransportResponse(404, emptyMap(), "{}")
+                        reads++
+                        val key = request.queryParams.getValue("idempotency_key")
+                        val proof = if (mode == "invalid") invalid else correct
+                        val envelope = """{"status":"completed","command_type":"$form","idempotency_key":"$key","entity_type":"$entity","entity_public_id":"PAY-17","response_snapshot":$proof,"result":$proof}"""
+                        val body = when (mode) {
+                            "no-key" -> envelope.replace(""""idempotency_key":"$key",""", "")
+                            "no-kind" -> envelope.replace(""""command_type":"$form",""", "")
+                            "wrong-kind" -> envelope.replace(""""command_type":"$form"""", """"command_type":"expense"""")
+                            "wrong-status" -> envelope.replace("completed", "failed")
+                            "another-id" -> envelope.replace(""""entity_public_id":"PAY-17"""", """"entity_public_id":"PAY-67"""")
+                            "different-results" -> envelope.replace(""""result":$proof""", """"result":{"id":"PAY-67"}""")
+                            "forbidden" -> return TransportResponse(403, emptyMap(), """{"error":{"code":"FORBIDDEN","message":"permission denied"}}""")
+                            else -> envelope
+                        }
+                        return TransportResponse(200, emptyMap(), body)
+                    }
+                }, commandStore = store)
+                val operation = repo.getDraftOperationId(form)
+                val bills = listOf(PaymentAllocationInput(type, target, BigDecimal("8.20")))
+                suspend fun submit(): Result<*> = if (supplier)
+                    repo.recordSupplierPayment(party, BigDecimal("10.20"), "", ownerSession, operation, cashAccountA.value, "2026-11-28", bills)
+                else repo.recordCustomerPayment(party, BigDecimal("10.20"), "", operation, cashAccountA.value, "2026-11-28", bills)
+
+                fun retained() {
+                    assertEquals(1, posts)
+                    assertEquals(operation, repo.getDraftOperationId(form))
+                    assertTrue(repo.isDraftRecovering(form))
+                    assertEquals(CommandStatus.UNKNOWN_ACK, store.findCommand(companyA.value, actorA.value, deviceA.value, "$prefix-$operation")?.status)
+                }
+                assertTrue("$form direct invalid $index", submit().isFailure)
+                retained()
+                val lookups = if (index == 0) listOf("invalid", "no-key", "no-kind", "wrong-kind", "wrong-status", "another-id", "different-results", "forbidden")
+                    else listOf("invalid")
+                for (lookup in lookups) {
+                    mode = lookup
+                    val failure = submit()
+                    assertTrue("$form lookup $index $lookup", failure.isFailure)
+                    if (lookup == "forbidden") {
+                        val message = com.example.viewmodel.paymentProblem(failure.exceptionOrNull()?.message.orEmpty(), com.example.model.AppLanguage.EN)
+                        assertTrue(message, message.contains("verify", ignoreCase = true))
+                    }
+                    retained()
+                }
+                mode = "valid"
+                submit().getOrThrow()
+                assertEquals(1, posts)
+                assertEquals(lookups.size + 1, reads)
+                assertNotEquals(operation, repo.getDraftOperationId(form))
+            }
+        }
+    }
+
+    @Test
     fun malformedPresentExactFields_rejectPostAndRecovery_withoutRotatingEitherPaymentDraft() = runBlocking {
         for (supplier in listOf(false, true)) {
             for (field in listOf("amount_exact", "allocated_amount_exact", "unallocated_amount_exact", "allocation")) {
