@@ -44,6 +44,7 @@ import com.example.model.PaymentAllocationInput
 import com.example.model.SettlementTarget
 import com.example.model.Supplier
 import com.example.model.SupplierPayment
+import com.example.model.TraderScreen
 import com.example.model.UserRole
 import com.example.model.UserSession
 import com.example.ui.screens.CustomerPaymentCollectionDialog
@@ -862,6 +863,115 @@ class PaymentOperationDurabilityAndRecoveryTest {
             bill.performScrollTo().assertIsOn()
             assertEquals(1, posts.get())
         } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun verifiedCollectionCannotReappearAsANewEditablePayment() = verifyFromDirectory(supplierSide = false)
+
+    @Test
+    fun verifiedSupplierPaymentCannotReappearAsANewEditablePayment() = verifyFromDirectory(supplierSide = true)
+
+    @Test
+    fun delayedConfirmationCannotAppearOnAnotherCustomer() = verifyFromDirectory(supplierSide = false, leaveForDetail = true)
+
+    @Test
+    fun delayedDenialCannotAppearOnAnotherSupplier() = verifyFromDirectory(supplierSide = true, leaveForDetail = true, deny = true)
+
+    private fun verifyFromDirectory(supplierSide: Boolean, leaveForDetail: Boolean = false, deny: Boolean = false) {
+        val party = if (supplierSide) "supplier" else "customer"
+        val prefix = if (supplierSide) "supplier_pay" else "payment"
+        val directory = if (supplierSide) TraderScreen.SUPPLIERS else TraderScreen.CUSTOMERS
+        val id = if (supplierSide) supplierA.value else customerA.value
+        val customer = Customer(customerA.value, "زبون", "Customer A", balanceExact = BigDecimal("300"))
+        val supplier = Supplier(supplierA.value, "مورد", "Supplier A", balanceOwedExact = BigDecimal("300"))
+        val posts = AtomicInteger()
+        val gate = CountDownLatch(1)
+        val started = CountDownLatch(1)
+        val verify = java.util.concurrent.atomic.AtomicBoolean(false)
+        val receipt = """{"id":"R-23","${party}_id":"$id","amount_exact":"80.000000","currency":"ILS","allocations":[]}"""
+        val transport = object : ReadClientTransport {
+            override fun execute(request: TransportRequest): TransportResponse {
+                if (request.method == HttpMethod.POST && request.path.endsWith("/payments")) {
+                    posts.incrementAndGet()
+                    return TransportResponse(201, mapOf("Idempotency-Key" to "conflicting"), receipt)
+                }
+                if (!request.path.endsWith("/receipts/status")) return TransportResponse(404, emptyMap(), "{}")
+                if (!verify.get()) return TransportResponse(503, emptyMap(), "{}")
+                started.countDown()
+                check(gate.await(10, TimeUnit.SECONDS))
+                if (deny) return TransportResponse(403, emptyMap(), """{"error":{"code":"FORBIDDEN","message":"Denied"}}""")
+                val key = request.queryParams.getValue("idempotency_key")
+                return TransportResponse(200, emptyMap(),
+                    """{"status":"completed","idempotency_key":"$key","command_type":"${party}_payment","result":$receipt}""")
+            }
+        }
+        val db = OutboxDatabase.buildDatabase(context, dbFile.absolutePath, allowMainThreadQueries = true)
+        try {
+            val vm = TraderViewModel(newRepo(RoomMerchantCommandStore(db, cryptoEngine), transport))
+            vm.setLanguage(AppLanguage.EN)
+            fun open() {
+                if (supplierSide) vm.openSupplierPayment(supplier) else vm.openPaymentCollectionForCustomer(customer)
+            }
+            fun operation() = vm.uiState.value.let {
+                if (supplierSide) it.draftSupplierPaymentOperationId else it.draftCustomerPaymentOperationId
+            }
+            fun busy() = vm.uiState.value.let {
+                if (supplierSide) it.isSupplierPaymentSubmitting else it.isCustomerPaymentSubmitting
+            }
+            fun waitFor(condition: () -> Boolean) {
+                composeTestRule.waitUntil(7_000) {
+                    org.robolectric.shadows.ShadowLooper.idleMainLooper()
+                    condition()
+                }
+                composeTestRule.waitForIdle()
+            }
+            vm.navigateTo(directory)
+            open()
+            composeTestRule.setContent { com.example.SmallTraderApp(vm) }
+            val amount = composeTestRule.onNodeWithTag("${prefix}_amount_input")
+            val note = composeTestRule.onNodeWithTag("${prefix}_note_input")
+            val submit = composeTestRule.onNodeWithTag("confirm_${party}_payment_button")
+            amount.performScrollTo().performTextReplacement("80")
+            note.performScrollTo().performTextInput("one payment only")
+            val original = operation()
+            submit.assertIsEnabled().performClick()
+            waitFor { posts.get() == 1 && !busy() }
+            assertEquals(original, operation())
+            composeTestRule.onNodeWithText("Cancel").performClick()
+            composeTestRule.runOnIdle { vm.navigateTo(directory) }
+            composeTestRule.waitForIdle()
+            verify.set(true)
+            composeTestRule.onNodeWithTag("${party}_verify_pending").performClick()
+            waitFor { started.count == 0L }
+            if (leaveForDetail) {
+                composeTestRule.runOnIdle {
+                    if (supplierSide) vm.selectSupplierForDetail(supplier.copy(id = supplierB.value, nameEn = "Supplier B"))
+                    else vm.selectCustomerForDetail(customer.copy(id = customerB.value, nameEn = "Customer B"))
+                }
+                composeTestRule.waitForIdle()
+            }
+            gate.countDown()
+            waitFor { !busy() }
+            if (deny) assertEquals(original, operation()) else assertNotEquals(original, operation())
+            if (leaveForDetail) {
+                val banner = if (supplierSide) "supplier_detail_feedback_banner" else "customer_payment_feedback_banner"
+                composeTestRule.onNodeWithTag(banner).assertDoesNotExist()
+                composeTestRule.runOnIdle { vm.navigateTo(directory) }
+                composeTestRule.waitForIdle()
+            }
+            composeTestRule.onNodeWithTag("${party}_action_feedback_banner").assertExists()
+            if (!deny) {
+                composeTestRule.runOnIdle { open() }
+                composeTestRule.waitForIdle()
+                amount.performScrollTo().assertTextContains("")
+                note.performScrollTo().assertTextContains("")
+                submit.assertIsNotEnabled()
+            }
+            assertEquals(1, posts.get())
+        } finally {
+            gate.countDown()
             db.close()
         }
     }

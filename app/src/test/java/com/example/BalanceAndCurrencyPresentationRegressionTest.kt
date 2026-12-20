@@ -148,6 +148,43 @@ class BalanceAndCurrencyPresentationRegressionTest {
     }
 
     @Test
+    fun directoryArabicPhoneSurvivesAnEmptyLiveSearchAndUsesFreshRowsForDuplicateIds() {
+        val match = Customer("match", "علي", "Ali", phone = "059-123 4567", balanceExact = BigDecimal.TEN)
+        var state by androidx.compose.runtime.mutableStateOf(TraderUiState(
+            currentSession = ownerSession.copy(permissions = setOf("customers.view")),
+            language = AppLanguage.EN, customers = listOf(match, match.copy(id = "other", phone = "059-277 5959"))
+        ))
+        var calls = 0
+        composeTestRule.setContent {
+            SmallTraderTheme {
+                CustomersScreen(state, {}, {}, {}, onSearchCustomers = { query ->
+                    calls++
+                    state = state.copy(customerSearchQuery = query, customerSearchResults = null, isSearchingCustomers = true)
+                })
+            }
+        }
+        composeTestRule.onNodeWithTag("customer_search_input").performTextInput("٠٥٩١٢٣٤")
+        composeTestRule.onNodeWithTag("customer_search_progress").assertExists()
+        composeTestRule.runOnIdle {
+            assertEquals(1, calls)
+            state = state.copy(customerSearchResults = emptyList(), isSearchingCustomers = false)
+        }
+        val row = composeTestRule.onNodeWithTag("customer_row_match")
+        row.assertIsDisplayed()
+        composeTestRule.onNodeWithTag("customer_row_other").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("customer_zero_results").assertDoesNotExist()
+        composeTestRule.runOnIdle {
+            state = state.copy(customerSearchResults = listOf(match.copy(nameEn = "Fresh name", balanceExact = null)))
+        }
+        row.assertTextContains("Fresh name", substring = true).assertTextContains("Balance unavailable", substring = true)
+        composeTestRule.runOnIdle {
+            state = state.copy(customerSearchResults = emptyList(), customerSearchError = "permission changed")
+        }
+        row.assertDoesNotExist()
+        composeTestRule.onNodeWithTag("customer_search_retry_button").assertExists()
+    }
+
+    @Test
     fun directoryVendorIdentityAccessDoesNotOfferMoneyFiltersOrBillCreation() {
         val state = TraderUiState(
             currentSession = ownerSession.copy(permissions = setOf("vendors.view")),
