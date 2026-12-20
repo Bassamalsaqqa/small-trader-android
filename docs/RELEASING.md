@@ -10,7 +10,7 @@ The [private candidate](../README.md#current-release--verification-reality) foll
 
 1. Check the reviewed commit, version name, increasing version code, HTTPS origin and disabled pilot, loopback and debug-signing flags. Keep the staff read workspace off. Record Android, API revision and Account versions independently.
 2. Run the [local gates](LOCAL_ANDROID_HANDOFF.md), release lint and [paired HTTP checks](../tools/paired/README.md). Record exact tree IDs, test counts and skips.
-   Verify product creation against the paired Account backend before distribution. Lose the response to a successful create on a disposable business, retry with the same operation and confirm one product, the chosen unit and no stock movement. Reject a changed payload under that key.
+   Before distributing code 21, verify Account b1.6 on a disposable business. Lose a product creation reply, retry the same key and confirm one product, the selected unit and no stock change. Reject a different payload. For a missing code 20 reply, search the catalog first. Its key cannot be recovered.
 3. Supply the private upload keystore through `KEYSTORE_PATH` or `MYAPP_UPLOAD_STORE_FILE`, alias `upload`, `STORE_PASSWORD` and `KEY_PASSWORD`. Keep secrets outside Git and logs. Verify the actual APK. Never distribute a benchmark or debug-signed build.
    ```bash
    ./gradlew :app:lintRelease :app:assembleRelease

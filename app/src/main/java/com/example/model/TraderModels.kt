@@ -108,6 +108,13 @@ data class BusinessInfo(
 ) {
     fun name(lang: AppLanguage): String = lang.tr(nameAr, nameEn)
     fun city(lang: AppLanguage): String = lang.tr(cityAr, cityEn)
+
+    /** Never hide a meaningful fractional amount on a voucher or a retry. */
+    fun expenseMoney(amount: BigDecimal, currency: String = defaultCurrency): String {
+        val units = if (currency == defaultCurrency) defaultCurrencyMinorUnits else 2
+        val places = maxOf(units, amount.stripTrailingZeros().scale())
+        return if (places in 0..6) WesternFormatters.formatCurrency(amount, currency, places) else "—"
+    }
 }
 
 enum class ProductCategory(val labelAr: String, val labelEn: String) {
@@ -1215,6 +1222,10 @@ data class ExpenseEntry(
     val reversed: Boolean = false,
     val categoryNameEn: String? = null
 ) {
+    companion object {
+        fun descriptionTooLong(value: String): Boolean = value.trim().let { it.codePointCount(0, it.length) > 2_000 }
+    }
+
     fun categoryLabel(lang: AppLanguage): String =
         lang.tr(categoryName.orEmpty(), categoryNameEn.orEmpty()).ifBlank {
             categoryName.orEmpty().ifBlank { categoryNameEn.orEmpty().ifBlank { category.label(lang) } }

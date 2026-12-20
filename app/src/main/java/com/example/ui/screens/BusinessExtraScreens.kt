@@ -155,9 +155,9 @@ fun ExpensesScreen(
         }
     }
 
-    val filteredTotals = remember(filteredExpenses) {
+    val filteredTotals = remember(filteredExpenses, state.businessInfo) {
         filteredExpenseTotals(filteredExpenses).map { (currency, total) ->
-            WesternFormatters.formatCurrency(total, currency)
+            state.businessInfo.expenseMoney(total, currency)
         }.joinToString("\n")
     }
 
@@ -670,7 +670,7 @@ fun ExpensesScreen(
 
                             Column(horizontalAlignment = Alignment.End) {
                                 Text(
-                                    text = (if (expense.reversed) "" else "− ") + WesternFormatters.formatCurrency(expense.amountExact, expense.currency),
+                                    text = (if (expense.reversed) "" else "− ") + state.businessInfo.expenseMoney(expense.amountExact, expense.currency),
                                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                                     color = financial.debit
                                 )
@@ -750,7 +750,7 @@ private fun ExpenseRecoveryDialog(
                             "No voucher found. Review this expense before sending it again."))
                         Text(retry.description, style = MaterialTheme.typography.titleMedium)
                         Text(retry.category.name(lang))
-                        Text(WesternFormatters.formatCurrency(retry.amount, state.businessInfo.defaultCurrency),
+                        Text(state.businessInfo.expenseMoney(retry.amount),
                             style = MaterialTheme.typography.headlineSmall)
                     }
                     recovery == ExpenseRecovery.MissingCategory -> Text(lang.tr(
@@ -1008,7 +1008,7 @@ fun AddExpenseDialog(
                                     color = financial.debit
                                 )
                                 Text(
-                                    text = "- " + WesternFormatters.formatCurrency(parsedAmount, currency),
+                                    text = "- " + state.businessInfo.expenseMoney(parsedAmount),
                                     style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
                                     color = financial.debit
                                 )
@@ -1052,6 +1052,9 @@ fun AddExpenseDialog(
                         titleText.trim().isEmpty() -> {
                             localError = lang.tr("يرجى كتابة بيان المصروف", "Please enter an expense description")
                         }
+                        ExpenseEntry.descriptionTooLong(titleText) -> {
+                            localError = lang.tr("اختصر البيان إلى 2000 حرف أو أقل.", "Use 2,000 characters or fewer for the description.")
+                        }
                         parsedAmount <= BigDecimal.ZERO -> {
                             localError = lang.tr("يرجى إدخال مبلغ صحيح أكبر من صفر", "Please enter a valid amount greater than zero")
                         }
@@ -1072,8 +1075,8 @@ fun AddExpenseDialog(
                 Text(
                     text = if (parsedAmount > BigDecimal.ZERO) {
                         lang.tr(
-                            "تأكيد صرف ${WesternFormatters.formatCurrency(parsedAmount, currency)}",
-                            "Confirm ${WesternFormatters.formatCurrency(parsedAmount, currency)}"
+                            "تأكيد صرف ${state.businessInfo.expenseMoney(parsedAmount)}",
+                            "Confirm ${state.businessInfo.expenseMoney(parsedAmount)}"
                         )
                     } else {
                         lang.tr("تأكيد الصرف", "Confirm Disbursement")

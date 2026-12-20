@@ -4579,7 +4579,7 @@ class TraderViewModel(
                 _uiState.update { state ->
                     val rows = repository.getExpenses()
                     val amount = rows.find { it.id == recorded.id && !it.reversed }?.let {
-                        WesternFormatters.formatCurrency(it.amountExact, it.currency)
+                        state.businessInfo.expenseMoney(it.amountExact, it.currency)
                     }
                     state.copy(
                         expenses = rows,

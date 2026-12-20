@@ -310,14 +310,14 @@ class ProductionTraderRepository(
                         receiptForm, record, error.message ?: "Invalid cached receipt"
                     )
                 } else if (parsed.isFailure && isReceiptStatusChecked && record.responseSnapshot != null) {
-                    return checkReceiptStatusOnServer(scopeBefore.companyId, idempotencyKey, commandId, receiptForm, validateResponse)
+                    return checkReceiptStatusOnServer(scopeBefore.companyId, idempotencyKey, commandId, receiptForm, validateResponse = validateResponse)
                         ?: validation
                 }
                 return validation
             }
 
             if (isReceiptStatusChecked && (record.status == CommandStatus.UNKNOWN_ACK || record.status == CommandStatus.SUBMITTED)) {
-                val statusCheck = checkReceiptStatusOnServer(scopeBefore.companyId, idempotencyKey, commandId, receiptForm, validateResponse)
+                val statusCheck = checkReceiptStatusOnServer(scopeBefore.companyId, idempotencyKey, commandId, receiptForm, validateResponse = validateResponse)
                 if (statusCheck != null) {
                     return statusCheck
                 }
@@ -383,7 +383,7 @@ class ProductionTraderRepository(
             )
 
             if (!isDefinitiveFailure && isReceiptStatusChecked) {
-                val statusAfterError = checkReceiptStatusOnServer(scopeAfter.companyId, idempotencyKey, commandId, receiptForm, validateResponse)
+                val statusAfterError = checkReceiptStatusOnServer(scopeAfter.companyId, idempotencyKey, commandId, receiptForm, validateResponse = validateResponse)
                 if (statusAfterError != null) {
                     if (statusAfterError.isFailure) {
                         val lookupErr = statusAfterError.exceptionOrNull()?.message ?: errMsg
@@ -450,6 +450,7 @@ class ProductionTraderRepository(
         idempotencyKey: String,
         commandId: String,
         receiptForm: String?,
+        submitted: Boolean = true,
         validateResponse: ((StrictJsonObject) -> Result<StrictJsonObject>)?
     ): Result<StrictJsonObject>? {
         val paymentForm = receiptForm?.let(::paymentFormType)
@@ -473,7 +474,7 @@ class ProductionTraderRepository(
                             ?: error("Receipt status omitted its authoritative result")
                     }
                 }.getOrElse { error ->
-                    commandStore.markUnknownAck(companyId.value, commandId, error.message ?: "Invalid receipt status")
+                    if (submitted) commandStore.markUnknownAck(companyId.value, commandId, error.message ?: "Invalid receipt status")
                     return Result.failure(error)
                 }
                 if (validateResponse != null) {
@@ -481,7 +482,7 @@ class ProductionTraderRepository(
                     if (valRes.isFailure) {
                         val valErr = valRes.exceptionOrNull() ?: IllegalStateException("Authoritative response validation failed")
                         val valErrMsg = valErr.message ?: "Authoritative response validation failed"
-                        commandStore.markUnknownAck(companyId.value, commandId, valErrMsg)
+                        if (submitted) commandStore.markUnknownAck(companyId.value, commandId, valErrMsg)
                         return Result.failure(valErr)
                     }
                 }
@@ -497,7 +498,7 @@ class ProductionTraderRepository(
             }
             is MobileMerchantApiClient.ReceiptStatusResult.Error -> {
                 val error = status.exception
-                if (receiptForm == "expense") {
+                if (submitted && receiptForm == "expense") {
                     commandStore.markUnknownAck(companyId.value, commandId, error.message ?: "Expense status unknown")
                 }
                 if (paymentForm != null && (error as? com.example.data.mobile.readclient.http.HttpTransportException)?.httpStatusCode == 403)
@@ -5032,7 +5033,10 @@ class ProductionTraderRepository(
                 val (window, generation) = synchronized(expenseLock) {
                     expenseReceiptWindow to expenseHistoryRead.generation
                 }
-                val status = checkReceiptStatusOnServer(active.companyId, record.idempotencyKey, operationId, "expense") { snapshot ->
+                val status = checkReceiptStatusOnServer(
+                    active.companyId, record.idempotencyKey, operationId, "expense",
+                    submitted = record.status != CommandStatus.PENDING
+                ) { snapshot ->
                     runCatching {
                         validateExpenseReceipt(snapshot, request, record.idempotencyKey, expectedCurrency = null)
                         if (record.status == CommandStatus.PENDING) {
@@ -5089,6 +5093,10 @@ class ProductionTraderRepository(
         val effectiveOpId = if (operationId.isNotBlank()) operationId else UUID.randomUUID().toString()
         val commandId = effectiveOpId
         val idempotencyKey = if (effectiveOpId.startsWith("exp-")) effectiveOpId else "exp-$effectiveOpId"
+        // Older builds can have already staged this request. Keep its status check and first submission available.
+        if (ExpenseEntry.descriptionTooLong(title) && getActiveDraftRecord("expense")?.commandId != commandId) {
+            return@withContext Result.failure(IllegalArgumentException("Expense description exceeds 2,000 characters"))
+        }
 
         val payloadObject = StrictJsonObject(
             mapOf(
