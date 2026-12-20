@@ -139,6 +139,42 @@ class ProductionTraderRepositoryReadWireTest {
 
     // ------------------------------------------------------------------------
     @Test
+    fun lateCustomerRefreshKeepsWalkInDetailAndRedaction() = checkLateCustomerPage(search = false)
+
+    @Test
+    fun lateCustomerSearchKeepsWalkInDetailAndRedaction() = checkLateCustomerPage(search = true)
+
+    private fun checkLateCustomerPage(search: Boolean) = runBlocking {
+        val wire = ExpenseWire()
+        val (repo, _) = createRepository(wire)
+        val id = customerId.value
+        try {
+            wire.response = TransportResponse(200, body = """{"id":"$id","name":"Cash","balance":"12.34"}""")
+            assertEquals(BigDecimal("12.34"), repo.getCustomerDetail(id).getOrThrow().balanceExact)
+            wire.response = TransportResponse(200, body = """
+                {"company_id":"${companyId.value}","generated_at":"2026-12-01T10:00:00Z","has_more":false,
+                 "next_cursor":null,"customers":[{"id":"$id","name":"Cash","code":null,"is_walk_in":false}]}
+            """.trimIndent())
+            val result = wire.delayed({
+                if (search) repo.searchCustomers("Cash").getOrThrow().rows.single()
+                else {
+                    repo.refreshCustomers().getOrThrow()
+                    repo.getCustomers().single()
+                }
+            }) {
+                wire.response = TransportResponse(200, body = """{"id":"$id","name":"Cash","is_walk_in":true,"balance":null}""")
+                assertTrue(repo.getCustomerDetail(id).getOrThrow().isWalkIn)
+            }
+            assertTrue(result.isWalkIn)
+            assertNull(result.balanceExact)
+            assertTrue(repo.getCustomers().single().isWalkIn)
+            assertNull(repo.getCustomers().single().balanceExact)
+        } finally {
+            repo.close()
+        }
+    }
+
+    @Test
     fun confirmedPriceRejectsCacheDriftAndPreservesExactWireValues() = runBlocking {
         val transport = QueueMockTransport()
         val (repo, _) = createRepository(transport, editPermissions = setOf("inventory.product.manage"))
@@ -1784,10 +1820,11 @@ class ProductionTraderRepositoryReadWireTest {
 
     private class ExpenseWire : ReadClientTransport {
         @Volatile var response = TransportResponse(403, body = "{}")
+        var postResponse: TransportResponse? = null
         @Volatile private var pauseNext: (() -> Unit)? = null
 
         override fun execute(request: TransportRequest): TransportResponse {
-            val captured = response
+            val captured = if (request.method == HttpMethod.POST) postResponse ?: response else response
             val pause = pauseNext
             pauseNext = null
             pause?.invoke()
@@ -1917,6 +1954,105 @@ class ProductionTraderRepositoryReadWireTest {
         {"company_id":"${companyId.value}","idempotency_key":"exp-$operation",
          "response_snapshot":${expenseReceipt(productId.value).body}}
     """.trimIndent())
+
+    @Test
+    fun invalidExpenseConfirmationsRemainPendingAcrossRestartAndOnlyReadStatus() = runBlocking {
+        val valid = expenseReceipt(productId.value).body
+        for (reply in listOf(
+            TransportResponse(201, body = ""),
+            TransportResponse(200, body = "{}"),
+            TransportResponse(201, body = valid.replace(productId.value, "bad-id")),
+            TransportResponse(201, body = """{"id":"${productId.value}"}"""),
+            TransportResponse(201, body = valid.replace("4.250000", "4.250001")),
+            TransportResponse(201, body = valid.replaceFirst("{", """{"currency":"USD",""")),
+            TransportResponse(201, body = valid.replaceFirst("{", """{"category_id":"${customerId.value}","""))
+        )) {
+            val commands = InMemoryMerchantCommandStore()
+            val wire = QueueMockTransport()
+            wire.defaultResponse = TransportResponse(503, body = "{}")
+            val (repo, _) = createRepository(wire, commands = commands)
+            val draft = repo.getDraftOperationId("expense")
+            fun status() = commands.findCommand(companyId.value, actorId.value, deviceId.value, "exp-$draft")?.status
+            try {
+                wire.responseQueue += reply
+                assertTrue(runCatching { repo.submitTaxi(draft) }.isFailure)
+                assertEquals(CommandStatus.UNKNOWN_ACK, status())
+                assertTrue(repo.getExpenses().isEmpty())
+            } finally {
+                repo.close()
+            }
+            val (restarted, _) = createRepository(wire, commands = commands)
+            try {
+                assertEquals(draft, restarted.getDraftOperationId("expense"))
+                wire.responseQueue += TransportResponse(200, body = """{"response_snapshot":{"amount":"4.25"}}""")
+                assertTrue(runCatching { restarted.submitTaxi(draft) }.isFailure)
+                assertEquals(CommandStatus.UNKNOWN_ACK, status())
+                assertEquals(draft, restarted.getDraftOperationId("expense"))
+                wire.responseQueue += taxiStatus(draft)
+                assertEquals(productId.value, restarted.submitTaxi(draft).id)
+                assertEquals(CommandStatus.COMPLETED, status())
+                assertEquals(1, wire.requests.count { it.method == HttpMethod.POST })
+                assertTrue(wire.requests.filter { it.path.endsWith("/receipts/status") }
+                    .all { it.queryParams["idempotency_key"] == "exp-$draft" })
+            } finally {
+                restarted.close()
+            }
+        }
+    }
+
+    @Test
+    fun incompleteCachedExpenseFromOlderBuildReopensUnderTheSameKey() = runBlocking {
+        val commands = InMemoryMerchantCommandStore()
+        val wire = QueueMockTransport()
+        val (repo, _) = createRepository(wire, commands = commands)
+        val draft = repo.getDraftOperationId("expense")
+        try {
+            wire.defaultResponse = TransportResponse(504, body = "{}")
+            assertTrue(runCatching { repo.submitTaxi(draft) }.isFailure)
+            assertTrue(commands.markCompleted(companyId.value, draft, "{}".encodeToByteArray()))
+        } finally {
+            repo.close()
+        }
+        val (restarted, _) = createRepository(wire, commands = commands)
+        try {
+            assertEquals(draft, restarted.getDraftOperationId("expense"))
+            wire.responseQueue += taxiStatus(draft)
+            assertEquals(productId.value, restarted.submitTaxi(draft).id)
+            assertTrue(draft != restarted.getDraftOperationId("expense"))
+            assertEquals(1, wire.requests.count { it.method == HttpMethod.POST })
+        } finally {
+            restarted.close()
+        }
+    }
+
+    @Test
+    fun delayedDenialClearsExpensesEvenWhenReplayOrANewerRefreshFails() = runBlocking {
+        for (replay in listOf(true, false)) {
+            val wire = ExpenseWire()
+            val (repo, _) = createRepository(wire)
+            try {
+                wire.response = expenseHistory(listOf(actorId.value))
+                repo.refreshExpenses().getOrThrow()
+                wire.response = expenseCategories(actorId.value)
+                repo.loadExpenseCategories().getOrThrow()
+                wire.response = TransportResponse(403, body = "{}")
+                val denied = wire.delayed({ repo.refreshExpenses() }) {
+                    wire.response = TransportResponse(503, body = "{}")
+                    if (replay) {
+                        wire.postResponse = expenseReceipt(productId.value).copy(statusCode = 200)
+                        assertEquals(productId.value, repo.submitTaxi(repo.getDraftOperationId("expense")).id)
+                    } else {
+                        assertTrue(repo.refreshExpenses().isFailure)
+                    }
+                }
+                assertTrue(denied.isFailure)
+                assertTrue(repo.getExpenses().isEmpty())
+                assertTrue(repo.getServerExpenseCategories().isEmpty())
+            } finally {
+                repo.close()
+            }
+        }
+    }
 
     @Test
     fun expenseUnknownAckRecoveryRefreshesTheLatestFiftyWithoutInsertingAnOldVoucher() = runBlocking {

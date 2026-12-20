@@ -309,8 +309,6 @@ class ProductionSaleRecoveryTest {
                 assertEquals(0, db.outboxDao().eventCount())
                 assertEquals(1, server.requestCount)
 
-                server.enqueue(json(status(eventId.value)))
-                server.enqueue(MockResponse().setResponseCode(500))
                 val explicitZero = sale.copy(items = listOf(BasketItem(priced, 1), BasketItem(priced.copy(priceExact = BigDecimal.ZERO), 1)))
                 // An explicit invalid party must never post to the walk-in account.
                 val invalidParty = explicitZero.copy(customerId = "unavailable", clientEventId = ClientUuid.random().value)
@@ -327,9 +325,32 @@ class ProductionSaleRecoveryTest {
                     assertEquals(0, db.outboxDao().eventCount())
                     assertEquals(1, server.requestCount)
                 }
+                // A page with a different walk-in must not erase a designation learned from detail.
+                val walkIn = id('K').value
+                server.enqueue(json("""{"id":"$walkIn","name":"Cash","is_walk_in":true,"balance":null}"""))
+                assertTrue(runBlocking { repo.getCustomerDetail(walkIn).getOrThrow() }.isWalkIn)
+                server.enqueue(json("""
+                    {"company_id":"${company.value}","generated_at":"2026-12-01T10:00:00Z","has_more":false,
+                     "next_cursor":null,"customers":[{"id":"${id('M').value}","name":"Other","code":null,"is_walk_in":true}]}
+                """.trimIndent()))
+                runBlocking { repo.refreshCustomers().getOrThrow() }
+                assertTrue(repo.getCustomers().none { it.id == walkIn })
+                server.enqueue(json(status(eventId.value)))
+                server.enqueue(MockResponse().setResponseCode(500))
+                for (cash in listOf(BigDecimal.ZERO, BigDecimal("4.00"))) {
+                    val debt = explicitZero.copy(
+                        customerId = walkIn, clientEventId = ClientUuid.random().value, isPaidInFull = false,
+                        cashReceivedExact = cash, remainingDebitExact = explicitZero.netTotalExact - cash
+                    )
+                    val error = runBlocking { repo.recordSale(debt) }.exceptionOrNull()
+                    assertTrue(error?.message.orEmpty().contains("اختر حساب الزبون"))
+                    assertTrue(error?.message.orEmpty().contains("Choose the customer's own account"))
+                    assertEquals(0, db.outboxDao().eventCount())
+                    assertEquals(3, server.requestCount)
+                }
                 assertTrue(runBlocking { repo.recordSale(explicitZero) }.isSuccess)
                 assertEquals(1, db.outboxDao().eventCount())
-                assertEquals(3, server.requestCount)
+                assertEquals(5, server.requestCount)
             } finally {
                 repo.close()
             }
