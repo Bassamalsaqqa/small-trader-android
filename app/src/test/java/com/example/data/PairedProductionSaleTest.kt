@@ -2184,6 +2184,19 @@ class PairedProductionSaleTest {
                     val prod = secondRepo.getProducts().single { it.id == targetProductId.value }
                     val secRejectProd = secondRepo.getProducts().single { it.id == targetRejectProductId.value }
 
+                    // Capture before the online hold. Revocation must preserve this earlier delivery.
+                    secondRepo.isNetworkOffline = true
+                    val retainedLocal = secondRepo.recordSale(
+                        invoiceFor(
+                            listOf(BasketItem(prod, BigDecimal("1.5"), BigDecimal("10.00"), exclTax.id.value, exclTax.rate.value, false)),
+                            secondRepo.currencyMinorUnits
+                        )
+                    ).getOrThrow()
+                    val evId = ClientUuid.parse(requireNotNull(retainedLocal.clientEventId))
+                    val beforeRevoke = requireNotNull(secondOutbox.getRecord(targetCompany, secondLogin.actor.id, secondDevice, evId))
+                    assertEquals("pending", retainedLocal.outboxStatus)
+                    secondRepo.isNetworkOffline = false
+
                     // Unknown online status hold via pre-delivery timeout + GET /status returning unknown (zero auto-POST)
                     dropOnlineRequestBeforeServer = true
                     val secUnknown = secondRepo.recordSale(
@@ -2211,14 +2224,19 @@ class PairedProductionSaleTest {
                     )
 
                     secondRepo.isNetworkOffline = true
-                    val retainedLocal = secondRepo.recordSale(
-                        invoiceFor(
-                            listOf(BasketItem(prod, BigDecimal("1.5"), BigDecimal("10.00"), exclTax.id.value, exclTax.rate.value, false)),
-                            secondRepo.currencyMinorUnits
-                        )
-                    ).getOrThrow()
-                    val evId = ClientUuid.parse(requireNotNull(retainedLocal.clientEventId))
-                    val beforeRevoke = requireNotNull(secondOutbox.getRecord(targetCompany, secondLogin.actor.id, secondDevice, evId))
+                    val secondBudget = secondOutbox.getPendingOfflineSalesBudget(targetCompany, secondLogin.actor.id, secondDevice, secondLease.leaseId)
+                    val secondRequests = allExchanges.size
+                    val secondAttempt = invoiceFor(
+                        listOf(BasketItem(prod, BigDecimal("1.5"), BigDecimal("10.00"), exclTax.id.value, exclTax.rate.value, false)),
+                        secondRepo.currencyMinorUnits
+                    )
+                    val secondBlocked = secondRepo.recordSale(secondAttempt)
+                    assertEquals("Check the previous online payment before starting a new sale", secondBlocked.exceptionOrNull()?.message)
+                    assertEquals(secondRequests, allExchanges.size)
+                    assertEquals(secondBudget, secondOutbox.getPendingOfflineSalesBudget(targetCompany, secondLogin.actor.id, secondDevice, secondLease.leaseId))
+                    assertNull(secondOutbox.getRecord(targetCompany, secondLogin.actor.id, secondDevice, ClientUuid.parse(requireNotNull(secondAttempt.clientEventId))))
+                    assertEquals(secUnknownId.value, secondRepo.restoreHeldSale().getOrThrow()?.clientEventId)
+                    assertArrayEquals(beforeRevoke.payloadBytes, requireNotNull(secondOutbox.getRecord(targetCompany, secondLogin.actor.id, secondDevice, evId)).payloadBytes)
 
                     requireSuccess(client.authLogout(secondLogin.token, AuthLogoutRequest(secondDevice)))
                     secondRepo.isNetworkOffline = false
@@ -2300,6 +2318,19 @@ class PairedProductionSaleTest {
                     val prod = devRepo.getProducts().single { it.id == targetProductId.value }
                     val devRejectProd = devRepo.getProducts().single { it.id == targetRejectProductId.value }
 
+                    // Capture before the online hold. Revocation must preserve this earlier delivery.
+                    devRepo.isNetworkOffline = true
+                    val devCaptured = devRepo.recordSale(
+                        invoiceFor(
+                            listOf(BasketItem(prod, BigDecimal("1.5"), BigDecimal("10.00"), exclTax.id.value, exclTax.rate.value, false)),
+                            devRepo.currencyMinorUnits
+                        )
+                    ).getOrThrow()
+                    val devEvId = ClientUuid.parse(requireNotNull(devCaptured.clientEventId))
+                    val beforeDevRevoke = requireNotNull(devOutbox.getRecord(targetCompany, devLogin.actor.id, revokedDevice, devEvId))
+                    assertEquals("pending", devCaptured.outboxStatus)
+                    devRepo.isNetworkOffline = false
+
                     // Record an online terminal rejection BEFORE device revocation, then verify auth-lock blocks local acknowledgement
                     val devRejSale = devRepo.recordSale(
                         invoiceFor(
@@ -2313,14 +2344,19 @@ class PairedProductionSaleTest {
                     assertNull(devRejSale.serverPaymentUlid)
 
                     devRepo.isNetworkOffline = true
-                    val devCaptured = devRepo.recordSale(
-                        invoiceFor(
-                            listOf(BasketItem(prod, BigDecimal("1.5"), BigDecimal("10.00"), exclTax.id.value, exclTax.rate.value, false)),
-                            devRepo.currencyMinorUnits
-                        )
-                    ).getOrThrow()
-                    val devEvId = ClientUuid.parse(requireNotNull(devCaptured.clientEventId))
-                    val beforeDevRevoke = requireNotNull(devOutbox.getRecord(targetCompany, devLogin.actor.id, revokedDevice, devEvId))
+                    val devBudget = devOutbox.getPendingOfflineSalesBudget(targetCompany, devLogin.actor.id, revokedDevice, devLease.leaseId)
+                    val devRequests = allExchanges.size
+                    val devAttempt = invoiceFor(
+                        listOf(BasketItem(prod, BigDecimal("1.5"), BigDecimal("10.00"), exclTax.id.value, exclTax.rate.value, false)),
+                        devRepo.currencyMinorUnits
+                    )
+                    val devBlocked = devRepo.recordSale(devAttempt)
+                    assertEquals("Check the previous online payment before starting a new sale", devBlocked.exceptionOrNull()?.message)
+                    assertEquals(devRequests, allExchanges.size)
+                    assertEquals(devBudget, devOutbox.getPendingOfflineSalesBudget(targetCompany, devLogin.actor.id, revokedDevice, devLease.leaseId))
+                    assertNull(devOutbox.getRecord(targetCompany, devLogin.actor.id, revokedDevice, ClientUuid.parse(requireNotNull(devAttempt.clientEventId))))
+                    assertEquals(devRejId.value, devRepo.restoreHeldSale().getOrThrow()?.clientEventId)
+                    assertArrayEquals(beforeDevRevoke.payloadBytes, requireNotNull(devOutbox.getRecord(targetCompany, devLogin.actor.id, revokedDevice, devEvId)).payloadBytes)
 
                     val revokeDeviceResp = executeRawRecorded(
                         TransportRequest(
