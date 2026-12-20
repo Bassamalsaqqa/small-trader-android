@@ -222,7 +222,13 @@ fun InvoiceReviewScreen(
             ) {
                 // 1. Customer Account Selector Card (ST-09 Section 2)
                 item(key = "customer_impact_card") {
-                    CustomerAndAccountImpactCard(
+                    if (state.needsCustomerDecision) {
+                        UnavailableSaleCustomer(
+                            lang = lang,
+                            onClear = { onAssignCustomer(null) },
+                            onChoose = if (state.currentSession.canReadCustomers()) ({ isCustomerPickerOpen = true }) else null
+                        )
+                    } else CustomerAndAccountImpactCard(
                         selectedCustomer = state.selectedCustomer,
                         projectedBalanceIfCreditExact = state.projectedCustomerBalanceIfCreditExact,
                         wouldCreditExceedLimit = state.wouldCreditExceedCustomerLimit,
@@ -2291,7 +2297,9 @@ private fun ReviewCheckoutDock(
                     )
                 }
             }
-            val accountText = if (linkedCustomer != null) {
+            val accountText = if (state.needsCustomerDecision) {
+                lang.tr("راجع الزبون المحدّد", "Review the selected customer")
+            } else if (linkedCustomer != null) {
                 lang.tr(
                     "الحساب: ${linkedCustomer.name(lang)}",
                     "Account: ${linkedCustomer.name(lang)}"
@@ -2484,6 +2492,7 @@ private fun ReviewCheckoutDock(
                         }
                     },
                     enabled = state.basket.isNotEmpty() &&
+                        !state.needsCustomerDecision &&
                         !offlineCustomerUnsupported &&
                         !hasUnsupportedDiscount &&
                         !state.hasRecoveryScopeMismatch &&
@@ -2787,6 +2796,31 @@ internal fun CustomerPickerModalSheet(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+internal fun UnavailableSaleCustomer(
+    lang: AppLanguage,
+    onClear: () -> Unit,
+    onChoose: (() -> Unit)? = null
+) {
+    Column(
+        modifier = Modifier.fillMaxWidth().testTag("sale_customer_review_required"),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(
+            lang.tr("الزبون المحدّد غير متاح. أصناف الفاتورة محفوظة.", "The selected customer is unavailable. Your items are still here."),
+            style = MaterialTheme.typography.titleMedium
+        )
+        if (onChoose != null) {
+            Button(onClick = onChoose, modifier = Modifier.heightIn(min = 48.dp)) {
+                Text(lang.tr("اختيار زبون", "Choose a customer"))
+            }
+        }
+        OutlinedButton(onClick = onClear, modifier = Modifier.heightIn(min = 48.dp).testTag("sale_use_walk_in")) {
+            Text(lang.tr("متابعة البيع لزبون نقدي", "Continue as a walk-in sale"))
         }
     }
 }

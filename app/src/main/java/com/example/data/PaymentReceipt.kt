@@ -70,7 +70,8 @@ internal class SubmittedPayment(
 
     val commandType get() = if (supplier) "supplier.payment" else "customer.payment"
 
-    fun read(snapshot: StrictJsonObject, key: String): PaymentReceipt = with(snapshot) {
+    fun read(snapshot: StrictJsonObject, key: String, company: String): PaymentReceipt = with(snapshot) {
+        requirePaymentCompany(company)
         if ("idempotency_key" in properties) check(text("idempotency_key") == key) { "Different payment key" }
         if ("command_type" in properties) check(text("command_type") == commandType.replace('.', '_')) { "Different payment type" }
         val id = identifier(supplier)
@@ -84,6 +85,7 @@ internal class SubmittedPayment(
         val allocated = value("allocated_amount")
         val remainder = value("unallocated_amount")
         val applied = lines().map { row ->
+            row.requirePaymentCompany(company)
             val exactKeys = listOf("amount_exact", "allocated_amount_exact").filter { it in row.properties }
             val keys = exactKeys.ifEmpty { listOf("amount", "allocated_amount").filter { it in row.properties } }
             val values = keys.map(row::decimal)
@@ -112,9 +114,13 @@ internal class SubmittedPayment(
 }
 
 /** A status lookup is authoritative only for the command and entity it names. */
+private fun StrictJsonObject.requirePaymentCompany(company: String) {
+    check("company_id" !in properties || text("company_id") == company) { "Payment company mismatch" }
+}
+
 internal fun StrictJsonObject.paymentResult(form: String, key: String, company: String): StrictJsonObject {
     val supplier = form == "supplier_payment"
-    check("company_id" !in properties || text("company_id") == company) { "Receipt status company mismatch" }
+    requirePaymentCompany(company)
     check(text("idempotency_key") == key) { "Receipt status idempotency key mismatch" }
     check(text("command_type") == form) { "Receipt command mismatch" }
     check(text("status").lowercase() in setOf("completed", "found")) { "Payment is not complete" }

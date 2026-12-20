@@ -892,7 +892,8 @@ class PaymentOperationDurabilityAndRecoveryTest {
         saveDuringVerification: Boolean = false,
         verifyWhileOpen: Boolean = false,
         balanceIncluded: Boolean = false,
-        finishSaveLast: Boolean = false
+        finishSaveLast: Boolean = false,
+        editCurrentCustomer: Boolean = false
     ) {
         val party = if (supplierSide) "supplier" else "customer"
         val prefix = if (supplierSide) "supplier_pay" else "payment"
@@ -922,6 +923,18 @@ class PaymentOperationDurabilityAndRecoveryTest {
                     }
                     return TransportResponse(201, mapOf("Idempotency-Key" to "conflicting"), receipt)
                 }
+                if (editCurrentCustomer && request.path.endsWith("/customers/$id")) {
+                    if (request.method == HttpMethod.PUT) {
+                        saveStarted.countDown()
+                        check(saveGate.await(15, TimeUnit.SECONDS))
+                        return TransportResponse(200, emptyMap(), """{"id":"$id","name":"Updated contact"}""")
+                    }
+                    return TransportResponse(200, emptyMap(), """{"id":"$id","name":"Customer A","balance":"300.00"}""")
+                }
+                if (editCurrentCustomer && request.path.endsWith("/customers") && gate.count == 0L) {
+                    return TransportResponse(200, emptyMap(),
+                        """{"company_id":"${companyA.value}","generated_at":"2026-11-28T10:00:00Z","has_more":false,"next_cursor":null,"customers":[]}""")
+                }
                 if (request.method == HttpMethod.POST && request.path.endsWith("/customers")) {
                     saveStarted.countDown()
                     check(saveGate.await(15, TimeUnit.SECONDS))
@@ -944,7 +957,9 @@ class PaymentOperationDurabilityAndRecoveryTest {
         }
         val db = OutboxDatabase.buildDatabase(context, dbFile.absolutePath, allowMainThreadQueries = true)
         try {
-            val vm = TraderViewModel(newRepo(RoomMerchantCommandStore(db, cryptoEngine), transport))
+            val repository = newRepo(RoomMerchantCommandStore(db, cryptoEngine), transport)
+            if (editCurrentCustomer) runBlocking { repository.getCustomerDetail(id).getOrThrow() }
+            val vm = TraderViewModel(repository)
             if (saveDuringVerification) {
                 vm.switchUserSession(ownerSession.copy(permissions = ownerSession.permissions.orEmpty() + setOf("vendors.manage", "customers.manage")))
             }
@@ -984,10 +999,12 @@ class PaymentOperationDurabilityAndRecoveryTest {
             composeTestRule.onNodeWithTag("${party}_verify_pending").performClick()
             waitFor { started.count == 0L }
             fun saved() = if (supplierSide) vm.uiState.value.supplierFeedback?.en?.contains("Updated vendor") == true
+                else if (editCurrentCustomer) vm.uiState.value.lastCustomerPaymentMessageEn?.contains("Updated contact") == true
                 else vm.uiState.value.lastCustomerPaymentMessageEn?.contains("New customer") == true
             if (saveDuringVerification) {
                 composeTestRule.runOnIdle {
                     if (supplierSide) vm.saveSupplier(id, "Updated vendor", "", "")
+                    else if (editCurrentCustomer) vm.updateCustomer(id, "Updated contact", "", "", false, false, false, null)
                     else vm.createCustomer("New customer", "", "")
                 }
                 if (finishSaveLast) waitFor { saveStarted.count == 0L }
@@ -1008,6 +1025,12 @@ class PaymentOperationDurabilityAndRecoveryTest {
             gate.countDown()
             waitFor { !busy() }
             if (deny) assertEquals(original, operation()) else assertNotEquals(original, operation())
+            if (editCurrentCustomer) {
+                waitFor { repository.getCustomers().isEmpty() }
+                saveGate.countDown()
+                waitFor { saved() }
+                assertEquals("Updated contact", vm.uiState.value.selectedCustomerForDetail?.nameEn)
+            }
             if (verifyWhileOpen) {
                 val state = vm.uiState.value
                 val due = if (supplierSide) state.selectedSupplierForDetail?.netBalanceExact
@@ -1071,6 +1094,16 @@ class PaymentOperationDurabilityAndRecoveryTest {
             db.close()
         }
     }
+
+    @Test
+    fun aLateCustomerEditCannotRestoreTheBalanceFromBeforeVerification() =
+        verifyFromDirectory(supplierSide = false, verifyWhileOpen = true, saveDuringVerification = true,
+            balanceIncluded = true, finishSaveLast = true, editCurrentCustomer = true)
+
+    @Test
+    fun aLateCustomerEditCannotInventABalanceOmittedByVerification() =
+        verifyFromDirectory(supplierSide = false, verifyWhileOpen = true, saveDuringVerification = true,
+            finishSaveLast = true, editCurrentCustomer = true)
 
     @Test
     fun verificationRefreshesAnOpenCustomerBalance() =

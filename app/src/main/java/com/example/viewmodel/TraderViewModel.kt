@@ -2445,6 +2445,12 @@ class TraderViewModel(
     }
 
     private fun ensureRecoveryReadyForCheckout(state: TraderUiState): Boolean {
+        if (state.needsCustomerDecision && !state.isPaymentUnverifiedHold) {
+            return failCheckoutValidation(
+                ar = "الزبون المحدّد غير متاح. راجع الزبون في الفاتورة قبل الدفع.",
+                en = "The selected customer is unavailable. Review the customer on the invoice before payment."
+            )
+        }
         if (!state.isDraftRecoveryActive) return true
         val liveScope = buildWarehouseScopeKey(state.currentSession)
         if (state.hasRecoveryScopeMismatch || !matchesWarehouseScope(state.warehouseAvailabilityScope, liveScope)) {
@@ -5540,7 +5546,14 @@ class TraderViewModel(
                             creditLimit?.let { " (${StitchBidiUtils.formatHumanMoney2dp(it, currency, state.language)})" } ?: " (${state.language.tr("غير محدد", "Not set")})"
                         } else ""
                         state.copy(
-                            selectedCustomerForDetail = updated ?: state.selectedCustomerForDetail,
+                            selectedCustomerForDetail = state.selectedCustomerForDetail?.let { selected ->
+                                if (selected.id != updated?.id) selected
+                                else selected.copy(
+                                    nameAr = updated.nameAr, nameEn = updated.nameEn, phone = updated.phone,
+                                    addressAr = updated.addressAr, addressEn = updated.addressEn,
+                                    creditLimitExact = if (updateCreditLimit) updated.creditLimitExact else selected.creditLimitExact
+                                )
+                            },
                             lastCustomerPaymentMessageAr = "تم تحديث بيانات الزبون «${updated?.nameAr}»$limitDesc",
                             lastCustomerPaymentMessageEn = "Updated customer ${updated?.nameEn}$limitDesc"
                         )

@@ -649,6 +649,7 @@ class InvoiceDraftPresentationTest {
         var supplyExpiry = true
         val repo = ProductionTraderRepository.forTesting(
             MobileMerchantApiClient(transport, origin) { ready.session.token }, company, actor, device,
+            permissions = if (statement) setOf("customers.view", "customers.statement.view") else setOf("sales.invoice.view"),
             authScopeProvider = { if (supplyExpiry) scope() else scope()?.copy(expiresAtEpochMs = null) },
             ioDispatcher = kotlinx.coroutines.Dispatchers.Unconfined,
             merchantReadClient = MerchantReadClient(transport, origin, tokenProvider = { _, _ -> scope()?.token })
@@ -803,7 +804,7 @@ class InvoiceDraftPresentationTest {
         val customer = Customer(id = "01ARZ3NDEKTSV4RRFFQ69G5FC1", nameAr = "الأمل", nameEn = "Amal", phone = "")
         val statement = LiveCustomerStatement(customer.id, customer.nameEn, null, null, emptyMap())
         val ready = TraderUiState(
-            currentSession = SampleCatalog.demoStaff.first().copy(isDemoSession = false),
+            currentSession = SampleCatalog.demoStaff.first().copy(isDemoSession = false, permissions = setOf("customers.view", "customers.statement.view")),
             selectedCustomerForDetail = customer, selectedCustomerStatement = statement
         )
         val state = mutableStateOf(ready)
@@ -868,8 +869,15 @@ class InvoiceDraftPresentationTest {
             ready.copy(isScopeInvalidated = true)
         )) {
             compose.runOnIdle { state.value = unavailable }
-            scrollToPreviewButton()
-            compose.onNodeWithTag(button).assertIsNotEnabled()
+            if (unavailable.isScopeInvalidated) {
+                // Losing the company removes the entire detail screen, including its controls.
+                compose.onNodeWithTag(button).assertDoesNotExist()
+                share.assertDoesNotExist()
+                compose.onNodeWithTag("copy_customer_statement_button").assertDoesNotExist()
+            } else {
+                scrollToPreviewButton()
+                compose.onNodeWithTag(button).assertIsNotEnabled()
+            }
             preview.assertDoesNotExist()
         }
         compose.runOnIdle {

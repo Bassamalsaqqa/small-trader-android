@@ -566,7 +566,11 @@ data class TraderUiState(
         get() = isCashSufficient && cashTenderedExact.compareTo(basketNetTotalExact) == 0
 
     val selectedCustomer: Customer?
-        get() = customers.firstOrNull { it.id == selectedCustomerId }
+        get() = if (currentSession.canReadCustomers()) customers.firstOrNull { it.id == selectedCustomerId } else null
+
+    val needsCustomerDecision: Boolean
+        get() = selectedCustomerId != null && selectedCustomer == null &&
+            selectedCustomerId != activeOfflineSaleLease?.walkInCustomerId?.value
 
     val stockUnitsToDeduct: Int
         get() = stockUnitsToDeductExact.toInt()

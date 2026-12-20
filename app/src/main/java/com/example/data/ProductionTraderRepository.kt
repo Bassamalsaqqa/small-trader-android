@@ -1205,6 +1205,7 @@ class ProductionTraderRepository(
     }
 
     private fun parseSupplier(obj: com.example.data.mobile.contract.StrictJsonObject): Supplier? {
+        obj.requirePartyCompany()
         val id = obj.properties["id"].toNullableString() ?: return null
         val code = obj.properties["code"].toNullableString()
         val name = obj.properties["name"].toNullableString()
@@ -3461,7 +3462,7 @@ class ProductionTraderRepository(
                 creditLimitExact = authCreditLimit,
                 totalPurchasesExact = null
             )
-            _customersFlow.update { listOf(created) + it }
+            _customersFlow.update { rows -> listOf(created) + rows.filterNot { it.id == created.id } }
             Result.success(created)
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
@@ -3490,6 +3491,7 @@ class ProductionTraderRepository(
         if (authScopeProvider != null && (currentScope == null || currentScope.companyId != companyId || currentScope.actorId != actorId || currentScope.deviceId != deviceId)) {
             return@withContext Result.failure(SecurityException("Scope validation failed: current session is superseded or revoked."))
         }
+        val initialRevision = getCustomerRevision(customerId)
         val existing = _customersFlow.value.firstOrNull { it.id == customerId }
             ?: return@withContext Result.failure(IllegalArgumentException("Customer not found: $customerId"))
         val cleanName = name.trim()
@@ -3554,7 +3556,9 @@ class ProductionTraderRepository(
             }
 
             val updated = synchronized(getCustomerLock(customerId)) {
-                val current = _customersFlow.value.firstOrNull { it.id == customerId } ?: existing
+                val current = _customersFlow.value.firstOrNull { it.id == customerId }
+                    ?: if (getCustomerRevision(customerId) == initialRevision) existing
+                    else existing.copy(balanceExact = null, isDetailLoaded = false)
                 val merged = current.copy(
                     nameAr = serverName,
                     nameEn = serverName,
@@ -3966,7 +3970,7 @@ class ProductionTraderRepository(
                 balanceOwedExact = authBalanceOwed,
                 advancesExact = authAdvances
             )
-            _suppliersFlow.update { listOf(created) + it }
+            _suppliersFlow.update { rows -> listOf(created) + rows.filterNot { it.id == created.id } }
             Result.success(created)
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
@@ -4770,7 +4774,7 @@ class ProductionTraderRepository(
         return { record ->
             runCatching {
                 val payload = checkNotNull(decryptDraftPayloadObject(record)) { "Invalid cached payment payload" }
-                SubmittedPayment.fromDraft(isSupplier, payload).read(readCachedCommandResponse(record), record.idempotencyKey)
+                SubmittedPayment.fromDraft(isSupplier, payload).read(readCachedCommandResponse(record), record.idempotencyKey, companyId.value)
             }.exceptionOrNull()?.let { it.message ?: "Invalid cached payment response" }
         }
     }
@@ -5136,7 +5140,7 @@ class ProductionTraderRepository(
                 val payment = SubmittedPayment.fromDraft(form == "supplier_payment", checkNotNull(decryptDraftPayloadObject(record)))
                 val status = checkReceiptStatusOnServer(scope.companyId, record.idempotencyKey, operationId, form) { response ->
                     runCatching {
-                        payment.read(response, record.idempotencyKey)
+                        payment.read(response, record.idempotencyKey, companyId.value)
                         // markCompleted accepts previously submitted or unconfirmed commands only.
                         if (record.status == CommandStatus.PENDING) {
                             check(commandStore.transitionStatus(record.companyId, operationId, CommandStatus.PENDING, CommandStatus.SUBMITTED))
@@ -5439,7 +5443,7 @@ class ProductionTraderRepository(
             isReceiptStatusChecked = true,
             validateResponse = { snapshot ->
                 runCatching {
-                    verified = submitted.read(snapshot, command.idempotencyKey)
+                    verified = submitted.read(snapshot, command.idempotencyKey, companyId.value)
                     snapshot
                 }
             },

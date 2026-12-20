@@ -29,21 +29,7 @@ import androidx.compose.ui.unit.dp
 import com.example.viewmodel.TraderUiState
 import kotlinx.coroutines.launch
 
-/**
- * Compact People Hub Tab Switcher with Native Thumb Swipe (ST-32 & ST-33 Canonical Direction).
- *
- * Provides a tactile two-segment switcher between Customers (الزبائن) and Suppliers (الموردون),
- * synchronized with Compose Foundation HorizontalPager:
- * - 48dp minimum interactive touch target height
- * - 12dp outer container radius with subtle 1dp border (outlineVariant)
- * - 10dp inner active segment radius with primary container styling
- * - Full bidirectional synchronization between tap gestures and thumb swipe gestures
- * - Native RTL layout direction mirroring
- * - Proper accessibility semantics with Role.Tab and selected state
- * - Strict role-enforced privacy: Cashier role never composes Suppliers
- * - Role downgrade immediately resets pager to Customers (page 0)
- * - Retains child screen and query state across tab switches
- */
+/** Show tabs only when both directories are available. */
 @Composable
 fun PeopleHubScreen(
     state: TraderUiState,
@@ -51,7 +37,18 @@ fun PeopleHubScreen(
     suppliers: @Composable () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val canManageSuppliers = state.currentSession.canManageSuppliers()
+    val customersAllowed = !state.isScopeInvalidated && state.currentSession.canReadCustomers()
+    val canManageSuppliers = !state.isScopeInvalidated && state.currentSession.canManageSuppliers()
+    if (!customersAllowed) {
+        if (canManageSuppliers) {
+            Box(modifier.fillMaxSize()) { suppliers() }
+        } else {
+            Box(modifier.fillMaxSize().padding(24.dp).testTag("people_hub_restricted"), contentAlignment = Alignment.Center) {
+                Text(state.language.tr("لا تملك صلاحية عرض الزبائن أو الموردين.", "You don’t have access to customers or suppliers."))
+            }
+        }
+        return
+    }
     val pagerState = rememberPagerState(
         initialPage = 0,
         pageCount = { 2 }

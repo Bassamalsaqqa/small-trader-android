@@ -176,6 +176,19 @@ fun CashPaymentScreen(
         SaleRecoveryScreen(state, onCheckHeldStatus, onAcknowledgeRejectedSale)
         return
     }
+    if (state.needsCustomerDecision) {
+        Column(Modifier.fillMaxSize().verticalScroll(scrollState).padding(16.dp)) {
+            UnavailableSaleCustomer(
+                lang = lang,
+                onClear = { onAssignCustomer(null) },
+                onChoose = if (state.currentSession.canReadCustomers()) onEditInvoice else null
+            )
+            if (!state.currentSession.canReadCustomers()) {
+                TextButton(onClick = onEditInvoice) { Text(lang.tr("مراجعة الفاتورة", "Review invoice")) }
+            }
+        }
+        return
+    }
 
     Column(
         modifier = Modifier
