@@ -492,12 +492,19 @@ class ProductionServerSearchWiringTest {
     fun newlyDesignatedWalkInOutsideThePageIsNotEligibleForCreditAfterDetail() =
         verifyWalkIn("01JMB000000000000000000078")
 
-    private fun verifyWalkIn(walkIn: String) = runTest(testDispatcher) {
+    @Test
+    fun detailCanMarkAPreviouslyOrdinaryCustomerAsWalkIn() =
+        verifyWalkIn("01JMB000000000000000000082", designatedOnDetail = true)
+
+    private fun verifyWalkIn(walkIn: String, designatedOnDetail: Boolean = false) = runTest(testDispatcher) {
         val repo = partyRepository(object : ReadClientTransport {
             override fun execute(request: TransportRequest): TransportResponse {
                 val data = if (request.path.endsWith("/customers")) {
-                    """{"company_id":"${companyId.value}","generated_at":"2026-11-22T10:00:00Z","customers":[{"id":"$walkIn","name":"Cash","phone":null,"code":null,"is_walk_in":true}],"has_more":false,"next_cursor":null}"""
-                } else """{"id":"$walkIn","name":"Cash","phone":null,"currency":"ILS","balance":"0.00"}"""
+                    """{"company_id":"${companyId.value}","generated_at":"2026-11-22T10:00:00Z","customers":[{"id":"$walkIn","name":"Cash","phone":null,"code":null,"is_walk_in":${!designatedOnDetail}}],"has_more":false,"next_cursor":null}"""
+                } else {
+                    val marker = if (designatedOnDetail) ""","is_walk_in":true""" else ""
+                    """{"id":"$walkIn","name":"Cash","phone":null,"currency":"ILS","balance":"0.00"$marker}"""
+                }
                 return TransportResponse(200, emptyMap(), data)
             }
         })
@@ -505,7 +512,7 @@ class ProductionServerSearchWiringTest {
         vm.searchCustomers("Cash")
         advanceUntilIdle()
         val row = vm.uiState.value.customerSearchResults!!.single()
-        assertTrue(row.isWalkIn)
+        assertEquals(!designatedOnDetail, row.isWalkIn)
         vm.assignCustomerToSale(row)
         advanceUntilIdle()
         assertTrue(repo.getCustomers().single().isWalkIn)

@@ -117,7 +117,7 @@ class MerchantNonBlockingAsyncTest {
         override suspend fun confirmPhysicalGoodsReceipt(
             billId: String,
             productId: String,
-            receivedQuantity: java.math.BigDecimal,
+            receivedQty: java.math.BigDecimal,
             batchNote: String,
             operator: UserSession,
             operationId: String,
@@ -129,7 +129,7 @@ class MerchantNonBlockingAsyncTest {
             if (simulateFailure) {
                 return Result.failure(IllegalStateException(failureMessage))
             }
-            return delegate.confirmPhysicalGoodsReceipt(billId, productId, receivedQuantity, batchNote, operator, operationId, lineId)
+            return delegate.confirmPhysicalGoodsReceipt(billId, productId, receivedQty, batchNote, operator, operationId, lineId)
         }
     }
 

@@ -48,7 +48,7 @@ class PartialSaleTest {
         val repo = object : TraderRepository by demo {
             override fun getProducts() = listOf(item)
             override val productsFlow = kotlinx.coroutines.flow.MutableStateFlow(getProducts())
-            override fun getCurrentSession() = demo.getCurrentSession().copy(isDemoSession = false)
+            override fun getCurrentSession() = demo.getCurrentSession().copy(isDemoSession = false, permissions = setOf("customers.view"))
             override suspend fun recordSale(invoice: InvoiceRecord): Result<InvoiceRecord> {
                 posted.add(invoice)
                 return Result.success(invoice.copy(outboxStatus = "PENDING_SYNC"))

@@ -317,6 +317,16 @@ class ProductionSaleRecoveryTest {
                 assertTrue(runBlocking { repo.recordSale(invalidParty) }.isFailure)
                 assertEquals(0, db.outboxDao().eventCount())
                 assertEquals(1, server.requestCount)
+                for (customer in listOf(null, "01JMB000000000000000000005")) {
+                    val unpaid = explicitZero.copy(
+                        customerId = customer, clientEventId = ClientUuid.random().value,
+                        isPaidInFull = false, cashReceivedExact = BigDecimal.ZERO,
+                        remainingDebitExact = explicitZero.netTotalExact
+                    )
+                    assertTrue(runBlocking { repo.recordSale(unpaid) }.isFailure)
+                    assertEquals(0, db.outboxDao().eventCount())
+                    assertEquals(1, server.requestCount)
+                }
                 assertTrue(runBlocking { repo.recordSale(explicitZero) }.isSuccess)
                 assertEquals(1, db.outboxDao().eventCount())
                 assertEquals(3, server.requestCount)
@@ -568,6 +578,7 @@ class ProductionSaleRecoveryTest {
                         id = eventId.value, invoiceNumber = 1, timestamp = "2026-11-25T08:00:00Z",
                         items = listOf(unassigned), subtotalExact = total, discountExact = BigDecimal.ZERO, netTotalExact = total,
                         cashReceivedExact = BigDecimal.ZERO, changeReturnedExact = BigDecimal.ZERO, customerNote = "",
+                        customerId = id('K').value,
                         cashierNameAr = "", cashierNameEn = "", isPaidInFull = false, remainingDebitExact = total,
                         clientEventId = eventId.value
                     )
@@ -592,11 +603,10 @@ class ProductionSaleRecoveryTest {
                     server.enqueue(json(status(eventId.value)))
                     server.enqueue(MockResponse().setResponseCode(409))
                     server.enqueue(json(status(eventId.value)))
-                    val held = runBlocking {
-                        repo.recordSale(sale.copy(
-                            items = selectedLines, subtotalExact = grandTotal, netTotalExact = grandTotal, remainingDebitExact = grandTotal
-                        )).getOrThrow()
-                    }
+                    val reviewed = sale.copy(
+                        items = selectedLines, subtotalExact = grandTotal, netTotalExact = grandTotal, remainingDebitExact = grandTotal
+                    )
+                    val held = runBlocking { repo.recordSale(reviewed).getOrThrow() }
                     assertEquals("unknown_ack", held.outboxStatus)
                     assertEquals("GET", take(server).method)
                     val post = take(server)
@@ -610,6 +620,18 @@ class ProductionSaleRecoveryTest {
                     assertEquals("0.000000", lines[2].asObject().require("tax_rate").asString())
                     assertEquals(precision, json.require("currency_minor_units").asInt())
                     assertEquals(held.salePayloadDigest, runBlocking { repo.restoreHeldSale().getOrThrow()?.salePayloadDigest })
+
+                    // Reclassification after a lost acknowledgement must not strand or repost this event.
+                    assertEquals(sale.customerId, json.require("customer_id").asString())
+                    server.enqueue(json("""{"id":"${sale.customerId}","name":"Cash","is_walk_in":true,"balance":null}"""))
+                    val current = runBlocking { repo.getCustomerDetail(requireNotNull(sale.customerId)).getOrThrow() }
+                    assertTrue(current.isWalkIn)
+                    assertEquals("GET", take(server).method)
+                    val requests = server.requestCount
+                    val restored = runBlocking { repo.recordSale(reviewed).getOrThrow() }
+                    assertEquals(held.salePayloadDigest, restored.salePayloadDigest)
+                    assertEquals(requests, server.requestCount)
+                    assertEquals(1, db.outboxDao().eventCount())
                 } finally {
                     repo.close()
                 }
@@ -713,6 +735,7 @@ class ProductionSaleRecoveryTest {
                         customerNote = "",
                         cashierNameAr = "Owner",
                         cashierNameEn = "Owner",
+                        customerId = id('K').value,
                         isPaidInFull = false,
                         remainingDebitExact = total,
                         clientEventId = eventId.value,
@@ -775,6 +798,7 @@ class ProductionSaleRecoveryTest {
                 tokenProvider = MerchantReadTokenProvider { _, _ -> scope.token }),
             baseCurrency = baseCurrency, currencyMinorUnits = precision, outboxRepository = outbox,
             saleSyncGateway = HttpSaleSyncGateway(transport, origin) { scope.token },
+            permissions = setOf("customers.view"),
             bootstrapTaxes = listOf(inclusive, exclusive), partialPaymentOnline = online
         )
     }

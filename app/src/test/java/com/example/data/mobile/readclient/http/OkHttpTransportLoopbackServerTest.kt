@@ -56,7 +56,7 @@ class OkHttpTransportLoopbackServerTest {
 
     @Test
     fun bootstrapCurrencyMetadataReachesRealTransportAndStrictParser() {
-        val fixture = generateSequence(java.io.File(System.getProperty("user.dir"))) { it.parentFile }
+        val fixture = generateSequence(java.io.File(checkNotNull(System.getProperty("user.dir")))) { it.parentFile }
             .map { java.io.File(it, "docs/integration/mobile-v1/fixtures/golden-bootstrap.json") }
             .first { it.isFile }.readText()
             .replace("01JCV8X9M2NQW3TYZ4R5S6789A", validCompanyUlid.value)

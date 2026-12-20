@@ -235,6 +235,35 @@ class MerchantCheckoutPrecisionAndSafetyRegressionTest {
     }
 
     @Test
+    fun sharedWalkInCannotReceiveACreditSaleButCanStillPayCash() {
+        val namesakes = namesakeSale(AppLanguage.EN)
+        val shared = namesakes.copy(
+            customers = namesakes.customers.map { it.copy(isWalkIn = it.id == namesakes.selectedCustomerId) },
+            cashInputText = "100.00"
+        )
+        composeTestRule.setContent {
+            SmallTraderTheme(isRtl = false) {
+                CashPaymentScreen(shared, onSetExactAmount = {}, onSelectDenomination = {},
+                    onCompleteSale = {}, onCompleteCreditSale = { fail("Unexpected credit sale") })
+            }
+        }
+        composeTestRule.onNodeWithTag("complete_sale_button").assertIsEnabled()
+        composeTestRule.onNodeWithTag("payment_mode_credit_tab").performScrollTo().performClick()
+        composeTestRule.onNodeWithTag("complete_credit_sale_button").assertIsNotEnabled()
+
+        val repo = OfflineDemoTraderRepository()
+        val vm = TraderViewModel(repo)
+        vm.addCustomQuickItem("Soap", "10.00")
+        val customer = vm.uiState.value.customers.first { it.id == "cust_01" }
+        vm.assignCustomerToSale(customer.copy(isWalkIn = true))
+        assertTrue(vm.uiState.value.selectedCustomer?.isWalkIn == true)
+        val before = repo.getInvoices().size
+        vm.completeCashSale(asCreditDebt = true)
+        assertEquals(before, repo.getInvoices().size)
+        assertTrue(vm.uiState.value.basket.isNotEmpty())
+    }
+
+    @Test
     fun creditSale_exactEconomicAmount_postsWithoutArbitraryRounding() {
         val repo = OfflineDemoTraderRepository(
             initialBusinessInfo = BusinessInfo(

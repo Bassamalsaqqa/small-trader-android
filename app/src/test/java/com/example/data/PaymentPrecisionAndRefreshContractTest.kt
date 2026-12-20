@@ -9,6 +9,7 @@ import com.example.data.mobile.merchantread.CustomerStatementEntry
 import com.example.data.mobile.merchantread.LiveCustomerStatement
 import com.example.data.mobile.outbox.CommandStatus
 import com.example.data.mobile.outbox.InMemoryMerchantCommandStore
+import com.example.data.mobile.outbox.MerchantCommandStore
 import com.example.data.mobile.readclient.HttpMethod
 import com.example.data.mobile.readclient.ReadClientTransport
 import com.example.data.mobile.readclient.TransportRequest
@@ -28,7 +29,6 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
-import kotlinx.coroutines.GlobalScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -104,7 +104,7 @@ class PaymentPrecisionAndRefreshContractTest {
         transport: ReadClientTransport,
         baseCurrency: String = "ILS",
         minorUnits: Int = 2,
-        commandStore: InMemoryMerchantCommandStore = InMemoryMerchantCommandStore()
+        commandStore: MerchantCommandStore = InMemoryMerchantCommandStore()
     ): ProductionTraderRepository {
         val apiClient = MobileMerchantApiClient(
             transport = transport,
@@ -158,7 +158,7 @@ class PaymentPrecisionAndRefreshContractTest {
         }
     """.trimIndent()
 
-    private enum class Confirmation { VERIFY, RETRY, DIRECT_WITHOUT_BALANCE }
+    private enum class Confirmation { VERIFY, RETRY, DIRECT_WITHOUT_BALANCE, DIRECT_WITH_BALANCE }
 
     @Test
     fun laterPartyDetailWinsOverDelayedPaymentBalanceIncludingRedaction() = runBlocking {
@@ -182,6 +182,17 @@ class PaymentPrecisionAndRefreshContractTest {
         val release = CountDownLatch(1)
         val detailStarted = CountDownLatch(1)
         val releaseDetail = CountDownLatch(1)
+        val direct = confirmation == Confirmation.DIRECT_WITH_BALANCE
+        val delegate = InMemoryMerchantCommandStore()
+        val store = object : MerchantCommandStore by delegate {
+            override fun markCompleted(companyId: String, commandId: String, responseSnapshotBytes: ByteArray): Boolean {
+                if (direct) {
+                    started.countDown()
+                    check(release.await(10, TimeUnit.SECONDS))
+                }
+                return delegate.markCompleted(companyId, commandId, responseSnapshotBytes)
+            }
+        }
         var ready = false
         val posts = AtomicInteger()
         val details = AtomicInteger()
@@ -202,7 +213,8 @@ class PaymentPrecisionAndRefreshContractTest {
                 return when {
                     request.method == HttpMethod.POST -> {
                         posts.incrementAndGet()
-                        if (confirmation == Confirmation.DIRECT_WITHOUT_BALANCE) TransportResponse(201, emptyMap(), receipt)
+                        if (direct) TransportResponse(201, emptyMap(), receipt.dropLast(1) + ",$old}")
+                        else if (confirmation == Confirmation.DIRECT_WITHOUT_BALANCE) TransportResponse(201, emptyMap(), receipt)
                         else TransportResponse(201, mapOf("Idempotency-Key" to "conflict"), historical)
                     }
                     request.path.endsWith("/receipts/status") && ready -> {
@@ -211,7 +223,7 @@ class PaymentPrecisionAndRefreshContractTest {
                             """{"status":"completed","idempotency_key":"$key","command_type":"$form","result":$historical}""")
                     }
                     request.path.endsWith("/${type}s/$party") -> {
-                        val first = details.incrementAndGet() == 1
+                        val first = details.incrementAndGet() == 1 && !direct
                         if (first) {
                             started.countDown()
                             check(release.await(10, TimeUnit.SECONDS))
@@ -225,7 +237,7 @@ class PaymentPrecisionAndRefreshContractTest {
                     else -> TransportResponse(503, emptyMap(), "{}")
                 }
             }
-        })
+        }, commandStore = store)
         val op = repo.getDraftOperationId(form)
         suspend fun submit(): Result<BigDecimal?> = if (supplier) {
             repo.recordSupplierPayment(party, BigDecimal("80"), "", ownerSession, op, cashAccountA.value, "2026-11-28")
@@ -234,7 +246,7 @@ class PaymentPrecisionAndRefreshContractTest {
             repo.recordCustomerPayment(party, BigDecimal("80"), "", op, cashAccountA.value, "2026-11-28")
                 .map { it.runningBalanceExact }
         }
-        if (confirmation != Confirmation.DIRECT_WITHOUT_BALANCE) {
+        if (!direct && confirmation != Confirmation.DIRECT_WITHOUT_BALANCE) {
             assertTrue(submit().isFailure)
             ready = true
         }
@@ -274,7 +286,7 @@ class PaymentPrecisionAndRefreshContractTest {
         }
         checkDirectory()
         assertEquals(1, posts.get())
-        assertEquals(2, details.get())
+        assertEquals(if (direct) 1 else 2, details.get())
         val beforeReplay = calls.get()
         submit().getOrThrow()
         assertEquals("Local replay must stay offline", beforeReplay, calls.get())
@@ -1309,7 +1321,7 @@ class PaymentPrecisionAndRefreshContractTest {
         }
         val oooRepo = newRepo(oooTransport)
         seedCustomer(oooRepo, Customer(id = customerA.value, nameAr = "زبون", nameEn = "Customer", balanceExact = BigDecimal("100.00")))
-        val getJob = GlobalScope.launch(Dispatchers.IO) { oooRepo.getCustomerDetail(customerA.value) }
+        val getJob = launch(Dispatchers.IO) { oooRepo.getCustomerDetail(customerA.value) }
         assertTrue(getStarted.await(5, TimeUnit.SECONDS))
         val payResult = oooRepo.recordCustomerPayment(
             customerA.value, BigDecimal("30.00"), "newer pay", "op-ooo-pay", cashAccountA.value, "2026-11-28"
@@ -1438,7 +1450,7 @@ class PaymentPrecisionAndRefreshContractTest {
         }
         val oooRepo = newRepo(oooTransport)
         seedSupplier(oooRepo, Supplier(id = supplierA.value, nameAr = "مورد", nameEn = "Sup", balanceOwedExact = BigDecimal("500.00"), advancesExact = BigDecimal("0.00")))
-        val getJob = GlobalScope.launch(Dispatchers.IO) { oooRepo.getSupplierDetail(supplierA.value) }
+        val getJob = launch(Dispatchers.IO) { oooRepo.getSupplierDetail(supplierA.value) }
         assertTrue(getStarted.await(5, TimeUnit.SECONDS))
         assertTrue(
             oooRepo.recordSupplierPayment(

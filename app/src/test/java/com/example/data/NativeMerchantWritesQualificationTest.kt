@@ -2063,6 +2063,7 @@ class NativeMerchantWritesQualificationTest {
     // 18. Stable operation IDs originate in ViewModel and persist across retries
     // -------------------------------------------------------------------------
     @Test
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     fun test18_stableOperationIdsOriginateInViewModelAndPersistAcrossRetries(): Unit = runBlocking {
         val testDispatcher = kotlinx.coroutines.test.UnconfinedTestDispatcher()
         Dispatchers.setMain(testDispatcher)
