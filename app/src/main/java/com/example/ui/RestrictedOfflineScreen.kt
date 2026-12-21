@@ -130,7 +130,7 @@ internal fun RestrictedOfflineScreen(
                     }
                 }
                 if (saved != null && saved.count > 0) {
-                    item { Text(lang.tr("على الجهاز بانتظار التأكيد ⁦${saved.count}⁩", "Saved here, awaiting confirmation ${saved.count}")) }
+                    item { Text(lang.tr("على الجهاز بانتظار التأكيد \u2066${saved.count}\u2069", "Saved here, awaiting confirmation ${saved.count}")) }
                     items(saved.sales) { PendingSaleRow(it, lang) }
                 }
                 item { TextButton(onClick = { leave(onLogout) }, enabled = !busy) { Text(lang.tr("تسجيل الخروج", "Sign out")) } }
@@ -183,7 +183,7 @@ private fun RestrictedCashSale(
         }
         if (queue.count > 0) item {
             OutlinedButton(onClick = { showQueue = !showQueue }, modifier = Modifier.fillMaxWidth()) {
-                Text(lang.tr("المبيعات بانتظار التأكيد ⁦${queue.count}⁩", "Sales awaiting confirmation ${queue.count}"))
+                Text(lang.tr("المبيعات بانتظار التأكيد \u2066${queue.count}\u2069", "Sales awaiting confirmation ${queue.count}"))
             }
         }
         if (showQueue) items(queue.sales) { PendingSaleRow(it, lang) }

@@ -115,13 +115,13 @@ internal fun CreateCatalogProductDialog(
                     Box {
                         OutlinedButton(onClick = { picker = true }, enabled = editable && units.size > 1,
                             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("catalog_create_unit")) {
-                            Text(selected?.let { it.name + " · ⁦" + it.code + "⁩" }
+                            Text(selected?.let { it.name + " · \u2066" + it.code + "\u2069" }
                                 ?: if (pending != null) lang.tr("وحدة الطلب الأصلي لم تعد متاحة", "Original unit no longer listed")
                                 else lang.tr("اختر وحدة البيع", "Choose sale unit"))
                         }
                         DropdownMenu(expanded = picker, onDismissRequest = { picker = false }) {
                             units.forEach { unit ->
-                                DropdownMenuItem(text = { Text(unit.name + " · ⁦" + unit.code + "⁩") },
+                                DropdownMenuItem(text = { Text(unit.name + " · \u2066" + unit.code + "\u2069") },
                                     onClick = { edit(entry.copy(unitId = unit.id)); picker = false })
                             }
                         }
@@ -129,14 +129,14 @@ internal fun CreateCatalogProductDialog(
                     if (validate && selected == null && pending == null) Text(lang.tr("اختر الوحدة", "Select a unit"), color = MaterialTheme.colorScheme.error)
                     OutlinedTextField(priceText, { edit(entry.copy(price = it)) }, Modifier.fillMaxWidth().testTag("catalog_create_price"),
                         enabled = editable, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true,
-                        label = { Text(lang.tr("سعر البيع", "Sale price") + " ⁦$currency⁩") }, isError = validate && price == null)
+                        label = { Text(lang.tr("سعر البيع", "Sale price") + " \u2066$currency\u2069") }, isError = validate && price == null)
                     if (validate && price == null) Text(amountHint, color = MaterialTheme.colorScheme.error)
                     OutlinedTextField(barcode, { if (it.length <= 128) edit(entry.copy(barcode = it)) }, Modifier.fillMaxWidth().testTag("catalog_create_barcode"),
                         enabled = editable, label = { Text(lang.tr("الباركود (اختياري)", "Barcode (optional)")) }, singleLine = true)
                     if (session.canViewCost()) {
                         OutlinedTextField(costText, { edit(entry.copy(cost = it)) }, Modifier.fillMaxWidth().testTag("catalog_create_cost"),
                             enabled = editable, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true,
-                            label = { Text(lang.tr("التكلفة (اختياري)", "Cost (optional)") + " ⁦$currency⁩") }, isError = validate && badCost)
+                            label = { Text(lang.tr("التكلفة (اختياري)", "Cost (optional)") + " \u2066$currency\u2069") }, isError = validate && badCost)
                         if (validate && badCost) Text(amountHint, color = MaterialTheme.colorScheme.error)
                     }
                     OutlinedTextField(if (arabic) en else ar,

@@ -218,16 +218,44 @@ internal class ReviewedReceipt(
         lang.tr(ar.orEmpty(), en.orEmpty()).nonBlank() ?: ar.nonBlank() ?: en.nonBlank()
 }
 
+// ISO offset date-time for display only. Wire validators have different year and offset limits.
+private val documentTimestamp = Regex(
+    """([0-9]{4}|[+][0-9]{5,10}|-[0-9]{4,10})-([0-9]{2})-([0-9]{2})T""" +
+        """((?:[01][0-9]|2[0-3]):[0-5][0-9])(?::([0-5][0-9])(?:\.[0-9]{0,9})?)?""" +
+        """(?:[Zz]|([+-][0-9]{2})(?::([0-5][0-9])(?::([0-5][0-9]))?)?)"""
+)
+
 /** Keep the source offset explicit. A device zone must never change the posting day. */
 internal fun displayDocumentDate(value: String): String {
     if ('T' !in value) return value
-    return try {
-        val time = java.time.OffsetDateTime.parse(value)
-        val zone = if (time.offset.totalSeconds == 0) "UTC" else time.offset.id
-        "${time.toLocalDate()} ${time.toLocalTime().withNano(0)} $zone"
-    } catch (_: java.time.format.DateTimeParseException) {
-        value
+    val match = documentTimestamp.matchEntire(value) ?: return value
+    val (yearText, month, day, clock, seconds, offsetHour, offsetMinute, offsetSecond) = match.destructured
+    val year = yearText.toIntOrNull() ?: return value
+    if (year !in -999999999..999999999 || (year == 0 && yearText.startsWith('-'))) return value
+
+    // Use proleptic Gregorian dates, including year zero, without a calendar cutover.
+    val lastDay = when (month.toInt()) {
+        2 -> if (year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)) 29 else 28
+        4, 6, 9, 11 -> 30
+        1, 3, 5, 7, 8, 10, 12 -> 31
+        else -> return value
     }
+    if (day.toInt() !in 1..lastDay) return value
+
+    val zone = if (offsetHour.isEmpty()) "UTC" else {
+        val hours = offsetHour.drop(1).toInt()
+        val minutes = offsetMinute.ifEmpty { "00" }
+        val suffix = if (offsetSecond.isEmpty() || offsetSecond == "00") "" else ":$offsetSecond"
+        if (hours > 18 || (hours == 18 && (minutes != "00" || suffix.isNotEmpty()))) return value
+        if (hours == 0 && minutes == "00" && suffix.isEmpty()) "UTC" else "$offsetHour:$minutes$suffix"
+    }
+    val dateYear = when {
+        year > 9999 -> "+$year"
+        year < 0 -> "-" + (-year).toString().padStart(4, '0')
+        else -> year.toString().padStart(4, '0')
+    }
+    val time = if (seconds.isEmpty() || seconds == "00") clock else "$clock:$seconds"
+    return "$dateYear-$month-$day $time $zone"
 }
 
 // Only demo invoices have locally assigned invoice numbers. Never upgrade a

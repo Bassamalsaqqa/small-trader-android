@@ -43,6 +43,7 @@ import com.example.model.Customer
 import com.example.model.InvoiceRecord
 import com.example.model.TraderScreen
 import com.example.ui.screens.CustomerDetailScreen
+import com.example.ui.screens.displayDocumentDate
 import com.example.ui.screens.matchingReceiptDetail
 import com.example.data.mobile.contract.ServerUlid
 import com.example.data.mobile.merchantread.HomeBusinessInfo
@@ -166,7 +167,10 @@ class InvoiceDraftPresentationTest {
     @Test fun receiptShare_failureRetryAndCopyArabic() = checkSharing(AppLanguage.AR)
 
     private fun checkSharing(lang: AppLanguage) {
-        val posted = MerchantReadAdapter.toDomainInvoiceRecord(item("12.345678", "posted"))
+        val posted = MerchantReadAdapter.toDomainInvoiceRecord(item("12.345678", "posted")).copy(
+            timestamp = "2026-12-20T00:01:54.604+05:45"
+        )
+        val expectedDate = "2026-12-20 00:01:54 +05:45"
         val state = TraderUiState(activeReceipt = posted, language = lang, isNewlyCompletedSale = true)
         val app = org.robolectric.RuntimeEnvironment.getApplication()
         val clipboard = app.getSystemService(ClipboardManager::class.java)!!
@@ -188,6 +192,7 @@ class InvoiceDraftPresentationTest {
                 }
             }
         }
+        compose.onNodeWithText("\u2066${expectedDate}\u2069").performScrollTo().assertIsDisplayed()
         fun share() {
             compose.onNodeWithTag("share_receipt_button").performScrollTo().performClick()
             compose.waitForIdle()
@@ -210,6 +215,8 @@ class InvoiceDraftPresentationTest {
         assertEquals("text/plain", send.type)
         assertEquals(setOf(Intent.EXTRA_TEXT), send.extras!!.keySet())
         val text = send.getStringExtra(Intent.EXTRA_TEXT)!!
+        val dateLabel = if (lang == AppLanguage.AR) "التاريخ:" else "Date:"
+        assertEquals(listOf("$dateLabel $expectedDate"), text.lines().filter { it.startsWith(dateLabel) })
         assertTrue(text.contains("INV-801"))
         assertTrue(text.contains(lang.tr("فاتورة مبيعات آجلة", "Credit Sales Invoice")))
         val code = requireNotNull(posted.serverInvoiceNumber)
@@ -418,6 +425,92 @@ class InvoiceDraftPresentationTest {
         assertEquals("Draft Customer", receipt.customerNote)
     }
 
+    // Keep the original formatter here as an independent JVM-only reference.
+    private fun legacyDocumentDate(value: String): String {
+        if ('T' !in value) return value
+        return try {
+            val time = java.time.OffsetDateTime.parse(value)
+            val zone = if (time.offset.totalSeconds == 0) "UTC" else time.offset.id
+            "${time.toLocalDate()} ${time.toLocalTime().withNano(0)} $zone"
+        } catch (_: java.time.format.DateTimeParseException) {
+            value
+        }
+    }
+
+    private fun assertDocumentDateParity(input: String) {
+        assertEquals(input, legacyDocumentDate(input), displayDocumentDate(input))
+    }
+
+    @Test
+    fun documentDateKeepsTheSourceDayAndOffsetWithoutRounding() {
+        val cases = mapOf(
+            "2024-02-29T00:01:00.999999999+18:00" to "2024-02-29 00:01 +18:00",
+            "2026-12-31T23:59:59.999999999-18:00" to "2026-12-31 23:59:59 -18:00",
+            "2000-02-29T10:47:54.1+05:45" to "2000-02-29 10:47:54 +05:45",
+            "2026-12-20T10:47:00z" to "2026-12-20 10:47 UTC",
+            "2026-12-20T10:47+00:00" to "2026-12-20 10:47 UTC",
+            "2026-12-20T10:47:54-00:00" to "2026-12-20 10:47:54 UTC",
+            "2026-12-20T10:47-03" to "2026-12-20 10:47 -03:00",
+            "2026-12-20T10:47+00:00:01" to "2026-12-20 10:47 +00:00:01",
+            "2026-12-20T10:47-03:30:00" to "2026-12-20 10:47 -03:30",
+            "0000-02-29T00:00Z" to "0000-02-29 00:00 UTC",
+            "+10000-01-01T00:00Z" to "+10000-01-01 00:00 UTC"
+        )
+        cases.forEach { (input, expected) -> assertEquals(input, expected, displayDocumentDate(input)) }
+
+        val dates = listOf(
+            "-999999999-01-01", "-0400-02-29", "0001-01-01", "1500-02-28",
+            "1582-10-10", "2024-04-30", "9999-12-31", "+999999999-12-31"
+        )
+        val clocks = listOf("00:00", "01:02:00.9", "12:34:05.", "23:59:59.123456789")
+        val offsets = listOf("Z", "z", "-00", "+18", "-18:00:00", "+00:30", "-00:00:01", "+17:59:59")
+        for (date in dates) {
+            for (clock in clocks) {
+                for (offset in offsets) assertDocumentDateParity("${date}T$clock$offset")
+            }
+        }
+    }
+
+    @Test
+    fun documentDateLeavesInvalidOrUnzonedInputIntact() {
+        listOf(
+            "2026-12-20", "2026-12-20 10:47", "2026-12-20T10:47:54", "2026-12-20t10:47:54Z",
+            "2026-02-29T10:47:54Z", "1900-02-29T10:47:54Z", "2026-04-31T10:47:54Z",
+            "2026-00-01T10:47:54Z", "2026-01-00T10:47:54Z", "2026-12-20T24:00:00Z",
+            "2026-12-20T10:60:00Z", "2026-12-20T10:47:60Z", "2026-12-20T10:47.1Z",
+            "2026-12-20T10:47:54.1234567890Z", "2026-12-20T10:47:54Z trailing",
+            "2026-12-20T10:47:54+18:01", "2026-12-20T10:47:54-18:00:01",
+            "2026-12-20T10:47:54+19:00", "2026-12-20T10:47:54-03:60",
+            "2026-12-20T10:47:54+02:00:60", "2026-12-20T10:47:54+0530",
+            "-0000-01-01T00:00Z", "+1000000000-01-01T00:00Z"
+        ).forEach { input -> assertEquals(input, input, displayDocumentDate(input)) }
+
+        // Let the original parser decide which signed or padded years are accepted.
+        for (year in listOf(
+            "999", "10000", "+0000", "+00000", "+0000000001", "-0000000001",
+            "-00000", "-0100", "-0001", "-10000", "-1000000000", "+00000000001"
+        )) {
+            for (day in listOf("28", "29")) assertDocumentDateParity("$year-02-${day}T01:02Z")
+        }
+        for (date in listOf("1500-02-29", "2024-11-31", "2024-13-01", "2024-1-01", " 2024-01-01")) {
+            assertDocumentDateParity("${date}T12:34Z")
+        }
+        for (clock in listOf("1:02", "01:2", "01:02:", "01:02:3", "01:02:03,4", "23:59:60", "24:00")) {
+            assertDocumentDateParity("2024-01-01T${clock}Z")
+        }
+        for (sign in listOf("+", "-")) {
+            for (offset in listOf("1", "01:", "01:2", "01:02:", "010203", "00:60", "17:59:60", "18:00:01", "24")) {
+                assertDocumentDateParity("2024-01-01T12:34$sign$offset")
+            }
+        }
+        for (separator in listOf("t", " ", "TT", "")) {
+            assertDocumentDateParity("2024-01-01${separator}12:34Z")
+        }
+        for (suffix in listOf("", "Z ", "Z\n", "Z[UTC]", "+00:00Z")) {
+            assertDocumentDateParity("2024-01-01T12:34$suffix")
+        }
+    }
+
     @Test
     fun serverReceiptDoesNotInventMissingContactOrTender() {
         val invoice = MerchantReadAdapter.toDomainInvoiceRecord(item("12.345678", "posted")).copy(
@@ -438,7 +531,7 @@ class InvoiceDraftPresentationTest {
         compose.onNodeWithTag("copy_receipt_text_button").performScrollTo().performClick()
         compose.waitForIdle()
         val text = clipboard.primaryClip!!.getItemAt(0).text.toString()
-        assertTrue(text.contains("2026-12-20 10:47:54 UTC"))
+        assertEquals(listOf("Date: 2026-12-20 10:47:54 UTC"), text.lines().filter { it.startsWith("Date:") })
         assertFalse(text.contains("•"))
         assertFalse(text.lineSequence().any { it.endsWith(": ") })
         assertFalse(text.contains("Cash Tendered: 0.00"))

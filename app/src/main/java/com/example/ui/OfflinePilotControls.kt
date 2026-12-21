@@ -57,7 +57,7 @@ internal fun OfflinePilotControls(repository: ProductionTraderRepository, viewMo
         state.offlineQueueUnavailable -> lang.tr("تعذّر قراءة المبيعات", "Queue unavailable")
         queue == null -> lang.tr("جارٍ التحقق…", "Checking…")
         queue.count == 0 -> lang.tr("البيع دون اتصال", "Offline sales")
-        else -> lang.tr("بانتظار التأكيد ⁦${queue.count}⁩", "Awaiting confirmation ${queue.count}")
+        else -> lang.tr("بانتظار التأكيد \u2066${queue.count}\u2069", "Awaiting confirmation ${queue.count}")
     }
     TextButton(
         onClick = { open = true; viewModel.refreshOfflineLeaseState() },
@@ -114,7 +114,7 @@ internal fun OfflinePilotControls(repository: ProductionTraderRepository, viewMo
                 }
                 if (state.offlineConfirmedCount > 0 && queue != null && !busy) item {
                     Text(lang.tr(
-                        "تأكّد تسجيل ⁦${state.offlineConfirmedCount}⁩ من المبيعات. راجع الفواتير في المبيعات.",
+                        "تأكّد تسجيل \u2066${state.offlineConfirmedCount}\u2069 من المبيعات. راجع الفواتير في المبيعات.",
                         "Sales confirmed: ${state.offlineConfirmedCount}. Review the invoices in Sales."
                     ), modifier = Modifier.testTag("offline_confirmed"))
                 }
@@ -184,7 +184,7 @@ internal fun LeaseExpiry(lease: OfflineSaleLease, lang: AppLanguage) {
             SimpleDateFormat("yyyy-MM-dd HH:mm z", Locale.US).format(Date(it))
         } ?: lease.expiresAt
     }
-    Text(lang.tr("انتهاء إذن البيع ⁦$expiry⁩", "Offline access expires $expiry"))
+    Text(lang.tr("انتهاء إذن البيع \u2066$expiry\u2069", "Offline access expires $expiry"))
 }
 
 /** Use the capabilities delivered with the callback. A synchronous query inside

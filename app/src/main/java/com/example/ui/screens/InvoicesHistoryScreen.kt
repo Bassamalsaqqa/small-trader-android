@@ -152,7 +152,7 @@ internal fun InvoicesHistoryScreen(
                     FilterChip(
                         selected = controls.filter == filter,
                         onClick = { controls.select(filter) },
-                        label = { Text(lang.tr(filter.ar, filter.en) + " (⁦$count⁩)") },
+                        label = { Text(lang.tr(filter.ar, filter.en) + " (\u2066$count\u2069)") },
                         modifier = Modifier.heightIn(min = 48.dp).testTag("invoice_filter_${filter.name}")
                     )
                 }

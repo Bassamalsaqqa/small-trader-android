@@ -138,7 +138,7 @@ fun HomeScreen(
                             style = MaterialTheme.typography.bodyMedium)
                         Text(sales ?: "—", Modifier.testTag("home_sales_total"), style = MaterialTheme.typography.headlineLarge,
                             fontWeight = FontWeight.Bold)
-                        if (count != null) Text(lang.tr("عدد الفواتير ⁦$count⁩", "$count invoices"))
+                        if (count != null) Text(lang.tr("عدد الفواتير \u2066$count\u2069", "$count invoices"))
                         if (expanded) {
                             HorizontalDivider()
                             if (demo) {
@@ -282,7 +282,7 @@ internal fun RecentInvoiceRow(invoice: InvoiceRecord, lang: AppLanguage, onClick
     ) {
         HomeAmount(invoice.customerNote.ifBlank { reference }, money(invoice.netTotalExact))
         val info = listOfNotNull(reference.takeIf { invoice.customerNote.isNotBlank() }, date.takeIf { it.isNotBlank() })
-        if (info.isNotEmpty()) Text(info.joinToString(" · ") { "⁦$it⁩" }, style = MaterialTheme.typography.bodyMedium)
+        if (info.isNotEmpty()) Text(info.joinToString(" · ") { "\u2066$it\u2069" }, style = MaterialTheme.typography.bodyMedium)
         Text(status, style = MaterialTheme.typography.bodyMedium)
         if (amounts.documentLifecycle == ReceiptDocumentLifecycle.POSTED || demo && invoice.outboxStatus == null && amounts.canIssueDocument) {
             if (!amounts.isVoid && (amounts.isPartial || amounts.hasReturns || amounts.remainingDueExact.signum() > 0)) {

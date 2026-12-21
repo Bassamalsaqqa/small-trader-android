@@ -116,7 +116,7 @@ fun ReceiptScreen(
                         Text("${it.productName} (${WesternFormatters.formatQuantity(it.quantity)}×)",
                             style = MaterialTheme.typography.bodyMedium)
                     }
-                    if (doc.lines.size > 3) Text(lang.tr("و⁦${doc.lines.size - 3}⁩ أصناف أخرى", "And ${doc.lines.size - 3} more items"))
+                    if (doc.lines.size > 3) Text(lang.tr("و\u2066${doc.lines.size - 3}\u2069 أصناف أخرى", "And ${doc.lines.size - 3} more items"))
                 }
                 OutlinedButton(
                     onClick = { expanded = !expanded },
@@ -197,7 +197,7 @@ private fun ReceiptSummary(state: TraderUiState, doc: ReviewedReceipt, receipt: 
             Text(doc.number, modifier = Modifier.testTag(if (doc.provisional) "provisional_sale_reference" else "receipt_number"),
                 style = MaterialTheme.typography.titleMedium)
             if (doc.customer.isNotBlank()) Text(lang.tr("الزبون", "Customer") + ": " + doc.customer)
-            if (doc.date.isNotBlank()) Text("⁦${doc.date}⁩", style = MaterialTheme.typography.bodyMedium)
+            if (doc.date.isNotBlank()) Text("\u2066${doc.date}\u2069", style = MaterialTheme.typography.bodyMedium)
             HorizontalDivider(Modifier.padding(vertical = 4.dp))
             @Composable fun line(label: String, value: BigDecimal, key: Boolean = false, total: Boolean = false) {
                 ReceiptAmount(label, WesternFormatters.formatReceiptMoneyBidi(value, a.txCurrency, lang), key, total)
@@ -254,12 +254,12 @@ private fun ReceiptPaper(doc: ReviewedReceipt, lang: AppLanguage, widthMm: Int) 
             doc.summaryNotice?.let { Text(it, Modifier.testTag("paper_summary_notice")) }
             if (doc.storeName.isNotBlank()) Text(doc.storeName, style = MaterialTheme.typography.titleLarge)
             if (doc.contact.isNotBlank()) Text(doc.contact)
-            if (doc.taxNumber.isNotBlank()) Text(lang.tr("الرقم الضريبي", "Tax number") + ": ⁦${doc.taxNumber}⁩")
+            if (doc.taxNumber.isNotBlank()) Text(lang.tr("الرقم الضريبي", "Tax number") + ": \u2066${doc.taxNumber}\u2069")
             HorizontalDivider()
             Text(doc.title, style = MaterialTheme.typography.titleMedium)
             Text(doc.number)
             doc.delivery?.let { Text(it) }
-            if (doc.date.isNotBlank()) Text("⁦${doc.date}⁩")
+            if (doc.date.isNotBlank()) Text("\u2066${doc.date}\u2069")
             if (doc.customer.isNotBlank()) Text(doc.customer)
             if (doc.cashier.isNotBlank()) Text(lang.tr("الكاشير", "Cashier") + ": " + doc.cashier)
             HorizontalDivider()
@@ -268,13 +268,13 @@ private fun ReceiptPaper(doc: ReviewedReceipt, lang: AppLanguage, widthMm: Int) 
                 Text("${index + 1}. ${row.productName}", fontWeight = FontWeight.SemiBold)
                 val price = WesternFormatters.formatReceiptMoneyBidi(row.unitPrice, doc.amounts.txCurrency, lang)
                 val amount = WesternFormatters.formatReceiptMoneyBidi(row.lineTotal, doc.amounts.txCurrency, lang)
-                Text("⁦${WesternFormatters.formatQuantity(row.quantity)}⁩${row.unitSuffix} × $price = $amount")
+                Text("\u2066${WesternFormatters.formatQuantity(row.quantity)}\u2069${row.unitSuffix} × $price = $amount")
             }
             if (doc.lines.isNotEmpty()) HorizontalDivider()
             doc.footer.lineSequence().filter { it.isNotBlank() }.forEach { line ->
                 val label = line.substringBefore(": ")
                 val value = line.substringAfter(": ")
-                Text("$label: ⁨$value⁩")
+                Text("$label: \u2068$value\u2069")
             }
         }
     }

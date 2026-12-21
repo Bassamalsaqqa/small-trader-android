@@ -65,7 +65,7 @@ fun FinancialReportsScreen(
         if (sales != null) item("sales") {
             ReportSection(lang.tr("فواتير البيع قبل المرتجعات", "Sales before returns"), home.today) {
                 ReportValue(money(sales, currency), "reports_today_sales_total")
-                home.salesTodayCount?.let { Text(lang.tr("عدد الفواتير ⁦$it⁩", "$it invoices")) }
+                home.salesTodayCount?.let { Text(lang.tr("عدد الفواتير \u2066$it\u2069", "$it invoices")) }
             }
         }
         if (shift != null) item("cash") {
@@ -132,7 +132,7 @@ internal fun ReportSection(title: String, date: String? = null, content: @Compos
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(title, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge,
             fontWeight = FontWeight.Bold)
-        date?.let { Text("⁦$it⁩", style = MaterialTheme.typography.bodyMedium) }
+        date?.let { Text("\u2066$it\u2069", style = MaterialTheme.typography.bodyMedium) }
         content()
         HorizontalDivider(Modifier.padding(top = 8.dp))
     }
@@ -181,7 +181,7 @@ private fun CashCount(state: TraderUiState, open: (Boolean) -> Unit) {
                 Modifier.testTag("shift_cash_variance_text"))
             Text(lang.tr("النقد المعدود", "Counted cash") + " " +
                 WesternFormatters.formatReceiptMoneyBidi(last.countedCash, last.currency, lang))
-            Text("⁦${last.shiftDate}⁩", style = MaterialTheme.typography.bodyMedium)
+            Text("\u2066${last.shiftDate}\u2069", style = MaterialTheme.typography.bodyMedium)
         }
         Text(lang.tr("العدّ لا يغيّر رصيد الصندوق.", "A count doesn’t change the drawer balance."))
         if (last?.isShiftClosed != true && (recovering || shift == null || shift.expectedCash != null)) {
