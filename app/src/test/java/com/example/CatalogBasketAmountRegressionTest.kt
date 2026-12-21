@@ -58,8 +58,24 @@ class CatalogBasketAmountRegressionTest {
     fun missingUnitIdsCannotTurnDifferentLineUnitsIntoOneCatalogQuantity() {
         val kg = product.copy(productUnitId = null, unitAr = "كغم", unitEn = "kg")
         val pc = kg.copy(unitAr = "قطعة", unitEn = "pc")
-        render(AppLanguage.EN, listOf(BasketItem(kg, 2), BasketItem(pc, 3)))
+        val state = TraderUiState(language = AppLanguage.EN, products = listOf(kg),
+            basket = listOf(BasketItem(kg, 2), BasketItem(pc, 3)))
+        val current = render(state)
         compose.onNodeWithTag("qty_product_${product.id}", useUnmergedTree = true).assertTextContains("2 lines")
+        val decrease = compose.onNodeWithTag("dec_product_${product.id}", useUnmergedTree = true)
+        decrease.assertIsNotEnabled()
+        compose.runOnIdle { current.value = state.copy(basket = listOf(BasketItem(pc, 3))) }
+        decrease.assertIsNotEnabled()
+    }
+
+    @Test
+    fun sameUnitWithDifferentPricesRequiresChoosingALineInTheBasket() {
+        render(AppLanguage.AR, listOf(
+            BasketItem(product, 2),
+            BasketItem(product, BigDecimal("7"), unitPriceExact = BigDecimal("35.00"))
+        ))
+        compose.onNodeWithTag("qty_product_${product.id}", useUnmergedTree = true).assertTextContains("سطران")
+        compose.onNodeWithTag("dec_product_${product.id}", useUnmergedTree = true).assertIsNotEnabled()
     }
 
     @Test

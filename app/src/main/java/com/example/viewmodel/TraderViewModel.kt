@@ -2160,11 +2160,8 @@ class TraderViewModel(
         if (!ensureActiveScope()) return
         if (_uiState.value.isPaymentUnverifiedHold || _uiState.value.isSubmittingSale) return
         _uiState.update { state ->
-            val catalogProduct = state.products.firstOrNull { it.id == productId }
-            val targetIdx = (catalogProduct?.let { prod ->
-                state.basket.indexOfLast { matchesCatalogLineEconomics(it, prod) }
-            } ?: -1).takeIf { it >= 0 } ?: state.basket.indexOfLast { it.product.id == productId }
-            decrementBasketLineAt(state, targetIdx)
+            val target = state.catalogDecrementTarget(productId) ?: return@update state
+            decrementBasketLineAt(state, state.basket.indexOf(target))
         }
     }
 
@@ -2377,7 +2374,8 @@ class TraderViewModel(
         if (afterState.isBannerError || afterState.basketBaseDemandExact(productInCatalog.id) <= demandBefore) {
             return
         }
-        val matchingLine = afterState.basket.lastOrNull { matchesCatalogLineEconomics(it, productInCatalog) }
+        val matchingLine = afterState.basket.singleCatalogLine(productInCatalog)
+            ?.takeIf { matchesCatalogLineEconomics(it, productInCatalog) }
         val currencyCode = afterState.businessInfo.defaultCurrency
         val priceFormatted = if (productInCatalog.priceExact != null) {
             StitchBidiUtils.formatHumanMoney2dp(productInCatalog.priceExact, currencyCode, afterState.language)

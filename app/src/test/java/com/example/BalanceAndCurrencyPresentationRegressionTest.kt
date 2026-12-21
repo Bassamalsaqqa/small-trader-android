@@ -1366,10 +1366,11 @@ class BalanceAndCurrencyPresentationRegressionTest {
             cashInputText = "10"
         )
         assertFalse("10.00 tender must NOT satisfy 10.001 basket", state.isCashSufficient)
+        val tender = androidx.compose.runtime.mutableStateOf("10")
         composeTestRule.setContent {
             SmallTraderTheme(darkTheme = false, isRtl = false) {
                 CashPaymentScreen(
-                    state = state,
+                    state = state.copy(cashInputText = tender.value),
                     onSetExactAmount = {},
                     onSelectDenomination = {},
                     onCompleteSale = {}
@@ -1379,10 +1380,15 @@ class BalanceAndCurrencyPresentationRegressionTest {
         composeTestRule.onNodeWithTag("cash_bill_10").performScrollTo().assertIsDisplayed()
         composeTestRule.onNodeWithTag("cash_bill_20").performScrollTo().assertIsDisplayed()
         composeTestRule.onNodeWithTag("payment_total_due_text").assertTextContains("10.00 JOD", substring = true)
-        composeTestRule.onNodeWithTag("cash_exact_button").performScrollTo().assertTextContains("10.00 JOD", substring = true)
-        composeTestRule.onNodeWithTag("payment_change_due_text").performScrollTo().assertTextContains("< 0.01 JOD", substring = true)
-        composeTestRule.onNodeWithTag("complete_sale_button").assertIsNotEnabled().assertTextContains("10.00 JOD", substring = true)
-        composeTestRule.onNodeWithTag("cash_collection_unrepresentable_warning").performScrollTo().assertIsDisplayed()
+        for (amount in listOf("10", "10.01")) {
+            composeTestRule.runOnIdle { tender.value = amount }
+            composeTestRule.onNodeWithTag("cash_collection_unrepresentable_warning").performScrollTo().assertIsDisplayed()
+            composeTestRule.onNodeWithTag("cash_exact_button").assertDoesNotExist()
+            composeTestRule.onNodeWithTag("recover_exact_cash_button").assertDoesNotExist()
+            composeTestRule.onNodeWithTag("payment_change_due_text").assertDoesNotExist()
+            composeTestRule.onNodeWithText("Short").assertDoesNotExist()
+            composeTestRule.onNodeWithTag("complete_sale_button").assertIsNotEnabled().assertTextContains("10.00 JOD", substring = true)
+        }
     }
 
     @Test

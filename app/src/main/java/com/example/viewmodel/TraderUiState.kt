@@ -387,6 +387,11 @@ data class TraderUiState(
             selectedCategory
         }
 
+    internal fun catalogDecrementTarget(productId: String): BasketItem? {
+        val product = effectiveProductSearchSource(searchQuery).singleOrNull { it.id == productId } ?: return null
+        return basket.singleCatalogLine(product)
+    }
+
     private fun effectiveProductSearchSource(currentQuery: String): List<Product> {
         if (isScopeInvalidated) return emptyList()
         val trimmedCurrent = currentQuery.trim()
@@ -589,11 +594,11 @@ data class TraderUiState(
     val hasUnresolvedSaleTax: Boolean
         get() = basket.any { it.product.saleCurrencyMinorUnits != null && !it.hasResolvedTax }
 
+    internal val cashTotalFitsEntry: Boolean
+        get() = PaymentDecimalConsistency.fitsCashEntry(basketNetTotalExact, businessInfo.defaultCurrencyMinorUnits)
+
     val isCashCollectionUnrepresentable: Boolean
-        get() = basket.isNotEmpty() && (
-            !PaymentDecimalConsistency.fitsCashEntry(basketNetTotalExact, businessInfo.defaultCurrencyMinorUnits) ||
-            hasInvalidTender
-        )
+        get() = basket.isNotEmpty() && (!cashTotalFitsEntry || hasInvalidTender)
 
     val isCashSufficient: Boolean
         get() = basket.isNotEmpty() && !isCashCollectionUnrepresentable && cashTenderedExact >= basketNetTotalExact
@@ -1081,6 +1086,20 @@ data class ScopedProductAvailability(
     val isStockTracked: Boolean,
     val availableQuantityExact: BigDecimal
 )
+
+// A product-level action cannot choose between lines, even with the same unit and price.
+internal fun List<BasketItem>.singleCatalogLine(catalog: Product): BasketItem? {
+    if (catalog.id.isBlank() || catalog.conversionToBaseExact.signum() <= 0) return null
+    val line = singleOrNull { it.product.id == catalog.id } ?: return null
+    val unit = line.product
+    if (unit.productUnitId != catalog.productUnitId ||
+        unit.conversionToBaseExact.compareTo(catalog.conversionToBaseExact) != 0) return null
+    // Legacy demo products have no unit ID. Require matching labels in both languages.
+    if (catalog.productUnitId.isNullOrBlank() &&
+        (unit.unitAr != catalog.unitAr || unit.unitEn != catalog.unitEn ||
+            (unit.unitAr.isBlank() && unit.unitEn.isBlank()))) return null
+    return line
+}
 
 internal fun Product.normalizedConversionToBase(): BigDecimal =
     conversionToBaseExact.takeIf { it > BigDecimal.ZERO } ?: BigDecimal.ONE

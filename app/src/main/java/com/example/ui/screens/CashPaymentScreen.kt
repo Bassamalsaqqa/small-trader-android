@@ -438,6 +438,7 @@ fun CashPaymentScreen(
             // 3. CASH MODE: Tender Entry, Banknote Chips, Change/Shortfall Panel & Keypad
             // =========================================================================
             if (paymentMode == PaymentMode.CASH) {
+                val cashTotalFitsEntry = state.cashTotalFitsEntry
                 StitchCard(
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth()
@@ -535,8 +536,8 @@ fun CashPaymentScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
 
-                        // Exact Match Preset Button (Prefills exact net due)
-                        Surface(
+                        // A mistyped tender can still be replaced when the total fits cash entry.
+                        if (cashTotalFitsEntry) Surface(
                             onClick = {
                                 onSetExactAmount()
                                 focusManager.clearFocus()
@@ -722,7 +723,7 @@ fun CashPaymentScreen(
                             }
                         }
                     }
-                } else if (!state.hasInvalidTender) {
+                } else if (!state.hasInvalidTender && cashTotalFitsEntry) {
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = financial.warningContainer,

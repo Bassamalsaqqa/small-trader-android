@@ -114,6 +114,9 @@ class Phase2FollowOnUiRegressionTest {
         }
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("cash_collection_unrepresentable_warning").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("ناقص").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("recover_exact_cash_button").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("cash_exact_button").assertDoesNotExist()
         assertEquals("Must NOT leak raw 10.001 in CashPaymentScreen", 0, composeTestRule.onAllNodesWithText("10.001", substring = true).fetchSemanticsNodes().size)
         assertTrue(composeTestRule.onAllNodesWithText("\u206610.00 JOD\u2069", substring = true).fetchSemanticsNodes().isNotEmpty())
 
@@ -167,6 +170,8 @@ class Phase2FollowOnUiRegressionTest {
         }
         composeTestRule.onNodeWithText(lang.tr("كم استلمت؟", "How much did you receive?")).performScrollTo().assertIsDisplayed()
         enter("8")
+        composeTestRule.onNodeWithTag("cash_exact_button").assertIsEnabled()
+        composeTestRule.onNodeWithTag("recover_exact_cash_button").assertIsEnabled()
         composeTestRule.onNodeWithText(short).performScrollTo().assertIsDisplayed()
         amount.performScrollTo().assertIsDisplayed().assertTextContains("\u20662.00 ₪\u2069")
         submit.assertIsNotEnabled()
@@ -192,7 +197,7 @@ class Phase2FollowOnUiRegressionTest {
         assertTrue("Shortfall message must wrap 0.01 JOD in LTR isolates: $err", err.contains("\u20660.01 JOD\u2069"))
         assertTrue("Full total must wrap 10.00 JOD in LTR isolates: $err", err.contains("\u206610.00 JOD\u2069"))
 
-        // Sub-cent (< 0.005) collect-full message on CashPaymentScreen when net total = 0.001 JOD
+        // A sub-cent total needs a warning, even with no tender entered.
         val itemTemplate = vm.uiState.value.basket.first()
         val screenState = TraderUiState(
             language = AppLanguage.EN,
@@ -212,7 +217,12 @@ class Phase2FollowOnUiRegressionTest {
             }
         }
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText("Collect full amount (\u2066< 0.01 JOD\u2069) to complete cash sale").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("cash_collection_unrepresentable_warning").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("Net amount (\u2066< 0.01 JOD\u2069)", substring = true).assertExists()
+        composeTestRule.onNodeWithText("Collect full amount", substring = true).assertDoesNotExist()
+        composeTestRule.onNodeWithTag("payment_change_due_text").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("recover_exact_cash_button").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("cash_exact_button").assertDoesNotExist()
     }
 
     @Test

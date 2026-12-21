@@ -62,6 +62,7 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -121,6 +122,7 @@ import com.example.viewmodel.ReadStatus
 import com.example.viewmodel.ScopedProductAvailability
 import com.example.viewmodel.TraderUiState
 import com.example.viewmodel.maxUnitQuantityForBaseStock
+import com.example.viewmodel.singleCatalogLine
 
 /**
  * Rebuilt Native New Sale (POS) Catalog Screen for Small Trader (التاجر الصغير).
@@ -357,9 +359,8 @@ private fun PosCatalogResultsBody(
                     availableStockExact = availability.availableQuantityExact,
                     lang = lang,
                     isDarkTheme = state.isDarkTheme,
-                    singleLineQuantity = selectedLines.singleOrNull()?.quantity,
+                    singleLineQuantity = selectedLines.singleCatalogLine(product)?.quantity,
                     selectedLineCount = selectedLines.size,
-                    hasMixedPackaging = selectedLines.map { it.product.productUnitId to it.product.conversionToBaseExact }.distinct().size > 1,
                     pendingAmount = selectedLines.pendingAmount(),
                     baseDemandExact = selectedLines.fold(BigDecimal.ZERO) { total, item ->
                         total + item.quantity.multiply(item.product.conversionToBaseExact)
@@ -913,7 +914,6 @@ private fun ProductSaleCatalogRow(
     isDarkTheme: Boolean,
     singleLineQuantity: BigDecimal?,
     selectedLineCount: Int,
-    hasMixedPackaging: Boolean,
     pendingAmount: PendingAmount?,
     baseDemandExact: BigDecimal,
     basketTotalExact: BigDecimal,
@@ -1155,7 +1155,7 @@ private fun ProductSaleCatalogRow(
                     ) {
                         IconButton(
                             onClick = onDecrement,
-                            enabled = !hasMixedPackaging,
+                            enabled = singleLineQuantity != null,
                             modifier = Modifier
                                 .size(48.dp)
                                 .testTag("dec_product_${product.id}")
@@ -1166,11 +1166,13 @@ private fun ProductSaleCatalogRow(
                                 } else {
                                     Icons.Default.Remove
                                 },
-                                contentDescription = if (hasMixedPackaging) lang.tr("عدّل كميات الوحدات في السلة", "Edit packaging quantities in basket") else lang.tr("إنقاص", "Decrease"),
-                                tint = if (removesLine) {
-                                    MaterialTheme.colorScheme.error
-                                } else {
-                                    MaterialTheme.colorScheme.onSurface
+                                contentDescription = if (singleLineQuantity == null) {
+                                    lang.tr("عدّل الكمية في السلة", "Edit quantity in basket")
+                                } else lang.tr("إنقاص", "Decrease"),
+                                tint = when {
+                                    singleLineQuantity == null -> LocalContentColor.current
+                                    removesLine -> MaterialTheme.colorScheme.error
+                                    else -> MaterialTheme.colorScheme.onSurface
                                 },
                                 modifier = Modifier.size(18.dp)
                             )
