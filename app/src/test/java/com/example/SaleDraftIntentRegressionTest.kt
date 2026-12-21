@@ -44,7 +44,14 @@ class SaleDraftIntentRegressionTest {
         val demo = OfflineDemoTraderRepository()
         val serverItems = LinkedHashMap<String, ProductCatalogItem>()
         val repo = object : TraderRepository by demo {
-            override fun getCurrentSession() = demo.getCurrentSession().copy(isDemoSession = !production)
+            override fun getCurrentSession(): UserSession {
+                val session = demo.getCurrentSession()
+                if (!production) return session
+                return session.copy(
+                    isDemoSession = false,
+                    permissions = setOf("sales.invoice.create", "customers.view")
+                )
+            }
             override fun activeWarehouseId(): String? = if (production) warehouseUlid.value else null
             override fun activeWarehouseName(): String? = if (production) "Main Warehouse" else null
             override fun currentAuthScopeSnapshot(): CurrentAuthScope? = if (production) {
@@ -190,9 +197,18 @@ class SaleDraftIntentRegressionTest {
             assertEquals("0.001", h.vm.uiState.value.customDiscountText)
             assertTrue(h.vm.uiState.value.hasUnsupportedProductionDiscount)
             val invoices = h.vm.uiState.value.invoices
+            assertNull(h.vm.uiState.value.checkoutErrorMessage)
             h.vm.completeCashSale()
-            assertEquals(invoices, h.vm.uiState.value.invoices)
-            assertNotNull(h.vm.uiState.value.checkoutErrorMessage)
+            val blocked = h.vm.uiState.value
+            assertEquals(invoices, blocked.invoices)
+            assertEquals(
+                "Discounts are not supported in the current POS version — please remove the discount to proceed",
+                blocked.checkoutErrorEn
+            )
+            assertEquals(
+                "الخصومات غير مدعومة في إصدار نقطة البيع الحالي — يرجى إزالة الخصم للمتابعة",
+                blocked.checkoutErrorMessage
+            )
         }
     }
 

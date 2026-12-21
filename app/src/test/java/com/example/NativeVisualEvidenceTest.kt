@@ -1,6 +1,15 @@
 package com.example
 
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.assertHasClickAction
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToKey
 
 import androidx.compose.ui.test.assertIsDisplayed
 
@@ -587,44 +596,62 @@ class NativeVisualEvidenceTest {
         captureViewToPng("16_full_app_home_360dp_font2_stress.png")
         composeTestRule.onNodeWithTag("hero_new_sale_button").assertIsDisplayed()
 
-        // Explicit text bounds & overflow assertions for adaptive 2.0x Home KPI header & full date:
-        composeTestRule.onNodeWithTag("home_reports_button").assertExists()
-        // The Reports card can exceed the viewport at 2x. Scroll directly to its header action.
-        composeTestRule.onNodeWithTag("home_kpi_reports_action", useUnmergedTree = true).performScrollTo()
-        composeTestRule.onNodeWithTag("home_reports_button").assertIsDisplayed()
+        val home = composeTestRule.onNodeWithTag("home_screen_list")
+        home.performScrollToKey("today")
+        val viewport = home.getBoundsInRoot()
 
-        composeTestRule.onNodeWithTag("home_date_text", useUnmergedTree = true).assertExists()
-        composeTestRule.onNodeWithTag("home_date_text", useUnmergedTree = true).assertIsDisplayed()
-
-        val dateBounds = composeTestRule.onNodeWithTag("home_date_text", useUnmergedTree = true).getBoundsInRoot()
-        assertTrue("Date text right bound must be within 360dp screen width (was ${dateBounds.right})", dateBounds.right <= 360.dp)
-        assertTrue("Date text left bound must be non-negative (was ${dateBounds.left})", dateBounds.left >= 0.dp)
-
-        // Verify date layout has no visual overflow or clipping under 2.0x font scaling:
-        val nodeConfig = composeTestRule.onNodeWithTag("home_date_text", useUnmergedTree = true).fetchSemanticsNode().config
-        if (nodeConfig.contains(SemanticsActions.GetTextLayoutResult)) {
-            val dateLayoutResults = mutableListOf<TextLayoutResult>()
-            nodeConfig[SemanticsActions.GetTextLayoutResult].action?.invoke(dateLayoutResults)
-            if (dateLayoutResults.isNotEmpty()) {
-                val layout = dateLayoutResults[0]
-                org.junit.Assert.assertFalse(
-                    "Home date text must not have visual overflow under 2.0x font scaling",
-                    layout.hasVisualOverflow
-                )
-            }
+        fun assertFullyVisible(name: String, node: SemanticsNodeInteraction) {
+            node.assertIsDisplayed()
+            val bounds = node.getUnclippedBoundsInRoot()
+            assertEquals("$name is clipped", bounds, node.getBoundsInRoot())
+            assertTrue(
+                "$name must fit inside Home $viewport and the 360 × 780dp screen, got $bounds",
+                bounds.left >= viewport.left && bounds.top >= viewport.top &&
+                    bounds.right <= viewport.right && bounds.bottom <= viewport.bottom &&
+                    bounds.left >= 0.dp && bounds.top >= 0.dp &&
+                    bounds.right <= 360.dp && bounds.bottom <= 780.dp
+            )
         }
 
-        // Verify Reports action and KPI header title on narrow 360dp screen:
-        composeTestRule.onNodeWithTag("home_kpi_title_text", useUnmergedTree = true).assertIsDisplayed()
-        composeTestRule.onNodeWithTag("home_kpi_reports_action", useUnmergedTree = true).assertIsDisplayed()
+        fun assertFullText(name: String, node: SemanticsNodeInteraction, expected: String) {
+            assertFullyVisible(name, node)
+            val results = mutableListOf<TextLayoutResult>()
+            node.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(results) }
+            assertEquals("$name must expose its text layout", 1, results.size)
+            val layout = results.single()
+            assertEquals(name, expected, layout.layoutInput.text.text)
+            assertEquals("$name font scale", 2f, layout.layoutInput.density.fontScale, 0f)
+            assertFalse(
+                "$name overflows at ${layout.size}, " +
+                    "paragraph ${layout.multiParagraph.width} × ${layout.multiParagraph.height}, " +
+                    "lines ${layout.lineCount}, constraints ${layout.layoutInput.constraints}, " +
+                    "width ${layout.didOverflowWidth}, height ${layout.didOverflowHeight}",
+                layout.hasVisualOverflow
+            )
+            assertFalse("$name is truncated", (0 until layout.lineCount).any { layout.isLineEllipsized(it) })
+        }
 
-        val kpiTitleBounds = composeTestRule.onNodeWithTag("home_kpi_title_text", useUnmergedTree = true).getBoundsInRoot()
-        val reportsActionBounds = composeTestRule.onNodeWithTag("home_kpi_reports_action", useUnmergedTree = true).getBoundsInRoot()
+        val heading = composeTestRule.onNode(
+            hasText("اليوم") and SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading) and
+                hasAnyAncestor(hasTestTag("home_screen_list")),
+            useUnmergedTree = true
+        )
+        assertFullText("Today heading", heading, "اليوم")
+        val date = composeTestRule.onNodeWithTag("home_date_text", useUnmergedTree = true)
+        assertFullText("Home date", date, "\u2066${viewModel.uiState.value.todayDate}\u2069")
 
-        assertTrue("KPI title right bound must be within 360dp width (was ${kpiTitleBounds.right})", kpiTitleBounds.right <= 360.dp)
-        assertTrue("Reports action right bound must be within 360dp width (was ${reportsActionBounds.right})", reportsActionBounds.right <= 360.dp)
-        assertTrue("KPI title left bound must be non-negative (was ${kpiTitleBounds.left})", kpiTitleBounds.left >= 0.dp)
-        assertTrue("Reports action left bound must be non-negative (was ${reportsActionBounds.left})", reportsActionBounds.left >= 0.dp)
+        // The sales summary can put the action below the fold at 2×.
+        val reports = composeTestRule.onNodeWithTag("home_reports_button")
+        reports.performScrollTo().assertIsEnabled().assertHasClickAction()
+        assertFullyVisible("Reports button", reports)
+        val label = composeTestRule.onNode(
+            hasText("التقارير") and hasAnyAncestor(hasTestTag("home_reports_button")),
+            useUnmergedTree = true
+        )
+        assertFullText("Reports label", label, "التقارير")
+        reports.performClick()
+        composeTestRule.onNodeWithTag("financial_reports_screen").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("reports_today_sales_total").assertIsDisplayed()
     }
 
     // =========================================================================

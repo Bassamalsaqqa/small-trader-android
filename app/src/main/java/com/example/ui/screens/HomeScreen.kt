@@ -15,6 +15,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.data.mobile.merchantread.MerchantReadAdapter
 import com.example.model.*
@@ -125,12 +126,7 @@ fun HomeScreen(
         if (session.canViewReports()) item("today") {
             Surface(shape = MaterialTheme.shapes.medium, modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        Text(lang.tr("اليوم", "Today"), Modifier.weight(1f).semantics { heading() },
-                            style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                        val date = if (demo) state.todayDate else live?.today
-                        if (date != null) Text("⁦$date⁩", Modifier.testTag("home_date_text"))
-                    }
+                    TodayHeader(lang.tr("اليوم", "Today"), if (demo) state.todayDate else live?.today)
                     if (demo || live != null) {
                         var expanded by rememberSaveable(session.id) { mutableStateOf(false) }
                         val currency = live?.businessInfo?.defaultCurrency
@@ -161,11 +157,12 @@ fun HomeScreen(
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             TextButton(onClick = { expanded = !expanded },
                                 modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("home_summary_toggle")) {
-                                Text(if (expanded) lang.tr("أقل", "Less") else lang.tr("التفاصيل", "Details"))
+                                Text(if (expanded) lang.tr("أقل", "Less") else lang.tr("التفاصيل", "Details"),
+                                    Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
                             }
                             OutlinedButton(onClick = onNavigateToReports, modifier = Modifier.weight(1.3f).heightIn(min = 48.dp)
                                 .testTag("home_reports_button"), contentPadding = PaddingValues(8.dp)) {
-                                Text(lang.tr("التقارير", "Reports"))
+                                Text(lang.tr("التقارير", "Reports"), Modifier.fillMaxWidth(), textAlign = TextAlign.Center)
                             }
                         }
                     } else {
@@ -217,6 +214,32 @@ fun HomeScreen(
                 TextButton(onClick = onNavigateToSettings, modifier = Modifier.heightIn(min = 48.dp)) {
                     Text(lang.tr("إعدادات الحساب", "Account settings"))
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TodayHeader(title: String, date: String?) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val stacked = LocalDensity.current.fontScale > 1.25f || maxWidth < 240.dp
+        val content: @Composable (Modifier, TextAlign) -> Unit = { dateModifier, dateAlign ->
+            val headingModifier = if (stacked) Modifier.fillMaxWidth() else Modifier
+            Text(title, headingModifier.semantics { heading() },
+                style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            if (date != null) {
+                Text("\u2066$date\u2069", dateModifier.testTag("home_date_text"), textAlign = dateAlign)
+            }
+        }
+
+        if (stacked) {
+            Column(Modifier.fillMaxWidth()) {
+                content(Modifier.fillMaxWidth(), TextAlign.Start)
+            }
+        } else {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                content(Modifier.weight(1f), TextAlign.End)
             }
         }
     }

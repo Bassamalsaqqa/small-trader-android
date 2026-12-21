@@ -308,6 +308,10 @@ class DurableCommandConcurrencyAndAdmissionTest {
         val target = "01JCV8X9M2NQW3TYZ4R5S6789F"
         val targetType = if (supplier) "purchase" else "invoice"
         val balanceField = if (supplier) "balance_owed" else "balance"
+        val directory = if (supplier) "suppliers" else "customers"
+        val partyPath = "/api/mobile/v1/companies/${companyId.value}/$directory/$party"
+        val currentBalance = BigDecimal("7.654321")
+        val detailReads = AtomicInteger()
         val allocations = listOf(PaymentAllocationInput(targetType, target, BigDecimal("0.234567")))
         val operator = UserSession(actorId.value, "Owner", "owner", UserRole.OWNER, "فرع", "Branch", false)
         val snapshot = """
@@ -327,12 +331,20 @@ class DurableCommandConcurrencyAndAdmissionTest {
         val transport = object : ReadClientTransport {
             override fun execute(request: TransportRequest): TransportResponse {
                 if (request.method == HttpMethod.POST) {
+                    assertEquals("$partyPath/payments", request.path)
                     val key = request.headers.getValue("Idempotency-Key")
                     posts.add(key)
                     val body = if (posts.size == 1) malformed else snapshot.replace("payment-1", "payment-2")
                     return TransportResponse(201, emptyMap(), body)
                 }
-                assertTrue(request.path.endsWith("/receipts/status"))
+                assertEquals(HttpMethod.GET, request.method)
+                if (request.path == partyPath) {
+                    assertEquals(1, detailReads.incrementAndGet())
+                    assertEquals(posts, lookups)
+                    return TransportResponse(200, body =
+                        """{"id":"$party","company_id":"${companyId.value}","currency":"ILS","$balanceField":"$currentBalance"}""")
+                }
+                assertEquals("/api/mobile/v1/companies/${companyId.value}/receipts/status", request.path)
                 val key = request.queryParams.getValue("idempotency_key")
                 lookups.add(key)
                 return TransportResponse(
@@ -358,10 +370,12 @@ class DurableCommandConcurrencyAndAdmissionTest {
             id: String,
             partyId: String = party,
             amount: BigDecimal = BigDecimal("1.234567")
-        ): Result<*> = if (supplier) {
+        ): Result<BigDecimal?> = if (supplier) {
             repo.recordSupplierPayment(partyId, amount, "Test", operator, id, cash, "2026-11-28", allocations)
+                .map { it.refreshedBalance?.owed }
         } else {
             repo.recordCustomerPayment(partyId, amount, "Test", id, cash, "2026-11-28", allocations)
+                .map { it.runningBalanceExact }
         }
 
         lateinit var operation: String
@@ -420,6 +434,7 @@ class DurableCommandConcurrencyAndAdmissionTest {
 
                     val valid = submit(repo2, operation)
                     assertTrue(valid.exceptionOrNull()?.message, valid.isSuccess)
+                    assertEquals(currentBalance, valid.getOrThrow())
                     assertEquals(listOf(key), lookups)
                     assertEquals(listOf(key), posts)
                     assertFalse(store1.reopenInvalidCompletedCommand(form, stale, "Stale validator"))
@@ -439,6 +454,7 @@ class DurableCommandConcurrencyAndAdmissionTest {
                     }
                     assertTrue(submit(repo2, next).isSuccess)
                     assertEquals(listOf(key, "$keyPrefix-$next"), posts)
+                    assertEquals(1, detailReads.get())
                 } finally {
                     repo1.close()
                     repo2.close()

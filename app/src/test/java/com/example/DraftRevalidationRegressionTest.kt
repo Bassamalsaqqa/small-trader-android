@@ -499,11 +499,9 @@ class DraftRevalidationRegressionTest {
 
     @Test
     fun productionResume_offPageProduct_usesFreshLookupWithoutFirst50Fallback_andPreservesSavedUnitAndPrice() = runBlocking {
-        val ids = validUlidList(2)
-        val first50Id = ids[0]
-        val offPageId = ids[1]
+        val (first50Id, offPageId, customerId) = validUlidList(3)
 
-        server!!.enqueue(
+        fun enqueueOffPageLookup() = server!!.enqueue(
             MockResponse()
                 .setResponseCode(200)
                 .setBody(
@@ -524,6 +522,7 @@ class DraftRevalidationRegressionTest {
                 )
         )
 
+        enqueueOffPageLookup()
         val vm = TraderViewModel(createProdRepo())
         val flow = stateFlow(vm)
         val first50Product = sampleProdProduct(first50Id, price = BigDecimal("5.00"))
@@ -548,7 +547,8 @@ class DraftRevalidationRegressionTest {
             customerNote = "Off-page draft"
         )
         assertTrue(vm.saveCurrentBasketAsDraft("Box off-page"))
-        val draftId = vm.uiState.value.savedDrafts.single().id
+        val saved = vm.uiState.value.savedDrafts.single()
+        val draftId = saved.id
         vm.clearBasket()
 
         val result = vm.resumeSaleDraftAsync(draftId)
@@ -567,6 +567,63 @@ class DraftRevalidationRegressionTest {
         assertEquals(0, BigDecimal("58.00").compareTo(restored.unitPriceExact))
         assertEquals(0, BigDecimal("2").compareTo(restored.quantity))
         assertEquals("Off-page draft", vm.uiState.value.customerNote)
+        assertNull(vm.uiState.value.selectedCustomerId)
+        assertFalse(vm.uiState.value.needsCustomerDecision)
+
+        // A retained party must not silently become a walk-in when the seller lacks directory access.
+        val retained = saved.copy(customerId = customerId)
+        val transport = OkHttpTransport(baseOrigin, allowHttpLoopback = true)
+        val seller = ProductionTraderRepository.forTesting(
+            apiClient = MobileMerchantApiClient(transport, baseOrigin) { validToken },
+            companyId = companyId,
+            actorId = actorId,
+            deviceId = deviceId,
+            warehouseId = warehouseId,
+            permissions = setOf("sales.invoice.create")
+        )
+        try {
+            val sellingVm = TraderViewModel(seller)
+            val selling = stateFlow(sellingVm)
+            assertFalse(selling.value.currentSession.isDemoSession)
+            assertEquals(setOf("sales.invoice.create"), selling.value.currentSession.permissions)
+            assertFalse(selling.value.currentSession.canReadCustomers())
+            selling.value = selling.value.copy(savedDrafts = listOf(retained))
+            enqueueOffPageLookup()
+            sellingVm.resumeSaleDraftAsync(retained.id).getOrThrow()
+            sellingVm.setCashExactAmount()
+            val ready = selling.value
+            assertEquals(draftLine.lineId, ready.basket.single().lineId)
+            assertTrue(ready.isExactCashTendered)
+            assertEquals(customerId, ready.selectedCustomerId)
+            assertNull(ready.selectedCustomer)
+            assertTrue(ready.needsCustomerDecision)
+            assertNull(ready.checkoutErrorMessage)
+
+            sellingVm.completeCashSale()
+            val blocked = selling.value
+            assertEquals(
+                "The selected customer is unavailable. Review the customer on the invoice before payment.",
+                blocked.checkoutErrorEn
+            )
+            assertEquals(
+                "الزبون المحدّد غير متاح. راجع الزبون في الفاتورة قبل الدفع.",
+                blocked.checkoutErrorMessage
+            )
+            assertEquals(ready.invoices, blocked.invoices)
+            assertEquals(ready.basket, blocked.basket)
+            assertFalse(blocked.isSubmittingSale)
+            assertEquals(customerId, blocked.selectedCustomerId)
+            assertTrue(blocked.needsCustomerDecision)
+
+            sellingVm.assignCustomerToSale(null)
+            assertNull(selling.value.selectedCustomerId)
+            assertFalse(selling.value.needsCustomerDecision)
+            assertNull(selling.value.checkoutErrorMessage)
+            assertEquals(ready.basket, selling.value.basket)
+            assertEquals(2, server!!.requestCount)
+        } finally {
+            seller.close()
+        }
     }
 
     @Test
