@@ -162,7 +162,7 @@ class InvoiceReviewDockAndFractionalStockRegressionTest {
         // AR (RTL) at 393dp: full stock deduction number preserved, separated from bounded customer text with accessible full name
         composeTestRule.onNodeWithTag("dock_stock_impact_text", useUnmergedTree = true)
             .assertIsDisplayed()
-            .assertTextContains("0.75", substring = true)
+            .assertTextContains("0.75 كغم", substring = true)
         val arStockLayout = assertNoVisualOverflow("dock_stock_impact_text")
         assertEquals(1, arStockLayout.lineCount)
 
@@ -185,7 +185,7 @@ class InvoiceReviewDockAndFractionalStockRegressionTest {
 
         composeTestRule.onNodeWithTag("dock_stock_impact_text", useUnmergedTree = true)
             .assertIsDisplayed()
-            .assertTextContains("-0.75", substring = true)
+            .assertTextContains("-0.75 KG", substring = true)
         val enStockLayout = assertNoVisualOverflow("dock_stock_impact_text")
         assertEquals(1, enStockLayout.lineCount)
 
@@ -223,7 +223,7 @@ class InvoiceReviewDockAndFractionalStockRegressionTest {
         // AR (RTL) at 320dp: stacks cleanly with zero truncation of stock number and full accessible customer name
         composeTestRule.onNodeWithTag("dock_stock_impact_text", useUnmergedTree = true)
             .assertIsDisplayed()
-            .assertTextContains("0.75", substring = true)
+            .assertTextContains("0.75 كغم", substring = true)
         assertNoVisualOverflow("dock_stock_impact_text")
 
         val arAccountNode = composeTestRule.onNodeWithTag("dock_account_impact_text", useUnmergedTree = true)
@@ -245,7 +245,7 @@ class InvoiceReviewDockAndFractionalStockRegressionTest {
 
         composeTestRule.onNodeWithTag("dock_stock_impact_text", useUnmergedTree = true)
             .assertIsDisplayed()
-            .assertTextContains("-0.75", substring = true)
+            .assertTextContains("-0.75 KG", substring = true)
         assertNoVisualOverflow("dock_stock_impact_text")
 
         val enAccountNode = composeTestRule.onNodeWithTag("dock_account_impact_text", useUnmergedTree = true)

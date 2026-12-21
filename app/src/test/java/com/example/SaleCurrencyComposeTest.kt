@@ -1,16 +1,22 @@
 package com.example
 
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.hasScrollToNodeAction
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToNode
 import com.example.data.OfflineDemoTraderRepository
 import com.example.model.AppLanguage
 import com.example.model.BasketItem
 import com.example.model.InvoiceRecord
+import com.example.model.SaleDraft
 import com.example.model.TraderScreen
 import com.example.ui.components.SimulatedBarcodeScannerSheet
 import com.example.ui.screens.CashPaymentScreen
@@ -40,6 +46,107 @@ class SaleCurrencyComposeTest {
 
     private enum class Step { HOME, SALE, SCAN, FEEDBACK, REVIEW, PAYMENT, RECEIPT }
 
+    private fun render(current: MutableState<TraderUiState>, step: MutableState<Step>, receipt: InvoiceRecord? = null) {
+        compose.setContent {
+            val state = current.value
+            val language = state.language
+            SmallTraderTheme(darkTheme = false, isRtl = language.isRtl) {
+                when (step.value) {
+                    Step.HOME -> HomeScreen(
+                        state, onStartNewSale = {}, onOpenScanner = {},
+                        onOpenCustomItem = {}, onReviewBasket = {}, onOpenInvoice = {},
+                        onViewAllInvoices = {},
+                        onNavigateToCatalog = {}, onNavigateToCustomers = {}, onNavigateToSuppliers = {},
+                        onNavigateToExpenses = {}, onNavigateToReports = {}, onNavigateToSettings = {}
+                    )
+                    Step.SALE -> NewSaleScreen(
+                        state, onSearchQueryChange = {}, onSelectCategory = {}, onAddProduct = {},
+                        onDecrementProduct = {}, onRemoveProduct = {}, onClearBasket = {},
+                        onOpenScanner = {}, onOpenCustomItem = {}, onProceedToInvoiceReview = {}
+                    )
+                    Step.SCAN, Step.FEEDBACK -> SimulatedBarcodeScannerSheet(
+                        if (step.value == Step.SCAN) state else state.copy(
+                            lastScannedBannerAr = "تمت الإضافة", lastScannedBannerEn = "Added"
+                        ),
+                        onDismiss = {}, onScanProduct = {}, onScanRandom = {},
+                        onManualInputChange = {}, onSubmitManual = {}
+                    )
+                    Step.REVIEW -> InvoiceReviewScreen(
+                        state, onAddMoreItems = {}, onIncrementProduct = {}, onDecrementProduct = {},
+                        onRemoveProduct = {}, onSelectDiscountPreset = {}, onUpdateCustomDiscount = {},
+                        onUpdateCustomerNote = {}, onAssignCustomer = {}, onProceedToCashPayment = {},
+                        onResumeDraft = {}
+                    )
+                    Step.PAYMENT -> CashPaymentScreen(
+                        state, onSetExactAmount = {}, onSelectDenomination = {}, onCompleteSale = {}
+                    )
+                    Step.RECEIPT -> ReceiptScreen(
+                        state.copy(activeReceipt = receipt, businessInfo = state.businessInfo.copy(defaultCurrency = "USD")),
+                        onPrintReceipt = {}, onStartNewSale = {}, onBackToHome = {}
+                    )
+                }
+            }
+        }
+    }
+
+    @Test fun mixedBasketEnglish() = checkMixedBasket(AppLanguage.EN)
+    @Test fun mixedBasketArabic() = checkMixedBasket(AppLanguage.AR)
+
+    private fun checkMixedBasket(lang: AppLanguage) {
+        val kg = OfflineDemoTraderRepository().getProducts().first().copy(
+            unitAr = "كغم", unitEn = "kg", priceExact = BigDecimal("10.00"),
+            isStockTracked = true, stockCountExact = BigDecimal.TEN, conversionToBaseExact = BigDecimal.ONE
+        )
+        val piece = kg.copy(id = "piece", unitAr = "قطعة", unitEn = "pc")
+        val basket = listOf(BasketItem(kg, 2), BasketItem(piece, 3))
+        val draft = SaleDraft("mixed", "مسودة", "Draft", "10:15", basket)
+        val initial = TraderUiState(language = lang, products = listOf(kg, piece), basket = basket, savedDrafts = listOf(draft))
+        val current = mutableStateOf(initial)
+        val step = mutableStateOf(Step.HOME)
+        render(current, step)
+        val lines = lang.tr("سطران", "2 lines")
+        val home = compose.onNodeWithTag("home_resume_review_button")
+        home.assertTextContains(lang.tr("متابعة البيع ($lines)", "Resume Sale ($lines)"))
+        compose.runOnIdle {
+            current.value = initial.copy(basket = listOf(BasketItem(kg.copy(unitAr = "", unitEn = ""), 7)))
+        }
+        home.assertTextContains(lang.tr("سطر واحد", "1 line"), substring = true)
+        compose.runOnIdle {
+            current.value = initial
+            step.value = Step.SALE
+        }
+        compose.onNodeWithTag("toggle_basket_drawer_button")
+            .assertTextContains("2")
+            .assertTextContains(lang.tr("$lines في السلة", "$lines in basket"))
+            .performClick()
+        compose.onNodeWithText(lang.tr("× 2 كغم", "× 2 kg"), substring = true, useUnmergedTree = true).assertExists()
+        compose.runOnIdle { step.value = Step.SCAN }
+        compose.onNodeWithText(lang.tr("السلة الحالية: $lines", "Current basket: $lines"), substring = true).assertExists()
+        compose.runOnIdle { step.value = Step.REVIEW }
+        compose.onNodeWithTag("dock_stock_impact_text", useUnmergedTree = true)
+            .assertTextContains(lang.tr("خصم مخزون: $lines", "Stock out: $lines"))
+        val list = compose.onNode(hasScrollToNodeAction())
+        list.performScrollToNode(hasText(lang.tr("$lines • المجموع", "$lines • Total"), substring = true))
+        list.performScrollToNode(hasText(lang.tr("الكمية: 2 كغم • سعر الوحدة", "Qty: 2 kg • Unit price"), substring = true))
+        list.performScrollToNode(hasText(lang.tr("الكمية: 3 قطعة", "Qty: 3 pc"), substring = true))
+        list.performScrollToNode(hasTestTag("toggle_saved_drafts_button"))
+        compose.onNodeWithTag("toggle_saved_drafts_button").performClick()
+        list.performScrollToNode(hasText("$lines • \u206650.00 ₪\u2069 • 10:15"))
+        compose.runOnIdle {
+            val pack = kg.copy(unitAr = "علبة", unitEn = "Box", conversionToBaseExact = BigDecimal("4"),
+                stockUnitAr = "قطعة", stockUnitEn = "pc")
+            current.value = initial.copy(basket = listOf(BasketItem(pack, 2), BasketItem(piece.copy(isStockTracked = false), 3)))
+        }
+        compose.onNodeWithTag("dock_stock_impact_text", useUnmergedTree = true)
+            .assertTextContains(lang.tr("خصم مخزون: 8 قطعة", "Stock: -8 pc"), substring = true)
+        compose.runOnIdle {
+            current.value = initial.copy(basket = listOf(BasketItem(kg.copy(conversionToBaseExact = BigDecimal("4"),
+                stockUnitAr = null, stockUnitEn = null), 2)))
+        }
+        compose.onNodeWithTag("dock_stock_impact_text", useUnmergedTree = true)
+            .assertTextContains(lang.tr("خصم مخزون: سطر واحد", "Stock out: 1 line"))
+    }
+
     private fun checkSale(language: AppLanguage, currency: String) {
         val jod = currency == "JOD"
         val scale = if (jod) 3 else 2
@@ -67,50 +174,13 @@ class SaleCurrencyComposeTest {
         )
         val step = mutableStateOf(Step.HOME)
         val current = mutableStateOf(resolved)
-        compose.setContent {
-            val state = current.value
-            SmallTraderTheme(darkTheme = false, isRtl = language.isRtl) {
-                when (step.value) {
-                    Step.HOME -> HomeScreen(
-                        state, onStartNewSale = {}, onOpenScanner = {},
-                        onOpenCustomItem = {}, onReviewBasket = {}, onOpenInvoice = {},
-                        onViewAllInvoices = {},
-                        onNavigateToCatalog = {}, onNavigateToCustomers = {}, onNavigateToSuppliers = {},
-                        onNavigateToExpenses = {}, onNavigateToReports = {}, onNavigateToSettings = {}
-                    )
-                    Step.SALE -> NewSaleScreen(
-                        state, onSearchQueryChange = {}, onSelectCategory = {}, onAddProduct = {},
-                        onDecrementProduct = {}, onRemoveProduct = {}, onClearBasket = {},
-                        onOpenScanner = {}, onOpenCustomItem = {}, onProceedToInvoiceReview = {}
-                    )
-                    Step.SCAN, Step.FEEDBACK -> SimulatedBarcodeScannerSheet(
-                        if (step.value == Step.SCAN) state else state.copy(
-                            lastScannedBannerAr = "تمت الإضافة", lastScannedBannerEn = "Added"
-                        ),
-                        onDismiss = {}, onScanProduct = {}, onScanRandom = {},
-                        onManualInputChange = {}, onSubmitManual = {}
-                    )
-                    Step.REVIEW -> InvoiceReviewScreen(
-                        state, onAddMoreItems = {}, onIncrementProduct = {}, onDecrementProduct = {},
-                        onRemoveProduct = {}, onSelectDiscountPreset = {}, onUpdateCustomDiscount = {},
-                        onUpdateCustomerNote = {}, onAssignCustomer = {}, onProceedToCashPayment = {}
-                    )
-                    Step.PAYMENT -> CashPaymentScreen(
-                        state, onSetExactAmount = {}, onSelectDenomination = {}, onCompleteSale = {}
-                    )
-                    Step.RECEIPT -> ReceiptScreen(
-                        state.copy(activeReceipt = receipt, businessInfo = state.businessInfo.copy(defaultCurrency = "USD")),
-                        onPrintReceipt = {}, onStartNewSale = {}, onBackToHome = {}
-                    )
-                }
-            }
-        }
+        render(current, step, receipt)
         fun show(next: Step) = compose.runOnIdle { step.value = next }
         fun total(tag: String) = compose.onNodeWithTag(tag, useUnmergedTree = true)
             .assertTextContains(expected, substring = true)
 
         fun scannerSummary() = compose.onNodeWithText(
-            "1 " + (if (language == AppLanguage.AR) "أصناف" else "items"),
+            language.tr("سطر واحد", "1 line"),
             substring = true, useUnmergedTree = true
         )
         val home = compose.onNodeWithTag("home_resume_review_button")

@@ -2378,15 +2378,14 @@ class TraderViewModel(
             return
         }
         val matchingLine = afterState.basket.lastOrNull { matchesCatalogLineEconomics(it, productInCatalog) }
-        val newQty = matchingLine?.quantity ?: afterState.quantityInBasketExact(productInCatalog.id)
-        val newQtyText = WesternFormatters.formatQuantity(newQty)
         val currencyCode = afterState.businessInfo.defaultCurrency
         val priceFormatted = if (productInCatalog.priceExact != null) {
             StitchBidiUtils.formatHumanMoney2dp(productInCatalog.priceExact, currencyCode, afterState.language)
         } else {
             afterState.language.tr("بدون سعر", "Unpriced")
         }
-        if (newQty > BigDecimal.ONE) {
+        if (matchingLine != null && matchingLine.quantity > BigDecimal.ONE) {
+            val newQtyText = WesternFormatters.formatQuantity(matchingLine.quantity)
             showBanner(
                 ar = "تم مسح (×$newQtyText في السلة): ${productInCatalog.nameAr} ($priceFormatted)",
                 en = "Scanned (×$newQtyText in basket): ${productInCatalog.nameEn} ($priceFormatted)",
@@ -5105,13 +5104,12 @@ class TraderViewModel(
         }
         val normalizedItems = state.basket.withStableLineIds()
         val linkedCust = state.selectedCustomer
-        val qtyDisplay = WesternFormatters.formatQuantity(state.basketItemCountExact)
         val fallbackAr = linkedCust?.let { "مسودة: ${it.nameAr}" }
             ?: state.customerNote.trim().takeIf { it.isNotEmpty() }?.let { "مسودة: $it" }
-            ?: "مسودة بيع ($qtyDisplay وحدات)"
+            ?: "مسودة بيع"
         val fallbackEn = linkedCust?.let { "Draft: ${it.nameEn}" }
             ?: state.customerNote.trim().takeIf { it.isNotEmpty() }?.let { "Draft: $it" }
-            ?: "Sale Draft ($qtyDisplay units)"
+            ?: "Sale Draft"
         val cleanTitle = customTitle.trim()
         val existingDraft = state.activeRecoveryDraftId?.let { id ->
             state.savedDrafts.firstOrNull { it.id == id }

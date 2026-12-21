@@ -55,6 +55,14 @@ class CatalogBasketAmountRegressionTest {
     }
 
     @Test
+    fun missingUnitIdsCannotTurnDifferentLineUnitsIntoOneCatalogQuantity() {
+        val kg = product.copy(productUnitId = null, unitAr = "كغم", unitEn = "kg")
+        val pc = kg.copy(unitAr = "قطعة", unitEn = "pc")
+        render(AppLanguage.EN, listOf(BasketItem(kg, 2), BasketItem(pc, 3)))
+        compose.onNodeWithTag("qty_product_${product.id}", useUnmergedTree = true).assertTextContains("2 lines")
+    }
+
+    @Test
     fun fractionalQuantityRemainsSelectedAndShowsItsTaxedLineAmountInArabic() {
         val taxed = product.copy(taxRateId = "tax_10", taxRateExact = BigDecimal("10"))
         render(AppLanguage.AR, listOf(BasketItem(taxed, BigDecimal("0.5"), unitPriceExact = BigDecimal("10"))))

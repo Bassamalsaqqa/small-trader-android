@@ -20,6 +20,7 @@ import androidx.compose.ui.unit.dp
 import com.example.data.mobile.merchantread.MerchantReadAdapter
 import com.example.model.*
 import com.example.ui.components.basketPreview
+import com.example.ui.components.basketSummary
 import com.example.ui.components.pendingAmount
 import com.example.ui.navigation.MerchantAction
 import com.example.ui.navigation.allowed
@@ -51,7 +52,7 @@ fun HomeScreen(
     val lang = state.language
     val demo = session.isDemoSession
     val sale = MerchantAction.SALE.allowed(session)
-    val activeBasket = state.basketItemCountExact.signum() > 0
+    val activeBasket = state.basket.isNotEmpty()
     val status = state.readStatus[TraderScreen.HOME]
     val live = if (demo || status == ReadStatus.LOADING || status == ReadStatus.FAILED) null else state.liveHomeMetrics
     val recent = remember(live, state.invoices, session) {
@@ -90,7 +91,7 @@ fun HomeScreen(
                 Button(onClick = onReviewBasket, modifier = Modifier.fillMaxWidth().heightIn(min = 60.dp)
                     .testTag("home_resume_review_button"), shape = MaterialTheme.shapes.medium) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        val count = WesternFormatters.formatQuantity(state.basketItemCountExact)
+                        val count = state.basket.basketSummary(lang)
                         Text(lang.tr("متابعة البيع ($count)", "Resume Sale ($count)"), style = MaterialTheme.typography.titleMedium)
                         Text(state.basketPreview(state.basketNetTotalExact, state.basket.pendingAmount()),
                             style = MaterialTheme.typography.titleLarge)

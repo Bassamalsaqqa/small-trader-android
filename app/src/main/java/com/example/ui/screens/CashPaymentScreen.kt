@@ -11,6 +11,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -98,6 +100,7 @@ import com.example.ui.components.StitchBidiUtils
 import com.example.ui.components.StitchCard
 import com.example.ui.components.StitchPrimaryButton
 import com.example.ui.components.StitchTonalButton
+import com.example.ui.components.basketLineCount
 import com.example.ui.theme.MonoFontFamily
 import com.example.ui.theme.TraderTheme
 import com.example.viewmodel.PartialSaleReview
@@ -135,6 +138,7 @@ enum class PaymentMode {
  *    - Exactly ONE primary button (min 52dp height, disabled when invalid or submitting).
  *    - Concise consequence line and truthful local persistence notice.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun CashPaymentScreen(
     state: TraderUiState,
@@ -171,6 +175,8 @@ fun CashPaymentScreen(
         "راجع المبلغ المقبوض. أدخل رقماً دون فواصل الآلاف، مثل ١٢٫٥٠.",
         "Check the cash received. Enter an amount without thousands separators, such as 12.50."
     )
+    val changeLabel = lang.tr("أرجع للزبون", "Give back")
+    val shortLabel = lang.tr("ناقص", "Short")
     val isExact = state.isExactCashTendered
     val errorMsg = state.checkoutErrorMessage
 
@@ -292,7 +298,7 @@ fun CashPaymentScreen(
                         }
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
-                            text = "${WesternFormatters.formatInt(state.basket.size)} ${lang.tr("أصناف في السلة", "items in basket")}",
+                            text = lang.tr("في السلة", "Basket") + " · " + lang.basketLineCount(state.basket.size),
                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
                             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
                         )
@@ -440,13 +446,13 @@ fun CashPaymentScreen(
                         modifier = Modifier.fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Row(
+                        FlowRow(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Text(
-                                text = lang.tr("المبلغ المستلم نقداً", "Cash Received"),
+                                text = lang.tr("كم استلمت؟", "How much did you receive?"),
                                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                                 color = MaterialTheme.colorScheme.onSurface
                             )
@@ -466,12 +472,7 @@ fun CashPaymentScreen(
                             supportingText = if (state.hasInvalidTender) ({ Text(tenderHint) }) else null,
                             singleLine = true,
                             label = {
-                                Text(
-                                    lang.tr(
-                                        if (currency == "ILS") "المبلغ المستلم بالشيكل" else "المبلغ المستلم ($currency)",
-                                        "Tender Amount ($currency)"
-                                    )
-                                )
+                                Text(lang.tr("المقبوض ($currency)", "Cash received ($currency)"))
                             },
                             placeholder = {
                                 Text(WesternFormatters.formatHumanDecimal2dp(state.basketNetTotalExact))
@@ -669,10 +670,10 @@ fun CashPaymentScreen(
                                 .padding(14.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Row(
+                            FlowRow(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
@@ -685,7 +686,7 @@ fun CashPaymentScreen(
                                         modifier = Modifier.size(22.dp)
                                     )
                                     Text(
-                                        text = lang.tr("الباقي للزبون (الفكة المستحقة)", "Change to Customer"),
+                                        text = changeLabel,
                                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                                         color = financial.income
                                     )
@@ -704,10 +705,10 @@ fun CashPaymentScreen(
 
                             HorizontalDivider(color = financial.income.copy(alpha = 0.2f))
 
-                            Row(
+                            FlowRow(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 Text(
                                     text = "${StitchBidiUtils.formatHumanMoney2dp(state.cashTenderedExact, currency, lang)} - ${StitchBidiUtils.formatHumanMoney2dp(state.basketNetTotalExact, currency, lang)}",
@@ -721,7 +722,7 @@ fun CashPaymentScreen(
                             }
                         }
                     }
-                } else {
+                } else if (!state.hasInvalidTender) {
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = financial.warningContainer,
@@ -734,10 +735,10 @@ fun CashPaymentScreen(
                                 .padding(14.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Row(
+                            FlowRow(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
@@ -750,7 +751,7 @@ fun CashPaymentScreen(
                                         modifier = Modifier.size(22.dp)
                                     )
                                     Text(
-                                        text = lang.tr("المبلغ المستلم غير كافٍ (نقص نقدي)", "Cash Shortfall"),
+                                        text = shortLabel,
                                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                                         color = financial.warning
                                     )
@@ -1409,18 +1410,15 @@ fun CashPaymentScreen(
                                 "تتجاوز بعض الأصناف المخزون المتاح — ارجع لتعديل السلة.",
                                 "Some items exceed available stock — return to edit basket."
                             )
-                            state.hasInvalidTender -> tenderHint
+                            state.hasInvalidTender -> lang.tr("راجع المبلغ المقبوض.", "Check the cash received.")
                             state.isCashCollectionUnrepresentable -> lang.tr(
                                 "كسور نقدية غير قابلة للتحصيل — اختر البيع الآجل أو عدّل السلة.",
                                 "Unpayable cash fractions — select credit sale or adjust basket."
                             )
-                            !sufficient -> lang.tr(
-                                "المتبقي لإتمام البيع: ${StitchBidiUtils.formatHumanMoney2dp(state.remainingUnpaidExact, currency, lang)}",
-                                "Shortfall: ${StitchBidiUtils.formatHumanMoney2dp(state.remainingUnpaidExact, currency, lang)}"
-                            )
+                            !sufficient -> "$shortLabel: ${StitchBidiUtils.formatHumanMoney2dp(state.remainingUnpaidExact, currency, lang)}"
                             state.changeDueExact > java.math.BigDecimal.ZERO -> lang.tr(
-                                "المقبوض: ${StitchBidiUtils.formatHumanMoney2dp(state.cashTenderedExact, currency, lang)} • الباقي: ${StitchBidiUtils.formatHumanMoney2dp(state.changeDueExact, currency, lang)}",
-                                "Received: ${StitchBidiUtils.formatHumanMoney2dp(state.cashTenderedExact, currency, lang)} • Change: ${StitchBidiUtils.formatHumanMoney2dp(state.changeDueExact, currency, lang)}"
+                                "المقبوض: ${StitchBidiUtils.formatHumanMoney2dp(state.cashTenderedExact, currency, lang)} • $changeLabel: ${StitchBidiUtils.formatHumanMoney2dp(state.changeDueExact, currency, lang)}",
+                                "Received: ${StitchBidiUtils.formatHumanMoney2dp(state.cashTenderedExact, currency, lang)} • $changeLabel: ${StitchBidiUtils.formatHumanMoney2dp(state.changeDueExact, currency, lang)}"
                             )
                             else -> lang.tr(
                                 "المقبوض: ${StitchBidiUtils.formatHumanMoney2dp(state.cashTenderedExact, currency, lang)} • بدون باقي (مطابق)",
@@ -1428,9 +1426,7 @@ fun CashPaymentScreen(
                             )
                         },
                         style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
-                        color = if (state.isPaymentUnverifiedHold || state.hasRecoveryScopeMismatch || state.hasInsufficientBasketStock || state.isCashCollectionUnrepresentable) financial.warning else if (sufficient) MaterialTheme.colorScheme.onSurfaceVariant else financial.warning,
-                        maxLines = if (state.hasRecoveryScopeMismatch || state.hasInsufficientBasketStock) Int.MAX_VALUE else 2,
-                        overflow = if (state.hasRecoveryScopeMismatch || state.hasInsufficientBasketStock) TextOverflow.Clip else TextOverflow.Ellipsis
+                        color = if (state.isPaymentUnverifiedHold || state.hasRecoveryScopeMismatch || state.hasInsufficientBasketStock || state.isCashCollectionUnrepresentable) financial.warning else if (sufficient) MaterialTheme.colorScheme.onSurfaceVariant else financial.warning
                     )
 
                     // Primary confirmation button (ST-10)
@@ -1446,7 +1442,7 @@ fun CashPaymentScreen(
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(54.dp)
+                            .heightIn(min = 54.dp)
                             .testTag("complete_sale_button")
                     ) {
                         Icon(

@@ -326,7 +326,7 @@ class DodyUiReviewRegressionTest {
 
         // Scroll LazyColumn to invoice line and check unit price in business currency
         composeTestRule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("invoice_line_p_rev_resolved"))
-        composeTestRule.onNodeWithText("Qty: 2 • Unit: \u206625.00 JOD\u2069 (Bag)", substring = true)
+        composeTestRule.onNodeWithText("Qty: 2 Bag • Unit price: \u206625.00 JOD\u2069", substring = true)
             .assertIsDisplayed()
 
         // DiscountAndRoundingCard shows JOD chip, JOD input label, BiDi subtotal, BiDi discount pill, capped warning & net total
@@ -345,7 +345,7 @@ class DodyUiReviewRegressionTest {
         composeTestRule.onNodeWithTag("toggle_saved_drafts_button").performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("saved_sale_drafts_card"))
-        composeTestRule.onNodeWithText("2 units • \u206645.00 JOD\u2069 • 2026-11-28 10:15").assertIsDisplayed()
+        composeTestRule.onNodeWithText("2 Bag • \u206645.00 JOD\u2069 • 2026-11-28 10:15").assertIsDisplayed()
 
         // Quotation fallback dialog formats net total in business currency without ₪
         composeTestRule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("open_quotation_preview_button"))

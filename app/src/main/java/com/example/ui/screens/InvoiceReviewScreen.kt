@@ -119,6 +119,8 @@ import com.example.ui.components.StitchBidiUtils
 import com.example.ui.components.StitchCard
 import com.example.ui.components.StitchPrimaryButton
 import com.example.ui.components.StitchTonalButton
+import com.example.ui.components.basketSummary
+import com.example.ui.components.stockDeductionSummary
 import com.example.ui.theme.MonoFontFamily
 import com.example.ui.theme.TraderTheme
 import com.example.viewmodel.TraderUiState
@@ -832,7 +834,7 @@ private fun LazyListScope.editableInvoiceLinesItems(
     onUpdateLineQuantity: ((String, BigDecimal) -> Unit)?
 ) {
     val basket = state.basket
-    val totalUnitsExact = state.basketItemCountExact
+    val summary = basket.basketSummary(lang)
     val subtotal = state.basketSubtotalExact.takeUnless { state.hasUnresolvedSaleTax }
     val isInteractionLocked = state.isResumingDraft
     val insufficientStockProductIds = state.insufficientStockProductIds
@@ -880,8 +882,8 @@ private fun LazyListScope.editableInvoiceLinesItems(
                     )
                     Text(
                         text = lang.tr(
-                            "${WesternFormatters.formatInt(basket.size)} أصناف • ${WesternFormatters.formatQuantity(totalUnitsExact)} قطع • المجموع ${StitchBidiUtils.formatHumanMoney2dp(subtotal, currency, lang)}",
-                            "${WesternFormatters.formatInt(basket.size)} items • ${WesternFormatters.formatQuantity(totalUnitsExact)} units • Total ${StitchBidiUtils.formatHumanMoney2dp(subtotal, currency, lang)}"
+                            "$summary • المجموع ${StitchBidiUtils.formatHumanMoney2dp(subtotal, currency, lang)}",
+                            "$summary • Total ${StitchBidiUtils.formatHumanMoney2dp(subtotal, currency, lang)}"
                         ),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1072,11 +1074,10 @@ private fun LazyListScope.editableInvoiceLinesItems(
                             // Bottom Row: Unit Price & Stock Note | Stepper Controls
                             val unitPriceExact = if (product.priceExact != null) item.unitPriceExact else null
                             val unitPriceDisplay = StitchBidiUtils.formatHumanMoney2dp(unitPriceExact, currency, lang)
-                            val unitDisplay = product.unit(lang).trim()
-                            val unitSuffix = if (unitDisplay.isNotEmpty()) " ($unitDisplay)" else ""
+                            val quantity = formatQuantityWithUnit(item.quantity, product, lang)
                             val qtyAndPriceText = lang.tr(
-                                "الكمية: ${WesternFormatters.formatQuantity(item.quantity)} • سعر القطعة: $unitPriceDisplay$unitSuffix",
-                                "Qty: ${WesternFormatters.formatQuantity(item.quantity)} • Unit: $unitPriceDisplay$unitSuffix"
+                                "الكمية: $quantity • سعر الوحدة: $unitPriceDisplay",
+                                "Qty: $quantity • Unit price: $unitPriceDisplay"
                             )
                             val availInLineUnit = if (availability.isStockTracked) {
                                 maxUnitQuantityForBaseStock(availability.availableQuantityExact, itemConv)
@@ -2041,7 +2042,7 @@ private fun SavedSaleDraftsCard(
                                 ""
                             }
                             Text(
-                                text = "${WesternFormatters.formatQuantity(draft.totalQuantityDecimal)} ${lang.tr("وحدات", "units")} • $draftTotalDisplay • ${draft.timestamp}$editingSuffix",
+                                text = "${draft.items.basketSummary(lang)} • $draftTotalDisplay • ${draft.timestamp}$editingSuffix",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = if (draft.id == activeRecoveryDraftId) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -2287,12 +2288,7 @@ private fun ReviewCheckoutDock(
 
             // Transaction Consequence Strip (Stock & Account Debt Impact)
             val stockText = buildString {
-                append(
-                    lang.tr(
-                        "خصم مخزون: ${WesternFormatters.formatQuantity(state.stockUnitsToDeductExact)} قطع",
-                        "Stock: -${WesternFormatters.formatQuantity(state.stockUnitsToDeductExact)} units"
-                    )
-                )
+                append(state.stockDeductionSummary())
                 if (state.customLinesCount > 0) {
                     append(
                         lang.tr(

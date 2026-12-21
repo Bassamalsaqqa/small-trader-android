@@ -2,10 +2,12 @@ package com.example
 
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -17,6 +19,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import com.example.data.OfflineDemoTraderRepository
 import com.example.model.AppLanguage
@@ -118,6 +121,62 @@ class Phase2FollowOnUiRegressionTest {
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("payment_credit_limit_warning").performScrollTo().assertIsDisplayed()
         assertTrue(composeTestRule.onAllNodesWithText("\u2066< 0.01 JOD\u2069", substring = true).fetchSemanticsNodes().isNotEmpty())
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h640dp-mdpi")
+    fun invalidTenderKeepsInputAndHidesCalculatedAmountsEnglish() = checkTender(AppLanguage.EN)
+
+    @Test
+    @Config(qualifiers = "ar-rPS-w320dp-h640dp-mdpi")
+    fun invalidTenderKeepsInputAndHidesCalculatedAmountsArabic() = checkTender(AppLanguage.AR)
+
+    private fun checkTender(lang: AppLanguage) {
+        val vm = TraderViewModel(OfflineDemoTraderRepository())
+        vm.addCustomQuickItem("Item", "10.00")
+        val state = mutableStateOf(vm.uiState.value.copy(language = lang, cashInputText = "20"))
+        composeTestRule.setContent {
+            SmallTraderTheme(isRtl = lang.isRtl) {
+                CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale = 2f)) {
+                    CashPaymentScreen(state.value, onSetExactAmount = {}, onSelectDenomination = {}, onCompleteSale = {})
+                }
+            }
+        }
+        fun enter(text: String) = composeTestRule.runOnIdle {
+            vm.updateCashInputText(text)
+            state.value = vm.uiState.value.copy(language = lang)
+        }
+        val amount = composeTestRule.onNodeWithTag("payment_change_due_text")
+        val submit = composeTestRule.onNodeWithTag("complete_sale_button")
+        val change = lang.tr("أرجع للزبون", "Give back")
+        val short = lang.tr("ناقص", "Short")
+        amount.performScrollTo().assertIsDisplayed().assertTextContains("\u206610.00 ₪\u2069")
+        for (invalid in listOf("10.0.00", "١٬٢", "20.001")) {
+            enter(invalid)
+            composeTestRule.onNodeWithTag("cash_tender_input").performScrollTo()
+                .assertIsDisplayed().assertTextContains(invalid)
+            val hint = lang.tr("راجع المبلغ المقبوض", "Check the cash received")
+            assertTrue(composeTestRule.onAllNodesWithText(hint, substring = true, useUnmergedTree = true)
+                .fetchSemanticsNodes().isNotEmpty())
+            composeTestRule.onNodeWithTag("payment_cash_received_text").assertTextContains("—")
+            amount.assertDoesNotExist()
+            composeTestRule.onNodeWithTag("recover_exact_cash_button").assertDoesNotExist()
+            composeTestRule.onNodeWithText(change).assertDoesNotExist()
+            composeTestRule.onNodeWithText(short).assertDoesNotExist()
+            submit.assertIsNotEnabled()
+        }
+        composeTestRule.onNodeWithText(lang.tr("كم استلمت؟", "How much did you receive?")).performScrollTo().assertIsDisplayed()
+        enter("8")
+        composeTestRule.onNodeWithText(short).performScrollTo().assertIsDisplayed()
+        amount.performScrollTo().assertIsDisplayed().assertTextContains("\u20662.00 ₪\u2069")
+        submit.assertIsNotEnabled()
+        enter("10")
+        amount.performScrollTo().assertIsDisplayed().assertTextContains("\u20660.00 ₪\u2069")
+        submit.assertIsEnabled()
+        enter("١٢٫٥٠")
+        composeTestRule.onNodeWithText(change).performScrollTo().assertIsDisplayed()
+        amount.performScrollTo().assertIsDisplayed().assertTextContains("\u20662.50 ₪\u2069")
+        submit.assertIsEnabled()
     }
 
     @Test

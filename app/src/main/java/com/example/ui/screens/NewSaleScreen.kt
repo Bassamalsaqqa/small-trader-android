@@ -108,7 +108,10 @@ import com.example.ui.components.StitchBadge
 import com.example.ui.components.StitchBadgeTone
 import com.example.ui.components.PendingAmount
 import com.example.ui.components.StitchBidiUtils
+import com.example.ui.components.basketLineCount
 import com.example.ui.components.basketPreview
+import com.example.ui.components.basketSummary
+import com.example.ui.components.singleMeasuredLine
 import com.example.ui.components.pendingAmount
 import com.example.ui.components.saleMoney
 import com.example.ui.components.StitchCard
@@ -347,7 +350,6 @@ private fun PosCatalogResultsBody(
         ) {
             items(filteredProducts, key = { it.id }) { product ->
                 val selectedLines = basketByProduct[product.id].orEmpty()
-                val qtyInBasket = selectedLines.fold(BigDecimal.ZERO) { total, item -> total + item.quantity }
                 val availability = state.scopedAvailabilityFor(product)
                 ProductSaleCatalogRow(
                     product = product,
@@ -355,7 +357,7 @@ private fun PosCatalogResultsBody(
                     availableStockExact = availability.availableQuantityExact,
                     lang = lang,
                     isDarkTheme = state.isDarkTheme,
-                    quantityInBasket = qtyInBasket,
+                    singleLineQuantity = selectedLines.singleOrNull()?.quantity,
                     selectedLineCount = selectedLines.size,
                     hasMixedPackaging = selectedLines.map { it.product.productUnitId to it.product.conversionToBaseExact }.distinct().size > 1,
                     pendingAmount = selectedLines.pendingAmount(),
@@ -909,7 +911,7 @@ private fun ProductSaleCatalogRow(
     availableStockExact: BigDecimal = product.stockCountExact,
     lang: AppLanguage,
     isDarkTheme: Boolean,
-    quantityInBasket: BigDecimal,
+    singleLineQuantity: BigDecimal?,
     selectedLineCount: Int,
     hasMixedPackaging: Boolean,
     pendingAmount: PendingAmount?,
@@ -925,7 +927,8 @@ private fun ProductSaleCatalogRow(
         isStockTracked = isStockTracked,
         availableQuantityExact = availableStockExact
     )
-    val isSelected = quantityInBasket > BigDecimal.ZERO
+    val isSelected = selectedLineCount > 0
+    val removesLine = singleLineQuantity != null && singleLineQuantity <= BigDecimal.ONE
     val stepConversion = product.conversionToBaseExact.takeIf { it > BigDecimal.ZERO } ?: BigDecimal.ONE
     val isOutOfStock = availability.isStockTracked && availability.availableQuantityExact <= BigDecimal.ZERO
     val isMaxStockReached = availability.isStockTracked &&
@@ -1158,13 +1161,13 @@ private fun ProductSaleCatalogRow(
                                 .testTag("dec_product_${product.id}")
                         ) {
                             Icon(
-                                imageVector = if (quantityInBasket <= BigDecimal.ONE) {
+                                imageVector = if (removesLine) {
                                     Icons.Default.DeleteOutline
                                 } else {
                                     Icons.Default.Remove
                                 },
                                 contentDescription = if (hasMixedPackaging) lang.tr("عدّل كميات الوحدات في السلة", "Edit packaging quantities in basket") else lang.tr("إنقاص", "Decrease"),
-                                tint = if (quantityInBasket <= BigDecimal.ONE) {
+                                tint = if (removesLine) {
                                     MaterialTheme.colorScheme.error
                                 } else {
                                     MaterialTheme.colorScheme.onSurface
@@ -1174,8 +1177,8 @@ private fun ProductSaleCatalogRow(
                         }
 
                         Text(
-                            text = if (hasMixedPackaging) lang.tr("${selectedLineCount} أسطر", "${selectedLineCount} lines")
-                                else WesternFormatters.formatQuantity(quantityInBasket),
+                            text = singleLineQuantity?.let { WesternFormatters.formatQuantity(it) }
+                                ?: lang.basketLineCount(selectedLineCount),
                             style = MaterialTheme.typography.titleMedium,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.primary,
@@ -1215,10 +1218,11 @@ private fun ProductSaleCatalogRow(
 
 private fun TraderUiState.linePreview(item: BasketItem, unitSuffix: String): String {
     val pending = item.pendingAmount()
-    if (pending == PendingAmount.PRICE) return pending.label(language)
-    if (item.precomputedLineTotalExact != null) return saleMoney(item.precomputedLineTotalExact)
+    val quantity = "${WesternFormatters.formatQuantity(item.quantity)}$unitSuffix"
+    if (pending == PendingAmount.PRICE) return "$quantity • ${pending.label(language)}"
+    if (item.precomputedLineTotalExact != null) return "$quantity • ${saleMoney(item.precomputedLineTotalExact)}"
     val operator = if (pending == PendingAmount.TAX) "≈" else "="
-    return "${saleMoney(item.unitPriceExact)} × ${WesternFormatters.formatQuantity(item.quantity)}$unitSuffix $operator ${saleMoney(item.lineTotalExact)}"
+    return "${saleMoney(item.unitPriceExact)} × $quantity $operator ${saleMoney(item.lineTotalExact)}"
 }
 
 /**
@@ -1351,6 +1355,14 @@ private fun BasketStickyBottomSheet(
     }
 
     // Active Basket & Checkout Dock (ST-07)
+    val summary = state.basket.basketSummary(lang)
+    val badge = state.basket.singleMeasuredLine(lang)?.let { WesternFormatters.formatQuantity(it.quantity) }
+        ?: WesternFormatters.formatInt(state.basket.size)
+    val dockLabel = when {
+        hasDiscount -> lang.tr("الصافي بعد الخصم", "Net after discount")
+        linkedCustomer != null -> linkedCustomer.name(lang)
+        else -> lang.tr("$summary في السلة", "$summary in basket")
+    }
     Surface(
         color = MaterialTheme.colorScheme.surface,
         tonalElevation = 3.dp,
@@ -1382,8 +1394,8 @@ private fun BasketStickyBottomSheet(
                     ) {
                         Text(
                             text = lang.tr(
-                                "محتويات السلة (${WesternFormatters.formatInt(state.basket.size)} أصناف)",
-                                "Basket Items (${WesternFormatters.formatInt(state.basket.size)} lines)"
+                                "محتويات السلة ($summary)",
+                                "Basket Items ($summary)"
                             ),
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
@@ -1614,7 +1626,7 @@ private fun BasketStickyBottomSheet(
                                         modifier = Modifier.padding(horizontal = 6.dp)
                                     ) {
                                         Text(
-                                            text = WesternFormatters.formatQuantity(state.basketItemCountExact),
+                                            text = badge,
                                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                                             color = MaterialTheme.colorScheme.primary,
                                             maxLines = 1,
@@ -1634,14 +1646,7 @@ private fun BasketStickyBottomSheet(
                                         horizontalArrangement = Arrangement.spacedBy(3.dp)
                                     ) {
                                         Text(
-                                            text = when {
-                                                hasDiscount -> lang.tr("الصافي بعد الخصم", "Net after discount")
-                                                linkedCustomer != null -> linkedCustomer.name(lang)
-                                                else -> lang.tr(
-                                                    "${WesternFormatters.formatQuantity(state.basketItemCountExact)} قطع في السلة",
-                                                    "${WesternFormatters.formatQuantity(state.basketItemCountExact)} units in basket"
-                                                )
-                                            },
+                                            text = dockLabel,
                                             style = MaterialTheme.typography.labelSmall,
                                             color = if (hasDiscount) financial.income else MaterialTheme.colorScheme.onSurfaceVariant,
                                             maxLines = 1,
@@ -1758,7 +1763,7 @@ private fun BasketStickyBottomSheet(
                                     modifier = Modifier.padding(horizontal = 6.dp)
                                 ) {
                                     Text(
-                                        text = WesternFormatters.formatQuantity(state.basketItemCountExact),
+                                        text = badge,
                                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                                         color = MaterialTheme.colorScheme.primary,
                                         maxLines = 1,
@@ -1777,14 +1782,7 @@ private fun BasketStickyBottomSheet(
                                     horizontalArrangement = Arrangement.spacedBy(3.dp)
                                 ) {
                                     Text(
-                                        text = when {
-                                            hasDiscount -> lang.tr("الصافي بعد الخصم", "Net after discount")
-                                            linkedCustomer != null -> linkedCustomer.name(lang)
-                                            else -> lang.tr(
-                                                "${WesternFormatters.formatQuantity(state.basketItemCountExact)} قطع في السلة",
-                                                "${WesternFormatters.formatQuantity(state.basketItemCountExact)} units in basket"
-                                            )
-                                        },
+                                        text = dockLabel,
                                         style = MaterialTheme.typography.labelMedium,
                                         color = if (hasDiscount) financial.income else MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,
@@ -1910,10 +1908,7 @@ private fun WidePersistentCartPane(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = lang.tr(
-                        "سلة البيع (${WesternFormatters.formatInt(state.basket.size)} أصناف • ${WesternFormatters.formatQuantity(state.basketItemCountExact)} وحدات)",
-                        "Active Cart (${WesternFormatters.formatInt(state.basket.size)} items • ${WesternFormatters.formatQuantity(state.basketItemCountExact)} units)"
-                    ),
+                    text = "${lang.tr("سلة البيع", "Active Cart")} (${state.basket.basketSummary(lang)})",
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface

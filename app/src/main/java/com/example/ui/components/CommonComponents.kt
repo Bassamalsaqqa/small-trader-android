@@ -648,6 +648,7 @@ fun SimulatedBarcodeScannerSheet(
     val lang = state.language
     val financial = TraderTheme.financial
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val basketLines = lang.basketLineCount(state.basket.size)
     val basketSubtotal = state.basketPreview(state.basketSubtotalExact, state.basket.pendingAmount())
     val bannerText = if (lang == AppLanguage.AR) state.lastScannedBannerAr else state.lastScannedBannerEn
 
@@ -804,8 +805,8 @@ fun SimulatedBarcodeScannerSheet(
                     ) {
                         Text(
                             text = bannerText ?: lang.tr(
-                                "السلة الحالية: ${WesternFormatters.formatQuantity(state.basketItemCountExact)} أصناف ($basketSubtotal)",
-                                "Current basket: ${WesternFormatters.formatQuantity(state.basketItemCountExact)} items ($basketSubtotal)"
+                                "السلة الحالية: $basketLines ($basketSubtotal)",
+                                "Current basket: $basketLines ($basketSubtotal)"
                             ),
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Bold,
@@ -820,8 +821,8 @@ fun SimulatedBarcodeScannerSheet(
                         if (bannerText != null) {
                             Text(
                                 text = lang.tr(
-                                    "إجمالي السلة: ${WesternFormatters.formatQuantity(state.basketItemCountExact)} أصناف • $basketSubtotal",
-                                    "Basket total: ${WesternFormatters.formatQuantity(state.basketItemCountExact)} items • $basketSubtotal"
+                                    "إجمالي السلة: $basketLines • $basketSubtotal",
+                                    "Basket total: $basketLines • $basketSubtotal"
                                 ),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -888,7 +889,7 @@ fun SimulatedBarcodeScannerSheet(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     items(state.products, key = { it.id }) { product ->
-                        val qtyInBasket = state.quantityInBasketExact(product.id)
+                        val selectedLines = state.basket.filter { it.product.id == product.id }
                         val avail = state.scopedAvailabilityFor(product)
                         val unitConv = product.conversionToBaseExact.takeIf { it > java.math.BigDecimal.ZERO } ?: java.math.BigDecimal.ONE
                         val baseDemand = state.basketBaseDemandExact(product.id)
@@ -903,7 +904,7 @@ fun SimulatedBarcodeScannerSheet(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .background(
-                                        if (qtyInBasket > java.math.BigDecimal.ZERO) {
+                                        if (selectedLines.isNotEmpty()) {
                                             MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f)
                                         } else {
                                             Color.Transparent
@@ -924,7 +925,7 @@ fun SimulatedBarcodeScannerSheet(
                                     Text(
                                         text = product.name(lang),
                                         style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = if (qtyInBasket > java.math.BigDecimal.ZERO) FontWeight.Bold else FontWeight.SemiBold,
+                                        fontWeight = if (selectedLines.isNotEmpty()) FontWeight.Bold else FontWeight.SemiBold,
                                         color = if (isOutOfStock) {
                                             MaterialTheme.colorScheme.onSurfaceVariant
                                         } else {
@@ -978,13 +979,13 @@ fun SimulatedBarcodeScannerSheet(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    if (qtyInBasket > java.math.BigDecimal.ZERO) {
+                                    if (selectedLines.isNotEmpty()) {
                                         Surface(
                                             shape = RoundedCornerShape(8.dp),
                                             color = MaterialTheme.colorScheme.primary
                                         ) {
                                             Text(
-                                                text = "×${WesternFormatters.formatQuantity(qtyInBasket)}",
+                                                text = selectedLines.basketSummary(lang),
                                                 style = MaterialTheme.typography.labelMedium.copy(
                                                     fontFamily = MonoFontFamily,
                                                     fontWeight = FontWeight.Bold

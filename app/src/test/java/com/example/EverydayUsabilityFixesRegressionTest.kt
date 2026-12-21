@@ -640,8 +640,8 @@ class EverydayUsabilityFixesRegressionTest {
         }
 
         // Tender field uses JOD instead of ILS
-        composeTestRule.onNodeWithText("Tender Amount (JOD)").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Tender Amount (ILS)").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Cash received (JOD)").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Cash received (ILS)").assertDoesNotExist()
         // Bill chips use JOD instead of ₪
         composeTestRule.onAllNodesWithText("JOD").apply {
             assertTrue("Bill denomination chips must render JOD currency tag", fetchSemanticsNodes().isNotEmpty())
