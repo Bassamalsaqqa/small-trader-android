@@ -37,6 +37,7 @@ import com.example.ui.screens.PaySupplierDialog
 import com.example.ui.theme.SmallTraderTheme
 import com.example.viewmodel.TraderUiState
 import com.example.viewmodel.TraderViewModel
+import com.example.viewmodel.hasPartialTender
 import java.math.BigDecimal
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -206,10 +207,11 @@ class Phase2FollowOnUiRegressionTest {
             cashInputText = ""
         )
         assertEquals(0, BigDecimal("0.001").compareTo(screenState.remainingUnpaidExact))
+        val displayed = mutableStateOf(screenState)
         composeTestRule.setContent {
-            SmallTraderTheme(isRtl = false) {
+            SmallTraderTheme(isRtl = displayed.value.language.isRtl) {
                 CashPaymentScreen(
-                    state = screenState,
+                    state = displayed.value,
                     onSetExactAmount = {},
                     onSelectDenomination = {},
                     onCompleteSale = {}
@@ -223,6 +225,41 @@ class Phase2FollowOnUiRegressionTest {
         composeTestRule.onNodeWithTag("payment_change_due_text").assertDoesNotExist()
         composeTestRule.onNodeWithTag("recover_exact_cash_button").assertDoesNotExist()
         composeTestRule.onNodeWithTag("cash_exact_button").assertDoesNotExist()
+
+        // Two individually valid lines can put the full cash total one cent above the entry limit.
+        val boundary = TraderViewModel(OfflineDemoTraderRepository())
+        boundary.addCustomQuickItem("Large item", "99999999999999.99")
+        boundary.setCashExactAmount()
+        assertEquals("99999999999999.99", boundary.uiState.value.cashInputText)
+        assertTrue(boundary.uiState.value.isExactCashTendered)
+        boundary.addCustomQuickItem("Extra item", "0.01")
+        boundary.updateCashInputText("10")
+        val over = boundary.uiState.value
+        assertEquals(0, BigDecimal("100000000000000.00").compareTo(over.basketNetTotalExact))
+        assertFalse(over.cashTotalFitsEntry)
+        assertTrue(over.isCashCollectionUnrepresentable)
+        assertTrue(over.copy(currentSession = over.currentSession.copy(isDemoSession = false)).hasPartialTender)
+        boundary.setCashExactAmount()
+        assertEquals("10", boundary.uiState.value.cashInputText)
+        assertTrue(boundary.uiState.value.checkoutErrorEn.orEmpty().contains("too large"))
+        assertTrue(boundary.uiState.value.checkoutErrorAr.orEmpty().contains("الحد الأقصى"))
+        boundary.dismissCheckoutError()
+        boundary.completeCashSale()
+        assertTrue(boundary.uiState.value.checkoutErrorEn.orEmpty().contains("too large"))
+        for (lang in listOf(AppLanguage.EN, AppLanguage.AR)) {
+            composeTestRule.runOnIdle { displayed.value = over.copy(language = lang) }
+            composeTestRule.onNodeWithTag("cash_collection_unrepresentable_warning").performScrollTo().assertIsDisplayed()
+            composeTestRule.onNodeWithText(lang.tr(
+                "يتجاوز الإجمالي الحد الأقصى للدفع نقدًا.", "The total is too large for a cash payment."
+            )).assertExists()
+            composeTestRule.onNodeWithText(lang.tr(
+                "تجاوز الإجمالي حد الدفع نقدًا. عدّل السلة.", "Total exceeds the cash limit. Edit the basket."
+            )).assertIsDisplayed()
+            composeTestRule.onNodeWithTag("cash_exact_button").assertDoesNotExist()
+            composeTestRule.onNodeWithTag("recover_exact_cash_button").assertDoesNotExist()
+            composeTestRule.onNodeWithTag("payment_change_due_text").assertDoesNotExist()
+            composeTestRule.onNodeWithTag("complete_sale_button").assertIsNotEnabled()
+        }
     }
 
     @Test

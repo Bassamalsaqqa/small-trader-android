@@ -594,8 +594,19 @@ data class TraderUiState(
     val hasUnresolvedSaleTax: Boolean
         get() = basket.any { it.product.saleCurrencyMinorUnits != null && !it.hasResolvedTax }
 
-    internal val cashTotalFitsEntry: Boolean
+    internal val cashTotalFitsPrecision: Boolean
         get() = PaymentDecimalConsistency.fitsCashEntry(basketNetTotalExact, businessInfo.defaultCurrencyMinorUnits)
+
+    internal val cashTotalExceedsLimit: Boolean
+        get() = basketNetTotalExact > purchaseMoneyMax
+
+    internal val cashTotalFitsEntry: Boolean
+        get() = !cashTotalExceedsLimit && cashTotalFitsPrecision
+
+    internal fun cashTotalLimitMessage(lang: AppLanguage) = lang.tr(
+        "يتجاوز الإجمالي الحد الأقصى للدفع نقدًا.",
+        "The total is too large for a cash payment."
+    )
 
     val isCashCollectionUnrepresentable: Boolean
         get() = basket.isNotEmpty() && (!cashTotalFitsEntry || hasInvalidTender)

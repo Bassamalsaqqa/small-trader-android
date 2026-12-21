@@ -2534,7 +2534,7 @@ class TraderViewModel(
 
     // Cash Payment & Native / Quick Tender Entry
     private fun exactCashEntry(state: TraderUiState): String? =
-        PaymentDecimalConsistency.cashEntryText(
+        if (state.cashTotalExceedsLimit) null else PaymentDecimalConsistency.cashEntryText(
             state.basketNetTotalExact, state.businessInfo.defaultCurrencyMinorUnits
         )
 
@@ -2542,7 +2542,12 @@ class TraderViewModel(
         if (_uiState.value.isPaymentUnverifiedHold || _uiState.value.isSubmittingSale) return
         _uiState.update { state ->
             val entry = exactCashEntry(state)
-            if (entry == null) {
+            if (entry == null && state.cashTotalExceedsLimit) {
+                state.copy(
+                    checkoutErrorAr = state.cashTotalLimitMessage(AppLanguage.AR),
+                    checkoutErrorEn = state.cashTotalLimitMessage(AppLanguage.EN)
+                )
+            } else if (entry == null) {
                 val totalFormatted = StitchBidiUtils.formatHumanMoney2dp(
                     state.basketNetTotalExact, state.businessInfo.defaultCurrency, state.language
                 )
@@ -2714,7 +2719,14 @@ class TraderViewModel(
         }
 
         // Safeguard 0b: Block unrepresentable collection before tender with clear message
-        if (!asCreditDebt && state.isCashCollectionUnrepresentable) {
+        if (!asCreditDebt && partial == null && state.cashTotalExceedsLimit) {
+            failCheckoutValidation(
+                ar = state.cashTotalLimitMessage(AppLanguage.AR),
+                en = state.cashTotalLimitMessage(AppLanguage.EN)
+            )
+            return
+        }
+        if (!asCreditDebt && !state.cashTotalFitsPrecision) {
             val totalFormatted = StitchBidiUtils.formatHumanMoney2dp(state.basketNetTotalExact, currency, state.language)
             failCheckoutValidation(
                 ar = "المبلغ ($totalFormatted) يحتوي على كسور تتجاوز دقة النقد بهذه العملة — اختر البيع الآجل أو عدّل السلة",

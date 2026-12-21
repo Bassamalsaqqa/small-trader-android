@@ -810,7 +810,9 @@ fun CashPaymentScreen(
                     }
                 }
 
-                if (state.isCashCollectionUnrepresentable && !state.hasInvalidTender) {
+                if (!cashTotalFitsEntry && state.basket.isNotEmpty() &&
+                    (!state.hasInvalidTender || state.cashTotalExceedsLimit)
+                ) {
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = MaterialTheme.colorScheme.errorContainer,
@@ -831,7 +833,7 @@ fun CashPaymentScreen(
                                 modifier = Modifier.size(24.dp)
                             )
                             Text(
-                                text = lang.tr(
+                                text = if (state.cashTotalExceedsLimit) state.cashTotalLimitMessage(lang) else lang.tr(
                                     "المبلغ الصافي (${StitchBidiUtils.formatHumanMoney2dp(state.basketNetTotalExact, currency, lang)}) يحتوي على كسور نقدية غير قابلة للتحصيل — اختر البيع الآجل أو عدّل السلة.",
                                     "Net amount (${StitchBidiUtils.formatHumanMoney2dp(state.basketNetTotalExact, currency, lang)}) has fractions unpayable in cash — select credit sale or adjust basket."
                                 ),
@@ -1410,6 +1412,10 @@ fun CashPaymentScreen(
                             state.hasInsufficientBasketStock -> lang.tr(
                                 "تتجاوز بعض الأصناف المخزون المتاح — ارجع لتعديل السلة.",
                                 "Some items exceed available stock — return to edit basket."
+                            )
+                            state.cashTotalExceedsLimit -> lang.tr(
+                                "تجاوز الإجمالي حد الدفع نقدًا. عدّل السلة.",
+                                "Total exceeds the cash limit. Edit the basket."
                             )
                             state.hasInvalidTender -> lang.tr("راجع المبلغ المقبوض.", "Check the cash received.")
                             state.isCashCollectionUnrepresentable -> lang.tr(
