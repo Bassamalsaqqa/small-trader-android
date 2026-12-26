@@ -10,8 +10,10 @@ import com.example.BuildConfig
 import com.example.data.mobile.client.MobileMerchantApiClient
 import com.example.data.mobile.contract.*
 import com.example.data.mobile.contract.v2.*
+import com.example.data.mobile.merchantread.MerchantReadAdapter
 import com.example.data.mobile.merchantread.MerchantReadClient
 import com.example.data.mobile.merchantread.MerchantReadTokenProvider
+import com.example.data.mobile.merchantread.ShiftCloseResponse
 import com.example.data.mobile.offline.RestrictedOfflineBootstrapStore
 import com.example.data.mobile.offline.RestrictedOfflineWorkspace
 import com.example.data.mobile.offline.SqliteOfflineLeaseStore
@@ -159,6 +161,123 @@ class PairedProductionSaleTest {
             "corrected_key" to correctedKey, "original_id" to created.id.value, "corrected_id" to corrected.id.value
         )))
         Files.setPosixFilePermissions(evidence.toPath(), setOf(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE))
+    }
+
+    private suspend fun qualifyReviewedCashCount(
+        context: Context,
+        company: ServerUlid,
+        posts: List<Pair<TransportRequest, TransportResponse>>,
+        evidence: File,
+        openSession: suspend (File) -> Pair<OutboxDatabase, ProductionTraderRepository>
+    ) {
+        val file = File(context.filesDir, "paired-count-${ClientUuid.random().value}.db")
+        suspend fun <T> withRepo(block: suspend (ProductionTraderRepository) -> T): T {
+            val (db, repo) = openSession(file)
+            try {
+                return block(repo)
+            } finally {
+                repo.close()
+                db.close()
+            }
+        }
+
+        val form = "shift_close"
+        val first = BigDecimal("12.50")
+        val second = BigDecimal("13.75")
+        val notes = "Synthetic reviewed count"
+        try {
+            val (summary, pending) = withRepo { repo ->
+                val report = checkNotNull(repo.refreshShiftSummary().getOrThrow())
+                assertEquals(company, report.companyId)
+                assertEquals(repo.approvedCashAccount.id, report.approvedCashAccountId)
+                assertEquals("ILS", report.currency)
+                assertEquals(2, report.currencyMinorUnits)
+                val id = repo.getDraftOperationId(form)
+                val reviewed = MerchantReadAdapter.toLiveShiftSummary(report)
+                val lost = repo.closeShift(first, notes, commandId = id, reviewedShift = reviewed)
+                assertTrue(lost.exceptionOrNull() is HttpTransportException)
+                assertEquals(1, posts.size)
+                val record = checkNotNull(repo.getActiveDraftRecord(form))
+                assertEquals("shift.close", record.commandType)
+                assertEquals(CommandStatus.UNKNOWN_ACK, record.status)
+                assertEquals(id, record.commandId)
+                assertEquals("shiftclose-$id", record.idempotencyKey)
+                report to record
+            }
+            val fields = mapOf(
+                "cash_account_id" to requireNotNull(summary.approvedCashAccountId).value,
+                "shift_date" to summary.shiftDate, "currency" to summary.currency,
+                "currency_minor_units" to summary.currencyMinorUnits, "notes" to notes
+            )
+            fun receipt(index: Int, key: String, mode: String, count: BigDecimal): ShiftCloseResponse {
+                val (request, response) = posts[index]
+                assertEquals("/api/mobile/v1/companies/${company.value}/reports/shift-close", request.path)
+                assertEquals(key, request.headers["Idempotency-Key"])
+                val wire = fields + mapOf("shift_review" to mode, "reviewed_cash" to count.toPlainString())
+                assertEquals(CanonicalJsonSerializer.serialize(wire), request.body)
+                assertEquals(200, response.statusCode)
+                val json = StrictJsonParser.parseObject(response.body)
+                assertEquals(StrictJsonBoolean(true), json["success"])
+                assertEquals(StrictJsonBoolean(true), json["observation_recorded"])
+                assertEquals(StrictJsonBoolean(false), json["is_shift_closed"])
+                assertEquals(json.require("id"), json.require("shift_closure_id"))
+                val result = ShiftCloseResponse.fromStrictJson(json)
+                assertEquals(summary.currency, result.currency)
+                assertEquals(summary.currencyMinorUnits, result.currencyMinorUnits)
+                assertEquals(summary.shiftDate, result.shiftDate)
+                assertEquals(summary.expectedCash, result.expectedCash)
+                assertEquals(count, result.countedCash)
+                return result
+            }
+
+            // Same file and session crypto, new Room database, command store and repository.
+            withRepo { repo ->
+                val restored = checkNotNull(repo.getActiveDraftRecord(form))
+                assertTrue(repo.isDraftRecovering(form))
+                assertEquals(pending, restored)
+                assertEquals(pending.commandId, repo.getDraftOperationId(form))
+                val intent = fields + mapOf("reviewed_shift" to true, "counted_cash" to first.toPlainString())
+                val bytes = CanonicalJsonSerializer.serializeToUtf8Bytes(intent)
+                assertArrayEquals(bytes, repo.commandStore.decryptPayload(restored))
+                assertEquals(StrictJsonParser.parseObject(bytes.decodeToString()), repo.getActiveDraftPayload(form))
+                assertEquals(CanonicalJsonSerializer.computeDigest(intent).value, pending.payloadDigest)
+                assertTrue(repo.closeShift(second, notes, commandId = pending.commandId, reviewedShift = null).isFailure)
+                assertEquals(1, posts.size)
+
+                val recovered = repo.closeShift(first, notes, commandId = pending.commandId, reviewedShift = null).getOrThrow()
+                assertEquals(2, posts.size)
+                assertEquals(receipt(0, pending.idempotencyKey, "submit_v1", first), recovered)
+                assertEquals(receipt(1, pending.idempotencyKey, "verify_v1", first), recovered)
+                assertEquals(recovered, repo.getLatestCompletedShiftClose())
+                assertEquals(summary, repo.shiftSummaryFlow.value)
+                assertFalse(repo.isDraftRecovering(form))
+
+                val next = repo.getDraftOperationId(form)
+                assertNotEquals(pending.commandId, next)
+                val key = "shiftclose-$next"
+                val recorded = repo.closeShift(second, notes, commandId = next).getOrThrow()
+                assertEquals(3, posts.size)
+                assertEquals(receipt(2, key, "submit_v1", second), recorded)
+                assertNotEquals(recovered.id, recorded.id)
+                assertEquals(summary, repo.shiftSummaryFlow.value)
+                assertFalse(repo.isDraftRecovering(form))
+                for (completed in listOf(pending.idempotencyKey, key)) {
+                    val row = repo.commandStore.findCommand(company.value, repo.actorId.value, repo.deviceId.value, completed)
+                    assertEquals(CommandStatus.COMPLETED, row?.status)
+                }
+
+                evidence.writeText(CanonicalJsonSerializer.serialize(mapOf(
+                    "company" to company.value, "actor" to repo.actorId.value, "device" to repo.deviceId.value,
+                    "cash_account" to requireNotNull(summary.approvedCashAccountId).value, "shift_date" to summary.shiftDate,
+                    "expected_cash" to requireNotNull(summary.expectedCash).toPlainString(),
+                    "first_key" to pending.idempotencyKey, "first_id" to recovered.id.value,
+                    "second_key" to key, "second_id" to recorded.id.value
+                )))
+                Files.setPosixFilePermissions(evidence.toPath(), setOf(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE))
+            }
+        } finally {
+            context.deleteDatabase(file.absolutePath)
+        }
     }
 
     private fun qualifyCatalogReplay(
@@ -584,6 +703,7 @@ class PairedProductionSaleTest {
 
         val productPosts = CopyOnWriteArrayList<Pair<TransportRequest, TransportResponse>>()
         val grnPosts = CopyOnWriteArrayList<Pair<TransportRequest, TransportResponse>>()
+        val shiftClosePosts = CopyOnWriteArrayList<Pair<TransportRequest, TransportResponse>>()
         val upstream = OkHttpTransport(origin, allowHttpLoopback = true)
         var dropOnlineCommitReply = false
         var dropOnlineRequestBeforeServer = false
@@ -656,6 +776,16 @@ class PairedProductionSaleTest {
                         throw HttpTransportException(HttpTransportException.CATEGORY_NETWORK_IO, "Dropped committed GRN ACK")
                     }
                 }
+                if (request.method == HttpMethod.GET && request.path.endsWith("/reports/shift-summary")) {
+                    assertEquals("v1", request.headers["X-Shift-Review"])
+                    assertEquals(200, response.statusCode)
+                }
+                if (request.method == HttpMethod.POST && request.path.endsWith("/reports/shift-close")) {
+                    shiftClosePosts.add(request to response)
+                    if (shiftClosePosts.size == 1 && response.statusCode == 200) {
+                        throw HttpTransportException(HttpTransportException.CATEGORY_NETWORK_IO, "Dropped committed shift count reply")
+                    }
+                }
                 if (request.method == HttpMethod.POST && request.path.endsWith("/sales/online-cash")) {
                     retainedOnlineCommit = request
                     if (dropOnlineCommitReply && response.statusCode in 200..201) {
@@ -712,10 +842,12 @@ class PairedProductionSaleTest {
             login: AuthLoginSuccessResponse,
             scopedDevice: ClientUuid,
             targetCompany: ServerUlid,
-            prefix: String
+            prefix: String = "paired",
+            roomFile: File? = null
         ): Triple<File, OutboxDatabase, Pair<OutboxRepositoryImpl, ProductionTraderRepository>> {
             val bootstrap = requireSuccess(client.getBootstrap(login.token, targetCompany))
-            val dbFile = File(context.filesDir, "$prefix-${ClientUuid.random().value}.db")
+            if (roomFile != null) assertTrue("reports.financial.view" in bootstrap.staff.permissions)
+            val dbFile = roomFile ?: File(context.filesDir, "$prefix-${ClientUuid.random().value}.db")
             val db = OutboxDatabase.buildDatabase(context, dbFile.absolutePath, allowMainThreadQueries = true)
             val authScope = CurrentAuthScope(targetCompany, login.actor.id, scopedDevice, login.token, 1L)
             val leaseStore = SqliteOfflineLeaseStore(crypto, bootIdentity = { "paired-jvm-boot" }) {
@@ -746,7 +878,7 @@ class PairedProductionSaleTest {
                 outboxRepository = outbox,
                 transport = transport,
                 baseOrigin = origin,
-                commandStore = InMemoryMerchantCommandStore(),
+                commandStore = if (roomFile == null) InMemoryMerchantCommandStore() else RoomMerchantCommandStore(db, crypto),
                 authScopeProvider = { authScope },
                 merchantReadClient = MerchantReadClient(
                     transport = transport,
@@ -1387,6 +1519,10 @@ class PairedProductionSaleTest {
                                         ).getOrThrow()
                                         assertEquals(0, BigDecimal("5.000000").compareTo(adjMovement.deltaExact))
                                         assertEquals(0, BigDecimal("6.000000").compareTo(requireNotNull(adjMovement.resultingStockExact)))
+                                        qualifyReviewedCashCount(context, company, shiftClosePosts, File(dir, "shift-count-android.json")) { file ->
+                                            val (_, db, pair) = openScopedSessionRepo(managerLogin, managerDevice, company, roomFile = file)
+                                            db to pair.second
+                                        }
                                     } finally {
                                         mgrRepo.close()
                                         mgrDb.close()

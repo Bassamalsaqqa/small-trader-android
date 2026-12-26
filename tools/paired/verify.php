@@ -17,6 +17,7 @@ use App\Models\{
     InventoryBalance,
     InventoryCostState,
     MobileEventReceipt,
+    MobileShiftClosure,
     NativeCommandReceipt,
     PostingBatch,
     Product,
@@ -1103,6 +1104,45 @@ CompanyScope::executeWithoutScope(function () use ($handoff, $fixtureSpecs, $ass
             $summary['catalog_create_replayed_once'] = true;
             $vendor = $db::table('vendors')->where('company_id', $company->id)->where('public_id', $fixture['purchase_vendor'])->sole();
             $cash = CompanyMobileSetting::where('company_id', $company->id)->sole()->approved_cash_account_id;
+
+            // Match the lost reply, verification and fresh count to the two stored observations.
+            $dir = getenv('PAIRED_PRIVATE_DIR');
+            $shift = json_decode(file_get_contents($dir.'/shift-count-android.json'), true, flags: JSON_THROW_ON_ERROR);
+            $proofs = file($dir.'/shift-count-proof', FILE_IGNORE_NEW_LINES);
+            $rows = MobileShiftClosure::orderBy('id')->get();
+            $drawer = $db::table('money_accounts')->where('company_id', $company->id)->where('id', $cash)->sole();
+            if ($key !== 'ils_exclusive' || $rows->count() !== 2 || count($proofs) !== 3
+                || $shift['company'] !== $company->public_id || $shift['cash_account'] !== $drawer->public_id
+                || $shift['actor'] !== $handoff['manager_actor'] || $shift['actor'] !== $actor->public_id
+                || $shift['device'] !== $handoff['manager_device']
+                || $shift['first_key'] === $shift['second_key'] || $shift['first_id'] === $shift['second_id']) {
+                throw new RuntimeException('Unexpected cash count scope, observations or attempts.');
+            }
+            foreach (['first', 'first', 'second'] as $i => $which) {
+                $step = json_decode($proofs[$i], true, flags: JSON_THROW_ON_ERROR);
+                $ids = $i < 2 ? [$shift['first_id']] : [$shift['first_id'], $shift['second_id']];
+                if ($step['key'] !== $shift[$which.'_key'] || $step['ids'] !== $ids
+                    || !preg_match('/\A[a-f0-9]{64}\z/', $step['before']) || $step['before'] !== $step['after']) {
+                    throw new RuntimeException('Cash count retry, money or inventory effects mismatch.');
+                }
+            }
+            foreach (['first' => '12.50', 'second' => '13.75'] as $which => $amount) {
+                $row = $rows->shift();
+                $day = $row->closed_at->copy()->setTimezone($company->timezone ?? config('app.timezone', 'UTC'))->toDateString();
+                $expected = BigDecimal::of($row->expected_cash);
+                if ((int) $row->company_id !== (int) $company->id || (int) $row->cash_account_id !== (int) $cash
+                    || (int) $row->actor_id !== (int) $actor->id || $row->device_id !== $shift['device']
+                    || $row->idempotency_key !== $shift[$which.'_key'] || $row->public_id !== $shift[$which.'_id']
+                    || $row->shift_date->toDateString() !== $day || $day !== $shift['shift_date']
+                    || $row->currency_code !== $spec['currency'] || $row->currency_minor_units !== $spec['minor_units']
+                    || $row->notes !== 'Synthetic reviewed count'
+                    || (string) $expected->toScale($spec['minor_units'], RoundingMode::HALF_UP) !== $shift['expected_cash']
+                    || !BigDecimal::of($row->counted_cash)->isEqualTo($amount)
+                    || !BigDecimal::of($amount)->minus($expected)->isEqualTo($row->variance)) {
+                    throw new RuntimeException("Unexpected stored {$which} cash count.");
+                }
+            }
+
             foreach (['purchase_product', 'paid_purchase_product'] as $field) {
                 $product = Product::where('company_id', $company->id)->where('public_id', $fixture[$field])->sole();
                 $line = $db::table('purchase_lines')->where('product_id', $product->id)->sole();

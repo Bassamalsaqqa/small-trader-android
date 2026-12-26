@@ -352,6 +352,7 @@ file_put_contents($dir.'/handoff.json', json_encode([
     'other_device' => (string) Str::uuid(),
     'revoked_device' => (string) Str::uuid(),
     'manager_device' => (string) Str::uuid(),
+    'manager_actor' => (string) $managerStaff->public_id,
     'expires' => time() + 900,
     'foreign_company' => (string) $foreignCompany->public_id,
     'fixtures' => $fixtures,
