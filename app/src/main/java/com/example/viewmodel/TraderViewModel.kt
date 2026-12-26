@@ -5802,8 +5802,31 @@ class TraderViewModel(
         }
     }
 
-    fun formatQuotationShareText(): String {
-        val state = _uiState.value
+    internal suspend fun verifyQuotationExport(reviewed: TraderUiState): Boolean {
+        if (_uiState.value !== reviewed || reviewed.currentScreen != TraderScreen.INVOICE_REVIEW ||
+            reviewed.isScopeInvalidated || reviewed.basket.isEmpty() || reviewed.isResumingDraft ||
+            reviewed.isSubmittingSale || reviewed.isPaymentUnverifiedHold) return false
+        val live = productionRepository ?: return repository is OfflineDemoTraderRepository &&
+            reviewed.currentSession.isDemoSession && repository.isScopeActive()
+        val scope = live.currentAuthScopeSnapshot() ?: return false
+        val customer = reviewed.selectedCustomer
+        if (reviewed.isNetworkOffline || live.isNetworkOffline || !live.canExportDocument() ||
+            reviewed.currentSession != live.getCurrentSession() || reviewed.businessInfo != live.getBusinessInfo() ||
+            reviewed.selectedCustomerId != customer?.id) return false
+        val verified = try {
+            live.verifyQuotation(scope, reviewed.basket, customer, reviewed.language)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            return false
+        }
+        return verified && _uiState.value === reviewed && !live.isNetworkOffline && live.canExportDocument() &&
+            scope == live.currentAuthScopeSnapshot() && (customer == null || !customersDenied)
+    }
+
+    fun formatQuotationShareText(): String = formatQuotationShareText(_uiState.value)
+
+    internal fun formatQuotationShareText(state: TraderUiState): String {
         if (state.basket.isEmpty()) return ""
         val lang = state.language
         val b = state.businessInfo

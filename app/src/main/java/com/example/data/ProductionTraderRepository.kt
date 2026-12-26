@@ -236,6 +236,66 @@ class ProductionTraderRepository(
         return matchesWorkspace(current) && clock() < expiry
     }
 
+    // A quotation contains draft prices. Check its identities without refreshing or repricing the draft.
+    internal suspend fun verifyQuotation(
+        scope: CurrentAuthScope, lines: List<BasketItem>, customer: Customer?, language: AppLanguage
+    ): Boolean = withContext(ioDispatcher) {
+        val access = customerDirectoryAccess.value
+        suspend fun checkScope() {
+            currentCoroutineContext().ensureActive()
+            check(!isNetworkOffline && canExportDocument() && requireActiveScope() == scope)
+            if (customer != null) check(!access.denied && customerDirectoryAccess.value == access)
+        }
+        // ProductPolicy.viewAny and WarehousePolicy.view accept the same two grants.
+        fun permitted(grants: Collection<String>) =
+            "sales.invoice.create" in grants &&
+                ("inventory.stock.view" in grants || "inventory.product.manage" in grants) &&
+                (customer == null || "customers.view" in grants)
+
+        checkScope()
+        if (!permitted(permissions)) return@withContext false
+        val products = lookupProductsByIds(lines.map { it.product.id }, defaultWarehouse.id.value)
+            .getOrThrow().productsById
+        for (line in lines) {
+            val product = line.product
+            val fresh = products[product.id] ?: return@withContext false
+            val unit = fresh.units.singleOrNull { it.productUnitId.value == product.productUnitId }
+                ?: return@withContext false
+            if (fresh.name != product.name(language) || unit.name != product.unitAr || unit.code != product.unitEn ||
+                unit.conversionToBase.value.compareTo(product.conversionToBaseExact) != 0) return@withContext false
+        }
+        if (customer != null) {
+            checkScope()
+            val detail = customerReads.check(apiClient.getCustomer(companyId, ServerUlid.parse(customer.id)))
+                .getOrThrow().also { it.requirePartyScope() }.properties
+            val name = detail.getValue("name").asString()
+            // Directory rows use the display name for both languages. Detail rows can be localized.
+            val expected = if (customer.isDetailLoaded || customer.nameAr != customer.nameEn) {
+                detail[language.tr("name_ar", "name_en")]?.asStringOrNull() ?: name
+            } else name
+            if (detail.getValue("id").asString() != customer.id || detail.getValue("status").asString() != "active" ||
+                (detail["is_walk_in"] as? StrictJsonBoolean)?.value != customer.isWalkIn ||
+                customer.name(language) != expected) {
+                return@withContext false
+            }
+        }
+        checkScope()
+        val settings = apiClient.getBusinessSettings(companyId).getOrThrow().properties
+        if (settings.getValue("company_id").asString() != companyId.value ||
+            settings.getValue("default_currency").asString() != baseCurrency ||
+            settings.getValue("default_currency_minor_units").asInt() != currencyMinorUnits ||
+            settings.getValue("phone").asString() != businessInfo.phone ||
+            settings.getValue(language.tr("city_ar", "city_en")).asString() != businessInfo.city(language)) {
+            return@withContext false
+        }
+        checkScope()
+        val fresh = apiClient.readQuotationBootstrap(companyId)
+        checkScope()
+        fresh.staff.id == actorId && permitted(fresh.staff.permissions) &&
+            fresh.companyName == businessInfo.name(language) && fresh.baseCurrency == baseCurrency &&
+            fresh.defaultWarehouse.id == defaultWarehouse.id && fresh.walkInCustomerId == walkInCustomerId
+    }
+
     private fun requireActiveScope(): CurrentAuthScope {
         val current = authScopeProvider?.invoke() ?: throw SecurityException("Authenticated scope is not active")
         if (!matchesWorkspace(current)) {

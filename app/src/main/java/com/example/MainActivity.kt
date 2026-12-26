@@ -284,8 +284,9 @@ private fun TraderContent(traderViewModel: TraderViewModel, onSignOut: (() -> Un
                         }
 
                         TraderScreen.INVOICE_REVIEW -> {
+                            val reviewed = state
                             InvoiceReviewScreen(
-                                state = state,
+                                state = reviewed,
                                 onAddMoreItems = { traderViewModel.navigateTo(TraderScreen.NEW_SALE) },
                                 onIncrementProduct = { product -> traderViewModel.addProductToBasket(product, 1) },
                                 onDecrementProduct = traderViewModel::decrementProductInBasket,
@@ -310,7 +311,8 @@ private fun TraderContent(traderViewModel: TraderViewModel, onSignOut: (() -> Un
                                     traderViewModel.updateBasketLineQuantity(lineId, qty)
                                 },
                                 onDeleteDraft = traderViewModel::deleteSaleDraft,
-                                onFormatQuotation = traderViewModel::formatQuotationShareText,
+                                onFormatQuotation = { traderViewModel.formatQuotationShareText(reviewed) },
+                                verifyQuotationExport = traderViewModel::verifyQuotationExport,
                                 onLoadMoreCustomers = traderViewModel::loadMoreCustomers,
                                 onSearchCustomers = traderViewModel::searchCustomers,
                                 onSelectLineTax = traderViewModel::selectSaleLineTax,

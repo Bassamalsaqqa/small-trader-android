@@ -17,6 +17,8 @@ import com.example.data.mobile.contract.StrictJsonObject
 import com.example.data.mobile.contract.StrictJsonParser
 import com.example.data.mobile.contract.StrictJsonString
 import com.example.data.mobile.contract.v2.OfflineSaleLease
+import com.example.data.mobile.readclient.BootstrapResponse
+import com.example.data.mobile.readclient.EndpointSecurity
 import com.example.data.mobile.readclient.CustomerDirectoryItem
 import com.example.data.mobile.readclient.CustomerDirectoryResponse
 import com.example.data.mobile.readclient.HttpMethod
@@ -952,6 +954,17 @@ class MobileMerchantApiClient(
         }
         val payload = CanonicalJsonSerializer.serialize(StrictJsonObject(jsonMap))
         return execute(HttpMethod.POST, path, body = payload, idempotencyKey = idempotencyKey)
+    }
+
+    // Read through the guarded merchant transport without changing the workspace or renewing a session.
+    internal fun readQuotationBootstrap(companyId: ServerUlid): BootstrapResponse {
+        val response = transport.execute(TransportRequest(
+            method = HttpMethod.GET, path = EndpointSecurity.bootstrapPath(companyId),
+            baseOrigin = baseOrigin, headers = authHeaders()
+        ))
+        check(response.statusCode == 200)
+        return BootstrapResponse.fromStrictJson(StrictJsonParser.parseObject(response.body))
+            .also { check(it.companyId == companyId) }
     }
 
     fun getBusinessSettings(companyId: ServerUlid): Result<StrictJsonObject> {

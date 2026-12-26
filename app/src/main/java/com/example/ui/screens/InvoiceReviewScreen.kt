@@ -76,7 +76,15 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
 import com.example.data.PartySearch
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -171,11 +179,15 @@ fun InvoiceReviewScreen(
     onSelectBasketLineTax: ((String, String?) -> Unit)? = null,
     onCancelDraftRecovery: (() -> Unit)? = null,
     onUpdateLineQuantity: ((String, BigDecimal) -> Unit)? = null,
-    onLoadMoreCustomers: (() -> Unit)? = null
+    onLoadMoreCustomers: (() -> Unit)? = null,
+    verifyQuotationExport: suspend (TraderUiState) -> Boolean = { false }
 ) {
     val lang = state.language
     var isCustomerPickerOpen by rememberSaveable { mutableStateOf(false) }
-    var isQuotationDialogOpen by rememberSaveable { mutableStateOf(false) }
+    // Never restore a previous review across workspace or activity recreation.
+    var quotation by remember(state.currentSession, state.isScopeInvalidated) {
+        mutableStateOf<Pair<TraderUiState, String>?>(null)
+    }
     var pendingReplaceDraftId by rememberSaveable { mutableStateOf<String?>(null) }
     val activePendingDraft = pendingReplaceDraftId?.let { id -> state.savedDrafts.firstOrNull { it.id == id } }
     if (pendingReplaceDraftId != null && (
@@ -321,7 +333,7 @@ fun InvoiceReviewScreen(
                         lang = lang,
                         currency = state.businessInfo.defaultCurrency,
                         onSaveDraft = onSaveDraft,
-                        onOpenQuotation = { isQuotationDialogOpen = true },
+                        onOpenQuotation = { quotation = state to onFormatQuotation?.invoke().orEmpty() },
                         onResumeDraft = onResumeDraft?.let { _ ->
                             { draftId ->
                                 if (!state.isResumingDraft && draftId != state.activeRecoveryDraftId) {
@@ -434,13 +446,13 @@ fun InvoiceReviewScreen(
     }
 
     // Non-Posting Quotation Preview Dialog
-    if (isQuotationDialogOpen) {
-        val quotationText = onFormatQuotation?.invoke() ?: ""
+    quotation?.let { (reviewed, text) ->
         QuotationPreviewDialog(
-            state = state,
-            quotationText = quotationText,
-            lang = lang,
-            onDismiss = { isQuotationDialogOpen = false }
+            state = reviewed,
+            quotationText = text,
+            lang = reviewed.language,
+            verify = { verifyQuotationExport(reviewed) },
+            onDismiss = { quotation = null }
         )
     }
 }
@@ -2110,10 +2122,45 @@ private fun QuotationPreviewDialog(
     state: TraderUiState,
     quotationText: String,
     lang: AppLanguage,
+    verify: suspend () -> Boolean,
     onDismiss: () -> Unit
 ) {
     val clipboard = LocalClipboardManager.current
-    var copiedFeedback by rememberSaveable { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var checking by remember { mutableStateOf(false) }
+    var dismissed by remember { mutableStateOf(false) }
+    var focusLost by remember { mutableStateOf(false) }
+    var copied by remember { mutableStateOf<Boolean?>(null) }
+
+    fun dismiss() {
+        dismissed = true
+        onDismiss()
+    }
+
+    fun copyReviewed() {
+        if (checking || dismissed) return
+        checking = true
+        focusLost = false
+        copied = null
+        scope.launch {
+            try {
+                val allowed = lifecycle.verifyForHandoff(verify)
+                if (dismissed) return@launch
+                copied = if (allowed && !focusLost && quotationText.isNotBlank()) {
+                    clipboard.setText(AnnotatedString(quotationText))
+                    true
+                } else false
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                copied = false
+            } finally {
+                checking = false
+            }
+        }
+    }
+
     val displayDoc = quotationText.ifBlank {
         buildString {
             appendLine(lang.tr("عرض سعر مرجعي (غير مرحّل)", "Price Quotation (Non-Posting)"))
@@ -2130,7 +2177,7 @@ private fun QuotationPreviewDialog(
     }
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = ::dismiss,
         shape = RoundedCornerShape(12.dp),
         title = {
             Text(
@@ -2140,6 +2187,20 @@ private fun QuotationPreviewDialog(
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (checking || copied != null) {
+                    Text(
+                        text = when {
+                            checking -> lang.tr("جارٍ التحقق من عرض السعر…", "Checking quotation…")
+                            copied == true -> lang.tr("تم نسخ نص عرض السعر للحافظة", "Quotation copied to clipboard")
+                            else -> lang.tr(
+                                "تعذّر النسخ. تحقق من الاتصال والصلاحيات، ثم افتح عرض السعر وراجعه من جديد.",
+                                "Couldn’t copy. Check your connection and access, then reopen and review the quotation."
+                            )
+                        },
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                        color = if (copied == false) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
+                    )
+                }
                 Surface(
                     shape = RoundedCornerShape(8.dp),
                     color = TraderTheme.financial.warningContainer.copy(alpha = 0.6f),
@@ -2178,25 +2239,27 @@ private fun QuotationPreviewDialog(
                         text = displayDoc,
                         style = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoFontFamily),
                         modifier = Modifier
+                            .verticalScroll(rememberScrollState())
                             .padding(12.dp)
                             .testTag("quotation_preview_text")
-                    )
-                }
-                if (copiedFeedback) {
-                    Text(
-                        text = lang.tr("تم نسخ نص عرض السعر للحافظة", "Quotation copied to clipboard"),
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                        color = TraderTheme.financial.income
                     )
                 }
             }
         },
         confirmButton = {
+            // Observe the dialog window itself. Opening it takes focus away from the activity.
+            val view = LocalView.current
+            DisposableEffect(view) {
+                val observer = view.viewTreeObserver
+                val listener = android.view.ViewTreeObserver.OnWindowFocusChangeListener { focused ->
+                    if (checking && !focused) focusLost = true
+                }
+                observer.addOnWindowFocusChangeListener(listener)
+                onDispose { if (observer.isAlive) observer.removeOnWindowFocusChangeListener(listener) }
+            }
             Button(
-                onClick = {
-                    clipboard.setText(AnnotatedString(displayDoc))
-                    copiedFeedback = true
-                },
+                enabled = !checking && !dismissed && quotationText.isNotBlank(),
+                onClick = ::copyReviewed,
                 shape = RoundedCornerShape(10.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = MaterialTheme.colorScheme.primary,
@@ -2207,14 +2270,15 @@ private fun QuotationPreviewDialog(
                     .testTag("copy_quotation_button")
             ) {
                 Text(
-                    text = lang.tr("نسخ عرض السعر", "Copy Quotation"),
+                    text = if (copied == false) lang.tr("إعادة المحاولة", "Retry")
+                        else lang.tr("نسخ عرض السعر", "Copy Quotation"),
                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
                 )
             }
         },
         dismissButton = {
             TextButton(
-                onClick = onDismiss,
+                onClick = ::dismiss,
                 modifier = Modifier.heightIn(min = 48.dp)
             ) {
                 Text(lang.tr("إغلاق", "Close"))
