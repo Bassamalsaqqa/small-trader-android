@@ -5,6 +5,7 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -80,7 +81,7 @@ import java.io.FileOutputStream
  * Captures:
  * 1. Home Screen (~393dp AR Light)
  * 2. Populated Catalog / POS Screen (~393dp AR Light)
- * 3. Cash Payment Screen (~393dp AR Light)
+ * 3. Cash Payment Screen (~393dp AR and EN Light)
  * 4. People / Customer Flow Screen (~393dp AR Light)
  * 5. Compact 360dp Font 1.5x Stress Test
  * 6. English Dark Theme Screen (~393dp EN Dark)
@@ -198,9 +199,16 @@ class NativeVisualEvidenceTest {
 
     @Test
     @Config(sdk = [35], qualifiers = "ar-rEG-w393dp-h852dp-xxhdpi")
-    fun capture_03_cashPayment_ar_light_393dp() {
+    fun capture_03_cashPayment_ar_light_393dp() = checkCashPayment(AppLanguage.AR)
+
+    @Test
+    @Config(sdk = [35], qualifiers = "en-rUS-w393dp-h852dp-xxhdpi")
+    fun capture_03_cashPayment_en_light_393dp() = checkCashPayment(AppLanguage.EN)
+
+    private fun checkCashPayment(lang: AppLanguage) {
         val repo = OfflineDemoTraderRepository()
         val viewModel = TraderViewModel(repo)
+        viewModel.setLanguage(lang)
 
         val p1 = viewModel.uiState.value.products.first { it.id == "p_olive_oil" }
         viewModel.addProductToBasket(p1, 2) // 76.00 ILS
@@ -212,7 +220,7 @@ class NativeVisualEvidenceTest {
 
         composeTestRule.setContent {
             val state by viewModel.uiState.collectAsState()
-            SmallTraderTheme(darkTheme = false, isRtl = true) {
+            SmallTraderTheme(darkTheme = false, isRtl = lang.isRtl) {
                 androidx.compose.material3.Surface(modifier = androidx.compose.ui.Modifier.fillMaxSize()) {
                 CashPaymentScreen(
                     state = state,
@@ -229,7 +237,39 @@ class NativeVisualEvidenceTest {
 }
         }
 
-        captureViewToPng("03_cash_payment_ar_light_393dp.png")
+        captureViewToPng("03_cash_payment_${lang.code}_light_393dp.png")
+
+        val received = "\u2066100.00 ₪\u2069"
+        val due = "\u206676.00 ₪\u2069"
+        val formula = "$received - $due"
+        val node = composeTestRule.onNode(hasText(formula)).performScrollTo().assertIsDisplayed()
+        val results = mutableListOf<TextLayoutResult>()
+        node.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(results) }
+        val layout = results.single()
+        assertEquals(1, layout.lineCount)
+        val minus = layout.getBoundingBox(formula.indexOf('-'))
+        assertTrue("Tender must precede minus", layout.getBoundingBox(formula.indexOf("100.00")).right <= minus.left)
+        assertTrue("Due must follow minus", minus.right <= layout.getBoundingBox(formula.indexOf("76.00")).left)
+        // Compose reports the full row width for the paragraph, even when the line fits its node.
+        assertTrue("Cash formula must fit", layout.getLineRight(0) - layout.getLineLeft(0) <= layout.size.width)
+        assertFalse(layout.didOverflowHeight)
+        assertFalse(layout.isLineEllipsized(0))
+        assertEquals(node.getUnclippedBoundsInRoot(), node.getBoundsInRoot())
+        assertEquals(
+            listOf(lang.tr(
+                "المبلغ المقبوض $received ناقص المبلغ المطلوب $due",
+                "Cash received $received minus amount due $due"
+            )),
+            node.fetchSemanticsNode().config[SemanticsProperties.ContentDescription]
+        )
+        val amount = composeTestRule.onNodeWithTag("payment_change_due_text")
+        amount.assertTextContains("\u206624.00 ₪\u2069")
+
+        composeTestRule.runOnIdle { viewModel.updateCashInputText("50.00") }
+        composeTestRule.onNode(hasText("\u2069 - \u2066", substring = true)).assertDoesNotExist()
+        composeTestRule.onNode(hasText(lang.tr("ناقص", "Short"))).assertExists()
+        amount.assertTextContains("\u206626.00 ₪\u2069")
+        composeTestRule.onNodeWithTag("complete_sale_button").assertIsNotEnabled()
     }
 
     @Test

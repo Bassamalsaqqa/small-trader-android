@@ -87,6 +87,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -724,10 +725,22 @@ fun CashPaymentScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
+                                val received = StitchBidiUtils.formatHumanMoney2dp(state.cashTenderedExact, currency, lang)
+                                val due = StitchBidiUtils.formatHumanMoney2dp(state.basketNetTotalExact, currency, lang)
                                 Text(
-                                    text = "${StitchBidiUtils.formatHumanMoney2dp(state.cashTenderedExact, currency, lang)} - ${StitchBidiUtils.formatHumanMoney2dp(state.basketNetTotalExact, currency, lang)}",
-                                    style = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoFontFamily),
-                                    color = financial.income
+                                    text = "$received - $due",
+                                    // Isolating each amount alone lets an RTL paragraph reverse the subtraction.
+                                    style = MaterialTheme.typography.bodySmall.copy(
+                                        fontFamily = MonoFontFamily,
+                                        textDirection = TextDirection.Ltr
+                                    ),
+                                    color = financial.income,
+                                    modifier = Modifier.semantics {
+                                        contentDescription = lang.tr(
+                                            "المبلغ المقبوض $received ناقص المبلغ المطلوب $due",
+                                            "Cash received $received minus amount due $due"
+                                        )
+                                    }
                                 )
                                 StitchBadge(
                                     text = if (isExact) lang.tr("حساب متطابق", "Exact") else lang.tr("مكتمل", "Covered"),
