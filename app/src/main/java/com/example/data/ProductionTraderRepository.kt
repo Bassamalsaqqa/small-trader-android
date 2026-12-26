@@ -4125,8 +4125,13 @@ class ProductionTraderRepository(
         fromDate: String?,
         toDate: String?
     ): Result<CustomerStatementResponse> = withContext(ioDispatcher) {
-        if (authScopeProvider != null && !isScopeActive()) {
-            return@withContext Result.failure(SecurityException("Authenticated scope is superseded or revoked."))
+        val access = customerDirectoryAccess.value
+        if (!currentSession.canReadCustomerStatement() || access.denied) {
+            return@withContext Result.failure(SecurityException("Forbidden: customer statement"))
+        }
+        val scope = currentAuthScopeSnapshot()
+        if (scope == null || !matchesWorkspace(scope)) {
+            return@withContext Result.failure(SecurityException("Authenticated scope has changed"))
         }
         val client = merchantReadClient ?: return@withContext Result.failure(IllegalStateException("MerchantReadClient not configured"))
         val ulid = try {
@@ -4137,29 +4142,15 @@ class ProductionTraderRepository(
         try {
             val res = client.getCustomerStatement(companyId, ulid, fromDate, toDate, retainedGeneration = retainedGeneration)
             kotlinx.coroutines.currentCoroutineContext()[kotlinx.coroutines.Job]?.let { if (!it.isActive) throw kotlinx.coroutines.CancellationException() }
-            if (authScopeProvider != null && !isScopeActive()) {
-                return@withContext Result.failure(SecurityException("Authenticated scope is superseded or revoked."))
+            if (scope != currentAuthScopeSnapshot() || customerDirectoryAccess.value != access ||
+                !currentSession.canReadCustomerStatement()) {
+                return@withContext Result.failure(SecurityException("Customer statement access changed"))
             }
             when (res) {
-                is MerchantReadResult.Success -> {
-                    val statement = res.value
-                    val summary = statement.currencies[baseCurrency] ?: statement.currencies.values.firstOrNull()
-                    if (summary != null) {
-                        val mapped = summary.entries.map { entry ->
-                            MerchantReadAdapter.toDomainCustomerTransaction(entry, customerId, currency = summary.currency)
-                        }
-                        if (authScopeProvider != null && !isScopeActive()) {
-                            throw SecurityException("Authenticated scope changed")
-                        }
-                        _customerTransactionsFlow.update { current ->
-                            val others = current.filter { it.customerId != customerId }
-                            mapped + others
-                        }
-                    }
-                    Result.success(statement)
-                }
+                // Keep ledger rows in the selected detail only. The shift flow owns confirmed payments.
+                is MerchantReadResult.Success -> Result.success(res.value)
                 is MerchantReadResult.NotFound -> Result.failure(NoSuchElementException("Customer '$customerId' not found"))
-                is MerchantReadResult.Forbidden -> Result.failure(SecurityException("Forbidden: ${res.error?.message ?: "Missing customers.view permission"}"))
+                is MerchantReadResult.Forbidden -> Result.failure(SecurityException("Forbidden: ${res.error?.message ?: "Missing customer statement permission"}"))
                 is MerchantReadResult.AuthDenial -> Result.failure(SecurityException("Authentication denied: ${res.error?.message ?: "UNAUTHENTICATED"}"))
                 is MerchantReadResult.NetworkError -> Result.failure(java.io.IOException("Network error loading customer statement: ${res.message}"))
                 is MerchantReadResult.SchemaError -> Result.failure(IllegalStateException("Schema error in customer statement: ${res.message}"))

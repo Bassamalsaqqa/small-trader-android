@@ -516,8 +516,9 @@ private fun TraderContent(traderViewModel: TraderViewModel, onSignOut: (() -> Un
                                     traderViewModel.updateCustomer(cid, name, phone, addr, upPhone, upAddr, upLimit, limitExact, onComplete)
                                 },
                                 canExportStatement = { traderViewModel.canExportDocument(reviewed, TraderScreen.CUSTOMER_DETAIL) },
+                                verifyStatementExport = { traderViewModel.verifyStatementExport(reviewed) },
                                 onFormatStatementText = { cid ->
-                                    (reviewed.customers.firstOrNull { it.id == cid } ?: reviewed.selectedCustomerForDetail?.takeIf { it.id == cid })?.let {
+                                    reviewed.selectedCustomerForDetail?.takeIf { it.id == cid }?.let {
                                         traderViewModel.formatCustomerStatementText(it)
                                     } ?: ""
                                 },

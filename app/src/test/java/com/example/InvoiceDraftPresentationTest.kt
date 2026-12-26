@@ -960,6 +960,143 @@ class InvoiceDraftPresentationTest {
         assertEquals(3, requests.get())
     }
 
+    @Test
+    fun statementExportRequiresAnUnchangedOnlineReadForEveryAction() {
+        val company = ServerUlid("01JCV8X9M2NQW3TYZ4R5S6789B")
+        val actor = ServerUlid("01JCV8X9M2NQW3TYZ4R5S6789C")
+        val device = ClientUuid("3fa85f64-5717-4562-b3fc-2c963f66afa6")
+        val customer = Customer("01ARZ3NDEKTSV4RRFFQ69G5FC1", "اسم قديم", "Cached name",
+            phone = "5550147", creditLimitExact = java.math.BigDecimal("741.21"))
+        var scope = CurrentAuthScope(company, actor, device, "test_statement_credential_123456789", 1L, 1000L)
+        var now = 999L
+        var reads = 0
+        var beforeReply: () -> Unit = {}
+        var status = 200
+        var exact = "12.341"
+        val transport = object : ReadClientTransport {
+            override fun execute(request: TransportRequest): TransportResponse {
+                if (!request.path.endsWith("/statement")) return TransportResponse(404, body = "{}")
+                reads++
+                beforeReply()
+                val body = if (status != 200) """{"error":{"code":"FORBIDDEN","message":"private"}}""" else
+                    """{"customer_id":"${customer.id}","customer_name":"Amal","from_date":null,"to_date":null,
+                    "currencies":{"ILS":{"currency":"ILS","opening_balance":"$exact","closing_balance":"$exact",
+                    "total_debits":"0","total_credits":"0","entries":[],"aging":{"unspecified":"0","current":"$exact",
+                    "days_1_30":"0","days_31_60":"0","days_61_90":"0","days_90_plus":"0","total":"$exact"}}}}"""
+                return TransportResponse(status, mapOf("Content-Type" to "application/json"), body)
+            }
+        }
+        val origin = "https://shop.example"
+        val repo = ProductionTraderRepository.forTesting(
+            MobileMerchantApiClient(transport, origin) { scope.token }, company, actor, device,
+            permissions = setOf("customers.view", "sales.statement.view"),
+            authScopeProvider = { scope }, ioDispatcher = kotlinx.coroutines.Dispatchers.Unconfined,
+            merchantReadClient = MerchantReadClient(transport, origin, tokenProvider = { _, _ -> scope.token })
+        )
+        repo.clock = { now }
+        val vm = TraderViewModel(repo, AppLanguage.EN)
+        val app = org.robolectric.RuntimeEnvironment.getApplication()
+        val clipboard = app.getSystemService(ClipboardManager::class.java)!!
+        val shadow = org.robolectric.Shadows.shadowOf(app)
+        val open = "share_customer_statement_button"
+        val preview = compose.onNodeWithTag("customer_statement_preview_text")
+        val copy = "copy_customer_statement_button"
+        val share = "share_reviewed_statement_button"
+        fun review() {
+            compose.onAllNodes(hasScrollAction())[0].performScrollToNode(hasTestTag(open))
+            compose.onNodeWithTag(open).performClick()
+            preview.assertTextContains("12.34", substring = true)
+        }
+        try {
+            vm.selectCustomerForDetail(customer)
+            compose.setContent {
+                val reviewed = vm.uiState.collectAsState().value
+                SmallTraderTheme {
+                    CustomerDetailScreen(reviewed, {}, {}, {},
+                        canExportStatement = { vm.canExportDocument(reviewed, TraderScreen.CUSTOMER_DETAIL) },
+                        verifyStatementExport = { vm.verifyStatementExport(reviewed) },
+                        onFormatStatementText = { vm.formatCustomerStatementText(customer) },
+                        onRetryStatement = { vm.loadCustomerStatement(it) })
+                }
+            }
+            review()
+            assertEquals(1, reads)
+            compose.onNodeWithTag(copy).performClick()
+            compose.waitForIdle()
+            assertEquals(2, reads)
+            val reviewedText = clipboard.primaryClip!!.getItemAt(0).text.toString()
+            preview.assertTextEquals(reviewedText)
+            fun assertStatementIdentity(text: String) {
+                assertTrue(text.contains("Amal"))
+                assertFalse(text.contains(customer.nameEn))
+                assertFalse(text.contains(customer.nameAr))
+                assertFalse(text.contains(customer.phone!!))
+                assertFalse(text.contains("741.21"))
+                assertFalse(text.contains("Credit Limit") || text.contains("سقف الائتمان"))
+            }
+            assertStatementIdentity(reviewedText)
+            compose.onNodeWithTag(share).performClick()
+            compose.waitForIdle()
+            assertEquals(3, reads)
+            val send = shadow.nextStartedActivity.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)!!
+            assertEquals(reviewedText, send.getStringExtra(Intent.EXTRA_TEXT))
+            compose.runOnIdle {
+                vm.setLanguage(AppLanguage.AR)
+                assertStatementIdentity(vm.formatCustomerStatementText(customer))
+                vm.setLanguage(AppLanguage.EN)
+            }
+            clipboard.setPrimaryClip(ClipData.newPlainText("", "untouched"))
+            for (action in listOf(copy, share)) {
+                for (problem in listOf("offline", "changed", "error", "denied", "revoked", "expiry", "rotation", "grant")) {
+                    val prior = reads
+                    when (problem) {
+                        "offline" -> repo.isNetworkOffline = true
+                        "changed" -> exact = "12.342" // Same 2dp display, different economic value.
+                        "error" -> status = 503
+                        "denied" -> status = 403
+                        "revoked" -> status = 401
+                        "expiry" -> beforeReply = { now = 1000L }
+                        "rotation" -> beforeReply = { scope = scope.copy(token = scope.token + "x") }
+                        "grant" -> beforeReply = {
+                            vm.switchUserSession(repo.getCurrentSession().copy(permissions = setOf("customers.view")))
+                        }
+                    }
+                    compose.onNodeWithTag(action).performClick()
+                    compose.waitForIdle()
+                    assertEquals(problem, prior + if (problem == "offline") 0 else 1, reads)
+                    assertNull(problem, shadow.nextStartedActivity)
+                    assertEquals(problem, "untouched", clipboard.primaryClip!!.getItemAt(0).text.toString())
+                    preview.assertDoesNotExist()
+                    if (problem in listOf("denied", "revoked", "grant")) {
+                        assertNull(vm.uiState.value.selectedCustomerStatement)
+                        assertTrue(vm.formatCustomerStatementText(customer).isBlank())
+                        assertEquals(customer.id, vm.uiState.value.selectedCustomerForDetail?.id)
+                        compose.onNodeWithTag("customer_currency_statement_ILS").assertDoesNotExist()
+                    }
+                    now = 999L
+                    beforeReply = {}
+                    status = 200
+                    exact = "12.341"
+                    repo.isNetworkOffline = false
+                    if (problem == "grant") {
+                        compose.onNodeWithTag(open).assertDoesNotExist()
+                        compose.onNodeWithTag("customer_statement_loading").assertDoesNotExist()
+                        compose.runOnIdle { vm.switchUserSession(repo.getCurrentSession()) }
+                    } else if (problem == "denied") {
+                        val retry = "customer_statement_retry_button"
+                        compose.onAllNodes(hasScrollAction())[0].performScrollToNode(hasTestTag(retry))
+                        compose.onNodeWithTag(retry).performClick()
+                    } else {
+                        compose.runOnIdle { vm.loadCustomerStatement(customer.id) }
+                    }
+                    review()
+                }
+            }
+        } finally {
+            repo.close()
+        }
+    }
+
     @Test fun statementRechecksExpiryBeforeBothActions() = checkDocumentExpiry(statement = true)
 
     private fun checkDocumentExpiry(statement: Boolean) {
@@ -997,7 +1134,7 @@ class InvoiceDraftPresentationTest {
         var supplyExpiry = true
         val repo = ProductionTraderRepository.forTesting(
             MobileMerchantApiClient(transport, origin) { ready.session.token }, company, actor, device,
-            permissions = if (statement) setOf("customers.view", "customers.statement.view") else setOf("sales.invoice.view"),
+            permissions = if (statement) setOf("customers.view", "sales.statement.view") else setOf("sales.invoice.view"),
             authScopeProvider = { if (supplyExpiry) scope() else scope()?.copy(expiresAtEpochMs = null) },
             ioDispatcher = kotlinx.coroutines.Dispatchers.Unconfined,
             merchantReadClient = MerchantReadClient(transport, origin, tokenProvider = { _, _ -> scope()?.token })
@@ -1042,6 +1179,7 @@ class InvoiceDraftPresentationTest {
                     if (statement) {
                         CustomerDetailScreen(reviewed, {}, {}, {},
                             canExportStatement = { vm.canExportDocument(reviewed, TraderScreen.CUSTOMER_DETAIL) },
+                            verifyStatementExport = { vm.verifyStatementExport(reviewed) },
                             onFormatStatementText = { vm.formatCustomerStatementText(customer) })
                     } else {
                         ReceiptScreen(reviewed, onPrintReceipt = {}, onStartNewSale = {}, onBackToHome = {},
@@ -1052,7 +1190,8 @@ class InvoiceDraftPresentationTest {
             preview()
             tap(copy)
             val copied = clipboard.primaryClip!!.getItemAt(0).text.toString()
-            assertTrue(copied.contains(if (statement) "الأمل" else "INV-801"))
+            assertTrue(copied.contains(if (statement) "Amal" else "INV-801"))
+            if (statement) assertFalse(copied.contains(customer.nameAr))
             if (!statement) {
                 assertTrue(copied.contains("Reviewed customer"))
                 assertTrue(copied.contains("Reviewed line"))
@@ -1148,11 +1287,54 @@ class InvoiceDraftPresentationTest {
     }
 
     @Test
+    fun pendingStatementCheckDisablesBothActionsAndCannotExportAfterDismissalOrReplacement() {
+        val customer = Customer("01ARZ3NDEKTSV4RRFFQ69G5FC1", "الأمل", "Amal")
+        val statement = LiveCustomerStatement(customer.id, "Amal", null, null, emptyMap())
+        val state = mutableStateOf(TraderUiState(
+            language = AppLanguage.EN, currentScreen = TraderScreen.CUSTOMER_DETAIL,
+            currentSession = SampleCatalog.demoStaff.first().copy(isDemoSession = false,
+                permissions = setOf("customers.view", "sales.statement.view")),
+            selectedCustomerForDetail = customer, selectedCustomerStatement = statement
+        ))
+        var response = kotlinx.coroutines.CompletableDeferred<Boolean>()
+        var checks = 0
+        val app = org.robolectric.RuntimeEnvironment.getApplication()
+        val clipboard = app.getSystemService(ClipboardManager::class.java)!!
+        clipboard.setPrimaryClip(ClipData.newPlainText("", "untouched"))
+        compose.setContent {
+            SmallTraderTheme {
+                CustomerDetailScreen(state.value, {}, {}, {}, canExportStatement = { true },
+                    verifyStatementExport = { checks++; response.await() },
+                    onFormatStatementText = { "Reviewed" })
+            }
+        }
+        val button = "share_customer_statement_button"
+        val copy = compose.onNodeWithTag("copy_customer_statement_button")
+        val share = compose.onNodeWithTag("share_reviewed_statement_button")
+        for (attempt in 1..2) {
+            compose.onAllNodes(hasScrollAction())[0].performScrollToNode(hasTestTag(button))
+            compose.onNodeWithTag(button).performClick()
+            if (attempt == 1) copy.performClick() else share.performClick()
+            copy.assertIsNotEnabled()
+            share.assertIsNotEnabled()
+            assertEquals(attempt, checks)
+            if (attempt == 1) compose.onNodeWithText("Close").performClick()
+            else compose.runOnIdle { state.value = state.value.copy(customerStatementRevision = 2L) }
+            compose.onNodeWithTag("customer_statement_preview_text").assertDoesNotExist()
+            response.complete(true)
+            compose.waitForIdle()
+            assertNull(org.robolectric.Shadows.shadowOf(app).nextStartedActivity)
+            assertEquals("untouched", clipboard.primaryClip!!.getItemAt(0).text.toString())
+            response = kotlinx.coroutines.CompletableDeferred()
+        }
+    }
+
+    @Test
     fun statement_onlySharesTheReviewedLiveText_andClosesOnLossOfScope() {
         val customer = Customer(id = "01ARZ3NDEKTSV4RRFFQ69G5FC1", nameAr = "الأمل", nameEn = "Amal", phone = "")
         val statement = LiveCustomerStatement(customer.id, customer.nameEn, null, null, emptyMap())
         val ready = TraderUiState(
-            currentSession = SampleCatalog.demoStaff.first().copy(isDemoSession = false, permissions = setOf("customers.view", "customers.statement.view")),
+            currentSession = SampleCatalog.demoStaff.first().copy(isDemoSession = false, permissions = setOf("customers.view", "sales.statement.view")),
             selectedCustomerForDetail = customer, selectedCustomerStatement = statement
         )
         val state = mutableStateOf(ready)
@@ -1161,7 +1343,7 @@ class InvoiceDraftPresentationTest {
         compose.setContent {
             val current = state.value
             SmallTraderTheme(isRtl = current.language == AppLanguage.AR) {
-                CustomerDetailScreen(current, {}, {}, {}, canExportStatement = { active }, onFormatStatementText = { id ->
+                CustomerDetailScreen(current, {}, {}, {}, canExportStatement = { active }, verifyStatementExport = { active }, onFormatStatementText = { id ->
                     assertEquals(customer.id, id)
                     current.language.tr("الأمل 12.34 USD", "Amal 12.34 USD")
                 })
@@ -1210,6 +1392,21 @@ class InvoiceDraftPresentationTest {
             preview.assertDoesNotExist()
             share.assertDoesNotExist()
         }
+        compose.runOnIdle { state.value = ready }
+        scrollToPreviewButton()
+        compose.onNodeWithTag(button).performClick()
+        preview.assertExists()
+        compose.runOnIdle {
+            state.value = ready.copy(language = AppLanguage.EN, currentSession = ready.currentSession.copy(
+                permissions = setOf("customers.view", "customers.statement.view", "sales.document.share")
+            ))
+        }
+        compose.onNodeWithTag("customer_detail_screen").assertExists()
+        compose.onNodeWithTag(button).assertDoesNotExist()
+        compose.onNodeWithText("Transaction History").assertDoesNotExist()
+        preview.assertDoesNotExist()
+        compose.runOnIdle { state.value = state.value.copy(selectedCustomerStatement = null, isLoadingCustomerStatement = true) }
+        compose.onNodeWithTag("customer_statement_loading").assertDoesNotExist()
         for (unavailable in listOf(
             ready.copy(selectedCustomerStatement = statement.copy(customerId = "another")),
             ready.copy(isLoadingCustomerStatement = true),

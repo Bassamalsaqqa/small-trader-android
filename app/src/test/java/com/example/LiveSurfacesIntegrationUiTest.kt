@@ -984,7 +984,7 @@ class LiveSurfacesIntegrationUiTest {
             branchNameAr = "الفرع الرئيسي",
             branchNameEn = "Main Branch",
             isDemoSession = false,
-            permissions = setOf("customers.view", "customers.statement.view")
+            permissions = setOf("customers.view", "sales.statement.view")
         )
 
         val state = TraderUiState(
@@ -1043,7 +1043,7 @@ class LiveSurfacesIntegrationUiTest {
             branchNameAr = "الفرع الرئيسي",
             branchNameEn = "Main Branch",
             isDemoSession = false,
-            permissions = setOf("customers.view", "customers.statement.view")
+            permissions = setOf("customers.view", "sales.statement.view")
         )
 
         // Customer B is selected, but statement in state is stale from Customer A
@@ -1052,6 +1052,7 @@ class LiveSurfacesIntegrationUiTest {
             customers = listOf(customerA, customerB),
             selectedCustomerForDetail = customerB,
             selectedCustomerStatement = staleStatement,
+            isLoadingCustomerStatement = true,
             language = AppLanguage.EN
         )
 

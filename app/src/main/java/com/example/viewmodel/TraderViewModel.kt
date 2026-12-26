@@ -8,6 +8,7 @@ import com.example.ui.navigation.canVerifyPayment
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.CurrentAuthScope
+import com.example.data.mobile.merchantread.LiveCustomerStatement
 import com.example.data.HeldSaleRetry
 import com.example.data.OfflineDemoTraderRepository
 import com.example.data.SampleCatalog
@@ -62,6 +63,7 @@ import kotlin.math.max
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -550,6 +552,7 @@ class TraderViewModel(
                 customerDetailGeneration++
                 customerDetailJob?.cancel()
                 customerStatementJob?.cancel()
+                customerStatementGeneration++
                 resetCustomerSettlementTargets()
                 _uiState.update { state ->
                     // Preserve a draft's customer ID. A missing row requires an explicit decision,
@@ -1368,91 +1371,54 @@ class TraderViewModel(
         }
     }
 
+    private fun canReadStatement(session: UserSession): Boolean {
+        if (customersDenied || !session.canReadCustomerStatement()) return false
+        if (session.isDemoSession) return repository is OfflineDemoTraderRepository
+        val live = productionRepository ?: return repository !is OfflineDemoTraderRepository
+        return live.actorId.value == session.id && live.getCurrentSession().canReadCustomerStatement()
+    }
+
+    private suspend fun readStatement(customerId: String, fromDate: String?, toDate: String?): Result<LiveCustomerStatement> =
+        try {
+            val response = repository.getCustomerStatement(customerId, fromDate, toDate).getOrThrow()
+            check(response.customerId.value == customerId)
+            Result.success(LiveCustomerStatement(customerId, response.customerName, response.fromDate,
+                response.toDate, response.currencies))
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Result.failure(error)
+        }
+
+    private fun statementError(error: Throwable?) =
+        mapSafeDetailReadError(error, "كشف حساب الزبون", "customer statement")
+
     fun loadCustomerStatement(customerId: String, fromDate: String? = null, toDate: String? = null, onComplete: ((Boolean) -> Unit)? = null) {
-        if (!ensureActiveScope()) {
+        val session = _uiState.value.currentSession
+        if (!ensureActiveScope() || !canReadStatement(session) || session.isDemoSession ||
+            _uiState.value.selectedCustomerForDetail?.id != customerId) {
             onComplete?.invoke(false)
             return
         }
         customerStatementJob?.cancel()
         val generation = ++customerStatementGeneration
-        _uiState.update { current ->
-            current.copy(
-                isLoadingCustomerStatement = true,
-                customerStatementError = null
-            )
+        _uiState.update {
+            it.copy(selectedCustomerStatement = null, customerStatementRevision = generation,
+                isLoadingCustomerStatement = true, customerStatementError = null)
         }
         customerStatementJob = viewModelScope.launch {
-            try {
-                val result = repository.getCustomerStatement(customerId, fromDate, toDate)
-                if (!ensureActiveScope()) {
-                    onComplete?.invoke(false)
-                    return@launch
-                }
-                if (generation != customerStatementGeneration) {
-                    onComplete?.invoke(false)
-                    return@launch
-                }
-                result.onSuccess { statement ->
-                    _uiState.update { current ->
-                        if (current.selectedCustomerForDetail?.id != customerId) {
-                            current.copy(isLoadingCustomerStatement = false)
-                        } else {
-                            current.copy(
-                                selectedCustomerStatement = com.example.data.mobile.merchantread.LiveCustomerStatement(
-                                    customerId = statement.customerId.value,
-                                    customerName = statement.customerName,
-                                    fromDate = statement.fromDate,
-                                    toDate = statement.toDate,
-                                    currencies = statement.currencies
-                                ),
-                                isLoadingCustomerStatement = false,
-                                customerStatementError = null
-                            )
-                        }
-                    }
-                    onComplete?.invoke(true)
-                }.onFailure { err ->
-                    if (!ensureActiveScope()) {
-                        onComplete?.invoke(false)
-                        return@onFailure
-                    }
-                    val safeMsg = mapSafeDetailReadError(err, "كشف حساب الزبون", "customer statement")
-                    _uiState.update { current ->
-                        if (current.selectedCustomerForDetail?.id != customerId) {
-                            current.copy(isLoadingCustomerStatement = false)
-                        } else {
-                            current.copy(
-                                selectedCustomerStatement = null,
-                                isLoadingCustomerStatement = false,
-                                customerStatementError = safeMsg
-                            )
-                        }
-                    }
-                    onComplete?.invoke(false)
-                }
-            } catch (ce: kotlinx.coroutines.CancellationException) {
-                throw ce
-            } catch (e: Exception) {
-                if (!ensureActiveScope()) {
-                    onComplete?.invoke(false)
-                    return@launch
-                }
-                if (generation == customerStatementGeneration) {
-                    val safeMsg = mapSafeDetailReadError(e, "كشف حساب الزبون", "customer statement")
-                    _uiState.update { current ->
-                        if (current.selectedCustomerForDetail?.id != customerId) {
-                            current.copy(isLoadingCustomerStatement = false)
-                        } else {
-                            current.copy(
-                                selectedCustomerStatement = null,
-                                isLoadingCustomerStatement = false,
-                                customerStatementError = safeMsg
-                            )
-                        }
-                    }
-                    onComplete?.invoke(false)
-                }
+            val result = readStatement(customerId, fromDate, toDate)
+            if (!ensureActiveScope() || generation != customerStatementGeneration || customersDenied ||
+                _uiState.value.currentSession != session || _uiState.value.selectedCustomerForDetail?.id != customerId) {
+                onComplete?.invoke(false)
+                return@launch
             }
+            val statement = result.getOrNull()?.takeIf { canReadStatement(session) }
+            _uiState.update {
+                it.copy(selectedCustomerStatement = statement, isLoadingCustomerStatement = false,
+                    customerStatementError = if (statement == null) statementError(result.exceptionOrNull()) else null)
+            }
+            onComplete?.invoke(statement != null)
         }
     }
 
@@ -3282,12 +3248,13 @@ class TraderViewModel(
         val isLive = repository !is OfflineDemoTraderRepository
         customerDetailJob?.cancel()
         customerStatementJob?.cancel()
+        customerStatementGeneration++
         val detailGen = ++customerDetailGeneration
         _uiState.update { state ->
             state.copy(
                 selectedCustomerForDetail = customer,
                 selectedCustomerStatement = null,
-                isLoadingCustomerStatement = isLive,
+                isLoadingCustomerStatement = isLive && canReadStatement(state.currentSession),
                 customerStatementError = null,
                 lastCustomerPaymentMessageAr = null,
                 lastCustomerPaymentMessageEn = null,
@@ -3349,9 +3316,17 @@ class TraderViewModel(
         if (customersDenied || !MerchantAction.COLLECT.allowed(_uiState.value.currentSession)) return
         if (customer != null) loadCustomerSettlementTargets(customer.id, resetPagination = true)
         prepareCustomerPaymentDraft()
+        val changed = customer?.id != _uiState.value.selectedCustomerForDetail?.id
+        if (changed) {
+            customerStatementGeneration++
+            customerStatementJob?.cancel()
+        }
         _uiState.update { state ->
             state.copy(
                 selectedCustomerForDetail = customer,
+                selectedCustomerStatement = state.selectedCustomerStatement.takeUnless { changed },
+                isLoadingCustomerStatement = !changed && state.isLoadingCustomerStatement,
+                customerStatementError = state.customerStatementError.takeUnless { changed },
                 isPaymentCollectionDialogOpen = true,
                 lastCustomerPaymentMessageAr = null,
                 lastCustomerPaymentMessageEn = null
@@ -5969,6 +5944,7 @@ class TraderViewModel(
                 !reviewed.canReviewReceipt(reviewed.activeReceipt)) return false
             TraderScreen.CUSTOMER_DETAIL -> {
                 val customer = reviewed.selectedCustomerForDetail ?: return false
+                if (!canReadStatement(reviewed.currentSession)) return false
                 if (!reviewed.currentSession.isDemoSession &&
                     (reviewed.selectedCustomerStatement?.customerId != customer.id ||
                         reviewed.isLoadingCustomerStatement || reviewed.customerStatementError != null)) return false
@@ -5980,27 +5956,63 @@ class TraderViewModel(
         return allowed && _uiState.value === reviewed
     }
 
+    // Finish the read in the ViewModel even if the dialog closes, so a denial still clears the ledger.
+    // Only the waiting, still-visible dialog can hand its original text to Android.
+    internal suspend fun verifyStatementExport(reviewed: TraderUiState): Boolean {
+        val live = productionRepository ?: return false
+        val statement = reviewed.selectedCustomerStatement ?: return false
+        val scope = live.currentAuthScopeSnapshot() ?: return false
+        if (!canExportDocument(reviewed, TraderScreen.CUSTOMER_DETAIL) || customerStatementJob?.isActive == true) return false
+        val generation = customerStatementGeneration
+        val check = viewModelScope.async {
+            val result: Result<LiveCustomerStatement> = if (reviewed.isNetworkOffline || live.isNetworkOffline) {
+                Result.failure(java.io.IOException())
+            } else {
+                readStatement(statement.customerId, statement.fromDate, statement.toDate)
+            }
+            if (generation != customerStatementGeneration || !ensureActiveScope()) return@async false
+            val current = _uiState.value
+            if (current.currentSession != reviewed.currentSession || current.selectedCustomerStatement !== statement) return@async false
+            if (result.getOrNull() != statement) {
+                val message = if (result.isFailure) statementError(result.exceptionOrNull())
+                    else "تغيّر كشف الحساب. أعد تحميله وراجعه قبل المشاركة. | Statement changed. Reload and review it before sharing."
+                _uiState.update { it.copy(selectedCustomerStatement = null, customerStatementError = message) }
+                return@async false
+            }
+            true
+        }
+        customerStatementJob = check
+        return check.await() && generation == customerStatementGeneration && !live.isNetworkOffline &&
+            scope == live.currentAuthScopeSnapshot() && canExportDocument(reviewed, TraderScreen.CUSTOMER_DETAIL)
+    }
+
     fun formatCustomerStatementText(customer: Customer): String {
         val state = _uiState.value
+        if (!canReadStatement(state.currentSession) || state.isScopeInvalidated || !repository.isScopeActive() ||
+            state.isLoadingCustomerStatement || state.customerStatementError != null) return ""
         val lang = state.language
         val b = state.businessInfo
         val currency = b.defaultCurrency
-        val liveStatement = state.selectedCustomerStatement?.takeIf { it.customerId == customer.id }
+        val liveStatement = state.selectedCustomerStatement?.takeIf { !state.currentSession.isDemoSession && it.customerId == customer.id }
         val sb = StringBuilder()
         sb.appendLine(b.name(lang))
         sb.appendLine("${b.city(lang)} • ${b.phone}")
         sb.appendLine("--------------------------------")
         sb.appendLine(lang.tr("كشف حساب زبون تفصيلي", "Customer Account Statement"))
-        sb.appendLine("${lang.tr("الزبون", "Customer")}: ${customer.name(lang)} (${customer.phone})")
+        // A fresh statement verifies the account name, not cached directory details.
+        val identity = liveStatement?.customerName ?: "${customer.name(lang)} (${customer.phone})"
+        sb.appendLine("${lang.tr("الزبون", "Customer")}: $identity")
         sb.appendLine("${lang.tr("تاريخ الكشف", "Statement Date")}: ${WesternFormatters.currentTimestamp()}")
         if (liveStatement != null && (liveStatement.fromDate != null || liveStatement.toDate != null)) {
             val fromLabel = liveStatement.fromDate ?: "—"
             val toLabel = liveStatement.toDate ?: "—"
             sb.appendLine("${lang.tr("الفترة", "Period")}: $fromLabel -> $toLabel")
         }
-        val limitDisplay = customer.creditLimitExact?.let { StitchBidiUtils.formatHumanMoney2dp(it, currency, lang) }
-            ?: lang.tr("غير محدد", "Not set")
-        sb.appendLine("${lang.tr("سقف الائتمان", "Credit Limit")}: $limitDisplay")
+        if (liveStatement == null) {
+            val limitDisplay = customer.creditLimitExact?.let { StitchBidiUtils.formatHumanMoney2dp(it, currency, lang) }
+                ?: lang.tr("غير محدد", "Not set")
+            sb.appendLine("${lang.tr("سقف الائتمان", "Credit Limit")}: $limitDisplay")
+        }
 
         if (liveStatement != null) {
             sb.appendLine("--------------------------------")

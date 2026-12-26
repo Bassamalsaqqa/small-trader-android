@@ -104,7 +104,8 @@ class PaymentPrecisionAndRefreshContractTest {
         transport: ReadClientTransport,
         baseCurrency: String = "ILS",
         minorUnits: Int = 2,
-        commandStore: MerchantCommandStore = InMemoryMerchantCommandStore()
+        commandStore: MerchantCommandStore = InMemoryMerchantCommandStore(),
+        permissions: Set<String> = fullPermissions
     ): ProductionTraderRepository {
         val apiClient = MobileMerchantApiClient(
             transport = transport,
@@ -120,7 +121,7 @@ class PaymentPrecisionAndRefreshContractTest {
             authScopeProvider = { validScope },
             baseCurrency = baseCurrency,
             currencyMinorUnits = minorUnits,
-            permissions = fullPermissions
+            permissions = permissions
         )
     }
 
@@ -1469,7 +1470,7 @@ class PaymentPrecisionAndRefreshContractTest {
         val repo = newRepo(object : ReadClientTransport {
             override fun execute(request: TransportRequest): TransportResponse =
                 TransportResponse(404, emptyMap(), """{"error":{"code":"NOT_FOUND","message":"Not found"}}""")
-        }, baseCurrency = "JOD", minorUnits = 3)
+        }, baseCurrency = "JOD", minorUnits = 3, permissions = fullPermissions + "sales.statement.view")
         val vm = TraderViewModel(repo)
         val stateField = TraderViewModel::class.java.getDeclaredField("_uiState")
         stateField.isAccessible = true
@@ -1532,7 +1533,7 @@ class PaymentPrecisionAndRefreshContractTest {
 
         stateFlow.value = stateFlow.value.copy(
             language = AppLanguage.EN,
-            currentSession = ownerSession,
+            currentSession = ownerSession.copy(permissions = fullPermissions + "sales.statement.view"),
             selectedCustomerStatement = multiCurrencyStatement
         )
 

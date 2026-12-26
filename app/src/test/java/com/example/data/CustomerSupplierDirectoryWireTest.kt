@@ -790,7 +790,10 @@ class CustomerSupplierDirectoryWireTest {
             creditLimitExact = BigDecimal("1000.00")
         )
         val transport = RecordingTransport()
-        val repo = createRepository(transport)
+        val repo = ProductionTraderRepository.forTesting(
+            MobileMerchantApiClient(transport, "https://api.example.com") { validToken },
+            companyId, actorId, deviceId, permissions = setOf("customers.view", "sales.statement.view")
+        )
         val vm = TraderViewModel(repo)
 
         val statementAr = vm.formatCustomerStatementText(custWithNullBalance)

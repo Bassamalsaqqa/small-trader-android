@@ -596,7 +596,7 @@ class BalanceAndCurrencyPresentationRegressionTest {
         )
 
         val stateLive = TraderUiState(
-            currentSession = ownerSession,
+            currentSession = ownerSession.copy(permissions = setOf("customers.view", "sales.statement.view")),
             language = AppLanguage.EN,
             businessInfo = jodBusiness,
             customers = listOf(custSubCent),
@@ -1282,10 +1282,10 @@ class BalanceAndCurrencyPresentationRegressionTest {
             merchantReadClient = readClient,
             baseCurrency = "JOD",
             currencyMinorUnits = 3,
-            permissions = ownerSession.permissions!!
+            permissions = ownerSession.permissions!! + "sales.statement.view"
         )
         val vm = TraderViewModel(repo)
-        vm.switchUserSession(ownerSession)
+        vm.switchUserSession(ownerSession.copy(permissions = ownerSession.permissions!! + "sales.statement.view"))
         vm.prepareCustomerPaymentDraft()
         val opCust = vm.uiState.value.draftCustomerPaymentOperationId
         val custDone = kotlinx.coroutines.CompletableDeferred<Result<CustomerTransaction>>()
@@ -1455,21 +1455,21 @@ class BalanceAndCurrencyPresentationRegressionTest {
             merchantReadClient = readClient,
             baseCurrency = "JOD",
             currencyMinorUnits = 3,
-            permissions = ownerSession.permissions!!
+            permissions = ownerSession.permissions!! + "sales.statement.view"
         )
-        val res = repo.getCustomerStatement(customerA.value)
-        assertTrue("getCustomerStatement should succeed: ${res.exceptionOrNull()?.message}", res.isSuccess)
         val vm = TraderViewModel(repo)
-        val statementText = vm.formatCustomerStatementText(
-            Customer(
-                id = customerA.value,
-                nameAr = "زبون",
-                nameEn = "Customer",
-                phone = "0790000002",
-                balanceExact = BigDecimal("0.001"),
-                creditLimitExact = null
-            )
+        val customer = Customer(
+            id = customerA.value, nameAr = "زبون", nameEn = "Customer", phone = "0790000002",
+            balanceExact = BigDecimal("0.001"), creditLimitExact = null
         )
+        vm.selectCustomerForDetail(customer)
+        composeTestRule.waitUntil(5_000) {
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            vm.uiState.value.selectedCustomerStatement != null
+        }
+        assertTrue(repo.getCustomerTransactions().isEmpty())
+        val statementText = vm.formatCustomerStatementText(customer)
+        assertTrue(statementText.contains("INV-9001"))
         assertTrue("Transaction line must keep historical USD (< 0.01 USD), got:\n$statementText", statementText.contains("< 0.01 USD"))
         assertFalse("Statement must NEVER fall back to ₪", statementText.contains("₪"))
     }

@@ -62,6 +62,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -79,6 +80,8 @@ import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.model.AppLanguage
 import com.example.model.Customer
 import com.example.model.CustomerTransaction
@@ -96,6 +99,8 @@ import com.example.ui.theme.TraderTheme
 import com.example.viewmodel.TraderUiState
 import java.math.RoundingMode
 import kotlin.math.abs
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 
 @Composable
 fun CustomersScreen(
@@ -151,7 +156,8 @@ fun CustomerDetailScreen(
     onUpdateCustomerWithDetails: ((customerId: String, name: String, phone: String, address: String, updatePhone: Boolean, updateAddress: Boolean, updateCreditLimit: Boolean, creditLimit: BigDecimal?, onComplete: (Boolean) -> Unit) -> Unit)? = null,
     onFormatStatementText: ((String) -> String)? = null,
     onRetryStatement: ((String) -> Unit)? = null,
-    canExportStatement: () -> Boolean = { false }
+    canExportStatement: () -> Boolean = { false },
+    verifyStatementExport: suspend () -> Boolean = { false }
 ) {
     val lang = state.language
     val financial = TraderTheme.financial
@@ -160,17 +166,20 @@ fun CustomerDetailScreen(
     val transactions = remember(state.customerTransactions, customer.id) {
         state.customerTransactions.filter { it.customerId == customer.id }
     }
-    var isEditCustomerOpen by rememberSaveable(customer.id) { mutableStateOf(false) }
+    var isEditCustomerOpen by rememberSaveable(customer.id, state.currentSession) { mutableStateOf(false) }
 
     val isDemo = state.currentSession.isDemoSession
-    val liveStatement = if (!isDemo && state.selectedCustomerStatement?.customerId == customer.id) {
+    val canEdit = MerchantAction.CUSTOMER.allowed(state.currentSession) &&
+        (onUpdateCustomerWithDetails != null || onUpdateCustomerWithResult != null || onUpdateCustomer != null)
+    val statementAllowed = state.currentSession.canReadCustomerStatement()
+    val liveStatement = if (statementAllowed && !isDemo && !state.isLoadingCustomerStatement &&
+        state.customerStatementError == null && state.selectedCustomerStatement?.customerId == customer.id) {
         state.selectedCustomerStatement
     } else null
-    val canPreviewStatement = !state.isScopeInvalidated && (isDemo ||
-        (liveStatement != null && !state.isLoadingCustomerStatement &&
-            state.customerStatementError == null && onFormatStatementText != null))
+    val canPreviewStatement = statementAllowed && (isDemo || (liveStatement != null && onFormatStatementText != null))
     // A change in customer, session or statement must require a new review.
-    var isStatementPreviewOpen by remember(customer, state.currentSession, liveStatement, canPreviewStatement, lang, state.businessInfo) {
+    var isStatementPreviewOpen by remember(customer, state.currentSession, liveStatement,
+        state.customerStatementRevision, state.currentScreen, canPreviewStatement, lang, state.businessInfo) {
         mutableStateOf(false)
     }
     var exportBlocked by remember(customer, state.currentSession, liveStatement, lang) { mutableStateOf(false) }
@@ -178,8 +187,8 @@ fun CustomerDetailScreen(
         exportBlocked = !canExportStatement()
         return !exportBlocked
     }
-    val statementError = if (!isDemo && liveStatement == null) state.customerStatementError else null
-    val isStatementLoading = !isDemo && liveStatement == null && (state.isLoadingCustomerStatement || statementError == null)
+    val statementError = if (statementAllowed && !isDemo) state.customerStatementError else null
+    val isStatementLoading = statementAllowed && !isDemo && state.isLoadingCustomerStatement
 
     val currency = state.businessInfo.defaultCurrency
     val balExact = customer.balanceExact
@@ -685,7 +694,7 @@ fun CustomerDetailScreen(
                         }
                     }
 
-                    OutlinedButton(
+                    if (MerchantAction.SALE.allowed(state.currentSession)) OutlinedButton(
                         onClick = { onStartSaleForCustomer(customer) },
                         shape = RoundedCornerShape(10.dp),
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
@@ -711,7 +720,7 @@ fun CustomerDetailScreen(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    if (onUpdateCustomerWithDetails != null || onUpdateCustomerWithResult != null || onUpdateCustomer != null) {
+                    if (canEdit) {
                         OutlinedButton(
                             onClick = { isEditCustomerOpen = true },
                             shape = RoundedCornerShape(10.dp),
@@ -729,7 +738,7 @@ fun CustomerDetailScreen(
                             )
                         }
                     }
-                    OutlinedButton(
+                    if (statementAllowed) OutlinedButton(
                         onClick = { isStatementPreviewOpen = exportAllowed() },
                         enabled = canPreviewStatement,
                         shape = RoundedCornerShape(10.dp),
@@ -750,7 +759,7 @@ fun CustomerDetailScreen(
                 }
             }
 
-            if (exportBlocked) {
+            if (statementAllowed && exportBlocked && statementError == null) {
                 item {
                     Text(
                         text = lang.documentReviewRequired(),
@@ -760,7 +769,10 @@ fun CustomerDetailScreen(
                 }
             }
 
-            // 4. Customer Statement Section Header
+            // The remainder of the list is ledger history. Directory access ends at the overview.
+            if (!statementAllowed || (!isDemo && liveStatement == null && !isStatementLoading && statementError == null)) {
+                return@LazyColumn
+            }
             item {
                 Row(
                     modifier = Modifier
@@ -958,7 +970,7 @@ fun CustomerDetailScreen(
         }
     }
 
-    if (isEditCustomerOpen && (onUpdateCustomerWithDetails != null || onUpdateCustomerWithResult != null || onUpdateCustomer != null)) {
+    if (isEditCustomerOpen && canEdit) {
         EditCustomerDialog(
             customer = customer,
             currency = currency,
@@ -982,7 +994,7 @@ fun CustomerDetailScreen(
     }
 
     if (isStatementPreviewOpen && canPreviewStatement) {
-        val statementText = remember {
+        val statementText = remember(customer, state.currentSession, liveStatement, state.customerStatementRevision, lang, state.businessInfo) {
             val text = onFormatStatementText?.invoke(customer.id).orEmpty()
             if (isDemo) {
                 val sample = text.ifBlank {
@@ -997,6 +1009,9 @@ fun CustomerDetailScreen(
             lang = lang,
             isDemo = isDemo,
             canExport = ::exportAllowed,
+            verify = {
+                verifyStatementExport().also { verified -> if (!verified) exportBlocked = true }
+            },
             onDismiss = { isStatementPreviewOpen = false }
         )
     }
@@ -1187,6 +1202,7 @@ private fun CustomerStatementShareDialog(
     lang: AppLanguage,
     isDemo: Boolean,
     canExport: () -> Boolean,
+    verify: suspend () -> Boolean,
     onDismiss: () -> Unit
 ) {
     val clipboard = LocalClipboardManager.current
@@ -1194,10 +1210,40 @@ private fun CustomerStatementShareDialog(
     var feedback by remember { mutableStateOf<String?>(null) }
     val title = if (isDemo) lang.tr("كشف تجريبي", "Demo statement")
         else lang.tr("مشاركة كشف الحساب", "Share statement")
-    val available = statementText.isNotBlank()
+    val scope = rememberCoroutineScope()
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var checking by remember { mutableStateOf(false) }
+    var dismissed by remember { mutableStateOf(false) }
+    val available = statementText.isNotBlank() && !checking && !dismissed
+
+    fun dismiss() {
+        dismissed = true
+        onDismiss()
+    }
+
+    fun export(action: () -> String?) {
+        if (checking || dismissed || statementText.isBlank()) return
+        if (!canExport()) return dismiss()
+        checking = true
+        feedback = if (isDemo) null else lang.tr("جارٍ التحقق من الكشف…", "Checking statement…")
+        scope.launch {
+            try {
+                val verified = isDemo || verify()
+                ensureActive()
+                if (dismissed) return@launch
+                if (!verified || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) || !canExport()) {
+                    dismiss()
+                    return@launch
+                }
+                feedback = action()
+            } finally {
+                checking = false
+            }
+        }
+    }
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = ::dismiss,
         shape = RoundedCornerShape(12.dp),
         title = { Text(title, style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)) },
         text = {
@@ -1216,12 +1262,13 @@ private fun CustomerStatementShareDialog(
             TextButton(
                 enabled = available,
                 onClick = {
-                    if (!canExport()) return@TextButton onDismiss()
-                    feedback = try {
-                        clipboard.setText(AnnotatedString(statementText))
-                        lang.tr("تم نسخ الكشف", "Statement copied")
-                    } catch (_: RuntimeException) {
-                        lang.tr("تعذّر نسخ الكشف", "Couldn’t copy the statement")
+                    export {
+                        try {
+                            clipboard.setText(AnnotatedString(statementText))
+                            lang.tr("تم نسخ الكشف", "Statement copied")
+                        } catch (_: RuntimeException) {
+                            lang.tr("تعذّر نسخ الكشف", "Couldn’t copy the statement")
+                        }
                     }
                 },
                 modifier = Modifier.heightIn(min = 48.dp).testTag("copy_customer_statement_button")
@@ -1230,16 +1277,17 @@ private fun CustomerStatementShareDialog(
                 Button(
                     enabled = available,
                     onClick = {
-                        if (!canExport()) return@Button onDismiss()
-                        feedback = if (context.openTextChooser(title, statementText)) null
-                        else lang.tr("تعذّرت المشاركة. حاول مجدداً أو اختر «نسخ».", "Couldn’t open sharing options. Try again or choose Copy.")
+                        export {
+                            if (context.openTextChooser(title, statementText)) null
+                            else lang.tr("تعذّرت المشاركة. حاول مجدداً أو اختر «نسخ».", "Couldn’t open sharing options. Try again or choose Copy.")
+                        }
                     },
                     modifier = Modifier.heightIn(min = 48.dp).testTag("share_reviewed_statement_button")
                 ) { Text(lang.tr("مشاركة", "Share")) }
             }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
+            TextButton(onClick = ::dismiss, modifier = Modifier.heightIn(min = 48.dp)) {
                 Text(lang.tr("إغلاق", "Close"))
             }
         }

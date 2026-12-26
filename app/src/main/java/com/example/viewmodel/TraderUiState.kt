@@ -87,6 +87,7 @@ data class TraderUiState(
     val liveInvoicesHasMore: Boolean = false,
     val isLiveInvoicesLoading: Boolean = false,
     val selectedCustomerStatement: com.example.data.mobile.merchantread.LiveCustomerStatement? = null,
+    val customerStatementRevision: Long = 0L,
     val isLoadingCustomerStatement: Boolean = false,
     val customerStatementError: String? = null,
     val selectedProductHistory: com.example.data.mobile.merchantread.LiveStockMovementHistory? = null,

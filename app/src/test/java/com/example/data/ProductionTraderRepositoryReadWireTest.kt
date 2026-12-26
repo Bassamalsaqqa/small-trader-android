@@ -891,6 +891,22 @@ class ProductionTraderRepositoryReadWireTest {
     // 4. On-Demand Customer Statement (Zero N+1 Full Directory Queries)
     // ------------------------------------------------------------------------
     @Test
+    fun statementNeedsBothReadGrantsBeforeTransport() = runBlocking {
+        for (grants in listOf(emptySet(), setOf("customers.view"), setOf("sales.statement.view"),
+            setOf("customers.view", "customers.statement.view", "sales.document.share", "sales.document.pdf"))) {
+            val transport = QueueMockTransport()
+            val (repo, _) = createRepository(transport, editPermissions = grants)
+            try {
+                val customer = com.example.model.Customer(customerId.value, "الأمل", "Amal")
+                assertTrue(repo.getCustomerStatement(customer.id).exceptionOrNull() is SecurityException)
+                assertTrue(transport.requests.isEmpty())
+            } finally {
+                repo.close()
+            }
+        }
+    }
+
+    @Test
     fun testOnDemandCustomerStatement_RealGetWithoutNPlusOneFullCatalog() = runBlocking {
         val transport = QueueMockTransport()
         transport.responseQueue.add(
@@ -947,7 +963,7 @@ class ProductionTraderRepositoryReadWireTest {
             )
         )
 
-        val (repo, _) = createRepository(transport)
+        val (repo, _) = createRepository(transport, editPermissions = setOf("customers.view", "sales.statement.view"))
 
         // Call on-demand
         val result = repo.getCustomerStatement(customerId.value, fromDate = "2026-11-01", toDate = "2026-11-18")
@@ -965,8 +981,11 @@ class ProductionTraderRepositoryReadWireTest {
         assertEquals("2026-11-01", req.queryParams["from_date"])
         assertEquals("2026-11-18", req.queryParams["to_date"])
 
-        // Verify customerTransactionsFlow was populated truthfully
-        val txs = repo.customerTransactionsFlow.value
+        // A statement GET must never populate or replace the shift's confirmed collections.
+        assertTrue(repo.customerTransactionsFlow.value.isEmpty())
+        val txs = statement.currencies.getValue("ILS").entries.map {
+            com.example.data.mobile.merchantread.MerchantReadAdapter.toDomainCustomerTransaction(it, customerId.value, currency = "ILS")
+        }
         assertEquals(2, txs.size)
         assertEquals("فاتورة مبيعات", txs[0].typeAr)
         assertEquals(BigDecimal("500.00"), txs[0].debitExact)

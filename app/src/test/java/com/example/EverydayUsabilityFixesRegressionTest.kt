@@ -416,6 +416,7 @@ class EverydayUsabilityFixesRegressionTest {
                 actorId = actorId,
                 deviceId = deviceId,
                 authScopeProvider = scopeProvider,
+                permissions = setOf("customers.view", "sales.statement.view"),
                 merchantReadClient = readClient,
                 ioDispatcher = dispatcher
             )
@@ -798,6 +799,10 @@ class EverydayUsabilityFixesRegressionTest {
         }
         composeTestRule.onNodeWithTag("quick_collect_${debtor.id}").assertDoesNotExist()
         composeTestRule.onNodeWithTag("collect_payment_button").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("customer_new_sale_button").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("customer_detail_balance_value").assertExists()
+        composeTestRule.onNodeWithTag("customer_statement_loading").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("share_customer_statement_button").assertDoesNotExist()
     }
 
     // -------------------------------------------------------------------------
@@ -978,6 +983,50 @@ class EverydayUsabilityFixesRegressionTest {
     // 7. Customer Statement & Product History Error/Retry, 403 Scope Safety, and Generation Isolation
     // -------------------------------------------------------------------------
     @Test
+    fun losingStatementGrantKeepsTheDirectoryAndRejectsLateSuccess() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        try {
+            val customer = Customer("01JCV8X9M2NQW3TYZ4R5S6789C", "الأمل", "Amal")
+            val repo = ControllableLiveRepo()
+            var calls = 0
+            val reply = CompletableDeferred<Unit>()
+            repo.customerStatementHandler = {
+                calls++
+                kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { reply.await() }
+                Result.success(CustomerStatementResponse(ServerUlid.parse(it), "Amal", null, null, emptyMap()))
+            }
+            val vm = TraderViewModel(repo)
+            val directory = productionSession(permissions = setOf("customers.view"))
+            vm.switchUserSession(directory)
+            vm.selectCustomerForDetail(customer)
+            vm.loadCustomerStatement(customer.id)
+            advanceUntilIdle()
+            assertEquals(0, calls)
+            assertEquals(customer.id, vm.uiState.value.selectedCustomerForDetail?.id)
+            assertFalse(vm.uiState.value.isLoadingCustomerStatement)
+            assertTrue(vm.formatCustomerStatementText(customer).isBlank())
+            vm.switchUserSession(productionSession(permissions = setOf("customers.view", "sales.statement.view")))
+            advanceUntilIdle()
+            assertEquals(1, calls)
+            vm.switchUserSession(directory)
+            reply.complete(Unit)
+            advanceUntilIdle()
+            assertEquals(1, calls)
+            assertNull(vm.uiState.value.selectedCustomerStatement)
+            assertFalse(vm.uiState.value.isLoadingCustomerStatement)
+            assertTrue(vm.formatCustomerStatementText(customer).isBlank())
+            vm.switchUserSession(productionSession(permissions = setOf("sales.statement.view")))
+            vm.selectCustomerForDetail(customer)
+            advanceUntilIdle()
+            assertNull(vm.uiState.value.selectedCustomerForDetail)
+            assertTrue(vm.formatCustomerStatementText(customer).isBlank())
+            assertEquals(1, calls)
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
     fun testDetailStatementAndStockHistory_403ForbiddenSafeError_networkRetry_andStaleGenerationIsolation() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         Dispatchers.setMain(dispatcher)
@@ -1003,7 +1052,11 @@ class EverydayUsabilityFixesRegressionTest {
                     """{"error":{"code":"FORBIDDEN","message":"secret internal sql trace diagnostic"}}"""
                 )
             )
-            // 2) Customer A detail GET fails 403 too (selectCustomerForDetail launches both)
+            // A statement denial alone keeps the directory and its safe statement error visible.
+            transport.responses.addLast(TransportResponse(200, emptyMap(),
+                """{"id":"${custAId.value}","name":"Cust A","currency":"ILS","balance":"10.00"}"""))
+            // 2) Reopen with both reads denied. Directory denial clears the entire selection.
+            transport.responses.addLast(TransportResponse(403, emptyMap(), """{}"""))
             transport.responses.addLast(TransportResponse(403, emptyMap(), """{}"""))
             // The detail denial withdraws directory access. A fresh list permits reopening.
             transport.responses.addLast(TransportResponse(200, emptyMap(),
@@ -1034,6 +1087,7 @@ class EverydayUsabilityFixesRegressionTest {
                 actorId = actorId,
                 deviceId = deviceId,
                 authScopeProvider = { scope },
+                permissions = setOf("customers.view", "sales.statement.view"),
                 merchantReadClient = MerchantReadClient(
                     transport = transport,
                     baseOrigin = "https://api.example.com",
@@ -1044,7 +1098,9 @@ class EverydayUsabilityFixesRegressionTest {
 
             val vm = TraderViewModel(wireRepo)
             advanceUntilIdle()
-            vm.switchUserSession(productionSession())
+            vm.switchUserSession(productionSession().copy(
+                id = actorId.value, permissions = productionSession().permissions.orEmpty() + "sales.statement.view"
+            ))
 
             val custA = Customer(id = custAId.value, nameAr = "زبون أ", nameEn = "Cust A", balanceExact = BigDecimal("55.00"))
             vm.selectCustomerForDetail(custA)
@@ -1055,7 +1111,12 @@ class EverydayUsabilityFixesRegressionTest {
             assertNotNull(vm.uiState.value.customerStatementError)
             assertFalse(vm.uiState.value.customerStatementError.orEmpty().contains("secret internal sql trace diagnostic"))
             assertNull(vm.uiState.value.selectedCustomerStatement)
+            assertEquals(custA.id, vm.uiState.value.selectedCustomerForDetail?.id)
 
+            vm.selectCustomerForDetail(custA)
+            advanceUntilIdle()
+            assertFalse(vm.uiState.value.isScopeInvalidated)
+            assertNull(vm.uiState.value.selectedCustomerStatement)
             assertNull(vm.uiState.value.selectedCustomerForDetail)
             vm.selectCustomerForDetail(custA)
             assertNull(vm.uiState.value.selectedCustomerForDetail)
@@ -1096,7 +1157,7 @@ class EverydayUsabilityFixesRegressionTest {
             raceRepo.customerStatementHandler = { cid -> if (cid == custAId.value) slowA.await() else fastB.await() }
             val raceVm = TraderViewModel(raceRepo)
             advanceUntilIdle()
-            raceVm.switchUserSession(productionSession())
+            raceVm.switchUserSession(productionSession(permissions = setOf("customers.view", "sales.statement.view")))
 
             raceVm.selectCustomerForDetail(custA)
             val custB = Customer(id = custBId.value, nameAr = "زبون ب", nameEn = "Cust B", balanceExact = BigDecimal("20.00"))
@@ -1144,7 +1205,7 @@ class EverydayUsabilityFixesRegressionTest {
             balanceExact = BigDecimal("100.00")
         )
         val errState = TraderUiState(
-            currentSession = productionSession(),
+            currentSession = productionSession(permissions = setOf("customers.view", "sales.statement.view")),
             customers = listOf(cust),
             selectedCustomerForDetail = cust,
             customerStatementError = "تعذر الاتصال بالخادم أثناء تحميل كشف حساب الزبون | Network error while loading customer statement",
