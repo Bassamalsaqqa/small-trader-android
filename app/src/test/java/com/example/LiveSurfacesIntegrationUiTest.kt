@@ -630,7 +630,7 @@ class LiveSurfacesIntegrationUiTest {
             role = UserRole.CASHIER,
             branchNameAr = "الفرع الرئيسي",
             branchNameEn = "Main Branch",
-            isDemoSession = false
+            isDemoSession = false, permissions = setOf("sales.invoice.view")
         )
 
         val state = TraderUiState(
@@ -648,6 +648,7 @@ class LiveSurfacesIntegrationUiTest {
                 ReceiptScreen(
                     state = state,
                     canExportReceipt = { true },
+                    verifyReceiptExport = { true },
                     onPrintReceipt = {},
                     onStartNewSale = {},
                     onBackToHome = {}
@@ -677,6 +678,7 @@ class LiveSurfacesIntegrationUiTest {
         composeTestRule.onNodeWithText("Al-Quds Mart").assertExists()
         composeTestRule.onNodeWithText("Earlier label", substring = true).assertDoesNotExist()
         composeTestRule.onNodeWithTag("copy_receipt_text_button").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
         val app = org.robolectric.RuntimeEnvironment.getApplication()
         val text = app.getSystemService(android.content.ClipboardManager::class.java)!!
             .primaryClip!!.getItemAt(0).text.toString()
@@ -686,6 +688,7 @@ class LiveSurfacesIntegrationUiTest {
         assertTrue(text.contains("135.00 USD"))
         assertTrue(!text.contains("Local item") && !text.contains("Earlier label"))
         composeTestRule.onNodeWithTag("share_receipt_button").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
         val chooser = org.robolectric.Shadows.shadowOf(app).nextStartedActivity
         val send = chooser.getParcelableExtra(android.content.Intent.EXTRA_INTENT, android.content.Intent::class.java)!!
         assertEquals(text, send.getStringExtra(android.content.Intent.EXTRA_TEXT))
@@ -1408,6 +1411,7 @@ class LiveSurfacesIntegrationUiTest {
         val ctx = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
         val clipboard = ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
 
+        clipboard.setPrimaryClip(android.content.ClipData.newPlainText("", "unchanged"))
         composeTestRule.setContent {
             SmallTraderTheme(darkTheme = false, isRtl = false) {
                 ReceiptScreen(
@@ -1433,12 +1437,12 @@ class LiveSurfacesIntegrationUiTest {
         assertTrue(composeTestRule.onAllNodesWithText("Amount (JOD)", substring = true).fetchSemanticsNodes().isNotEmpty())
         assertTrue(composeTestRule.onAllNodesWithText("₪", substring = true).fetchSemanticsNodes().isEmpty())
 
-        composeTestRule.onNodeWithTag("copy_receipt_text_button").performScrollTo().performClick()
-        composeTestRule.waitForIdle()
-        val copied = clipboard.primaryClip?.getItemAt(0)?.text?.toString().orEmpty()
-        assertTrue("Copied pending JOD receipt must contain 9.83 JOD: $copied", copied.contains("9.83 JOD"))
-        assertFalse("Copied pending JOD receipt must never contain ₪: $copied", copied.contains("₪"))
-        assertFalse("Copied pending JOD receipt must never contain ILS: $copied", copied.contains("ILS"))
+        val preview = com.example.ui.screens.ReviewedReceipt(invoice, null, state.businessInfo, state.language, false).text
+        assertTrue(preview.contains("9.83 JOD"))
+        assertFalse(preview.contains("₪") || preview.contains("ILS"))
+        composeTestRule.onNodeWithTag("copy_receipt_text_button").assertIsNotEnabled()
+        composeTestRule.onNodeWithTag("share_receipt_button").assertIsNotEnabled()
+        assertEquals("unchanged", clipboard.primaryClip!!.getItemAt(0).text.toString())
     }
 
     @Test
@@ -1510,7 +1514,7 @@ class LiveSurfacesIntegrationUiTest {
             role = UserRole.OWNER,
             branchNameAr = "الفرع",
             branchNameEn = "Main",
-            isDemoSession = false
+            isDemoSession = false, permissions = setOf("sales.invoice.view")
         )
         val state = TraderUiState(
             currentSession = session,
@@ -1529,6 +1533,7 @@ class LiveSurfacesIntegrationUiTest {
             SmallTraderTheme(darkTheme = false, isRtl = false) {
                 ReceiptScreen(
                     canExportReceipt = { true },
+                    verifyReceiptExport = { true },
                     state = state,
                     onPrintReceipt = {},
                     onStartNewSale = {},
@@ -1623,7 +1628,7 @@ class LiveSurfacesIntegrationUiTest {
             role = UserRole.MANAGER,
             branchNameAr = "الفرع",
             branchNameEn = "Main",
-            isDemoSession = false
+            isDemoSession = false, permissions = setOf("sales.invoice.view")
         )
         val state = TraderUiState(
             currentSession = session,
@@ -1642,6 +1647,7 @@ class LiveSurfacesIntegrationUiTest {
             SmallTraderTheme(darkTheme = false, isRtl = false) {
                 ReceiptScreen(
                     canExportReceipt = { true },
+                    verifyReceiptExport = { true },
                     state = state,
                     onPrintReceipt = {},
                     onStartNewSale = {},
@@ -1710,6 +1716,7 @@ class LiveSurfacesIntegrationUiTest {
         val ctx = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
         val clipboard = ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
 
+        clipboard.setPrimaryClip(android.content.ClipData.newPlainText("", "unchanged"))
         composeTestRule.setContent {
             SmallTraderTheme(darkTheme = false, isRtl = false) {
                 ReceiptScreen(
@@ -1730,12 +1737,12 @@ class LiveSurfacesIntegrationUiTest {
         composeTestRule.waitForIdle()
         assertTrue(composeTestRule.onAllNodesWithText("Amount (Currency unavailable)", substring = true).fetchSemanticsNodes().isNotEmpty())
 
-        composeTestRule.onNodeWithTag("copy_receipt_text_button").performScrollTo().performClick()
-        composeTestRule.waitForIdle()
-        val copied = clipboard.primaryClip?.getItemAt(0)?.text?.toString().orEmpty()
-        assertTrue(copied.contains("75.00 (Currency unavailable)"))
-        assertFalse(copied.contains("₪"))
-        assertFalse(copied.contains("ILS"))
+        val preview = com.example.ui.screens.ReviewedReceipt(invoice, null, state.businessInfo, state.language, false).text
+        assertTrue(preview.contains("75.00 (Currency unavailable)"))
+        assertFalse(preview.contains("₪") || preview.contains("ILS"))
+        composeTestRule.onNodeWithTag("copy_receipt_text_button").assertIsNotEnabled()
+        composeTestRule.onNodeWithTag("share_receipt_button").assertIsNotEnabled()
+        assertEquals("unchanged", clipboard.primaryClip!!.getItemAt(0).text.toString())
     }
 
     @Test
@@ -2233,7 +2240,7 @@ class LiveSurfacesIntegrationUiTest {
             role = UserRole.OWNER,
             branchNameAr = "الفرع",
             branchNameEn = "Main",
-            isDemoSession = false
+            isDemoSession = false, permissions = setOf("sales.invoice.view")
         )
         val stateEn = TraderUiState(
             currentSession = ownerSession,
@@ -2252,6 +2259,7 @@ class LiveSurfacesIntegrationUiTest {
             SmallTraderTheme(darkTheme = false, isRtl = false) {
                 ReceiptScreen(
                     canExportReceipt = { true },
+                    verifyReceiptExport = { true },
                     state = stateEn,
                     onPrintReceipt = {},
                     onStartNewSale = {},

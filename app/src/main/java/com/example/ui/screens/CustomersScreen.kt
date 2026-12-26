@@ -80,7 +80,6 @@ import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.model.AppLanguage
 import com.example.model.Customer
@@ -99,7 +98,6 @@ import com.example.ui.theme.TraderTheme
 import com.example.viewmodel.TraderUiState
 import java.math.RoundingMode
 import kotlin.math.abs
-import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 
 @Composable
@@ -1228,10 +1226,9 @@ private fun CustomerStatementShareDialog(
         feedback = if (isDemo) null else lang.tr("جارٍ التحقق من الكشف…", "Checking statement…")
         scope.launch {
             try {
-                val verified = isDemo || verify()
-                ensureActive()
+                val verified = lifecycle.verifyForHandoff { isDemo || verify() }
                 if (dismissed) return@launch
-                if (!verified || !lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED) || !canExport()) {
+                if (!verified || !canExport()) {
                     dismiss()
                     return@launch
                 }

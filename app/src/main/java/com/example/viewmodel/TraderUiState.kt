@@ -314,6 +314,22 @@ data class TraderUiState(
         !isScopeInvalidated && (!invoiceHistoryRestricted || !receipt.isServerInvoice ||
             (isNewlyCompletedSale && receipt === activeReceipt))
 
+    // Review survives history denial for a completed checkout or a local receipt.
+    // External handoff always requires a confirmed invoice and current read rights.
+    internal fun receiptExportBlock(): String? {
+        if (currentSession.isDemoSession) return null
+        val receipt = activeReceipt
+        return when {
+            receipt?.serverInvoiceUlid == null || isPaymentUnverifiedHold ||
+                (receipt.outboxStatus != null && !receipt.outboxStatus.equals("confirmed", ignoreCase = true)) ->
+                language.tr("النسخ والمشاركة متاحان فقط لفاتورة مؤكدة.", "Only confirmed invoices can be copied or shared.")
+            invoiceAccessDenied || !currentSession.canReadInvoices() ->
+                language.tr("لا تملك صلاحية نسخ الفاتورة أو مشاركتها.", "You don’t have permission to copy or share this invoice.")
+            isNetworkOffline -> language.tr("اتصل بالإنترنت للنسخ أو المشاركة.", "Go online to copy or share.")
+            else -> null
+        }
+    }
+
     fun readStatusFor(screen: TraderScreen): ReadStatus =
         readStatus[screen] ?: if (currentSession.isDemoSession) ReadStatus.READY else ReadStatus.LOADING
 

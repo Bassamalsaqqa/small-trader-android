@@ -229,7 +229,7 @@ class ProductionTraderRepository(
         return matchesWorkspace(provider() ?: return false)
     }
 
-    // Export is local. It cannot rely on a later server response to reject an expired token.
+    // Local preflight and final expiry check. A live handoff also needs a fresh authorized read.
     internal fun canExportDocument(): Boolean {
         val current = authScopeProvider?.invoke() ?: return false
         val expiry = current.expiresAtEpochMs ?: return false

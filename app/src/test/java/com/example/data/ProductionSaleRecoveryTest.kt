@@ -31,6 +31,7 @@ import com.example.model.TraderScreen
 import com.example.viewmodel.TraderUiState
 import com.example.viewmodel.partialSaleReview
 import com.example.viewmodel.TraderViewModel
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.MockResponse
@@ -883,6 +884,110 @@ class ProductionSaleRecoveryTest {
             }
         }
 
+    @Test fun receiptExportForConfirmedCashChecksRetainedLinesAndSettlement() =
+        verifyCheckoutExport(partial = false)
+
+    @Test fun receiptExportForConfirmedPartialChecksRetainedLinesAndSettlement() =
+        verifyCheckoutExport(partial = true)
+
+    @Test fun receiptExportForConfirmedCashRejectsReallocatedPayment() =
+        verifyCheckoutExport(partial = false, mixed = false)
+
+    private fun verifyCheckoutExport(partial: Boolean, mixed: Boolean = true) = withFixture { server, file ->
+        withDatabase(file) { db ->
+            val storage = outbox(db)
+            val repo = repository(server, storage, scope = auth.copy(expiresAtEpochMs = Long.MAX_VALUE),
+                grants = saleGrants + setOf("sales.invoice.view", "customers.view"))
+            val vm = TraderViewModel(repo)
+            try {
+                await(vm) { !it.isPaymentUnverifiedHold }
+                val firstPrice = if (mixed) "117.495" else "99.995"
+                server.enqueue(json(catalog(if (mixed) inclusive else exclusive, firstPrice)))
+                runBlocking { repo.refreshProducts().getOrThrow() }
+                take(server)
+                val item = repo.getProducts().single()
+                vm.addProductToBasket(item, 1)
+                val second = item.copy(
+                    id = id('P').value, productUnitId = id('Q').value, priceExact = BigDecimal("99.995"),
+                    taxRateId = exclusive.id.value, taxRateExact = exclusive.rate.value, isTaxInclusive = false
+                )
+                vm.addProductToBasket(second, 1)
+                // Each line rounds separately. The first may include 17.50 tax, the second adds 17.50.
+                assertEquals(0, BigDecimal("235.00").compareTo(vm.uiState.value.basketNetTotalExact))
+                val party = if (partial) id('K').value else repo.walkInCustomerId.value
+                if (partial) {
+                    server.enqueue(json("""{"id":"${party}","name":"Layla","balance":"0.00","credit_limit":"700.00","status":"active"}"""))
+                    vm.assignCustomerToSale(runBlocking { repo.getCustomerDetail(party).getOrThrow() })
+                    take(server)
+                }
+                vm.updateCashInputText(if (partial) "4.00" else "250.00")
+                val event = vm.uiState.value.currentSaleClientEventId
+                server.enqueue(json(status(event)))
+                server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST))
+                if (partial) vm.completePartialSale(requireNotNull(await(vm) { it.partialSaleReview() != null }.partialSaleReview()))
+                else vm.completeCashSale()
+                val held = await(vm) { it.activeReceipt?.outboxStatus == "unknown_ack" && !it.isSubmittingSale }
+                assertEquals("GET", take(server).method)
+                assertEquals("POST", take(server).method)
+                val digest = requireNotNull(held.activeReceipt?.salePayloadDigest)
+                server.enqueue(json(status(event, digest, grandTotal = "235.000000")))
+                vm.checkHeldSaleStatus()
+                val shown = await(vm) { it.currentScreen == TraderScreen.RECEIPT }
+                assertEquals("GET", take(server).method)
+                assertTrue(shown.isNewlyCompletedSale)
+                assertNull(shown.selectedInvoiceDetail)
+                val receipt = requireNotNull(shown.activeReceipt)
+                assertEquals("CONFIRMED", receipt.outboxStatus)
+                val paymentStatus = if (partial) "PARTIAL" else "PAID_CASH"
+                val paid = if (partial) "4.00" else "235.00"
+                val due = if (partial) "231.00" else "0.00"
+                val subtotal = if (mixed) "217.50" else "200.00"
+                val paper = com.example.ui.screens.resolveReceiptAmounts(receipt, null)
+                assertEquals(0, BigDecimal("200.00").compareTo(paper.subtotalExact))
+                assertEquals(0, BigDecimal("35.00").compareTo(paper.taxExact))
+                val original = """
+                    {"id":"${invoice.value}","company_id":"${company.value}","invoice_number":"INV-100",
+                     "status":"posted","payment_status":"$paymentStatus","customer_id":"$party","customer_name":"Buyer",
+                     "date":"2026-11-25","currency":"JOD","currency_minor_units":2,"subtotal":"$subtotal",
+                     "discount":"0","tax":"35.00","total":"235.00","paid":"$paid","remaining":"$due",
+                     "lines":[{"id":"${id('N').value}","product_id":"${product.value}","product_name":"Coffee",
+                       "unit":"kg","quantity":"1","unit_price":"$firstPrice","line_total":"117.50","tax_rate":"17.5","discount":"0"},
+                      {"id":"${id('R').value}","product_id":"${second.id}","product_name":"Beans","unit":"kg",
+                       "quantity":"1","unit_price":"99.995","line_total":"117.50","tax_rate":"17.5","discount":"0"}]}
+                """.trimIndent()
+                fun verified(body: String): Boolean {
+                    server.enqueue(json(body))
+                    val check = vm.viewModelScope.async { vm.verifyReceiptExport(vm.uiState.value) }
+                    await(vm) { check.isCompleted }
+                    assertLookup(server, "/api/mobile/v1/companies/${company.value}/sales/invoices/${invoice.value}")
+                    return runBlocking { check.await() }
+                }
+                assertTrue(verified(original))
+                if (!partial) assertFalse(verified(original.replace("PAID_CASH", "PAID")))
+                assertFalse(verified(original.replace(subtotal, if (mixed) "200.00" else "217.50")))
+                assertFalse(verified(original.replace(party, id('T').value)))
+                assertFalse(verified(original.replace("INV-100", "INV-101")))
+                assertFalse(verified(original.replace("\"currency_minor_units\":2", "\"currency_minor_units\":3")))
+                assertFalse(verified(original.replace("\"tax_rate\":\"17.5\"", "\"tax_rate\":\"0\"")))
+                assertFalse(verified(original.replace(product.value, id('M').value)))
+                assertFalse(verified(original.replace("\"quantity\":\"1\"", "\"quantity\":\"2\"")))
+                assertFalse(verified(original.replace("\"unit_price\":\"$firstPrice\"", "\"unit_price\":\"9.99\"")))
+                assertFalse(verified(original.replace("\"line_total\":\"117.50\"", "\"line_total\":\"9.99\"")))
+                assertFalse(verified(original.replace("\"paid\":\"$paid\",\"remaining\":\"$due\"",
+                    "\"paid\":\"3.00\",\"remaining\":\"232.00\"").replace(paymentStatus, "PARTIAL")))
+                assertTrue(verified(original))
+                assertEquals(receipt, vm.uiState.value.activeReceipt)
+                assertEquals(1, db.outboxDao().eventCount())
+                val retained = requireNotNull(storage.getRecord(company, actor, device, ClientUuid.parse(event)))
+                assertEquals(OutboxStatus.CONFIRMED, retained.status)
+                assertEquals(digest, retained.payloadDigest)
+            } finally {
+                vm.viewModelScope.cancel()
+                repo.close()
+            }
+        }
+    }
+
     private val saleGrants = setOf("sales.invoice.create", "sales.invoice.post", "money.receipt.create", "money.receipt.allocate")
 
     private fun absence(event: String) = """{"company_id":"${company.value}","client_event_id":"$event","status":"unknown","payload_digest":null,"official_invoice":null,"conflict":null,"queried_at":"2026-12-02T08:00:00Z"}"""
@@ -1520,9 +1625,9 @@ class ProductionSaleRecoveryTest {
         error("Checkout state did not settle")
     }
 
-    private fun status(eventId: String, digest: String? = null): String {
+    private fun status(eventId: String, digest: String? = null, grandTotal: String = "10.000000"): String {
         val official = if (digest == null) "null" else """
-            {"invoice_id":"${invoice.value}","payment_id":"${payment.value}","grand_total":"10.000000",
+            {"invoice_id":"${invoice.value}","payment_id":"${payment.value}","grand_total":"$grandTotal",
              "invoice_number":"INV-100","payment_receipt_number":"REC-100","posted_at":"2026-11-25T08:00:00Z"}
         """.trimIndent()
         return """

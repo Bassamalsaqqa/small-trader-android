@@ -351,6 +351,7 @@ private fun TraderContent(traderViewModel: TraderViewModel, onSignOut: (() -> Un
                                 state = reviewed,
                                 onRetryReceiptDetail = { traderViewModel.retryReceiptDetail(reviewed) },
                                 canExportReceipt = { traderViewModel.canExportDocument(reviewed, TraderScreen.RECEIPT) },
+                                verifyReceiptExport = { traderViewModel.verifyReceiptExport(reviewed) },
                                 onPrintReceipt = traderViewModel::simulateThermalPrint,
                                 onOpenPrinterSettings = { traderViewModel.setPrinterSheetOpen(true) },
                                 onStartNewSale = {

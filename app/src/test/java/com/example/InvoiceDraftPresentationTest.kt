@@ -349,35 +349,38 @@ class InvoiceDraftPresentationTest {
             serverLifecycleStatus = null, serverPaymentStatus = null, outboxStatus = "pending",
             localReceiptNumber = "LOCAL-TEST-27")
         val state = mutableStateOf(TraderUiState(activeReceipt = pending, isNewlyCompletedSale = true,
-            currentSession = TraderUiState().currentSession.copy(isDemoSession = false)))
+            currentSession = TraderUiState().currentSession.copy(isDemoSession = false, permissions = setOf("sales.invoice.view"))))
         val app = org.robolectric.RuntimeEnvironment.getApplication()
         val clipboard = app.getSystemService(ClipboardManager::class.java)!!
         val shadow = org.robolectric.Shadows.shadowOf(app)
         compose.setContent {
             SmallTraderTheme(isRtl = state.value.language == AppLanguage.AR) {
                 ReceiptScreen(state.value, onPrintReceipt = {}, onStartNewSale = {}, onBackToHome = {},
-                    canExportReceipt = { true })
+                    canExportReceipt = { true }, verifyReceiptExport = { true })
             }
         }
         for (lang in listOf(AppLanguage.EN, AppLanguage.AR)) {
             compose.runOnIdle { state.value = state.value.copy(language = lang, activeReceipt = pending) }
             val notice = lang.tr("إيصال مؤقت بانتظار تأكيد البيع", "Provisional receipt awaiting sale confirmation")
             compose.onNodeWithText(notice).assertExists()
-            compose.onNodeWithTag("copy_receipt_text_button").performScrollTo().performClick()
-            compose.waitForIdle()
-            val copied = clipboard.primaryClip!!.getItemAt(0).text.toString()
-            assertTrue(copied.contains(notice))
-            assertTrue(copied.contains("LOCAL-TEST-27"))
-            assertFalse(copied.contains("INV-801"))
-            compose.onNodeWithTag("share_receipt_button").performScrollTo().performClick()
-            compose.waitForIdle()
-            val send = shadow.nextStartedActivity.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)!!
-            assertEquals(copied, send.getStringExtra(Intent.EXTRA_TEXT))
+            clipboard.setPrimaryClip(ClipData.newPlainText("", "unchanged"))
+            compose.onNodeWithTag("toggle_invoice_details_button").performScrollTo().performClick()
+            compose.onNodeWithTag("copy_receipt_text_button").assertIsNotEnabled()
+            compose.onNodeWithTag("share_receipt_button").assertIsNotEnabled()
+            compose.onNodeWithTag("provisional_sale_reference").assertTextEquals("LOCAL-TEST-27")
+            assertNull(shadow.nextStartedActivity)
+            assertEquals("unchanged", clipboard.primaryClip!!.getItemAt(0).text.toString())
+            assertEquals(pending, state.value.activeReceipt)
+            val local = com.example.ui.screens.ReviewedReceipt(pending, null, state.value.businessInfo, lang, false).text
+            assertTrue(local.contains(notice) && local.contains("LOCAL-TEST-27"))
+            assertFalse(local.contains("INV-801"))
             compose.runOnIdle {
                 state.value = state.value.copy(activeReceipt = posted.copy(serverInvoiceNumber = null,
                     localReceiptNumber = pending.localReceiptNumber))
             }
             compose.onNodeWithText(notice).assertDoesNotExist()
+            compose.onNodeWithTag("copy_receipt_text_button").assertIsNotEnabled()
+            compose.onNodeWithTag("toggle_invoice_details_button").performScrollTo().performClick()
             compose.onNodeWithTag("copy_receipt_text_button").performScrollTo().performClick()
             compose.waitForIdle()
             val confirmed = clipboard.primaryClip!!.getItemAt(0).text.toString()
@@ -392,7 +395,7 @@ class InvoiceDraftPresentationTest {
         val receipt = MerchantReadAdapter.toDomainInvoiceRecord(item("12.34", "posted"))
         val state = TraderUiState(
             activeReceipt = receipt, language = AppLanguage.EN,
-            currentSession = SampleCatalog.demoStaff.first().copy(isDemoSession = false)
+            currentSession = SampleCatalog.demoStaff.first().copy(isDemoSession = false, permissions = setOf("sales.invoice.view"))
         )
         val app = org.robolectric.RuntimeEnvironment.getApplication()
         val clipboard = app.getSystemService(ClipboardManager::class.java)!!
@@ -402,6 +405,7 @@ class InvoiceDraftPresentationTest {
                 ReceiptScreen(state, onPrintReceipt = {}, onStartNewSale = {}, onBackToHome = {})
             }
         }
+        compose.onNodeWithTag("toggle_invoice_details_button").performScrollTo().performClick()
         for (action in listOf("share_receipt_button", "copy_receipt_text_button")) {
             compose.onNodeWithTag(action).performScrollTo().performClick()
             compose.onNodeWithTag("receipt_share_feedback")
@@ -517,7 +521,7 @@ class InvoiceDraftPresentationTest {
             customerNote = "", timestamp = "2026-12-20T10:47:54.604Z"
         )
         val state = TraderUiState(language = AppLanguage.EN)
-        val session = state.currentSession.copy(isDemoSession = false)
+        val session = state.currentSession.copy(isDemoSession = false, permissions = setOf("sales.invoice.view"))
         val current = state.copy(currentSession = session, activeReceipt = invoice,
             businessInfo = state.businessInfo.copy(phone = "", cityAr = "", cityEn = "", taxNumber = ""))
         val app = org.robolectric.RuntimeEnvironment.getApplication()
@@ -525,9 +529,10 @@ class InvoiceDraftPresentationTest {
         compose.setContent {
             SmallTraderTheme {
                 ReceiptScreen(current, onPrintReceipt = {}, onStartNewSale = {}, onBackToHome = {},
-                    canExportReceipt = { true })
+                    canExportReceipt = { true }, verifyReceiptExport = { true })
             }
         }
+        compose.onNodeWithTag("toggle_invoice_details_button").performScrollTo().performClick()
         compose.onNodeWithTag("copy_receipt_text_button").performScrollTo().performClick()
         compose.waitForIdle()
         val text = clipboard.primaryClip!!.getItemAt(0).text.toString()
@@ -538,6 +543,235 @@ class InvoiceDraftPresentationTest {
         assertTrue(text.contains("12.35 JOD"))
         compose.onNodeWithTag("print_bluetooth_receipt_button").assertDoesNotExist()
         compose.onNodeWithTag("open_sales_return_preview_button").assertDoesNotExist()
+    }
+
+    @Test
+    fun receiptExportRequiresReviewAndReadGrantEvenWhenCheckoutRemainsVisible() {
+        val row = MerchantReadAdapter.toDomainInvoiceRecord(item("12.346", "posted"))
+        val cashier = TraderUiState().currentSession.copy(isDemoSession = false,
+            permissions = setOf("sales.invoice.create", "sales.invoice.post"))
+        val ready = TraderUiState(language = AppLanguage.EN, activeReceipt = row,
+            isNewlyCompletedSale = true, currentSession = cashier, currentScreen = TraderScreen.RECEIPT)
+        val state = mutableStateOf(ready)
+        val app = org.robolectric.RuntimeEnvironment.getApplication()
+        val clipboard = app.getSystemService(ClipboardManager::class.java)!!
+        clipboard.setPrimaryClip(ClipData.newPlainText("", "unchanged"))
+        compose.setContent {
+            SmallTraderTheme {
+                ReceiptScreen(state.value, onPrintReceipt = {}, onStartNewSale = {}, onBackToHome = {},
+                    canExportReceipt = { true })
+            }
+        }
+        val copy = compose.onNodeWithTag("copy_receipt_text_button")
+        val share = compose.onNodeWithTag("share_receipt_button")
+        val toggle = compose.onNodeWithTag("toggle_invoice_details_button")
+        val granted = ready.copy(currentSession = cashier.copy(permissions = setOf("sales.invoice.view")))
+        for (blocked in listOf(ready, granted.copy(invoiceAccessDenied = true),
+            granted.copy(isNetworkOffline = true), granted.copy(isPaymentUnverifiedHold = true),
+            granted.copy(activeReceipt = row.copy(outboxStatus = "unknown_ack")))) {
+            compose.runOnIdle { state.value = blocked }
+            compose.onNodeWithTag("receipt_number").assertTextEquals("INV-801")
+            toggle.performScrollTo().performClick()
+            compose.onNodeWithTag("thermal_receipt_paper").assertExists()
+            copy.assertIsNotEnabled()
+            share.assertIsNotEnabled()
+            toggle.performScrollTo().performClick()
+        }
+        compose.runOnIdle { state.value = granted }
+        copy.assertIsNotEnabled()
+        share.assertIsNotEnabled()
+        toggle.performScrollTo().performClick()
+        // A local preflight alone cannot authorize either handoff.
+        for (button in listOf(copy, share)) {
+            button.performScrollTo().performClick()
+            compose.waitForIdle()
+            assertEquals("unchanged", clipboard.primaryClip!!.getItemAt(0).text.toString())
+            assertNull(org.robolectric.Shadows.shadowOf(app).nextStartedActivity)
+        }
+    }
+
+    @Test
+    fun receiptExportDoesNotOutliveItsReviewOrResumeAfterPause() {
+        val row = MerchantReadAdapter.toDomainInvoiceRecord(item("12.346", "posted"))
+        val initial = TraderUiState(currentScreen = TraderScreen.RECEIPT, activeReceipt = row,
+            currentSession = TraderUiState().currentSession.copy(isDemoSession = false,
+                permissions = setOf("sales.invoice.view")))
+        val state = mutableStateOf(initial)
+        val owner = object : androidx.lifecycle.LifecycleOwner {
+            override val lifecycle: androidx.lifecycle.LifecycleRegistry = androidx.lifecycle.LifecycleRegistry(this)
+        }
+        val resumed = androidx.lifecycle.Lifecycle.State.RESUMED
+        compose.runOnUiThread { owner.lifecycle.currentState = resumed }
+        var reply = kotlinx.coroutines.CompletableDeferred<Boolean>()
+        var checks = 0
+        val app = org.robolectric.RuntimeEnvironment.getApplication()
+        val clipboard = app.getSystemService(ClipboardManager::class.java)!!
+        clipboard.setPrimaryClip(ClipData.newPlainText("", "unchanged"))
+        compose.setContent {
+            CompositionLocalProvider(androidx.lifecycle.compose.LocalLifecycleOwner provides owner) {
+                SmallTraderTheme {
+                    if (state.value.currentScreen == TraderScreen.RECEIPT) {
+                        ReceiptScreen(state.value, onPrintReceipt = {}, onStartNewSale = {}, onBackToHome = {},
+                            canExportReceipt = { true }, verifyReceiptExport = { checks++; reply.await() })
+                    }
+                }
+            }
+        }
+        val toggle = compose.onNodeWithTag("toggle_invoice_details_button")
+        val copy = compose.onNodeWithTag("copy_receipt_text_button")
+        val share = compose.onNodeWithTag("share_receipt_button")
+        val interruptions = listOf("collapse", "replace", "navigate", "pause")
+        for ((index, interruption) in interruptions.withIndex()) {
+            compose.runOnIdle { state.value = initial }
+            toggle.performScrollTo().performClick()
+            val button = if (index % 2 == 0) copy else share
+            button.performScrollTo().performClick()
+            copy.assertIsNotEnabled()
+            share.assertIsNotEnabled()
+            assertEquals(index + 1, checks)
+            when (interruption) {
+                "collapse" -> toggle.performScrollTo().performClick()
+                "replace" -> compose.runOnIdle {
+                    state.value = initial.copy(activeReceipt = row.copy(serverInvoiceNumber = "INV-802"))
+                }
+                "navigate" -> compose.runOnIdle { state.value = initial.copy(currentScreen = TraderScreen.HOME) }
+                "pause" -> compose.runOnIdle {
+                    owner.lifecycle.currentState = androidx.lifecycle.Lifecycle.State.STARTED
+                    owner.lifecycle.currentState = resumed
+                }
+            }
+            compose.waitForIdle()
+            reply.complete(true)
+            compose.waitForIdle()
+            assertEquals(interruption, "unchanged", clipboard.primaryClip!!.getItemAt(0).text.toString())
+            assertNull(interruption, org.robolectric.Shadows.shadowOf(app).nextStartedActivity)
+            reply = kotlinx.coroutines.CompletableDeferred()
+        }
+    }
+
+    private fun receiptResponse() =
+        """{"id":"01JCV8X9M2NQW3TYZ4R5S67801","company_id":"01JCV8X9M2NQW3TYZ4R5S6789B",
+            "invoice_number":"INV-801","status":"posted","payment_status":"ON_CREDIT",
+            "customer_id":"01JCV8X9M2NQW3TYZ4R5S67802","customer_name":"Reviewed customer",
+            "date":"2026-12-03","currency":"JOD","currency_minor_units":3,"subtotal":"12.346",
+            "discount":"0","tax":"0","total":"12.346","paid":"0","remaining":"12.346",
+            "lines":[{"id":"01JCV8X9M2NQW3TYZ4R5S67804","product_id":"01JCV8X9M2NQW3TYZ4R5S67805",
+            "product_name":"Reviewed line","unit":"box","quantity":"1","unit_price":"12.346",
+            "line_total":"12.346","tax_rate":"0","discount":"0"}]}"""
+
+    @Test fun receiptExportBlocksUnseenRevocationOnCopy() = verifyLiveReceipt("copy_receipt_text_button", 401)
+    @Test fun receiptExportBlocksUnseenRevocationOnShare() = verifyLiveReceipt("share_receipt_button", 401)
+    @Test fun receiptExportBlocksLostGrantOnCopy() = verifyLiveReceipt("copy_receipt_text_button", 403)
+    @Test fun receiptExportBlocksLostGrantOnShare() = verifyLiveReceipt("share_receipt_button", 403)
+
+    @Test fun receiptExportRejectsFailedOrStaleCopy() = verifyLiveReceipt("copy_receipt_text_button")
+    @Test fun receiptExportRejectsFailedOrStaleShare() = verifyLiveReceipt("share_receipt_button")
+
+    @Test fun receiptExportKeepsSummaryBytesWhenDetailBecomesAvailable() =
+        verifyLiveReceipt("copy_receipt_text_button", summary = true)
+
+    private fun verifyLiveReceipt(action: String, denial: Int? = null, summary: Boolean = false) {
+        val company = ServerUlid("01JCV8X9M2NQW3TYZ4R5S6789B")
+        val actor = ServerUlid("01JCV8X9M2NQW3TYZ4R5S6789C")
+        val device = ClientUuid("3fa85f64-5717-4562-b3fc-2c963f66afa6")
+        var scope = CurrentAuthScope(company, actor, device, "synthetic-invoice-read-credential", 1L, 1000L)
+        var now = 999L
+        val row = MerchantReadAdapter.toDomainInvoiceRecord(item("12.346", "posted")).copy(customerNote = "Reviewed customer")
+        val reads = java.util.concurrent.atomic.AtomicInteger()
+        var beforeReply: () -> Unit = {}
+        var status = if (summary) 503 else 200
+        var body = receiptResponse()
+        val wire = object : ReadClientTransport {
+            override fun execute(request: TransportRequest): TransportResponse {
+                check(request.path == "/api/mobile/v1/companies/${company.value}/sales/invoices/${row.id}")
+                check(request.method == com.example.data.mobile.readclient.HttpMethod.GET)
+                check(request.headers["Authorization"] == "Bearer ${scope.token}")
+                reads.incrementAndGet()
+                beforeReply()
+                return TransportResponse(status, body = if (status == 200) body else "{}")
+            }
+        }
+        val origin = "https://shop.example"
+        val repo = ProductionTraderRepository.forTesting(
+            MobileMerchantApiClient(wire, origin) { scope.token }, company, actor, device,
+            permissions = setOf("sales.invoice.view"), authScopeProvider = { scope },
+            ioDispatcher = kotlinx.coroutines.Dispatchers.Unconfined,
+            merchantReadClient = MerchantReadClient(wire, origin, tokenProvider = { _, _ -> scope.token })
+        )
+        repo.clock = { now }
+        val vm = TraderViewModel(repo, if (denial == 401) AppLanguage.EN else AppLanguage.AR)
+        val app = org.robolectric.RuntimeEnvironment.getApplication()
+        val clipboard = app.getSystemService(ClipboardManager::class.java)!!
+        val shadow = org.robolectric.Shadows.shadowOf(app)
+        fun tap(tag: String) {
+            compose.onNodeWithTag(tag).performScrollTo().performClick()
+            compose.waitForIdle()
+        }
+        try {
+            vm.openInvoiceReceipt(row)
+            awaitReceiptRead { !vm.uiState.value.isLoadingInvoiceDetail }
+            assertEquals(summary, vm.uiState.value.selectedInvoiceDetail == null)
+            status = 200
+            compose.setContent {
+                val reviewed = vm.uiState.collectAsState().value
+                SmallTraderTheme(isRtl = reviewed.language == AppLanguage.AR) {
+                    ReceiptScreen(reviewed, onPrintReceipt = {}, onStartNewSale = {}, onBackToHome = {},
+                        canExportReceipt = { vm.canExportDocument(reviewed, TraderScreen.RECEIPT) },
+                        verifyReceiptExport = { vm.verifyReceiptExport(reviewed) })
+                }
+            }
+            clipboard.setPrimaryClip(ClipData.newPlainText("", "unchanged"))
+            tap("toggle_invoice_details_button")
+            assertEquals(1, reads.get())
+            val problems = if (denial != null) listOf("denial")
+                else listOf("offline", "error", "malformed", "changed", "expiry", "rotation", "offlineDuringRead")
+            for (problem in problems) {
+                val prior = reads.get()
+                when (problem) {
+                    "offline" -> repo.isNetworkOffline = true
+                    "error" -> status = 503
+                    "malformed" -> body = "{}"
+                    "changed" -> body = receiptResponse().replace("12.346", "12.347")
+                    "expiry" -> beforeReply = { now = 1000L }
+                    "rotation" -> beforeReply = { scope = scope.copy(token = scope.token + "x") }
+                    "offlineDuringRead" -> beforeReply = { repo.isNetworkOffline = true }
+                    "denial" -> status = requireNotNull(denial)
+                }
+                tap(action)
+                assertNull(problem, shadow.nextStartedActivity)
+                assertEquals(problem, "unchanged", clipboard.primaryClip!!.getItemAt(0).text.toString())
+                assertEquals(problem, prior + if (problem == "offline") 0 else 1, reads.get())
+                if (problem != "denial") compose.onNodeWithTag("receipt_share_feedback").assertExists()
+                repo.isNetworkOffline = false
+                now = 999L
+                beforeReply = {}
+                status = 200
+                body = receiptResponse()
+            }
+            if (denial != null) {
+                assertTrue(vm.uiState.value.invoiceAccessDenied)
+                assertNull(vm.uiState.value.selectedInvoiceDetail)
+                compose.onNodeWithTag("receipt_access_denied").assertExists()
+            } else {
+                assertFalse(vm.uiState.value.invoiceAccessDenied)
+                val reviewedText = vm.formatReceiptShareText()
+                assertEquals(!summary, reviewedText.contains("Reviewed line"))
+                assertEquals(summary, reviewedText.startsWith("ملخّص الفاتورة فقط."))
+                val prior = reads.get()
+                tap(action)
+                assertEquals(prior + 1, reads.get())
+                if (action == "copy_receipt_text_button") {
+                    assertEquals(reviewedText, clipboard.primaryClip!!.getItemAt(0).text.toString())
+                    assertNull(shadow.nextStartedActivity)
+                } else {
+                    val send = shadow.nextStartedActivity.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)!!
+                    assertEquals(reviewedText, send.getStringExtra(Intent.EXTRA_TEXT))
+                    assertEquals("unchanged", clipboard.primaryClip!!.getItemAt(0).text.toString())
+                }
+            }
+        } finally {
+            repo.close()
+        }
     }
 
     @Test fun receiptRechecksExpiryBeforeBothActions() = checkDocumentExpiry(statement = false)
@@ -553,17 +787,18 @@ class InvoiceDraftPresentationTest {
             taxRate = BigDecimal.ZERO, discount = BigDecimal.ZERO
         )))
         val state = mutableStateOf(TraderUiState(activeReceipt = posted, isNewlyCompletedSale = false,
-            currentSession = TraderUiState().currentSession.copy(isDemoSession = false)))
+            currentSession = TraderUiState().currentSession.copy(isDemoSession = false, permissions = setOf("sales.invoice.view"))))
         val app = org.robolectric.RuntimeEnvironment.getApplication()
         val clipboard = app.getSystemService(ClipboardManager::class.java)!!
         val shadow = org.robolectric.Shadows.shadowOf(app)
         compose.setContent {
             SmallTraderTheme(isRtl = state.value.language == AppLanguage.AR) {
                 ReceiptScreen(state.value, onPrintReceipt = {}, onStartNewSale = {}, onBackToHome = {},
-                    canExportReceipt = { true })
+                    canExportReceipt = { true }, verifyReceiptExport = { true })
             }
         }
         fun export(summary: Boolean): String {
+            compose.onNodeWithTag("toggle_invoice_details_button").performScrollTo().performClick()
             compose.onNodeWithTag("copy_receipt_text_button").performScrollTo().performClick()
             compose.waitForIdle()
             val text = clipboard.primaryClip!!.getItemAt(0).text.toString()
@@ -586,7 +821,6 @@ class InvoiceDraftPresentationTest {
                 assertTrue(summary.contains("INV-801"))
                 assertFalse(summary.contains("History line"))
                 compose.onNodeWithTag("receipt_summary_notice").performScrollTo().assertTextEquals(label)
-                compose.onNodeWithTag("toggle_invoice_details_button").performScrollTo().performClick()
                 compose.onNodeWithTag("paper_summary_notice", useUnmergedTree = true).assertTextEquals(label)
                 compose.onNodeWithText("0 lines", substring = true).assertDoesNotExist()
                 compose.onNodeWithText("0 صنف", substring = true).assertDoesNotExist()
@@ -598,6 +832,7 @@ class InvoiceDraftPresentationTest {
             assertFalse(complete.contains(label))
             assertTrue(complete.contains("History line"))
             assertTrue(complete.contains("box"))
+            compose.onNodeWithTag("toggle_invoice_details_button").performScrollTo().performClick()
             compose.onNodeWithTag("open_sales_return_preview_button").assertDoesNotExist()
             compose.onNodeWithTag("print_bluetooth_receipt_button").assertDoesNotExist()
         }
@@ -658,7 +893,9 @@ class InvoiceDraftPresentationTest {
             vm.openInvoiceReceipt(row)
             awaitReceiptRead { !vm.uiState.value.isLoadingInvoiceDetail }
             assertTrue(vm.canExportDocument(vm.uiState.value, TraderScreen.RECEIPT))
-            assertTrue(vm.recordReceiptCopy().contains("INV-801"))
+            assertTrue(vm.formatReceiptShareText().contains("INV-801"))
+            assertEquals("", vm.recordReceiptCopy())
+            assertEquals("", vm.recordReceiptShare())
             val reviewed = vm.uiState.value
             vm.retryReceiptDetail(reviewed)
             awaitReceiptRead { !vm.uiState.value.isLoadingInvoiceDetail }
@@ -780,7 +1017,8 @@ class InvoiceDraftPresentationTest {
         assertNull(vm.uiState.value.activeReceipt)
         vm.openInvoiceReceipt(pending)
         assertEquals(pending, vm.uiState.value.activeReceipt)
-        assertTrue(vm.recordReceiptCopy().contains("LOCAL-9"))
+        assertTrue(vm.formatReceiptShareText().contains("LOCAL-9"))
+        assertEquals("", vm.recordReceiptCopy())
         assertEquals("", vm.recordReceiptShare(row))
     }
 
@@ -1110,17 +1348,12 @@ class InvoiceDraftPresentationTest {
         val scope = WorkspaceScope(coordinator, { current }, ready, coordinator.currentGeneration)
         val customer = Customer(id = "01ARZ3NDEKTSV4RRFFQ69G5FC1", nameAr = "الأمل", nameEn = "Amal", phone = "")
         val origin = "https://shop.example"
+        val receiptReads = java.util.concurrent.atomic.AtomicInteger()
         val transport = object : ReadClientTransport {
             override fun execute(request: TransportRequest): TransportResponse {
                 if (request.path.endsWith("/sales/invoices/01JCV8X9M2NQW3TYZ4R5S67801")) {
-                    val invoice = """{"id":"01JCV8X9M2NQW3TYZ4R5S67801","company_id":"01JCV8X9M2NQW3TYZ4R5S6789B",
-                        "invoice_number":"INV-801","status":"posted","payment_status":"ON_CREDIT",
-                        "customer_id":"01JCV8X9M2NQW3TYZ4R5S67802","customer_name":"Reviewed customer",
-                        "date":"2026-12-03","currency":"JOD","currency_minor_units":3,"subtotal":"12.346",
-                        "discount":"0","tax":"0","total":"12.346","paid":"0","remaining":"12.346",
-                        "lines":[{"id":"01JCV8X9M2NQW3TYZ4R5S67804","product_id":"01JCV8X9M2NQW3TYZ4R5S67805",
-                        "product_name":"Reviewed line","unit":"box","quantity":"1","unit_price":"12.346",
-                        "line_total":"12.346","tax_rate":"0","discount":"0"}]}"""
+                    receiptReads.incrementAndGet()
+                    val invoice = receiptResponse()
                     return TransportResponse(200, mapOf("Content-Type" to "application/json"), invoice)
                 }
                 if (!request.path.endsWith("/statement")) return TransportResponse(404, body = "{}")
@@ -1183,12 +1416,15 @@ class InvoiceDraftPresentationTest {
                             onFormatStatementText = { vm.formatCustomerStatementText(customer) })
                     } else {
                         ReceiptScreen(reviewed, onPrintReceipt = {}, onStartNewSale = {}, onBackToHome = {},
-                            canExportReceipt = { vm.canExportDocument(reviewed, TraderScreen.RECEIPT) })
+                            canExportReceipt = { vm.canExportDocument(reviewed, TraderScreen.RECEIPT) },
+                            verifyReceiptExport = { vm.verifyReceiptExport(reviewed) })
                     }
                 }
             }
+            if (!statement) tap("toggle_invoice_details_button")
             preview()
             tap(copy)
+            if (!statement) assertEquals(2, receiptReads.get())
             val copied = clipboard.primaryClip!!.getItemAt(0).text.toString()
             assertTrue(copied.contains(if (statement) "Amal" else "INV-801"))
             if (statement) assertFalse(copied.contains(customer.nameAr))
@@ -1196,12 +1432,14 @@ class InvoiceDraftPresentationTest {
                 assertTrue(copied.contains("Reviewed customer"))
                 assertTrue(copied.contains("Reviewed line"))
                 assertFalse(copied.contains("Draft Customer"))
-                compose.onNodeWithText("Reviewed customer", substring = true).assertExists()
+                compose.onNodeWithText("Customer: Reviewed customer").assertExists()
+                compose.onNodeWithText("Reviewed customer").assertExists()
             } else {
                 assertTrue(copied.contains("رصيد مقدم للزبون"))
                 compose.onNodeWithTag("customer_statement_preview_text").assertTextEquals(copied)
             }
             tap(share)
+            if (!statement) assertEquals(3, receiptReads.get())
             val chooser = shadow.nextStartedActivity
             assertEquals(Intent.ACTION_CHOOSER, chooser.action)
             assertEquals(copied, chooser.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)!!

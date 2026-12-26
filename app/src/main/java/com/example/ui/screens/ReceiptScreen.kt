@@ -23,12 +23,14 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.model.*
 import com.example.ui.navigation.MerchantAction
 import com.example.ui.navigation.allowed
 import com.example.ui.theme.TraderTheme
 import com.example.viewmodel.TraderUiState
 import java.math.BigDecimal
+import kotlinx.coroutines.launch
 
 @Composable
 fun ReceiptScreen(
@@ -39,7 +41,8 @@ fun ReceiptScreen(
     onBackToHome: () -> Unit,
     onOpenCustomerAccount: ((Customer) -> Unit)? = null,
     onRetryReceiptDetail: (() -> Unit)? = null,
-    canExportReceipt: () -> Boolean = { state.currentSession.isDemoSession && !state.isScopeInvalidated }
+    canExportReceipt: () -> Boolean = { state.currentSession.isDemoSession && !state.isScopeInvalidated },
+    verifyReceiptExport: suspend () -> Boolean = { false }
 ) {
     val lang = state.language
     val demo = state.currentSession.isDemoSession
@@ -75,7 +78,8 @@ fun ReceiptScreen(
         !demo && !state.invoiceHistoryRestricted && receipt.serverInvoiceUlid != null
     }
     val scroll = rememberScrollState()
-    var expanded by rememberSaveable(receipt.id) { mutableStateOf(false) }
+    var expanded by if (demo) rememberSaveable(receipt.id) { mutableStateOf(false) }
+        else remember(doc, state.currentSession, state.currentScreen) { mutableStateOf(false) }
     var previewReturn by remember(receipt.id) { mutableStateOf(false) }
 
     if (!totals.canIssueDocument) {
@@ -129,7 +133,13 @@ fun ReceiptScreen(
                     })
                 }
                 if (expanded) ReceiptPaper(doc, lang, state.receiptPaperWidthMm)
-                if (!state.isLoadingInvoiceDetail) ReceiptActions(doc, lang, canExportReceipt)
+                if (!state.isLoadingInvoiceDetail) {
+                    val blocked = state.receiptExportBlock() ?: if (demo || expanded) null else
+                        lang.tr("راجع الوثيقة قبل النسخ أو المشاركة.", "Review the document before copying or sharing.")
+                    key(doc, state.currentSession, expanded, blocked) {
+                        ReceiptActions(doc, lang, demo, blocked, { (demo || expanded) && canExportReceipt() }, verifyReceiptExport)
+                    }
+                }
                 val customerId = detail?.customerId ?: receipt.customerId
                 if (onOpenCustomerAccount != null && customerId != null &&
                     (demo || state.currentSession.permissions?.contains("customers.view") == true)) {
@@ -282,16 +292,21 @@ private fun ReceiptPaper(doc: ReviewedReceipt, lang: AppLanguage, widthMm: Int) 
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun ReceiptActions(document: ReviewedReceipt, lang: AppLanguage, canExport: () -> Boolean) {
+private fun ReceiptActions(
+    document: ReviewedReceipt,
+    lang: AppLanguage,
+    demo: Boolean,
+    blocked: String?,
+    canExport: () -> Boolean,
+    verify: suspend () -> Boolean
+) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
-    var feedback by remember(document) { mutableStateOf<String?>(null) }
-    fun deliver(share: Boolean) {
-        val reviewed = document.text
-        if (reviewed.isBlank() || !canExport()) {
-            feedback = lang.documentReviewRequired()
-            return
-        }
+    val scope = rememberCoroutineScope()
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var feedback by remember { mutableStateOf<String?>(null) }
+    var checking by remember { mutableStateOf(false) }
+    fun deliver(share: Boolean, reviewed: String) {
         feedback = if (share) {
             val title = if (document.summaryNotice != null) lang.tr("مشاركة الملخّص", "Share summary")
                 else lang.tr("مشاركة الفاتورة / الإيصال", "Share Invoice / Receipt")
@@ -309,21 +324,45 @@ private fun ReceiptActions(document: ReviewedReceipt, lang: AppLanguage, canExpo
             lang.tr("تعذّر النسخ. حاول مجدداً أو اختر «مشاركة».", "Couldn’t copy. Try again or choose Share.")
         }
     }
+    fun export(share: Boolean) {
+        if (checking || blocked != null) return
+        val reviewed = document.text
+        if (reviewed.isBlank() || !canExport()) {
+            feedback = lang.documentReviewRequired()
+            return
+        }
+        if (demo) return deliver(share, reviewed)
+        checking = true
+        feedback = lang.tr("جارٍ التحقق من الفاتورة…", "Checking invoice…")
+        scope.launch {
+            try {
+                val verified = lifecycle.verifyForHandoff(verify)
+                if (verified && canExport()) deliver(share, reviewed)
+                else feedback = lang.tr(
+                    "تعذّر التحقق من الفاتورة. تأكد من الاتصال والصلاحيات ثم أعد فتحها ومراجعتها.",
+                    "Couldn’t verify this invoice. Check your connection and access, then reopen and review it."
+                )
+            } finally {
+                checking = false
+            }
+        }
+    }
+    val enabled = blocked == null && !checking
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        OutlinedButton(onClick = { deliver(true) },
+        OutlinedButton(enabled = enabled, onClick = { export(true) },
             modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("share_receipt_button")) {
             Text(lang.tr("مشاركة", "Share"))
         }
-        OutlinedButton(onClick = { deliver(false) },
+        OutlinedButton(enabled = enabled, onClick = { export(false) },
             modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("copy_receipt_text_button")) {
             Text(lang.tr("نسخ", "Copy"))
         }
     }
-    feedback?.let {
+    (blocked ?: feedback)?.let {
         val requester = remember { BringIntoViewRequester() }
         Text(it, Modifier.bringIntoViewRequester(requester).testTag("receipt_share_feedback")
             .semantics { liveRegion = LiveRegionMode.Polite })
-        LaunchedEffect(it) { requester.bringIntoView() }
+        if (blocked == null) LaunchedEffect(it) { requester.bringIntoView() }
     }
 }
 

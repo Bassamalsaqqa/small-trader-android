@@ -335,8 +335,10 @@ class AuthDenialOutboxLockIntegrationTest {
             assertEquals("EXPORT-001", reviewed.activeReceipt?.localReceiptNumber)
             val expiry = java.time.Instant.parse(ready.session.expiresAt).toEpochMilli()
             testClock.epochMs = expiry - 1
-            assertTrue(vm.canExportDocument(reviewed, com.example.model.TraderScreen.RECEIPT))
+            assertTrue(repository.canExportDocument())
+            assertFalse("Pending receipts are read-only", vm.canExportDocument(reviewed, com.example.model.TraderScreen.RECEIPT))
             testClock.epochMs = expiry
+            assertFalse(repository.canExportDocument())
             assertFalse("No export at expiry", vm.canExportDocument(reviewed, com.example.model.TraderScreen.RECEIPT))
             testClock.epochMs++
             assertFalse("No export after expiry", vm.canExportDocument(reviewed, com.example.model.TraderScreen.RECEIPT))

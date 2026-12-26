@@ -281,6 +281,7 @@ class TraderViewModel(
     private var customerStatementGeneration = 0L
     private var productHistoryJob: Job? = null
     private var productHistoryGeneration = 0L
+    private var receiptExportJob: Job? = null
     private var invoiceDetailGeneration = 0L
     private var invoiceAccessGeneration = 0L
     private var resumeDraftJob: Job? = null
@@ -4882,6 +4883,7 @@ class TraderViewModel(
     }
 
     fun recordReceiptShare(receipt: InvoiceRecord? = receiptForExport()): String {
+        if (productionRepository != null || !_uiState.value.currentSession.isDemoSession) return ""
         val text = formatReceiptShareText(receipt)
         if (text.isNotEmpty()) {
             _uiState.update {
@@ -4895,6 +4897,7 @@ class TraderViewModel(
     }
 
     fun recordReceiptCopy(receipt: InvoiceRecord? = receiptForExport()): String {
+        if (productionRepository != null || !_uiState.value.currentSession.isDemoSession) return ""
         val text = formatReceiptShareText(receipt)
         if (text.isNotEmpty()) {
             _uiState.update {
@@ -5941,7 +5944,8 @@ class TraderViewModel(
         if (reviewed.isScopeInvalidated || reviewed.currentScreen != destination) return false
         when (destination) {
             TraderScreen.RECEIPT -> if (reviewed.activeReceipt == null || reviewed.isLoadingInvoiceDetail ||
-                !reviewed.canReviewReceipt(reviewed.activeReceipt)) return false
+                !reviewed.canReviewReceipt(reviewed.activeReceipt) || reviewed.receiptExportBlock() != null ||
+                (productionRepository != null && reviewed.currentSession != productionRepository.getCurrentSession())) return false
             TraderScreen.CUSTOMER_DETAIL -> {
                 val customer = reviewed.selectedCustomerForDetail ?: return false
                 if (!canReadStatement(reviewed.currentSession)) return false
@@ -5954,6 +5958,43 @@ class TraderViewModel(
         val allowed = productionRepository?.canExportDocument()
             ?: (reviewed.currentSession.isDemoSession && repository.isScopeActive())
         return allowed && _uiState.value === reviewed
+    }
+
+    // The invoice GET checks live sales.invoice.view. A denial still applies after navigation,
+    // but only the original expanded review may use a successful response.
+    internal suspend fun verifyReceiptExport(reviewed: TraderUiState): Boolean {
+        val live = productionRepository ?: return false
+        val receipt = reviewed.activeReceipt ?: return false
+        val id = receipt.serverInvoiceUlid ?: return false
+        val scope = live.currentAuthScopeSnapshot() ?: return false
+        if (live.isNetworkOffline || receiptExportJob?.isActive == true ||
+            !canExportDocument(reviewed, TraderScreen.RECEIPT)) return false
+        val access = invoiceAccessGeneration
+        val generation = invoiceDetailGeneration
+        val check = viewModelScope.async {
+            val result = live.getSalesInvoiceDetail(id)
+            if (access != invoiceAccessGeneration || scope != live.currentAuthScopeSnapshot()) return@async false
+            if (result.exceptionOrNull() is SecurityException) {
+                // Clear denied history and detail, retaining the cashier’s own checkout evidence.
+                denyInvoiceAccess()
+                return@async false
+            }
+            val response = result.getOrNull() ?: return@async false
+            if (response.companyId != scope.companyId || response.id.value != id ||
+                response.status !in setOf("posted", "void")) return@async false
+            val previous = reviewed.selectedInvoiceDetail
+            val fresh = com.example.data.mobile.merchantread.MerchantReadAdapter.toLiveInvoiceRecord(response)
+            if (previous != null) {
+                // The local event link is not part of the server document.
+                previous == fresh.copy(clientEventId = previous.clientEventId)
+            } else {
+                receipt.matchesInvoiceForExport(fresh, live.walkInCustomerId.value)
+            }
+        }
+        receiptExportJob = check
+        return check.await() && generation == invoiceDetailGeneration && access == invoiceAccessGeneration &&
+            !live.isNetworkOffline && scope == live.currentAuthScopeSnapshot() &&
+            canExportDocument(reviewed, TraderScreen.RECEIPT)
     }
 
     // Finish the read in the ViewModel even if the dialog closes, so a denial still clears the ledger.
