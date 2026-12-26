@@ -233,6 +233,7 @@ fun AuthenticatedTraderApp(
                             return@Box
                         }
 
+                        ObserveTraderConnectivity(trader.model)
                         Column {
                             if (com.example.BuildConfig.OFFLINE_OWNER_PILOT) {
                                 OfflinePilotControls(trader.repository, trader.model)

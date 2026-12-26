@@ -624,9 +624,9 @@ data class TraderUiState(
 
     internal fun saleBlock(paid: Boolean): SaleBlock? {
         if (currentSession.isDemoSession || isPaymentUnverifiedHold) return null
+        if (isNetworkOffline && !isOfflineSalesCapabilityEnabled) return SaleBlock.OFFLINE_DISABLED
         SaleBlock.missingGrant(currentSession.permissions.orEmpty(), paid, isNetworkOffline)?.let { return it }
         if (isNetworkOffline) {
-            if (!isOfflineSalesCapabilityEnabled) return SaleBlock.OFFLINE_DISABLED
             if (checkingOfflineTender) return SaleBlock.OFFLINE_CHECKING
             val lease = activeOfflineSaleLease ?: return SaleBlock.OFFLINE_LEASE
             val tender = offlineTender?.takeIf { it.lease == lease } ?: return SaleBlock.OFFLINE_LEASE

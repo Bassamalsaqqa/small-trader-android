@@ -44,7 +44,9 @@ import com.example.data.mobile.merchantread.LiveTreasurySummary
 import com.example.data.mobile.merchantread.MerchantReadAdapter
 import com.example.data.mobile.merchantread.SalesInvoiceDetailLine
 import com.example.data.mobile.merchantread.StockMovementItem
+import com.example.data.mobile.merchantread.ShiftCloseResponse
 import com.example.data.mobile.merchantread.TreasuryAccountItem
+import com.example.data.mobile.merchantread.TreasuryReportResponse
 import com.example.model.AppLanguage
 import com.example.model.BasketItem
 import com.example.model.BusinessInfo
@@ -282,6 +284,39 @@ class LiveSurfacesIntegrationUiTest {
         composeTestRule.onNodeWithTag("home_quick_custom_item_button").assertDoesNotExist()
         for (value in listOf("999.99", "876.54", "765.43", "654.32")) {
             composeTestRule.onNodeWithText(value, substring = true).assertDoesNotExist()
+        }
+    }
+
+    @Test
+    fun homeDistinguishesAnUnavailableCashBalanceFromZeroAndRespectsAccess() {
+        val session = TraderUiState().currentSession.copy(isDemoSession = false,
+            permissions = setOf("reports.financial.view", "money.cash.view", "customers.view"))
+        val home = LiveHomeMetrics("2026-12-20", null, null, null, null, BigDecimal("47.25"), null, emptyList(),
+            HomeBusinessInfo("محل", "Shop", "", "", "", "", "USD", 2))
+        val state = mutableStateOf(TraderUiState(currentSession = session, liveHomeMetrics = home))
+        composeTestRule.setContent {
+            SmallTraderTheme(isRtl = state.value.language.isRtl) {
+                HomeScreen(state.value, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})
+            }
+        }
+        composeTestRule.onNodeWithTag("home_summary_toggle").performClick()
+        for (lang in AppLanguage.entries) {
+            val unavailable = lang.tr("الرصيد النقدي غير متاح.", "Cash balance unavailable.")
+            composeTestRule.runOnIdle {
+                state.value = state.value.copy(language = lang, currentSession = session, liveHomeMetrics = home)
+            }
+            composeTestRule.onNodeWithText(unavailable).assertExists()
+            composeTestRule.onNodeWithText("47.25 USD", substring = true).assertExists()
+            composeTestRule.onNodeWithText("0.00 USD", substring = true).assertDoesNotExist()
+            composeTestRule.runOnIdle { state.value = state.value.copy(liveHomeMetrics = home.copy(cashInDrawer = BigDecimal.ZERO)) }
+            composeTestRule.onNodeWithText(unavailable).assertDoesNotExist()
+            composeTestRule.onNodeWithText(lang.tr("الرصيد النقدي", "Cash balance")).assertExists()
+            composeTestRule.onNodeWithText("⁦0.00 USD⁩").assertExists()
+            composeTestRule.runOnIdle {
+                state.value = state.value.copy(currentSession = session.copy(permissions = setOf("reports.financial.view", "customers.view")))
+            }
+            composeTestRule.onNodeWithText(unavailable).assertDoesNotExist()
+            composeTestRule.onNodeWithText("0.00 USD", substring = true).assertDoesNotExist()
         }
     }
 
@@ -1264,6 +1299,89 @@ class LiveSurfacesIntegrationUiTest {
         composeTestRule.onNodeWithText("0.00", substring = true).assertDoesNotExist()
         composeTestRule.onNodeWithTag("shallow_treasury_reports_card").assertDoesNotExist()
         composeTestRule.onNodeWithText("Shift Status: Open", substring = true).assertDoesNotExist()
+    }
+
+    @Test
+    @Config(qualifiers = "w393dp-h1000dp-xxhdpi")
+    fun missingDrawerDoesNotInventActivityOrBlockAnExistingCount() {
+        val zero = BigDecimal("0.00")
+        val missing = LiveShiftSummary("2026-12-20", "USD", 2, null, zero, zero, zero, zero, null, 3)
+        val id = ServerUlid.parse("01ARZ3NDEKTSV4RRFFQ69G5FC1")
+        val saved = ShiftCloseResponse(id, id, missing.shiftDate, "USD", 2, BigDecimal.TEN, BigDecimal.TEN, zero, "EXACT")
+        val initial = TraderUiState(
+            currentSession = TraderUiState().currentSession.copy(isDemoSession = false, permissions = setOf("reports.financial.view")),
+            readStatus = mapOf(com.example.model.TraderScreen.FINANCIAL_REPORTS to com.example.viewmodel.ReadStatus.READY)
+        )
+        val state = mutableStateOf(initial)
+        var checks = 0
+        composeTestRule.setContent {
+            SmallTraderTheme(isRtl = state.value.language.isRtl) {
+                FinancialReportsScreen(state.value, onOpenShiftCloseDialog = { if (it) checks++ })
+            }
+        }
+        for (lang in AppLanguage.entries) {
+            val unavailable = lang.tr("تعذّر عرض حركة الصندوق", "Cash activity unavailable")
+            val check = lang.tr("تحقّق من العدّ", "Check count")
+            val base = initial.copy(language = lang, liveShiftSummary = missing)
+            for (summary in listOf(null, missing)) {
+                composeTestRule.runOnIdle { state.value = base.copy(liveShiftSummary = summary) }
+                composeTestRule.onNodeWithText(unavailable, substring = true).assertExists()
+                composeTestRule.onNodeWithText("0.00 USD", substring = true).assertDoesNotExist()
+                composeTestRule.onNodeWithTag("open_shift_close_dialog_button").assertDoesNotExist()
+                composeTestRule.runOnIdle { state.value = state.value.copy(isShiftCloseRecovering = true) }
+                composeTestRule.onNodeWithText(check).performClick()
+            }
+            composeTestRule.runOnIdle { state.value = base.copy(shiftCloseSuccessSnapshot = saved) }
+            composeTestRule.onNodeWithText("10.00 USD", substring = true).assertExists()
+            composeTestRule.onNodeWithTag("open_shift_close_dialog_button").assertDoesNotExist()
+            composeTestRule.runOnIdle { state.value = base.copy(liveShiftSummary = missing.copy(openingFloat = zero, expectedCash = zero)) }
+            composeTestRule.onNodeWithText(unavailable, substring = true).assertDoesNotExist()
+            assertEquals(6, composeTestRule.onAllNodesWithText("⁦0.00 USD⁩").fetchSemanticsNodes().size)
+            composeTestRule.onNodeWithTag("open_shift_close_dialog_button").assertExists()
+            composeTestRule.runOnIdle { state.value = base.copy(liveShiftSummary = missing.copy(cashCollections = BigDecimal("7.25"))) }
+            composeTestRule.onNodeWithText(lang.tr("الرصيد الدفتري غير متاح.", "Book balance unavailable.")).assertExists()
+            composeTestRule.onNodeWithText("⁦7.25 USD⁩").assertExists()
+            composeTestRule.onNodeWithTag("open_shift_close_dialog_button").assertDoesNotExist()
+        }
+        assertEquals(4, checks)
+    }
+
+    @Test
+    @Config(qualifiers = "w393dp-h1000dp-xxhdpi")
+    fun treasuryShowsOnlyActiveCashAndBankRowsWithBaseTotalsInBothLanguages() {
+        fun id(suffix: Char) = ServerUlid.parse("01ARZ3NDEKTSV4RRFFQ69G5FC$suffix")
+        val cash = TreasuryAccountItem(id('1'), "Till", "cash", "ILS", "ILS", BigDecimal("100.00"),
+            BigDecimal("100.00"), true, true, null)
+        val bank = TreasuryAccountItem(id('2'), "Bank", "bank", "USD", "ILS", BigDecimal("37.50"),
+            BigDecimal("10.00"), true, true, "Bank")
+        val oldCash = cash.copy(publicId = id('3'), name = "Old till", balanceBase = BigDecimal("40.00"), isActive = false)
+        val oldBank = bank.copy(publicId = id('4'), name = "Old bank", balanceBase = BigDecimal("55.00"), isActive = false)
+        fun summary(active: Boolean) = MerchantReadAdapter.toLiveTreasurySummary(TreasuryReportResponse(id('5'),
+            if (active) listOf(oldCash, cash) else listOf(oldCash), if (active) listOf(bank, oldBank) else listOf(oldBank)))
+        val mixed = summary(true)
+        assertEquals(BigDecimal("100.00"), mixed.totalCashBase)
+        assertEquals(BigDecimal("37.50"), mixed.totalBankBase)
+        val state = mutableStateOf(TraderUiState(
+            currentSession = TraderUiState().currentSession.copy(isDemoSession = false, permissions = setOf("reports.financial.view")),
+            liveTreasurySummary = mixed))
+        composeTestRule.setContent {
+            SmallTraderTheme(isRtl = state.value.language.isRtl) { FinancialReportsScreen(state.value) }
+        }
+        for (lang in AppLanguage.entries) {
+            val cashTotal = lang.tr("إجمالي الصناديق النشطة", "Active cash accounts total")
+            val bankTotal = lang.tr("إجمالي الحسابات البنكية النشطة", "Active bank accounts total")
+            composeTestRule.runOnIdle { state.value = state.value.copy(language = lang, liveTreasurySummary = mixed) }
+            for (label in listOf(cashTotal, bankTotal, "Till", "Bank", "⁦10.00 USD⁩", "⁦37.50 ₪⁩")) {
+                composeTestRule.onNodeWithText(label).assertExists()
+            }
+            assertEquals(2, composeTestRule.onAllNodesWithText("⁦100.00 ₪⁩").fetchSemanticsNodes().size)
+            composeTestRule.onNodeWithText("Old", substring = true).assertDoesNotExist()
+            composeTestRule.runOnIdle { state.value = state.value.copy(liveTreasurySummary = summary(false)) }
+            composeTestRule.onNodeWithText(lang.tr("لا توجد صناديق أو حسابات بنكية نشطة.", "No active cash or bank accounts.")).assertExists()
+            for (label in listOf("Old", cashTotal, bankTotal, "0.00 ₪")) {
+                composeTestRule.onNodeWithText(label, substring = true).assertDoesNotExist()
+            }
+        }
     }
 
     @Test

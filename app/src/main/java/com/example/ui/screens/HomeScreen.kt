@@ -146,13 +146,17 @@ fun HomeScreen(
                                 HomeAmount(lang.tr("مبيعات نقدية", "Cash sales"), WesternFormatters.formatIls(state.shiftCashSalesIls))
                                 HomeAmount(lang.tr("مبيعات آجلة", "Credit sales"), WesternFormatters.formatIls(state.shiftCreditSalesIls))
                             } else {
-                                val cash = live?.cashInDrawer?.takeIf { "money.cash.view" in session.permissions.orEmpty() }
+                                val canViewCash = "money.cash.view" in session.permissions.orEmpty()
                                 val dues = live?.totalReceivables?.takeIf { "customers.view" in session.permissions.orEmpty() }
-                                if (cash != null) HomeAmount(lang.tr("رصيد الصندوق", "Cash balance"),
-                                    WesternFormatters.formatReceiptMoneyBidi(cash, currency, lang))
+                                if (canViewCash) {
+                                    val cash = live?.cashInDrawer
+                                    if (cash == null) Text(lang.tr("الرصيد النقدي غير متاح.", "Cash balance unavailable."))
+                                    else HomeAmount(lang.tr("الرصيد النقدي", "Cash balance"),
+                                        WesternFormatters.formatReceiptMoneyBidi(cash, currency, lang))
+                                }
                                 if (dues != null) HomeAmount(lang.tr("على الزبائن", "Customers owe"),
                                     WesternFormatters.formatReceiptMoneyBidi(dues, currency, lang))
-                                if (cash == null && dues == null) Text(lang.tr("لا توجد أرصدة متاحة للعرض.", "Balances unavailable."))
+                                if (!canViewCash && dues == null) Text(lang.tr("لا توجد أرصدة متاحة للعرض.", "Balances unavailable."))
                             }
                         }
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {

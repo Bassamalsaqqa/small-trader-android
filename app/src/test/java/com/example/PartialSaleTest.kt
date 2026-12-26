@@ -136,6 +136,42 @@ class PartialSaleTest {
         assertEquals(before.basket, vm.uiState.value.savedDrafts.single().items)
     }
 
+    @Test fun onlineOnlyFullCashStopsOnDisconnectAndKeepsTheOriginalTender() {
+        // This cashier can take payment online without the pilot's extra lookup grants.
+        val vm = checkout()
+        vm.navigateTo(TraderScreen.CASH_PAYMENT)
+        vm.setCashExactAmount()
+        val before = vm.uiState.value
+        assertTrue(before.isCashSufficient)
+        assertFalse(before.isOfflineSalesCapabilityEnabled)
+        compose.setContent {
+            val state by vm.uiState.collectAsState()
+            SmallTraderTheme(isRtl = state.language.isRtl) {
+                CashPaymentScreen(state, onSetExactAmount = {}, onSelectDenomination = {},
+                    onCompleteSale = { vm.completeCashSale() })
+            }
+        }
+        compose.onNodeWithTag("complete_sale_button").assertIsEnabled()
+        compose.runOnIdle { vm.setNetworkOffline(true) }
+        for (lang in AppLanguage.entries) {
+            compose.runOnIdle { vm.setLanguage(lang) }
+            compose.onNodeWithText(lang.tr("لا تقبض نقدًا", "Do not collect cash"), substring = true).assertIsDisplayed()
+            compose.onNodeWithTag("cash_tender_input").assertDoesNotExist()
+            compose.onNodeWithTag("complete_sale_button").assertDoesNotExist()
+        }
+        compose.runOnIdle {
+            vm.updateCashInputText("200")
+            vm.completeCashSale()
+            assertTrue(posted.isEmpty())
+            assertTrue(vm.uiState.value.checkoutErrorEn.orEmpty().contains("Do not collect cash"))
+            vm.setNetworkOffline(false)
+            assertEquals(before.cashInputText, vm.uiState.value.cashInputText)
+            assertEquals(before.currentSaleClientEventId, vm.uiState.value.currentSaleClientEventId)
+            assertEquals(before.basket, vm.uiState.value.basket)
+        }
+        compose.onNodeWithTag("complete_sale_button").assertIsEnabled()
+    }
+
     @Test fun losingConnectionOnTenderRemovesCashControlsAndShowsBothTranslations() {
         val vm = checkout(grants = paid + setOf("sales.invoice.view", "money.receipt.view"))
         vm.setOfflineSalesCapabilityEnabled(true)

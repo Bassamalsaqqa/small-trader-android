@@ -2,9 +2,7 @@ package com.example.data
 
 import android.content.Context
 import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasScrollToNodeAction
@@ -911,6 +909,10 @@ class ShiftCloseRealOkHttpSecurityTest {
     // 12. Compose UI Wire: Dialog Opens, Confirms Production Command, Updates Live Screen
     // -------------------------------------------------------------------------
 
+    private fun drawer(expected: String, date: String = WesternFormatters.currentDate()) =
+        LiveShiftSummary(date, "ILS", 2, BigDecimal(expected), BigDecimal.ZERO, BigDecimal.ZERO,
+            BigDecimal.ZERO, BigDecimal.ZERO, BigDecimal(expected), 0)
+
     @Test
     fun testShiftClose_ComposeActualDialogWire_productionCommandNotPreview() = runBlocking {
         val db = OutboxDatabase.buildDatabase(context, dbFile.absolutePath, allowMainThreadQueries = true)
@@ -961,7 +963,7 @@ class ShiftCloseRealOkHttpSecurityTest {
 
         composeTestRule.setContent {
             SmallTraderTheme(darkTheme = false, isRtl = true) {
-                val state by viewModel.uiState.collectAsState()
+                val state = viewModel.uiState.collectAsState().value.copy(liveShiftSummary = drawer("750.00", "2026-11-23"))
                 FinancialReportsScreen(
                     state = state,
                     onUpdateOpeningCash = viewModel::updateStartingDrawerCash,
@@ -1056,7 +1058,7 @@ class ShiftCloseRealOkHttpSecurityTest {
 
         composeTestRule.setContent {
             SmallTraderTheme(darkTheme = false, isRtl = true) {
-                val state by viewModel.uiState.collectAsState()
+                val state = viewModel.uiState.collectAsState().value.copy(liveShiftSummary = drawer("500.00"))
                 FinancialReportsScreen(
                     state = state,
                     onOpenShiftCloseDialog = viewModel::openShiftCloseDialog
@@ -1588,7 +1590,7 @@ class ShiftCloseRealOkHttpSecurityTest {
 
         composeTestRule.setContent {
             SmallTraderTheme(darkTheme = false, isRtl = true) {
-                val state by vm2.uiState.collectAsState()
+                val state = vm2.uiState.collectAsState().value.copy(liveShiftSummary = drawer("0.00"))
                 FinancialReportsScreen(
                     state = state,
                     onOpenShiftCloseDialog = vm2::openShiftCloseDialog
@@ -1656,7 +1658,7 @@ class ShiftCloseRealOkHttpSecurityTest {
 
         composeTestRule.setContent {
             SmallTraderTheme(darkTheme = false, isRtl = true) {
-                val state by viewModel.uiState.collectAsState()
+                val state = viewModel.uiState.collectAsState().value.copy(liveShiftSummary = drawer("700.00"))
                 FinancialReportsScreen(
                     state = state,
                     onOpenShiftCloseDialog = viewModel::openShiftCloseDialog

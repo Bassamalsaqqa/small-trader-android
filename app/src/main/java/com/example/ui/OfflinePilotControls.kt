@@ -42,7 +42,7 @@ internal fun OfflinePilotControls(repository: ProductionTraderRepository, viewMo
     val maxPages = BuildConfig.OFFLINE_CATALOG_MAX_PAGES.toIntOrNull()?.takeIf { it > 0 }
     val maxProducts = BuildConfig.OFFLINE_CATALOG_MAX_PRODUCTS.toIntOrNull()?.takeIf { it > 0 }
     val configured = BuildConfig.OFFLINE_OWNER_PILOT && maxPages != null && maxProducts != null
-    val connected = hasValidatedConnection(viewModel)
+    val connected = !state.isNetworkOffline
     var firstResume by remember(repository) { mutableStateOf(true) }
     androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
         viewModel.expireOfflineTenderIfNeeded()
@@ -198,28 +198,33 @@ internal fun LeaseExpiry(lease: OfflineSaleLease, lang: AppLanguage) {
 /** Use the capabilities delivered with the callback. A synchronous query inside
  * onLost can still describe the previous network during an airplane-mode change. */
 @Composable
-internal fun hasValidatedConnection(pilot: TraderViewModel? = null): Boolean {
+internal fun ObserveTraderConnectivity(viewModel: TraderViewModel) {
     val context = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
-    var validated by remember(context) { mutableStateOf(false) }
-    DisposableEffect(context, pilot) {
+    DisposableEffect(context, viewModel) {
         val manager = context.getSystemService(ConnectivityManager::class.java)
-            ?: return@DisposableEffect onDispose { }
+        if (manager == null) {
+            viewModel.setNetworkOffline(true)
+            return@DisposableEffect onDispose { }
+        }
         var disposed = false
-        var active = manager.activeNetwork
+        var validated = false
+        var active: Network? = null
         fun update(online: Boolean) {
-            if (validated && !online && pilot?.uiState?.value?.isOfflineSalesCapabilityEnabled == true) {
-                pilot.refreshOfflineLeaseState()
+            if (validated && !online && viewModel.uiState.value.isOfflineSalesCapabilityEnabled) {
+                viewModel.refreshOfflineLeaseState()
             }
             validated = online
-            pilot?.setNetworkOffline(!online)
+            viewModel.setNetworkOffline(!online)
         }
         fun NetworkCapabilities.isOnline() = hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
-        update(manager.getNetworkCapabilities(active)?.isOnline() == true)
         val callback = object : ConnectivityManager.NetworkCallback() {
             override fun onAvailable(network: Network) {
                 scope.launch(Dispatchers.Main.immediate) {
-                    if (!disposed) active = network
+                    if (!disposed && active != network) {
+                        active = network
+                        update(false)
+                    }
                 }
             }
             override fun onLost(network: Network) {
@@ -237,10 +242,11 @@ internal fun hasValidatedConnection(pilot: TraderViewModel? = null): Boolean {
             }
         }
         manager.registerDefaultNetworkCallback(callback)
+        active = manager.activeNetwork
+        update(active?.let { manager.getNetworkCapabilities(it) }?.isOnline() == true)
         onDispose {
             disposed = true
             manager.unregisterNetworkCallback(callback)
         }
     }
-    return validated
 }

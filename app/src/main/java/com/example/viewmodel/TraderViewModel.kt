@@ -1079,7 +1079,7 @@ class TraderViewModel(
             return
         }
         if (target == TraderScreen.CASH_PAYMENT && !currentNavState.isPaymentUnverifiedHold &&
-            currentNavState.isNetworkOffline &&
+            currentNavState.isNetworkOffline && currentNavState.isOfflineSalesCapabilityEnabled &&
             currentNavState.selectedCustomerId != null &&
             currentNavState.selectedCustomerId != currentNavState.activeOfflineSaleLease?.walkInCustomerId?.value) {
             showBanner("البيع دون اتصال متاح للزبون النقدي فقط؛ اختيارك محفوظ", "Offline capture supports walk-in sales only; your customer selection is retained", isError = true)

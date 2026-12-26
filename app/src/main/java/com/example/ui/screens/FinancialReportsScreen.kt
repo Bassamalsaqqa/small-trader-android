@@ -68,14 +68,22 @@ fun FinancialReportsScreen(
                 home.salesTodayCount?.let { Text(lang.tr("عدد الفواتير \u2066$it\u2069", "$it invoices")) }
             }
         }
-        if (shift != null) item("cash") {
-            ReportSection(lang.tr("حركة النقد", "Cash activity"), shift.shiftDate) {
-                val code = shift.currency
-                Text(lang.tr("الرصيد الدفتري للصندوق", "Expected cash in drawer"))
-                ReportValue(shift.expectedCash?.let { money(it, code) } ?: "—", "expected_drawer_cash_value")
-                shift.openingFloat?.let {
-                    ReportLine(lang.tr("رصيد البداية", "Opening cash"), money(it, code))
+        if (!loading && !failure) item("cash") {
+            ReportSection(lang.tr("حركة النقد", "Cash activity"), shift?.shiftDate) {
+                if (shift == null || !shift.hasCashActivityData) {
+                    Text(lang.tr("تعذّر عرض حركة الصندوق. راجع إعدادات الصندوق مع المسؤول.",
+                        "Cash activity unavailable. Check the drawer settings with a manager."))
+                    return@ReportSection
                 }
+                val code = shift.currency
+                if (shift.expectedCash == null) {
+                    Text(lang.tr("الرصيد الدفتري غير متاح.", "Book balance unavailable."))
+                } else {
+                    Text(lang.tr("الرصيد الدفتري للصندوق", "Expected cash in drawer"))
+                    ReportValue(money(shift.expectedCash, code), "expected_drawer_cash_value")
+                }
+                ReportLine(lang.tr("رصيد البداية", "Opening cash"),
+                    shift.openingFloat?.let { money(it, code) } ?: lang.tr("غير متاح", "Unavailable"))
                 ReportLine(lang.tr("قبض نقدي من مبيعات اليوم", "Cash from today’s sales"), money(shift.cashSales, code))
                 ReportLine(lang.tr("مقبوضات نقدية أخرى", "Other cash collected"), money(shift.cashCollections, code))
                 ReportLine(lang.tr("دفع نقدي للمورّدين", "Cash paid to suppliers"), money(shift.cashDisbursements, code))
@@ -96,19 +104,21 @@ fun FinancialReportsScreen(
                 }
             }
         }
-        val countAvailable = shift != null || state.readStatus[TraderScreen.FINANCIAL_REPORTS] == null
-        if (countAvailable || state.isShiftCloseRecovering) item("observation") {
+        if (shift != null || state.isShiftCloseRecovering ||
+            (!loading && !failure && state.shiftCloseSuccessSnapshot != null)) item("observation") {
             CashCount(state, onOpenShiftCloseDialog)
         }
         if (treasury != null) {
             val accounts = treasury.cashAccounts + treasury.bankAccounts
             val base = accounts.map { it.baseCurrencyCode }.distinct().singleOrNull()
-            if (base != null) item("treasury") {
-                ReportSection(lang.tr("أرصدة الحسابات", "Account balances")) {
+            if (accounts.isEmpty()) item("treasury") {
+                Text(lang.tr("لا توجد صناديق أو حسابات بنكية نشطة.", "No active cash or bank accounts."))
+            } else if (base != null) item("treasury") {
+                ReportSection(lang.tr("أرصدة الحسابات النشطة", "Active account balances")) {
                     if (treasury.cashAccounts.isNotEmpty())
-                        ReportLine(lang.tr("مجموع الصناديق", "All cash accounts"), money(treasury.totalCashBase, base))
+                        ReportLine(lang.tr("إجمالي الصناديق النشطة", "Active cash accounts total"), money(treasury.totalCashBase, base))
                     if (treasury.bankAccounts.isNotEmpty())
-                        ReportLine(lang.tr("مجموع البنوك", "All bank accounts"), money(treasury.totalBankBase, base))
+                        ReportLine(lang.tr("إجمالي الحسابات البنكية النشطة", "Active bank accounts total"), money(treasury.totalBankBase, base))
                 }
             }
             items(accounts, key = { "account-" + it.publicId.value }) { account ->
@@ -184,7 +194,7 @@ private fun CashCount(state: TraderUiState, open: (Boolean) -> Unit) {
             Text("\u2066${last.shiftDate}\u2069", style = MaterialTheme.typography.bodyMedium)
         }
         Text(lang.tr("العدّ لا يغيّر رصيد الصندوق.", "A count doesn’t change the drawer balance."))
-        if (last?.isShiftClosed != true && (recovering || shift == null || shift.expectedCash != null)) {
+        if (recovering || (last?.isShiftClosed != true && shift?.expectedCash != null)) {
             Button(onClick = { open(true) }, enabled = !state.isNetworkOffline && !state.isShiftCloseSubmitting,
                 modifier = Modifier.heightIn(min = 48.dp).testTag("open_shift_close_dialog_button")) {
                 Text(when {
