@@ -66,6 +66,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -442,7 +443,8 @@ class TraderViewModel(
                 checkoutErrorEn = null,
                 saleTaxOptions = emptyList(),
                 activeOfflineSaleLease = null,
-                offlineLeaseDeadlineElapsed = 0L,
+                offlineTender = null,
+                checkingOfflineTender = false,
                 offlineQueue = null,
                 offlineQueueUnavailable = false,
                 isOfflineSyncing = false,
@@ -2885,6 +2887,7 @@ class TraderViewModel(
                         )
                     }
                 } else {
+                    if (state.isOfflineSalesCapabilityEnabled) refreshOfflineLeaseState()
                     if (recoverSales != null && restoreSaleHold(recoverSales, keepDraftWhenEmpty = true)) return@complete
                     val rawErr = result.exceptionOrNull()?.message ?: "Sale rejected by domain engine"
                     val parts = rawErr.split(" | ", limit = 2)
@@ -2903,6 +2906,7 @@ class TraderViewModel(
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
+                if (state.isOfflineSalesCapabilityEnabled) refreshOfflineLeaseState()
                 if (recoverSales != null && restoreSaleHold(recoverSales, keepDraftWhenEmpty = true)) return@complete
                 val msg = e.message ?: "Sale failed"
                 _uiState.update {
@@ -3167,8 +3171,9 @@ class TraderViewModel(
 
     private fun showOfflineCompletedSale(receipt: InvoiceRecord) {
         clearOfflineSyncMessage()
-        commitCompletedSaleReceipt(receipt)
+        // Retire the spent limit before allowing a new basket, even if the read is slow.
         refreshOfflineLeaseState()
+        commitCompletedSaleReceipt(receipt)
     }
 
     fun setOfflineSalesCapabilityEnabled(enabled: Boolean) {
@@ -3191,29 +3196,42 @@ class TraderViewModel(
     // A deep sleep can advance elapsedRealtime before the delayed coroutine resumes.
     internal fun expireOfflineTenderIfNeeded() {
         _uiState.update { current ->
-            if (current.activeOfflineSaleLease != null &&
-                SystemClock.elapsedRealtime() >= current.offlineLeaseDeadlineElapsed
-            ) current.copy(activeOfflineSaleLease = null, offlineLeaseDeadlineElapsed = 0L) else current
+            if (current.offlineTender != null &&
+                SystemClock.elapsedRealtime() >= current.offlineTender.deadlineElapsed
+            ) current.copy(activeOfflineSaleLease = null, offlineTender = null) else current
         }
     }
 
     private var offlineSummaryJob: Job? = null
+    private var preparingOfflineLease = false
+
+    internal fun setPreparingOfflineLease(preparing: Boolean) {
+        preparingOfflineLease = preparing
+        refreshOfflineLeaseState()
+    }
 
     fun refreshOfflineLeaseState() {
         if (repository !is ProductionTraderRepository || !ensureActiveScope()) return
         val scope = repository.currentAuthScopeSnapshot()
         offlineSummaryJob?.cancel()
+        _uiState.update {
+            it.copy(activeOfflineSaleLease = null, offlineTender = null, checkingOfflineTender = true)
+        }
+        // A resume or status tap must not republish the old lease during replacement.
+        if (preparingOfflineLease) return
         offlineSummaryJob = viewModelScope.launch {
             try {
                 val summary = repository.offlineQueueSummary()
-                val tender = withContext(Dispatchers.IO) { repository.tenderLease() }
+                val tender = repository.tenderLease()
+                ensureActive()
                 if (!ensureActiveScope() || repository.currentAuthScopeSnapshot() != scope) return@launch
                 _uiState.update { current ->
                     if (current.isScopeInvalidated) current else current.copy(
                         isOfflineSalesCapabilityEnabled = repository.isOfflineSalesCapabilityEnabled,
                         isNetworkOffline = repository.isNetworkOffline,
                         activeOfflineSaleLease = tender?.lease,
-                        offlineLeaseDeadlineElapsed = tender?.deadlineElapsed ?: 0L,
+                        offlineTender = tender,
+                        checkingOfflineTender = false,
                         offlineQueue = summary,
                         offlineQueueUnavailable = false
                     )
@@ -3226,10 +3244,11 @@ class TraderViewModel(
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
+                ensureActive()
                 if (ensureActiveScope() && repository.currentAuthScopeSnapshot() == scope) {
                     _uiState.update {
                         it.copy(offlineQueue = null, activeOfflineSaleLease = null,
-                            offlineLeaseDeadlineElapsed = 0L, offlineQueueUnavailable = true)
+                            offlineTender = null, checkingOfflineTender = false, offlineQueueUnavailable = true)
                     }
                 }
             }

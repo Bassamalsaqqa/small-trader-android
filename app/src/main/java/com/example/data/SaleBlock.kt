@@ -26,6 +26,22 @@ internal enum class SaleBlock(val ar: String, val en: String) {
         "لا تقبض نقدًا. لا يوجد إذن صالح للبيع دون اتصال. اتصل بالإنترنت وجهّز البيع دون اتصال.",
         "Do not collect cash. Offline access is unavailable. Reconnect and prepare offline sales."
     ),
+    OFFLINE_CHECKING(
+        "انتظر قبل قبض النقد. نتحقّق من حدود البيع دون اتصال.",
+        "Wait before collecting cash. Checking offline sales limits."
+    ),
+    OFFLINE_BUDGET(
+        "لا تقبض نقدًا. تعذّر التحقّق من حدود البيع دون اتصال. اتصل بالإنترنت وتحقّق من المبيعات المحفوظة.",
+        "Do not collect cash. Could not check offline sales limits. Reconnect and review saved sales."
+    ),
+    OFFLINE_COUNT(
+        "لا تقبض نقدًا. بلغت الحدّ المسموح لعدد المبيعات دون اتصال. اتصل بالإنترنت للمتابعة.",
+        "Do not collect cash. The maximum number of offline sales has been reached. Reconnect to continue."
+    ),
+    OFFLINE_AMOUNT(
+        "لا تقبض نقدًا. مبلغ البيع يتجاوز الحدّ المتبقي دون اتصال. راجع السلة أو اتصل بالإنترنت.",
+        "Do not collect cash. The sale amount exceeds the remaining offline limit. Review the basket or reconnect."
+    ),
     OFFLINE_CUSTOMER(
         "لا تقبض نقدًا. البيع دون اتصال للزبون النقدي فقط. اختيارك محفوظ. اتصل بالإنترنت للمتابعة.",
         "Do not collect cash. Offline sales are walk-in only. Your customer is still selected. Reconnect to continue."

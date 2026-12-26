@@ -1,5 +1,6 @@
 package com.example.viewmodel
 
+import com.example.data.ProductionTraderRepository.TenderLease
 import com.example.data.PurchaseHistoryStatus
 import com.example.data.mobile.offline.OfflineQueueSummary
 import com.example.data.mobile.contract.v2.OfflineSaleLease
@@ -189,7 +190,8 @@ data class TraderUiState(
     val isOfflineSalesCapabilityEnabled: Boolean = false,
     val isNetworkOffline: Boolean = false,
     val activeOfflineSaleLease: OfflineSaleLease? = null,
-    val offlineLeaseDeadlineElapsed: Long = 0L,
+    val offlineTender: TenderLease? = null,
+    val checkingOfflineTender: Boolean = false,
     val offlineQueue: OfflineQueueSummary? = null,
     val offlineQueueUnavailable: Boolean = false,
     val isOfflineSyncing: Boolean = false,
@@ -623,17 +625,21 @@ data class TraderUiState(
         SaleBlock.missingGrant(currentSession.permissions.orEmpty(), paid, isNetworkOffline)?.let { return it }
         if (isNetworkOffline) {
             if (!isOfflineSalesCapabilityEnabled) return SaleBlock.OFFLINE_DISABLED
+            if (checkingOfflineTender) return SaleBlock.OFFLINE_CHECKING
             val lease = activeOfflineSaleLease ?: return SaleBlock.OFFLINE_LEASE
+            val tender = offlineTender?.takeIf { it.lease == lease } ?: return SaleBlock.OFFLINE_LEASE
             if (lease.actorId.value != currentSession.id || lease.currency != businessInfo.defaultCurrency ||
                 lease.currencyMinorUnits != businessInfo.defaultCurrencyMinorUnits ||
-                android.os.SystemClock.elapsedRealtime() >= offlineLeaseDeadlineElapsed
+                android.os.SystemClock.elapsedRealtime() >= tender.deadlineElapsed
             ) return SaleBlock.OFFLINE_LEASE
             if (selectedCustomerId != null && selectedCustomerId != lease.walkInCustomerId.value) {
                 return SaleBlock.OFFLINE_CUSTOMER
             }
         }
         if (basket.isEmpty()) return null
-        return SaleBlock.invalidTotal(basketNetTotalExact, businessInfo.defaultCurrencyMinorUnits)
+        val total = basketNetTotalExact
+        SaleBlock.invalidTotal(total, businessInfo.defaultCurrencyMinorUnits)?.let { return it }
+        return if (isNetworkOffline) offlineTender?.blockFor(total) else null
     }
 
     internal val canChooseCredit: Boolean

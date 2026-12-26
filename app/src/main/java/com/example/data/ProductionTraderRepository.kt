@@ -2404,14 +2404,38 @@ class ProductionTraderRepository(
         return lease
     }
 
-    internal data class TenderLease(val lease: OfflineSaleLease, val deadlineElapsed: Long)
+    // A read-only hint for one verified lease. Capture still checks the live outbox transactionally.
+    class TenderLease internal constructor(
+        val lease: OfflineSaleLease,
+        val deadlineElapsed: Long,
+        private val usage: Pair<Int, BigDecimal>?
+    ) {
+        internal fun blockFor(total: BigDecimal): SaleBlock? {
+            if (android.os.SystemClock.elapsedRealtime() >= deadlineElapsed) return SaleBlock.OFFLINE_LEASE
+            val (count, amount) = usage ?: return SaleBlock.OFFLINE_BUDGET
+            return when {
+                count < 0 || amount.signum() < 0 -> SaleBlock.OFFLINE_BUDGET
+                lease.postedSalesCount.toLong() + count + 1L > lease.maxOfflineSalesCount -> SaleBlock.OFFLINE_COUNT
+                lease.postedTotalAmount.add(amount).add(total) > lease.maxOfflineTotalAmount -> SaleBlock.OFFLINE_AMOUNT
+                else -> null
+            }
+        }
+    }
+
+    internal suspend fun tenderLease(): TenderLease? = withContext(ioDispatcher) {
+        saleMutex.withLock { readTenderLease() }
+    }
 
     // Snapshot the remaining verified lifetime off the UI thread. Never restart it at refresh.
-    internal fun tenderLease(): TenderLease? {
+    private fun readTenderLease(): TenderLease? {
+        if (!isOfflineSalesCapabilityEnabled) return null
+        requireOfflineScope()
+        val outbox = outboxRepository ?: return null
         val lease = offlineLeaseStore.getLease(companyId, actorId, deviceId) ?: return null
         if (lease.companyId != companyId || lease.actorId != actorId || lease.deviceId != deviceId ||
-            offlineLeaseStore.getVerifiedCatalogSnapshotVersion(companyId, actorId, deviceId) != lease.catalogSnapshotVersion ||
-            !offlineLeaseStore.isCatalogComplete(companyId, actorId, deviceId)
+            lease.currency != baseCurrency || lease.currencyMinorUnits != currencyMinorUnits ||
+            outbox.isQueueLocked(companyId, actorId, deviceId) ||
+            offlineLeaseStore.getVerifiedCatalogSnapshotVersion(companyId, actorId, deviceId) != lease.catalogSnapshotVersion
         ) return null
         // Sample elapsed time first so the read cannot extend the original deadline.
         val elapsed = android.os.SystemClock.elapsedRealtime()
@@ -2422,7 +2446,22 @@ class ProductionTraderRepository(
         if (now !in issued until expires) return null
         val remaining = minOf(expires - now, Math.multiplyExact(lease.maxOfflineHours, 3_600_000L) - (now - issued))
         if (remaining <= 0L) return null
-        return TenderLease(lease, Math.addExact(elapsed, remaining))
+        val deadline = Math.addExact(elapsed, remaining)
+        // This is lifetime usage, including confirmed and rejected cash. The delivery queue omits confirmations.
+        val usage = try {
+            outbox.getPendingOfflineSalesBudget(companyId, actorId, deviceId, lease.leaseId)
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null // Keep the separately read delivery queue available for recovery.
+        }
+        if (!offlineLeaseStore.isCatalogComplete(companyId, actorId, deviceId) ||
+            offlineLeaseStore.getLease(companyId, actorId, deviceId) != lease ||
+            outbox.isQueueLocked(companyId, actorId, deviceId)
+        ) return null
+        requireOfflineScope()
+        if (!isOfflineSalesCapabilityEnabled || android.os.SystemClock.elapsedRealtime() >= deadline) return null
+        return TenderLease(lease, deadline, usage)
     }
 
     fun hasValidOfflineLease(): Boolean = getActiveOfflineSaleLease() != null

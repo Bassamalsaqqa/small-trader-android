@@ -12,7 +12,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.example.data.ProductionTraderRepository.TenderLease
 import com.example.data.ProductSearch
+import com.example.data.SaleBlock
 import com.example.data.mobile.contract.ClientUuid
 import com.example.data.mobile.contract.v2.PaymentDecimalConsistency
 import com.example.data.mobile.offline.OfflineQueueSummary
@@ -158,6 +160,36 @@ private fun RestrictedCashSale(
     var savedRef by remember(active) { mutableStateOf<String?>(null) }
     var failed by remember(active) { mutableStateOf(false) }
     var showQueue by remember(active) { mutableStateOf(false) }
+    // One read per review, resume or changed queue. Never key this on amount, tender or search.
+    var resumed by remember(active) { mutableStateOf(false) }
+    var revision by remember(active) { mutableIntStateOf(0) }
+    androidx.lifecycle.compose.LifecycleResumeEffect(active) {
+        resumed = true
+        onPauseOrDispose {
+            resumed = false
+            revision++ // A pause and resume can both precede the next frame.
+        }
+    }
+    val checking = review && resumed && !busy
+    val requested = revision
+    var access by remember(active, queue, checking, requested) { mutableStateOf<TenderLease?>(null) }
+    var loadingLimits by remember(active, queue, checking, requested) { mutableStateOf(checking) }
+    LaunchedEffect(active, queue, checking, requested) {
+        if (!checking) return@LaunchedEffect
+        val result = try {
+            active.tenderLease()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }
+        access = result
+        loadingLimits = false
+        if (result != null) {
+            delay(result.deadlineElapsed - android.os.SystemClock.elapsedRealtime())
+            access = null
+        }
+    }
     val visible = remember(products, search) {
         if (search.isBlank()) products else ProductSearch.search(products, search)
     }
@@ -170,6 +202,12 @@ private fun RestrictedCashSale(
     val total = amounts?.fold(BigDecimal.ZERO) { sum, line -> sum.add(line.lineTotal.value) }
     val cash = offlineDecimal(tender, cash = true)?.takeIf { PaymentDecimalConsistency.fitsCashEntry(it, lease.currencyMinorUnits) }
     val payable = total != null && offlineSettlementFits(total, lease.currencyMinorUnits)
+    fun paymentBlock(): SaleBlock? {
+        if (!resumed || requested != revision || loadingLimits) return SaleBlock.OFFLINE_CHECKING
+        val current = access ?: return SaleBlock.OFFLINE_LEASE
+        return current.blockFor(total ?: return SaleBlock.TOTAL)
+    }
+    val block = if (review && payable && !busy) paymentBlock() else null
     fun money(value: BigDecimal) = offlineCashAmount(value, lease.currency, lang)
 
     LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(vertical = 12.dp)) {
@@ -256,11 +294,11 @@ private fun RestrictedCashSale(
                     }
                 }) { Text(lang.tr("حذف الصنف", "Remove item")) }
             }
-            item {
+            if (payable && block == null && !busy) item {
                 SelectAllNumericOutlinedTextField(
-                    value = tender, enabled = !busy && payable, modifier = Modifier.fillMaxWidth(),
+                    value = tender, enabled = true, modifier = Modifier.fillMaxWidth(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    onValueChange = { if (it.length <= 32) tender = it },
+                    onValueChange = { if (it.length <= 32 && paymentBlock() == null) tender = it },
                     isError = tender.isNotEmpty() && cash == null,
                     label = { Text(lang.tr("كم استلمت؟", "Cash received")) }
                 )
@@ -268,7 +306,8 @@ private fun RestrictedCashSale(
             item {
                 when {
                     !payable -> Text(lang.tr("راجع الكمية والإجمالي قبل القبض.", "Check quantities and total before collecting cash."))
-                    cash != null -> {
+                    block != null -> Text(lang.tr(block.ar, block.en), modifier = Modifier.testTag("offline_tender_block"))
+                    !busy && cash != null -> {
                         val remaining = total.subtract(cash)
                         val label = if (remaining.signum() > 0) lang.tr("ناقص", "Short") else lang.tr("أرجع للزبون", "Give back")
                         Text(label + " " + money(remaining.abs()), style = MaterialTheme.typography.titleLarge)
@@ -278,9 +317,10 @@ private fun RestrictedCashSale(
                     "Could not verify the save. Review saved sales before continuing."), color = MaterialTheme.colorScheme.error)
                 Button(
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                    enabled = !busy && payable && cash != null && cash >= total,
+                    enabled = !busy && payable && block == null && cash != null && cash >= total,
                     onClick = {
-                        if (busy || total == null || cash == null) return@Button
+                        if (busy || total == null || cash == null || paymentBlock() != null) return@Button
+                        access = null
                         val invoice = InvoiceRecord(
                             id = eventId, clientEventId = eventId, invoiceNumber = 0, timestamp = lease.issuedAt,
                             items = basket, subtotalExact = total, discountExact = BigDecimal.ZERO, netTotalExact = total,
@@ -306,7 +346,11 @@ private fun RestrictedCashSale(
                                 throw cancelled
                             } catch (_: Exception) {
                                 failed = true
-                            } finally { onBusy(false) }
+                            } finally {
+                                // Even an uncertain save may have consumed the last slot.
+                                revision++
+                                onBusy(false)
+                            }
                         }
                     }
                 ) { Text(lang.tr("حفظ بيع نقدي مؤقت", "Save provisional sale")) }

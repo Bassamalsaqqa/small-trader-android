@@ -16,6 +16,7 @@ import com.example.data.mobile.offline.authorizesCapture
 import com.example.data.mobile.offline.SqliteOfflineLeaseStore
 import com.example.data.mobile.outbox.OutboxDatabase
 import com.example.data.mobile.outbox.OutboxPayloadCipher
+import com.example.data.mobile.outbox.OutboxRepository
 import com.example.data.mobile.outbox.OutboxRepositoryImpl
 import com.example.data.mobile.outbox.OutboxStatus
 import com.example.data.mobile.readclient.BootstrapTax
@@ -191,6 +192,8 @@ class ProductionOfflineSaleTest {
                 val receipt1 = await(vm) { it.activeReceipt?.localReceiptNumber == "LOCAL-${leaseId.value}-1" }.activeReceipt!!
                 assertEquals("LOCAL-${leaseId.value}-1", receipt1.localReceiptNumber)
 
+                await(vm) { it.offlineQueue?.count == 1 }
+
                 // Sale 2
                 vm.startFreshSale()
                 vm.addProductToBasket(item, 1)
@@ -199,6 +202,8 @@ class ProductionOfflineSaleTest {
                 vm.completeCashSale()
                 val receipt2 = await(vm) { it.activeReceipt?.localReceiptNumber == "LOCAL-${leaseId.value}-2" }.activeReceipt!!
                 assertEquals("LOCAL-${leaseId.value}-2", receipt2.localReceiptNumber)
+
+                await(vm) { it.offlineQueue?.count == 2 }
 
                 // Sale 3
                 vm.startFreshSale()
@@ -778,7 +783,7 @@ class ProductionOfflineSaleTest {
 
     private fun repository(
         server: MockWebServer,
-        outbox: OutboxRepositoryImpl,
+        outbox: OutboxRepository,
         precision: Int = 2,
         currency: String = "JOD",
         scope: CurrentAuthScope = authA,
@@ -923,6 +928,15 @@ class ProductionOfflineSaleTest {
                 take(server)
                 assertEquals(0, store.getLease(companyA, actor, device)!!.postedSalesCount)
                 assertTrue(runBlocking { repo.recordOfflineSale(invoice) }.isFailure)
+                // A newly opened checkout must count this sale even with an empty delivery queue.
+                val vm = TraderViewModel(repo)
+                await(vm) { !it.isPaymentUnverifiedHold }
+                vm.refreshOfflineLeaseState()
+                val ready = await(vm) { it.activeOfflineSaleLease != null }
+                assertEquals(0, ready.offlineQueue?.count)
+                vm.addProductToBasket(line.product, 1)
+                vm.selectSaleLineTax(line.product.id, null)
+                assertTrue(requireNotNull(vm.uiState.value.checkoutBlock).en.contains("number"))
                 val replacement = OfflineSaleLease.fromStrictJson(StrictJsonParser.parseObject(
                     leaseResponse(lId = ClientUuid.random(), maxCount = 1, postedCount = 1, postedAmount = "10.000000")))
                 store.saveLease(replacement, true)
@@ -993,7 +1007,18 @@ class ProductionOfflineSaleTest {
     }
 
     @Test
-    fun restrictedProductionCompositionRestartsWithoutOnlineAuthAndFailsClosed() = withFixture { server, file ->
+    fun restrictedProductionCompositionRestartsWithoutOnlineAuthAndFailsClosed() =
+        checkRestrictedRestart(leaseResponse(), null)
+
+    @Test
+    fun restrictedRestartPreflightsLastSlotBeforeTakingCashAgain() =
+        checkRestrictedRestart(leaseResponse(maxCount = 2, postedCount = 1, postedAmount = "1.000000"), SaleBlock.OFFLINE_COUNT)
+
+    @Test
+    fun restrictedRestartPreflightsExactRemainingAmountBeforeTakingCashAgain() =
+        checkRestrictedRestart(leaseResponse(postedCount = 1, postedAmount = "1.000001", maxAmount = "11.000001"), SaleBlock.OFFLINE_AMOUNT)
+
+    private fun checkRestrictedRestart(response: String, nextBlock: SaleBlock?) = withFixture { server, file ->
         var backendKey = requireNotNull(crypto.secretKey)
         var availableKey: javax.crypto.SecretKey? = backendKey
         var generatedKeys = 0
@@ -1022,7 +1047,7 @@ class ProductionOfflineSaleTest {
                     server.enqueue(json(catalog(null)))
                     runBlocking { repo.prepareOfflineCatalog(1, 1) {}.getOrThrow() }
                     take(server)
-                    server.enqueue(json(leaseResponse()))
+                    server.enqueue(json(response))
                     val lease = runBlocking { repo.acquireOfflineSaleLease().getOrThrow() }
                     take(server)
                     bootstrap().save(repo, lease, leases)
@@ -1044,10 +1069,16 @@ class ProductionOfflineSaleTest {
                         items = listOf(line), subtotalExact = BigDecimal("10.00"), discountExact = BigDecimal.ZERO,
                         netTotalExact = BigDecimal("10.00"), cashReceivedExact = BigDecimal("10.00"), changeReturnedExact = BigDecimal.ZERO,
                         customerNote = "", cashierNameAr = "", cashierNameEn = "")
+                    val before = requireNotNull(runBlocking { workspace.tenderLease() })
+                    assertNull(before.blockFor(invoice.netTotalExact))
+                    assertEquals(SaleBlock.OFFLINE_AMOUNT, before.blockFor(workspace.lease.maxOfflineTotalAmount.add(BigDecimal.ONE)))
                     runBlocking { workspace.capture(invoice).getOrThrow() }
                     assertEquals(1, runBlocking { workspace.pending() }.count)
+                    val after = requireNotNull(runBlocking { workspace.tenderLease() })
+                    assertEquals(nextBlock, after.blockFor(invoice.netTotalExact))
                     assertEquals(2, server.requestCount)
                     sessions().clearSession()
+                    assertTrue(runCatching { runBlocking { workspace.tenderLease() } }.exceptionOrNull() is SecurityException)
                     assertTrue(runBlocking { workspace.capture(invoice) }.isFailure)
                     assertNull(cache.read(leases))
                     sessions().saveSession(record.copy(selectedCompanyId = companyB))
@@ -1300,6 +1331,156 @@ class ProductionOfflineSaleTest {
     }
 
     @Test
+    fun exhaustedPostedCountBlocksWalkInBeforeCashButPreservesOnlineAndHeldCheckout() =
+        withLeasedTender(leaseResponse(maxCount = 2147483647L, postedCount = Int.MAX_VALUE, postedAmount = "1.000000")) { vm ->
+            vm.updateCashInputText("")
+            vm.setNetworkOffline(true)
+            vm.navigateTo(TraderScreen.INVOICE_REVIEW)
+            val before = vm.uiState.value
+            assertNotNull(before.activeOfflineSaleLease)
+            vm.navigateTo(TraderScreen.CASH_PAYMENT)
+            assertEquals(TraderScreen.INVOICE_REVIEW, vm.uiState.value.currentScreen)
+            vm.setCashExactAmount()
+            vm.updateCashInputText("20.00")
+            vm.completeCashSale()
+            val blocked = vm.uiState.value
+            assertTrue(blocked.checkoutErrorEn.orEmpty().contains("Do not collect cash"))
+            assertTrue(blocked.checkoutErrorAr.orEmpty().contains("لا تقبض"))
+            assertEquals("", blocked.cashInputText)
+            assertEquals(before.basket, blocked.basket)
+            assertEquals(before.currentSaleClientEventId, blocked.currentSaleClientEventId)
+            assertFalse(blocked.isSubmittingSale)
+            assertNull(blocked.copy(isPaymentUnverifiedHold = true).checkoutBlock)
+            vm.setNetworkOffline(false)
+            assertNull(vm.uiState.value.checkoutBlock)
+        }
+
+    @Test
+    fun postedAmountOneMillionthOverBlocksAlreadyOpenCashScreen() =
+        withLeasedTender(leaseResponse(postedCount = 1, postedAmount = "1.000001", maxAmount = "11.000000")) { vm ->
+            vm.navigateTo(TraderScreen.CASH_PAYMENT)
+            val online = vm.uiState.value
+            assertEquals(TraderScreen.CASH_PAYMENT, online.currentScreen)
+            assertNull(online.checkoutBlock)
+            vm.setNetworkOffline(true)
+            val reason = requireNotNull(vm.uiState.value.checkoutBlock)
+            assertTrue(reason.en.contains("amount"))
+            assertTrue(reason.ar.contains("مبلغ"))
+            vm.updateCashInputText("30")
+            assertEquals(online.cashInputText, vm.uiState.value.cashInputText)
+            vm.setNetworkOffline(false)
+            assertNull(vm.uiState.value.checkoutBlock)
+        }
+
+    @Test
+    fun lastOfflineSlotAllowsExactLimitAndChangeThenBlocksNextBasket() =
+        checkNextBasket(leaseResponse(maxCount = 2, postedCount = 1, postedAmount = "2.000000"), "number")
+
+    @Test
+    fun postedAndCapturedAmountAllowEqualityAndChangeThenBlockNextBasket() =
+        checkNextBasket(leaseResponse(postedCount = 1, postedAmount = "2.000001", maxAmount = "12.000001"), "amount")
+
+    private fun checkNextBasket(response: String, limit: String) =
+        withLeasedTender(response, expectedPending = 1) { vm ->
+            vm.setNetworkOffline(true)
+            val product = vm.uiState.value.basket.single().product
+            assertNull(vm.uiState.value.checkoutBlock)
+            vm.updateCashInputText("20.00")
+            vm.completeCashSale()
+            val saved = await(vm) { it.activeReceipt != null && it.offlineQueue?.count == 1 }
+            assertEquals("LOCAL-${leaseId.value}-1", saved.activeReceipt?.localReceiptNumber)
+            assertEquals(0, BigDecimal("10.00").compareTo(requireNotNull(saved.activeReceipt).changeReturnedExact))
+            vm.startFreshSale()
+            vm.addProductToBasket(product, 1)
+            vm.selectSaleLineTax(product.id, null)
+            val state = vm.uiState.value
+            assertNotNull(state.activeOfflineSaleLease)
+            assertTrue(requireNotNull(state.checkoutBlock).en.contains(limit))
+            vm.navigateTo(TraderScreen.CASH_PAYMENT)
+            assertNotEquals(TraderScreen.CASH_PAYMENT, vm.uiState.value.currentScreen)
+            assertTrue(vm.saveCurrentBasketAsDraft())
+            assertEquals(state.basket, vm.uiState.value.savedDrafts.single().items)
+        }
+
+    @Test
+    fun changedLeaseCannotBorrowEarlierBudgetAndQuantityEditsCanRecover() =
+        withLeasedTender(leaseResponse(maxAmount = "10.000000")) { vm ->
+            vm.setNetworkOffline(true)
+            val state = vm.uiState.value
+            val lease = requireNotNull(state.activeOfflineSaleLease)
+            assertNull(state.checkoutBlock)
+            assertNotNull(state.copy(activeOfflineSaleLease = lease.copy(leaseId = ClientUuid.random())).checkoutBlock)
+            assertNotNull(state.copy(activeOfflineSaleLease = lease.copy(companyId = companyB)).checkoutBlock)
+            val line = state.basket.single().lineId
+            assertTrue(vm.updateBasketLineQuantity(line, BigDecimal("2")))
+            assertNotNull(vm.uiState.value.checkoutBlock)
+            assertTrue(vm.updateBasketLineQuantity(line, BigDecimal.ONE))
+            assertNull(vm.uiState.value.checkoutBlock)
+        }
+
+    @Test
+    fun leaseReplacedDuringBudgetReadRequiresFreshReview() {
+        val replacement = ClientUuid.random()
+        withLeasedTender(leaseResponse(), decorate = { delegate, store ->
+            object : OutboxRepository by delegate {
+                override fun getPendingOfflineSalesBudget(
+                    companyId: ServerUlid, actorId: ServerUlid, deviceId: ClientUuid, deviceLeaseId: ClientUuid
+                ): Pair<Int, BigDecimal> {
+                    val usage = delegate.getPendingOfflineSalesBudget(companyId, actorId, deviceId, deviceLeaseId)
+                    if (deviceLeaseId == leaseId) {
+                        val lease = requireNotNull(store.getLease(companyId, actorId, deviceId))
+                        store.saveLease(lease.copy(leaseId = replacement), true)
+                    }
+                    return usage
+                }
+            }
+        }, awaitLease = false) { vm ->
+            vm.setNetworkOffline(true)
+            assertNull(vm.uiState.value.activeOfflineSaleLease)
+            assertNotNull(vm.uiState.value.checkoutBlock)
+            vm.refreshOfflineLeaseState()
+            val refreshed = await(vm) { it.activeOfflineSaleLease?.leaseId == replacement }
+            assertNull(refreshed.checkoutBlock)
+        }
+    }
+
+    @Test
+    fun failedLifetimeReadClosesTenderWithoutHidingQueueAndRetryAvoidsReadsPerEdit() {
+        val reads = java.util.concurrent.atomic.AtomicInteger()
+        val fail = java.util.concurrent.atomic.AtomicBoolean(false)
+        withLeasedTender(leaseResponse(), decorate = { delegate, _ ->
+            object : OutboxRepository by delegate {
+                override fun getPendingOfflineSalesBudget(
+                    companyId: ServerUlid, actorId: ServerUlid, deviceId: ClientUuid, deviceLeaseId: ClientUuid
+                ): Pair<Int, BigDecimal> {
+                    assertNotEquals(android.os.Looper.getMainLooper(), android.os.Looper.myLooper())
+                    assertEquals(leaseId, deviceLeaseId)
+                    reads.incrementAndGet()
+                    if (fail.get()) error("Lifetime usage unavailable")
+                    return delegate.getPendingOfflineSalesBudget(companyId, actorId, deviceId, deviceLeaseId)
+                }
+            }
+        }) { vm ->
+            vm.setNetworkOffline(true)
+            assertNull(vm.uiState.value.checkoutBlock)
+            assertEquals(1, reads.get())
+            fail.set(true)
+            vm.refreshOfflineLeaseState()
+            assertNotNull(vm.uiState.value.checkoutBlock)
+            val blocked = await(vm) { it.activeOfflineSaleLease != null && it.checkoutBlock != null }
+            assertEquals(0, blocked.offlineQueue?.count)
+            assertFalse(blocked.offlineQueueUnavailable)
+            assertEquals(2, reads.get())
+            fail.set(false)
+            vm.refreshOfflineLeaseState()
+            await(vm) { it.checkoutBlock == null }
+            for (entry in listOf("1", "10", "10.0", "10.00")) vm.updateCashInputText(entry)
+            assertTrue(vm.uiState.value.isCashSufficient)
+            assertEquals(3, reads.get())
+        }
+    }
+
+    @Test
     fun tenderExpiresAtServerDeadline() = checkTenderExpiry(leaseResponse(expiresAt = "2026-11-25T09:00:00Z"))
 
     @Test
@@ -1327,10 +1508,16 @@ class ProductionOfflineSaleTest {
         await(vm) { it.activeOfflineSaleLease == null }
     }
 
-    private fun withLeasedTender(response: String, check: (TraderViewModel) -> Unit) = withFixture { server, file ->
+    private fun withLeasedTender(
+        response: String,
+        expectedPending: Int = 0,
+        decorate: (OutboxRepository, SqliteOfflineLeaseStore) -> OutboxRepository = { storage, _ -> storage },
+        awaitLease: Boolean = true,
+        check: (TraderViewModel) -> Unit
+    ) = withFixture { server, file ->
         withDatabase(file) { db ->
             val store = SqliteOfflineLeaseStore(crypto, bootIdentity = { "test-boot" }) { db.openHelper.writableDatabase }
-            val repo = repository(server, outbox(db), leaseStore = store, permissions = offlineGrants + "customers.view")
+            val repo = repository(server, decorate(outbox(db), store), leaseStore = store, permissions = offlineGrants + "customers.view")
             try {
                 server.enqueue(json(catalog(null, "10.00")))
                 runBlocking { repo.refreshProducts().getOrThrow() }
@@ -1341,12 +1528,12 @@ class ProductionOfflineSaleTest {
                 val vm = TraderViewModel(repo)
                 await(vm) { !it.isPaymentUnverifiedHold }
                 vm.refreshOfflineLeaseState()
-                await(vm) { it.activeOfflineSaleLease != null }
+                await(vm) { it.offlineQueue != null && (!awaitLease || it.activeOfflineSaleLease != null) }
                 val item = repo.getProducts().single()
                 vm.addProductToBasket(item, 1)
                 vm.selectSaleLineTax(item.id, null)
                 check(vm)
-                assertEquals(0, repo.getPendingOfflineSalesCount())
+                assertEquals(expectedPending, repo.getPendingOfflineSalesCount())
                 assertEquals(2, server.requestCount)
             } finally { repo.close() }
         }

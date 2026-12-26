@@ -43,8 +43,12 @@ internal fun OfflinePilotControls(repository: ProductionTraderRepository, viewMo
     val maxProducts = BuildConfig.OFFLINE_CATALOG_MAX_PRODUCTS.toIntOrNull()?.takeIf { it > 0 }
     val configured = BuildConfig.OFFLINE_OWNER_PILOT && maxPages != null && maxProducts != null
     val connected = hasValidatedConnection(viewModel)
+    var firstResume by remember(repository) { mutableStateOf(true) }
     androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
         viewModel.expireOfflineTenderIfNeeded()
+        // The capability effect below already reads the lease on first composition.
+        if (configured && !firstResume) viewModel.refreshOfflineLeaseState()
+        firstResume = false
     }
     DisposableEffect(repository, configured) {
         viewModel.setOfflineSalesCapabilityEnabled(configured)
@@ -136,6 +140,7 @@ internal fun OfflinePilotControls(repository: ProductionTraderRepository, viewMo
                             preparing = true
                             setupFailed = false
                             scope.launch {
+                                viewModel.setPreparingOfflineLease(true)
                                 try {
                                     repository.prepareOfflineCatalog(requireNotNull(maxPages), requireNotNull(maxProducts)) {}.getOrThrow()
                                     val acquired = repository.acquireOfflineSaleLease().getOrThrow()
@@ -148,7 +153,7 @@ internal fun OfflinePilotControls(repository: ProductionTraderRepository, viewMo
                                     setupFailed = true
                                 } finally {
                                     preparing = false
-                                    viewModel.refreshOfflineLeaseState()
+                                    viewModel.setPreparingOfflineLease(false)
                                 }
                             }
                         }
@@ -203,6 +208,9 @@ internal fun hasValidatedConnection(pilot: TraderViewModel? = null): Boolean {
         var disposed = false
         var active = manager.activeNetwork
         fun update(online: Boolean) {
+            if (validated && !online && pilot?.uiState?.value?.isOfflineSalesCapabilityEnabled == true) {
+                pilot.refreshOfflineLeaseState()
+            }
             validated = online
             pilot?.setNetworkOffline(!online)
         }

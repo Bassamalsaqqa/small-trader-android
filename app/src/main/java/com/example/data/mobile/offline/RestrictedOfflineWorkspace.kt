@@ -25,6 +25,13 @@ internal class RestrictedOfflineWorkspace private constructor(
         validate()
         onlineHold()
     }
+    suspend fun tenderLease(): ProductionTraderRepository.TenderLease? {
+        if (needsPaymentCheck()) return null
+        val tender = repository.tenderLease() ?: return null
+        if (tender.lease != lease || needsPaymentCheck()) return null
+        return tender
+    }
+
     suspend fun capture(invoice: InvoiceRecord): Result<InvoiceRecord> = repository.recordOfflineSale(invoice)
     suspend fun pending() = repository.offlineQueueSummary()
     override fun close() = repository.close()
