@@ -390,18 +390,22 @@ class ProductionTraderRepositoryReadWireTest {
         val today = WesternFormatters.currentDate()
         val summary = TransportResponse(200, body = """
             {"company_id":"${companyId.value}","shift_date":"$today","currency":"ILS","currency_minor_units":2,
-             "opening_float":null,"cash_sales":"0.00","cash_collections":"0.00","cash_disbursements":"0.00",
+             "approved_cash_account_id":"01JMB000000000000000000004","opening_float":null,"cash_sales":"0.00","cash_collections":"0.00","cash_disbursements":"0.00",
              "operating_expenses":"0.00","expected_cash":null,"sales_count":0}
         """.trimIndent())
         val denied = TransportResponse(403, body = """{"error":{"code":"FORBIDDEN","message":"Denied"}}""")
         val (repo, _) = createRepository(wire, dispatcher = dispatcher)
         Dispatchers.setMain(dispatcher)
         try {
+            val available = TransportResponse(200, body = summary.body.replace("\"expected_cash\":null", "\"expected_cash\":\"10.00\""))
+            wire.responseQueue += available
+            repo.refreshShiftSummary().getOrThrow()
             wire.responseQueue += TransportResponse(200, body = """
-                {"id":"${productId.value}","shift_date":"$today","currency":"ILS","currency_minor_units":2,
+                {"id":"${productId.value}","shift_closure_id":"${productId.value}","shift_date":"$today","currency":"ILS","currency_minor_units":2,
+                 "success":true,"observation_recorded":true,"is_shift_closed":false,"closed_at":"${today}T10:00:00Z",
                  "expected_cash":"10.00","counted_cash":"12.00","variance":"2.00","variance_status":"OVERAGE"}
             """.trimIndent())
-            wire.responseQueue += summary
+            wire.responseQueue += available
             val completed = repo.closeShift(BigDecimal("12.00"), commandId = "saved-count").getOrThrow()
             wire.defaultResponse = TransportResponse(503, body = "{}")
             assertTrue(repo.closeShift(BigDecimal("13.00"), commandId = "pending-count").isFailure)
@@ -492,6 +496,10 @@ class ProductionTraderRepositoryReadWireTest {
                     advanceUntilIdle()
                     assertEquals(6, wire.requests.size)
                     assertTrue(wire.requests.all { it.method == HttpMethod.GET })
+                    for (request in wire.requests) {
+                        val expected = if (request.path.endsWith("/reports/shift-summary")) "v1" else null
+                        assertEquals(expected, request.headers["X-Shift-Review"])
+                    }
                 } finally {
                     repo.close()
                 }

@@ -1397,6 +1397,18 @@ class LiveSurfacesIntegrationUiTest {
                 composeTestRule.onNodeWithText(unavailable, substring = true).assertDoesNotExist()
             }
             composeTestRule.runOnIdle { state.value = base.copy(liveShiftSummary = missing.copy(openingFloat = zero, expectedCash = zero)) }
+            composeTestRule.onNodeWithTag("open_shift_close_dialog_button").assertDoesNotExist()
+            val bound = MerchantReadAdapter.toLiveShiftSummary(
+                com.example.data.mobile.merchantread.ShiftSummaryReportResponse.fromStrictJson(
+                    com.example.data.mobile.contract.StrictJsonParser.parseObject("""{
+                        "company_id":"${id.value}","approved_cash_account_id":"${id.value}","shift_date":"${missing.shiftDate}",
+                        "currency":"USD","currency_minor_units":2,"opening_float":"0.00","cash_sales":"0.00",
+                        "cash_collections":"0.00","cash_disbursements":"0.00","operating_expenses":"0.00",
+                        "expected_cash":"0.00","sales_count":3
+                    }""")
+                )
+            )
+            composeTestRule.runOnIdle { state.value = base.copy(liveShiftSummary = bound) }
             composeTestRule.onNodeWithText(unavailable, substring = true).assertDoesNotExist()
             assertEquals(6, composeTestRule.onAllNodesWithText("⁦0.00 USD⁩").fetchSemanticsNodes().size)
             composeTestRule.onNodeWithTag("open_shift_close_dialog_button").assertExists()

@@ -1,6 +1,11 @@
 package com.example.data
 
 import android.content.Context
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.cancel
+import com.example.data.mobile.readclient.ReadClientTransport
+import com.example.data.mobile.readclient.TransportRequest
+import com.example.data.mobile.readclient.TransportResponse
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assertIsDisplayed
@@ -109,6 +114,354 @@ class ShiftCloseRealOkHttpSecurityTest {
     private val validToken = "1|sanctum_valid_token_test_1234567890_abcdef"
     private val validScope = CurrentAuthScope(companyId, actorId, deviceId, token = validToken, generation = 1L)
 
+    private var reviewDay = "2026-11-23"
+    private val drawerB = "01JMB000000000000000000006"
+    private var reviewedDrawer: String? = cashAccountId.value
+
+    private fun summaryBody() = """{
+        "company_id":"${companyId.value}","shift_date":"$reviewDay",
+        "approved_cash_account_id":${reviewedDrawer?.let { "\"$it\"" } ?: "null"},
+        "currency":"ILS","currency_minor_units":2,"opening_float":"0.00",
+        "cash_sales":"0.00","cash_collections":"0.00","cash_disbursements":"0.00",
+        "operating_expenses":"0.00","expected_cash":"${if (reviewedDrawer == drawerB) "200.00" else "100.00"}","sales_count":0
+    }""".trimIndent()
+
+    private fun summaryClient() = MerchantReadClient(
+        object : ReadClientTransport {
+            override fun execute(request: TransportRequest) = TransportResponse(200, body = summaryBody())
+        }, "https://api.example.com", tokenProvider = MerchantReadTokenProvider { _, _ -> validToken }
+    )
+
+    private fun receipt(day: String, count: String) = """{
+        "success":true,"observation_recorded":true,"is_shift_closed":false,
+        "id":"01JCV8X9M2NQW3TYZ4R5S6789X","shift_closure_id":"01JCV8X9M2NQW3TYZ4R5S6789X",
+        "shift_date":"$day","currency":"ILS","currency_minor_units":2,"expected_cash":"$count",
+        "counted_cash":"$count","variance":"0.00","variance_status":"EXACT","closed_at":"${day}T19:00:00Z"
+    }""".trimIndent()
+
+    private fun absent(key: String) = """{"version":"v1","status":"not_recorded","company_id":"${companyId.value}",
+        "idempotency_key":"$key","cash_account_id":"${cashAccountId.value}","shift_date":"2026-11-23",
+        "reviewed_cash":"100.00","currency":"ILS","currency_minor_units":2,"notes":"evening"}"""
+
+    private fun reply(body: String, status: Int = 200) {
+        server!!.enqueue(MockResponse().setResponseCode(status).setHeader("Content-Type", "application/json").setBody(body))
+    }
+
+    private suspend fun TraderViewModel.confirm(count: String? = null, notes: String? = null): Result<ShiftCloseResponse> {
+        val done = CompletableDeferred<Result<ShiftCloseResponse>>()
+        closeShift(count, notes) { done.complete(it) }
+        return withTimeout(5_000) { done.await() }
+    }
+
+    @Test fun midnightSameDrawerRecorded() = midnight(reassigned = false, recorded = true)
+    @Test fun midnightSameDrawerAbsent() = midnight(reassigned = false, recorded = false)
+    @Test fun midnightNewDrawerRecorded() = midnight(reassigned = true, recorded = true)
+    @Test fun midnightNewDrawerAbsent() = midnight(reassigned = true, recorded = false)
+
+    private fun midnight(reassigned: Boolean, recorded: Boolean) = runBlocking {
+        fun openDb() = OutboxDatabase.buildDatabase(context, dbFile.absolutePath, allowMainThreadQueries = true)
+        fun repository(store: RoomMerchantCommandStore) = ProductionTraderRepository.forTesting(
+            MobileMerchantApiClient(OkHttpTransport(baseOrigin, allowHttpLoopback = true), baseOrigin) { validToken },
+            companyId, actorId, deviceId, commandStore = store, authScopeProvider = { validScope },
+            merchantReadClient = summaryClient()
+        )
+        val firstDb = openDb()
+        val first = repository(RoomMerchantCommandStore(firstDb, cryptoEngine))
+        first.refreshShiftSummary().getOrThrow()
+        val id = first.getDraftOperationId("shift_close")
+        val key = "shiftclose-$id"
+        reply("""{"message":"$key"}""", 503)
+        assertTrue(first.closeShift(BigDecimal("100.00"), " evening ", commandId = id).isFailure)
+        val original = server!!.takeRequest(2, TimeUnit.SECONDS)!!
+        assertEquals(key, original.getHeader("Idempotency-Key"))
+        val submitted = original.body.readUtf8()
+        assertEquals(CommandStatus.UNKNOWN_ACK, first.getActiveDraftRecord("shift_close")!!.status)
+        first.close()
+        firstDb.close()
+
+        reviewDay = "2026-11-24"
+        if (reassigned) reviewedDrawer = drawerB
+        val db = openDb()
+        val store = RoomMerchantCommandStore(db, cryptoEngine)
+        val repo = repository(store)
+        repo.refreshShiftSummary().getOrThrow()
+        val vm = TraderViewModel(repo)
+        try {
+            vm.openShiftCloseDialog(true)
+            assertTrue(vm.uiState.value.isShiftCloseRecovering)
+            assertEquals(id, vm.uiState.value.draftShiftCloseOperationId)
+            reply(if (recorded) receipt("2026-11-23", "100.00") else absent(key))
+            val result = vm.confirm()
+            assertEquals(recorded, result.isSuccess)
+            if (recorded) assertEquals("2026-11-23", result.getOrThrow().shiftDate)
+            val check = server!!.takeRequest(2, TimeUnit.SECONDS)!!
+            assertEquals(key, check.getHeader("Idempotency-Key"))
+            assertNull(check.getHeader("X-Shift-Review"))
+            assertTrue(submitted.contains("submit_v1"))
+            assertEquals(submitted.replace("submit_v1", "verify_v1"), check.body.readUtf8())
+            val terminal = store.findCommand(companyId.value, actorId.value, deviceId.value, key)!!
+            assertEquals(if (recorded) CommandStatus.COMPLETED else CommandStatus.FAILED, terminal.status)
+            assertNull(repo.getLatestCompletedShiftClose())
+            val released = vm.uiState.value
+            assertFalse(released.isShiftCloseRecovering || released.isShiftCloseDialogOpen)
+            assertNull(released.shiftCloseSuccessSnapshot)
+            assertEquals("", released.shiftCloseCountedCashInput)
+            assertEquals("", released.shiftCloseNotesInput)
+            assertNotEquals(id, released.draftShiftCloseOperationId)
+            assertEquals(2, server!!.requestCount)
+
+            vm.openShiftCloseDialog(true)
+            reply(receipt(reviewDay, "200.00"))
+            assertTrue(vm.confirm("200.00").isSuccess)
+            val next = server!!.takeRequest(2, TimeUnit.SECONDS)!!
+            assertEquals("shiftclose-${released.draftShiftCloseOperationId}", next.getHeader("Idempotency-Key"))
+            val fields = StrictJsonParser.parseObject(next.body.readUtf8()).properties
+            assertEquals("submit_v1", fields.getValue("shift_review").asString())
+            assertEquals(reviewDay, fields.getValue("shift_date").asString())
+            assertEquals(reviewedDrawer, fields.getValue("cash_account_id").asString())
+            assertEquals("200.00", fields.getValue("reviewed_cash").asString())
+            assertFalse("notes" in fields)
+            assertEquals(3, server!!.requestCount)
+            assertEquals("200.00", repo.getLatestCompletedShiftClose()!!.countedCash.toPlainString())
+        } finally {
+            vm.viewModelScope.cancel()
+            repo.close()
+            db.close()
+        }
+    }
+
+    @Test fun staleDialogAndOldSummaryCannotRetargetTheCount() = runBlocking {
+        val transport = OkHttpTransport(baseOrigin, allowHttpLoopback = true)
+        val repo = ProductionTraderRepository.forTesting(MobileMerchantApiClient(transport, baseOrigin) { validToken },
+            companyId, actorId, deviceId, authScopeProvider = { validScope }, merchantReadClient = summaryClient())
+        repo.refreshShiftSummary().getOrThrow()
+        val vm = TraderViewModel(repo)
+        try {
+            vm.openShiftCloseDialog(true)
+            reviewedDrawer = drawerB
+            repo.refreshShiftSummary().getOrThrow()
+            assertTrue(vm.confirm("100.00").isFailure)
+            assertFalse(repo.isDraftRecovering("shift_close"))
+            assertTrue(repo.closeShift(BigDecimal("100.00"), cashAccountId = cashAccountId.value).isFailure)
+            reviewedDrawer = null
+            repo.refreshShiftSummary().getOrThrow()
+            assertTrue(repo.closeShift(BigDecimal("100.00")).isFailure)
+            assertEquals(0, server!!.requestCount)
+        } finally {
+            vm.viewModelScope.cancel()
+            repo.close()
+        }
+    }
+
+    @Test fun staleSubmitSealedWithoutNotesRequiresANewReview() = runBlocking {
+        val transport = OkHttpTransport(baseOrigin, allowHttpLoopback = true)
+        val repo = ProductionTraderRepository.forTesting(MobileMerchantApiClient(transport, baseOrigin) { validToken },
+            companyId, actorId, deviceId, authScopeProvider = { validScope }, merchantReadClient = summaryClient())
+        repo.refreshShiftSummary().getOrThrow()
+        val id = repo.getDraftOperationId("shift_close")
+        val key = "shiftclose-$id"
+        reviewedDrawer = drawerB
+        reply(absent(key).replace("\"evening\"", "null"))
+        assertTrue(repo.closeShift(BigDecimal("100.00"), "\u200B\u200F", commandId = id).isFailure)
+        assertFalse(repo.isDraftRecovering("shift_close"))
+        assertNotEquals(id, repo.getDraftOperationId("shift_close"))
+        val first = StrictJsonParser.parseObject(server!!.takeRequest(2, TimeUnit.SECONDS)!!.body.readUtf8())
+        assertEquals(cashAccountId.value, first.require("cash_account_id").asString())
+        assertNull(first["notes"])
+        assertTrue(repo.closeShift(BigDecimal("100.00"), commandId = id).isFailure)
+        assertEquals(1, server!!.requestCount)
+
+        // Both half-cent values round away from zero. The exact ledger balance was 100.005.
+        reply(receipt(reviewDay, "101.00").replace("\"expected_cash\":\"101.00\"", "\"expected_cash\":\"100.01\"")
+            .replace("\"variance\":\"0.00\"", "\"variance\":\"1.00\"").replace("EXACT", "OVERAGE"))
+        assertTrue(repo.closeShift(BigDecimal("101.00"), commandId = repo.getDraftOperationId("shift_close")).isSuccess)
+        val next = server!!.takeRequest(2, TimeUnit.SECONDS)!!
+        assertEquals(drawerB, StrictJsonParser.parseObject(next.body.readUtf8()).require("cash_account_id").asString())
+        assertNotEquals(key, next.getHeader("Idempotency-Key"))
+        assertEquals(2, server!!.requestCount)
+        repo.close()
+    }
+
+    private fun seedLegacy(store: RoomMerchantCommandStore, count: String, notes: String): ByteArray {
+        val bytes = CanonicalJsonSerializer.serializeToUtf8Bytes(StrictJsonParser.parseObject("""{
+            "counted_cash":"$count","cash_account_id":"${cashAccountId.value}","shift_date":"2026-11-23",
+            "currency":"ILS","currency_minor_units":2,"notes":"$notes"}"""))
+        val digest = "sha256:" + java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+        store.recordPendingCommand(companyId.value, "legacy", actorId.value, deviceId.value, "shift.close", "shiftclose-legacy", digest, bytes)
+        assertTrue(store.transitionStatus(companyId.value, "legacy", CommandStatus.PENDING, CommandStatus.SUBMITTED))
+        return bytes
+    }
+
+    @Test fun legacyUndatedPostRecordedAfterMidnightRestoresActualDate() =
+        resolveLegacy("100.00", "\u200Fجرد\u200B المساء\u200B", recorded = true)
+
+    @Test fun legacyOversizedCountCanBeProvenAbsentWithoutResubmission() =
+        resolveLegacy("100000000000000.00", "\u200F\u200B", recorded = false)
+
+    @Test fun legacyVerificationDoesNotApplyTheEditorLengthLimit() =
+        resolveLegacy("1".repeat(65) + ".00", "\u200B", recorded = false)
+
+    private fun resolveLegacy(count: String, notes: String, recorded: Boolean) = runBlocking {
+        val db = OutboxDatabase.buildDatabase(context, dbFile.absolutePath, allowMainThreadQueries = true)
+        val store = RoomMerchantCommandStore(db, cryptoEngine)
+        val bytes = seedLegacy(store, count, notes)
+        val repo = ProductionTraderRepository.forTesting(
+            MobileMerchantApiClient(OkHttpTransport(baseOrigin, allowHttpLoopback = true), baseOrigin) { validToken },
+            companyId, actorId, deviceId, commandStore = store, authScopeProvider = { validScope },
+            merchantReadClient = summaryClient()
+        )
+        reviewDay = "2026-11-24"
+        repo.refreshShiftSummary().getOrThrow()
+        val vm = TraderViewModel(repo)
+        try {
+            val key = "shiftclose-legacy"
+            val original = repo.getActiveDraftRecord("shift_close")!!
+            vm.openShiftCloseDialog(true)
+            val proof = absent(key).replace("100.00", count).replace("\"evening\"", "null")
+            reply(if (recorded) receipt(reviewDay, "101.00") else proof.replace("2026-11-23", reviewDay))
+            assertTrue(vm.confirm().isFailure)
+            assertTrue(vm.uiState.value.isShiftCloseRecovering)
+            val rejected = server!!.takeRequest(2, TimeUnit.SECONDS)!!
+            assertEquals(key, rejected.getHeader("Idempotency-Key"))
+            val body = rejected.body.readUtf8()
+            val fields = StrictJsonParser.parseObject(body)
+            assertEquals("verify_legacy_v1", fields.require("shift_review").asString())
+            assertEquals(count, fields.require("reviewed_cash").asString())
+            assertEquals("2026-11-23", fields.require("shift_date").asString())
+            assertEquals(if (recorded) "جرد\u200B المساء" else null, fields["notes"]?.asString())
+            assertNull(fields["counted_cash"])
+            assertNull(fields["counted_physical_cash"])
+
+            reply(if (recorded) receipt(reviewDay, count) else proof)
+            val result = vm.confirm()
+            val verified = server!!.takeRequest(2, TimeUnit.SECONDS)!!
+            assertEquals(key, verified.getHeader("Idempotency-Key"))
+            assertEquals(body, verified.body.readUtf8())
+            assertEquals(recorded, result.isSuccess)
+            if (recorded) {
+                assertEquals(reviewDay, result.getOrThrow().shiftDate)
+                assertEquals(reviewDay, repo.getLatestCompletedShiftClose()!!.shiftDate)
+            }
+            val row = store.findCommand(companyId.value, actorId.value, deviceId.value, key)!!
+            assertEquals(original.payloadDigest, row.payloadDigest)
+            assertTrue(bytes.contentEquals(store.decryptPayload(row)))
+            assertEquals(if (recorded) CommandStatus.COMPLETED else CommandStatus.FAILED, row.status)
+            val released = vm.uiState.value
+            assertFalse(released.isShiftCloseRecovering || released.isShiftCloseDialogOpen)
+            assertEquals("", released.shiftCloseCountedCashInput)
+            assertEquals("", released.shiftCloseNotesInput)
+            assertNotEquals("legacy", released.draftShiftCloseOperationId)
+            assertEquals(2, server!!.requestCount)
+
+            vm.openShiftCloseDialog(true)
+            reply(receipt(reviewDay, "101.00"))
+            assertTrue(vm.confirm("101.00").isSuccess)
+            val next = server!!.takeRequest(2, TimeUnit.SECONDS)!!
+            assertEquals("shiftclose-${released.draftShiftCloseOperationId}", next.getHeader("Idempotency-Key"))
+            val submitted = StrictJsonParser.parseObject(next.body.readUtf8())
+            assertEquals("submit_v1", submitted.require("shift_review").asString())
+            assertNull(submitted["notes"])
+            assertEquals(3, server!!.requestCount)
+        } finally {
+            vm.viewModelScope.cancel()
+            repo.close()
+            db.close()
+        }
+    }
+
+    @Test fun reviewedCountRejectsWrongDateAndNormalizesOnlyNoteEdges() = runBlocking {
+        val transport = OkHttpTransport(baseOrigin, allowHttpLoopback = true)
+        val repo = ProductionTraderRepository.forTesting(MobileMerchantApiClient(transport, baseOrigin) { validToken },
+            companyId, actorId, deviceId, authScopeProvider = { validScope }, merchantReadClient = summaryClient())
+        repo.refreshShiftSummary().getOrThrow()
+        val id = repo.getDraftOperationId("shift_close")
+        assertTrue(repo.closeShift(BigDecimal("100000000000000.00"), commandId = id).isFailure)
+        assertNull(repo.getActiveDraftRecord("shift_close"))
+        assertEquals(0, server!!.requestCount)
+        val edge = "\u0000\t\u0085\u00AD\u034F\u061C\u200F\u200B\u2800\uFEFF" +
+            String(Character.toChars(0x1D159)) + String(Character.toChars(0xE0020))
+        val text = "جرد\u200F المساء"
+        reply(receipt("2026-11-24", "100.00"))
+        assertTrue(repo.closeShift(BigDecimal("100.00"), edge + text + edge, commandId = id).isFailure)
+        assertTrue(repo.isDraftRecovering("shift_close"))
+        val body = server!!.takeRequest(2, TimeUnit.SECONDS)!!.body.readUtf8()
+        assertEquals(text, StrictJsonParser.parseObject(body).require("notes").asString())
+        val seal = absent("shiftclose-$id").replace("evening", text)
+        reply(seal.replace("\u200F", ""))
+        assertTrue(repo.closeShift(BigDecimal("100.00"), text, commandId = id).isFailure)
+        assertTrue(repo.isDraftRecovering("shift_close"))
+        assertEquals(body.replace("submit_v1", "verify_v1"), server!!.takeRequest(2, TimeUnit.SECONDS)!!.body.readUtf8())
+        reply(seal)
+        assertTrue(repo.closeShift(BigDecimal("100.00"), text, commandId = id).isFailure)
+        assertFalse(repo.isDraftRecovering("shift_close"))
+        assertNotEquals(id, repo.getDraftOperationId("shift_close"))
+        repo.close()
+    }
+
+    @Test fun legacyPendingVerifiesWithoutDrawerAndRejectsUnscopedOrMalformedAnswers() = runBlocking {
+        val db = OutboxDatabase.buildDatabase(context, dbFile.absolutePath, allowMainThreadQueries = true)
+        val store = RoomMerchantCommandStore(db, cryptoEngine)
+        val key = "shiftclose-legacy"
+        seedLegacy(store, "100.00", "evening")
+        val digest = store.findCommand(companyId.value, actorId.value, deviceId.value, key)!!.payloadDigest
+        val transport = OkHttpTransport(baseOrigin, allowHttpLoopback = true)
+        val repo = ProductionTraderRepository.forTesting(MobileMerchantApiClient(transport, baseOrigin) { validToken },
+            companyId, actorId, deviceId, commandStore = store, authScopeProvider = { validScope },
+            merchantReadClient = MerchantReadClient(transport, baseOrigin, allowHttpLoopback = true,
+                tokenProvider = MerchantReadTokenProvider { _, _ -> validToken }))
+        reply(summaryBody().replace("\"approved_cash_account_id\":\"${cashAccountId.value}\",", ""))
+        repo.refreshShiftSummary().getOrThrow()
+        val get = server!!.takeRequest(2, TimeUnit.SECONDS)!!
+        assertEquals("GET", get.method)
+        assertEquals("v1", get.getHeader("X-Shift-Review"))
+        val vm = TraderViewModel(repo)
+        try {
+            val seal = absent(key)
+            val ok = receipt(reviewDay, "100.00")
+            val cases = listOf(
+                422 to """{"message":"counted_cash required $key"}""", 409 to seal, 201 to seal,
+                200 to seal.replace(key, "other"), 200 to seal.replace(companyId.value, actorId.value),
+                200 to seal.replace(cashAccountId.value, drawerB), 200 to seal.replace("100.00", "100"),
+                200 to seal.replace(reviewDay, "2026-11-24"), 200 to seal.replace("evening", "morning"),
+                200 to seal.replace("ILS", "USD"), 200 to seal.replace(":2,", ":\"2\","),
+                200 to seal.replace("v1", "v2"), 200 to seal.replace("{", "{\"extra\":true,"),
+                200 to ok.replace("100.00", "101.00"), 200 to ok.replace(reviewDay, "2026-02-30"),
+                200 to ok.replace("ILS", "USD"), 200 to ok.replace("observation_recorded", "missing"),
+                200 to ok.replace("true", "false"), 200 to ok.replace("\"is_shift_closed\":false", "\"is_shift_closed\":true"),
+                200 to ok.replace("\"currency_minor_units\":2", "\"currency_minor_units\":3"),
+                200 to ok.replace("\"closed_at\"", "\"invalid_timestamp\""), 200 to ok.replace("\"variance\":\"0.00\"", "\"variance\":\"1.00\"")
+            )
+            vm.openShiftCloseDialog(true)
+            for ((index, case) in cases.withIndex()) {
+                val lang = if (index % 2 == 0) AppLanguage.AR else AppLanguage.EN
+                vm.setLanguage(lang)
+                reply(case.second, case.first)
+                assertTrue("case $index", vm.confirm().isFailure)
+                val state = vm.uiState.value
+                assertTrue(state.isShiftCloseRecovering)
+                assertEquals("legacy", state.draftShiftCloseOperationId)
+                assertEquals("لم يصل تأكيد العدّ. تحقّق من العدّ السابق قبل تسجيل عدّ جديد.", state.lastScannedBannerAr)
+                assertEquals("Count unconfirmed. Check the previous count before recording a new one.", state.lastScannedBannerEn)
+                assertEquals(if (lang == AppLanguage.AR) state.lastScannedBannerAr else state.lastScannedBannerEn, state.shiftCloseError)
+                val request = server!!.takeRequest(2, TimeUnit.SECONDS)!!
+                assertEquals(key, request.getHeader("Idempotency-Key"))
+                val fields = StrictJsonParser.parseObject(request.body.readUtf8()).properties
+                assertEquals("verify_legacy_v1", fields.getValue("shift_review").asString())
+                assertFalse("counted_cash" in fields || "counted_physical_cash" in fields)
+                assertEquals(digest, repo.getActiveDraftRecord("shift_close")!!.payloadDigest)
+            }
+            reply(seal)
+            reply(summaryBody().replace("\"approved_cash_account_id\":\"${cashAccountId.value}\",", ""))
+            assertTrue(vm.confirm().isFailure)
+            assertFalse(repo.isDraftRecovering("shift_close"))
+            assertTrue(repo.closeShift(BigDecimal("100.00")).isFailure)
+        } finally {
+            vm.viewModelScope.cancel()
+            repo.close()
+            db.close()
+        }
+    }
+
     @Before
     fun setUp() {
         context = ApplicationProvider.getApplicationContext()
@@ -171,6 +524,7 @@ class ShiftCloseRealOkHttpSecurityTest {
         val apiClient = MobileMerchantApiClient(transport, baseOrigin) { validToken }
 
         val repo = ProductionTraderRepository.forTesting(
+            merchantReadClient = summaryClient(),
             apiClient = apiClient,
             companyId = companyId,
             actorId = actorId,
@@ -180,6 +534,7 @@ class ShiftCloseRealOkHttpSecurityTest {
             baseCurrency = "ILS",
             currencyMinorUnits = 2
         )
+        repo.refreshShiftSummary().getOrThrow()
 
         val commandId = "cmd-shift-001"
         val result = repo.closeShift(
@@ -213,7 +568,13 @@ class ShiftCloseRealOkHttpSecurityTest {
 
         val recordedBody = request.body.readUtf8()
         val parsedJson = StrictJsonParser.parseObject(recordedBody)
-        assertEquals("495.50", parsedJson.properties["counted_cash"]?.asString())
+        assertEquals(setOf("shift_review", "reviewed_cash", "cash_account_id", "shift_date", "currency", "currency_minor_units", "notes"), parsedJson.properties.keys)
+        assertEquals("submit_v1", parsedJson.properties.getValue("shift_review").asString())
+        assertEquals("495.50", parsedJson.properties.getValue("reviewed_cash").asString())
+        assertEquals(reviewDay, parsedJson.properties.getValue("shift_date").asString())
+        assertEquals("ILS", parsedJson.properties.getValue("currency").asString())
+        assertEquals(2, parsedJson.properties.getValue("currency_minor_units").asInt())
+        assertNull(request.getHeader("X-Shift-Review"))
         assertEquals(cashAccountId.value, parsedJson.properties["cash_account_id"]?.asString())
         assertEquals("Shortage 4.50 after evening rush", parsedJson.properties["notes"]?.asString())
 
@@ -271,6 +632,7 @@ class ShiftCloseRealOkHttpSecurityTest {
         val transport = OkHttpTransport(baseOrigin, allowHttpLoopback = true)
         val apiClient = MobileMerchantApiClient(transport, baseOrigin) { validToken }
         val repo = ProductionTraderRepository.forTesting(
+            merchantReadClient = summaryClient(),
             apiClient = apiClient,
             companyId = companyId,
             actorId = actorId,
@@ -280,6 +642,7 @@ class ShiftCloseRealOkHttpSecurityTest {
             baseCurrency = "ILS",
             currencyMinorUnits = 2
         )
+        repo.refreshShiftSummary().getOrThrow()
 
         val resExact = repo.closeShift(BigDecimal("500.00"), commandId = "cmd-exact")
         assertTrue(resExact.isSuccess)
@@ -322,6 +685,7 @@ class ShiftCloseRealOkHttpSecurityTest {
         val transport = OkHttpTransport(baseOrigin, allowHttpLoopback = true)
         val apiClient = MobileMerchantApiClient(transport, baseOrigin) { validToken }
         val repo = ProductionTraderRepository.forTesting(
+            merchantReadClient = summaryClient(),
             apiClient = apiClient,
             companyId = companyId,
             actorId = actorId,
@@ -331,6 +695,7 @@ class ShiftCloseRealOkHttpSecurityTest {
             baseCurrency = "ILS",
             currencyMinorUnits = 2
         )
+        repo.refreshShiftSummary().getOrThrow()
 
         val result = repo.closeShift(BigDecimal("300.00"), commandId = "cmd-503")
         assertTrue(result.isFailure)
@@ -373,6 +738,7 @@ class ShiftCloseRealOkHttpSecurityTest {
         val transport = OkHttpTransport(baseOrigin, allowHttpLoopback = true)
         val apiClient = MobileMerchantApiClient(transport, baseOrigin) { validToken }
         val repo = ProductionTraderRepository.forTesting(
+            merchantReadClient = summaryClient(),
             apiClient = apiClient,
             companyId = companyId,
             actorId = actorId,
@@ -382,6 +748,7 @@ class ShiftCloseRealOkHttpSecurityTest {
             baseCurrency = "ILS",
             currencyMinorUnits = 2
         )
+        repo.refreshShiftSummary().getOrThrow()
 
         val result = repo.closeShift(BigDecimal("300.00"), commandId = "cmd-403")
         assertTrue(result.isFailure)
@@ -436,6 +803,7 @@ class ShiftCloseRealOkHttpSecurityTest {
         val apiClient = MobileMerchantApiClient(transport, baseOrigin) { validToken }
 
         val repo1 = ProductionTraderRepository.forTesting(
+            merchantReadClient = summaryClient(),
             apiClient = apiClient,
             companyId = companyId,
             actorId = actorId,
@@ -445,6 +813,7 @@ class ShiftCloseRealOkHttpSecurityTest {
             baseCurrency = "ILS",
             currencyMinorUnits = 2
         )
+        repo1.refreshShiftSummary().getOrThrow()
 
         val commandId = "cmd-lost-ack-001"
         val res1 = repo1.closeShift(BigDecimal("400.00"), notes = "Pre-crash intent", commandId = commandId)
@@ -521,6 +890,7 @@ class ShiftCloseRealOkHttpSecurityTest {
         val apiClient = MobileMerchantApiClient(transport, baseOrigin) { validToken }
 
         val repo = ProductionTraderRepository.forTesting(
+            merchantReadClient = summaryClient(),
             apiClient = apiClient,
             companyId = companyId,
             actorId = actorId,
@@ -530,6 +900,7 @@ class ShiftCloseRealOkHttpSecurityTest {
             baseCurrency = "ILS",
             currencyMinorUnits = 2
         )
+        repo.refreshShiftSummary().getOrThrow()
 
         val call1 = async {
             repo.closeShift(BigDecimal("350.00"), commandId = "cmd-conc-1")
@@ -690,6 +1061,7 @@ class ShiftCloseRealOkHttpSecurityTest {
         val apiClient = MobileMerchantApiClient(transport, baseOrigin) { validToken }
 
         val repo = ProductionTraderRepository.forTesting(
+            merchantReadClient = summaryClient(),
             apiClient = apiClient,
             companyId = companyId,
             actorId = actorId,
@@ -699,6 +1071,7 @@ class ShiftCloseRealOkHttpSecurityTest {
             baseCurrency = "ILS",
             currencyMinorUnits = 2
         )
+        repo.refreshShiftSummary().getOrThrow()
 
         // 1. Negative rejection
         val negRes = repo.closeShift(BigDecimal("-10.00"), commandId = "cmd-neg")
@@ -947,6 +1320,7 @@ class ShiftCloseRealOkHttpSecurityTest {
         val apiClient = MobileMerchantApiClient(transport, baseOrigin) { validToken }
 
         val repo = ProductionTraderRepository.forTesting(
+            merchantReadClient = summaryClient(),
             apiClient = apiClient,
             companyId = companyId,
             actorId = actorId,
@@ -956,6 +1330,7 @@ class ShiftCloseRealOkHttpSecurityTest {
             baseCurrency = "ILS",
             currencyMinorUnits = 2
         )
+        repo.refreshShiftSummary().getOrThrow()
 
         val viewModel = TraderViewModel(
             repository = repo
@@ -963,7 +1338,7 @@ class ShiftCloseRealOkHttpSecurityTest {
 
         composeTestRule.setContent {
             SmallTraderTheme(darkTheme = false, isRtl = true) {
-                val state = viewModel.uiState.collectAsState().value.copy(liveShiftSummary = drawer("750.00", "2026-11-23"))
+                val state = viewModel.uiState.collectAsState().value
                 FinancialReportsScreen(
                     state = state,
                     onUpdateOpeningCash = viewModel::updateStartingDrawerCash,
@@ -1001,7 +1376,7 @@ class ShiftCloseRealOkHttpSecurityTest {
 
         // Wait for coroutine to complete and UI to update
         composeTestRule.waitUntil(5000) {
-            viewModel.uiState.value.shiftCloseSuccessSnapshot != null
+            viewModel.uiState.value.shiftCloseSuccessSnapshot != null && !viewModel.uiState.value.isShiftCloseSubmitting
         }
 
         // 5. Verify server request was dispatched with exact path and headers
@@ -1026,7 +1401,7 @@ class ShiftCloseRealOkHttpSecurityTest {
     }
 
     @Test
-    fun testShiftClose_realProductionVM_MainActivityDialogConfirm_lostAckRetry_sameKeyAndBodyProducesCanonicalResult() = runBlocking {
+    fun testShiftClose_realProductionVM_MainActivityDialogConfirm_lostAckRetry_sameKeyVerificationProducesCanonicalResult() = runBlocking {
         val db = OutboxDatabase.buildDatabase(context, dbFile.absolutePath, allowMainThreadQueries = true)
         val store = RoomMerchantCommandStore(db, cryptoEngine)
 
@@ -1034,6 +1409,7 @@ class ShiftCloseRealOkHttpSecurityTest {
         val apiClient = MobileMerchantApiClient(transport, baseOrigin) { validToken }
 
         val repo = ProductionTraderRepository.forTesting(
+            merchantReadClient = summaryClient(),
             apiClient = apiClient,
             companyId = companyId,
             actorId = actorId,
@@ -1043,6 +1419,8 @@ class ShiftCloseRealOkHttpSecurityTest {
             baseCurrency = "ILS",
             currencyMinorUnits = 2
         )
+        reviewDay = WesternFormatters.currentDate()
+        repo.refreshShiftSummary().getOrThrow()
 
         val initialDraftId = repo.getDraftOperationId("shift_close")
         val viewModel = TraderViewModel(repository = repo)
@@ -1058,7 +1436,7 @@ class ShiftCloseRealOkHttpSecurityTest {
 
         composeTestRule.setContent {
             SmallTraderTheme(darkTheme = false, isRtl = true) {
-                val state = viewModel.uiState.collectAsState().value.copy(liveShiftSummary = drawer("500.00"))
+                val state = viewModel.uiState.collectAsState().value
                 FinancialReportsScreen(
                     state = state,
                     onOpenShiftCloseDialog = viewModel::openShiftCloseDialog
@@ -1093,6 +1471,9 @@ class ShiftCloseRealOkHttpSecurityTest {
         assertEquals(expectedKey, req1!!.getHeader("Idempotency-Key"))
         val body1 = req1.body.readUtf8()
 
+        composeTestRule.waitUntil(5000) { viewModel.uiState.value.isShiftCloseRecovering }
+        composeTestRule.onNodeWithTag("shift_close_dialog_expected_cash").assertDoesNotExist()
+        composeTestRule.onNodeWithText("لم يصل تأكيد العدّ. تحقّق من العدّ السابق قبل تسجيل عدّ جديد.").assertExists()
         // Verify draft ID did not rotate on failure! Still in recovering state
         assertEquals(initialDraftId, viewModel.uiState.value.draftShiftCloseOperationId)
         assertTrue(viewModel.uiState.value.isShiftCloseRecovering)
@@ -1103,7 +1484,7 @@ class ShiftCloseRealOkHttpSecurityTest {
             {
                 "success": true,
                 "observation_recorded": true,
-                "is_shift_closed": true,
+                "is_shift_closed": false,
                 "id": "01JCV8X9M2NQW3TYZ4R5S6789W",
                 "shift_closure_id": "01JCV8X9M2NQW3TYZ4R5S6789W",
                 "shift_date": "$today",
@@ -1128,19 +1509,19 @@ class ShiftCloseRealOkHttpSecurityTest {
         composeTestRule.waitForIdle()
 
         composeTestRule.waitUntil(5000) {
-            viewModel.uiState.value.isShiftClosed
+            viewModel.uiState.value.shiftCloseSuccessSnapshot != null && !viewModel.uiState.value.isShiftCloseSubmitting
         }
 
         val req2 = server!!.takeRequest(2, TimeUnit.SECONDS)
         assertNotNull(req2)
         assertEquals("Retry must reuse identical Idempotency-Key", expectedKey, req2!!.getHeader("Idempotency-Key"))
-        assertEquals("Retry must reuse identical payload body", body1, req2.body.readUtf8())
+        assertEquals(body1.replace("submit_v1", "verify_v1"), req2.body.readUtf8())
 
         // Authoritative success rotated the draft ID AFTER persisted ACK
         val nextDraftId = viewModel.uiState.value.draftShiftCloseOperationId
         assertTrue("Draft ID must rotate after authoritative ACK", nextDraftId.isNotBlank() && nextDraftId != initialDraftId)
         assertFalse(viewModel.uiState.value.isShiftCloseRecovering)
-        assertTrue(viewModel.uiState.value.isShiftClosed)
+        assertFalse(viewModel.uiState.value.isShiftClosed)
 
         db.close()
     }
@@ -1154,6 +1535,7 @@ class ShiftCloseRealOkHttpSecurityTest {
         val apiClient = MobileMerchantApiClient(transport, baseOrigin) { validToken }
 
         val repo1 = ProductionTraderRepository.forTesting(
+            merchantReadClient = summaryClient(),
             apiClient = apiClient,
             companyId = companyId,
             actorId = actorId,
@@ -1163,6 +1545,8 @@ class ShiftCloseRealOkHttpSecurityTest {
             baseCurrency = "ILS",
             currencyMinorUnits = 2
         )
+        reviewDay = WesternFormatters.currentDate()
+        repo1.refreshShiftSummary().getOrThrow()
 
         val origDraftId = repo1.getDraftOperationId("shift_close")
         val vm1 = TraderViewModel(repository = repo1)
@@ -1217,7 +1601,7 @@ class ShiftCloseRealOkHttpSecurityTest {
             {
                 "success": true,
                 "observation_recorded": true,
-                "is_shift_closed": true,
+                "is_shift_closed": false,
                 "id": "01JCV8X9M2NQW3TYZ4R5S6789K",
                 "shift_closure_id": "01JCV8X9M2NQW3TYZ4R5S6789K",
                 "shift_date": "$today",
@@ -1245,10 +1629,10 @@ class ShiftCloseRealOkHttpSecurityTest {
         val req2 = server!!.takeRequest(2, TimeUnit.SECONDS)
         assertNotNull(req2)
         assertEquals("shiftclose-$origDraftId", req2!!.getHeader("Idempotency-Key"))
-        assertEquals(body1, req2.body.readUtf8())
+        assertEquals(body1.replace("submit_v1", "verify_v1"), req2.body.readUtf8())
         val res2 = completion2.await()
         assertTrue(res2.isSuccess)
-        assertTrue(vm2.uiState.value.isShiftClosed)
+        assertFalse(vm2.uiState.value.isShiftClosed)
 
         db2.close()
     }
@@ -1263,7 +1647,7 @@ class ShiftCloseRealOkHttpSecurityTest {
             {
                 "success": true,
                 "observation_recorded": true,
-                "is_shift_closed": true,
+                "is_shift_closed": false,
                 "id": "01JCV8X9M2NQW3TYZ4R5S6789M",
                 "shift_closure_id": "01JCV8X9M2NQW3TYZ4R5S6789M",
                 "shift_date": "$today",
@@ -1277,7 +1661,7 @@ class ShiftCloseRealOkHttpSecurityTest {
             }
         """.trimIndent()
         val summaryJson = """{
-            "company_id":"${companyId.value}","shift_date":"$today",
+            "company_id":"${companyId.value}","shift_date":"$today","approved_cash_account_id":"${cashAccountId.value}",
             "currency":"ILS","currency_minor_units":2,"opening_float":"0.00",
             "cash_sales":"300.00","cash_collections":"0.00","cash_disbursements":"0.00",
             "operating_expenses":"0.00","expected_cash":"300.00","sales_count":1
@@ -1323,6 +1707,8 @@ class ShiftCloseRealOkHttpSecurityTest {
                 )
             )
 
+            repo.refreshShiftSummary().getOrThrow()
+            assertEquals(summaryPath, requests.remove().path)
             val viewModel = TraderViewModel(repository = repo)
             viewModel.openShiftCloseDialog(true)
             viewModel.updateShiftCloseCountedCash("300.00")
@@ -1348,7 +1734,7 @@ class ShiftCloseRealOkHttpSecurityTest {
             assertNotNull(record)
             assertEquals(CommandStatus.COMPLETED, record!!.status)
             assertNotNull(record.responseSnapshot)
-            assertTrue(viewModel.uiState.value.isShiftClosed)
+            assertFalse(viewModel.uiState.value.isShiftClosed)
             assertNotEquals(originalId, viewModel.uiState.value.draftShiftCloseOperationId)
         } finally {
             releasePost.countDown()
@@ -1365,6 +1751,7 @@ class ShiftCloseRealOkHttpSecurityTest {
         val apiClient = MobileMerchantApiClient(transport, baseOrigin) { validToken }
 
         val repo = ProductionTraderRepository.forTesting(
+            merchantReadClient = summaryClient(),
             apiClient = apiClient,
             companyId = companyId,
             actorId = actorId,
@@ -1374,6 +1761,8 @@ class ShiftCloseRealOkHttpSecurityTest {
             baseCurrency = "ILS",
             currencyMinorUnits = 2
         )
+        reviewDay = WesternFormatters.currentDate()
+        repo.refreshShiftSummary().getOrThrow()
 
         val viewModel = TraderViewModel(repository = repo)
 
@@ -1427,7 +1816,7 @@ class ShiftCloseRealOkHttpSecurityTest {
             {
                 "success": true,
                 "observation_recorded": true,
-                "is_shift_closed": true,
+                "is_shift_closed": false,
                 "id": "01JCV8X9M2NQW3TYZ4R5S6789S",
                 "shift_closure_id": "01JCV8X9M2NQW3TYZ4R5S6789S",
                 "shift_date": "$today",
@@ -1451,6 +1840,7 @@ class ShiftCloseRealOkHttpSecurityTest {
         val apiClient = MobileMerchantApiClient(transport, baseOrigin) { validToken }
 
         val repo1 = ProductionTraderRepository.forTesting(
+            merchantReadClient = summaryClient(),
             apiClient = apiClient,
             companyId = companyId,
             actorId = actorId,
@@ -1460,6 +1850,8 @@ class ShiftCloseRealOkHttpSecurityTest {
             baseCurrency = "ILS",
             currencyMinorUnits = 2
         )
+        reviewDay = WesternFormatters.currentDate()
+        repo1.refreshShiftSummary().getOrThrow()
 
         val vm1 = TraderViewModel(repository = repo1)
         val completion1 = CompletableDeferred<Result<ShiftCloseResponse>>()
@@ -1471,7 +1863,7 @@ class ShiftCloseRealOkHttpSecurityTest {
         assertNotNull(req1)
         val res1 = completion1.await()
         assertTrue(res1.isSuccess)
-        assertTrue(vm1.uiState.value.isShiftClosed)
+        assertFalse(vm1.uiState.value.isShiftClosed)
 
         // Close and simulate cold boot
         db1.close()
@@ -1499,8 +1891,8 @@ class ShiftCloseRealOkHttpSecurityTest {
         assertEquals(BigDecimal("800.00"), snap.countedCash)
         assertEquals("EXACT", snap.varianceStatus)
         assertEquals("${today}T02:45:00Z", snap.closedAt)
-        assertTrue(vm2.uiState.value.isShiftClosed)
-        assertEquals("${today}T02:45:00Z", vm2.uiState.value.shiftClosureTimestamp)
+        assertFalse(vm2.uiState.value.isShiftClosed)
+        assertEquals("${today}T02:45:00Z", vm2.uiState.value.shiftCloseSuccessSnapshot?.observedAt)
 
         db2.close()
     }
@@ -1529,7 +1921,7 @@ class ShiftCloseRealOkHttpSecurityTest {
             mapOf(
                 "success" to StrictJsonBoolean(true),
                 "observation_recorded" to StrictJsonBoolean(true),
-                "is_shift_closed" to StrictJsonBoolean(true),
+                "is_shift_closed" to StrictJsonBoolean(false),
                 "id" to StrictJsonString("01JCV8X9M2NQW3TYZ4R5S6789P"),
                 "shift_closure_id" to StrictJsonString("01JCV8X9M2NQW3TYZ4R5S6789P"),
                 "shift_date" to StrictJsonString(pastDate),
@@ -1643,6 +2035,7 @@ class ShiftCloseRealOkHttpSecurityTest {
         val apiClient = MobileMerchantApiClient(transport, baseOrigin) { validToken }
 
         val repo = ProductionTraderRepository.forTesting(
+            merchantReadClient = summaryClient(),
             apiClient = apiClient,
             companyId = companyId,
             actorId = actorId,
@@ -1653,12 +2046,14 @@ class ShiftCloseRealOkHttpSecurityTest {
             currencyMinorUnits = 2,
             permissions = setOf("reports.financial.view")
         )
+        reviewDay = WesternFormatters.currentDate()
+        repo.refreshShiftSummary().getOrThrow()
 
         val viewModel = TraderViewModel(repository = repo)
 
         composeTestRule.setContent {
             SmallTraderTheme(darkTheme = false, isRtl = true) {
-                val state = viewModel.uiState.collectAsState().value.copy(liveShiftSummary = drawer("700.00"))
+                val state = viewModel.uiState.collectAsState().value
                 FinancialReportsScreen(
                     state = state,
                     onOpenShiftCloseDialog = viewModel::openShiftCloseDialog
@@ -1685,7 +2080,7 @@ class ShiftCloseRealOkHttpSecurityTest {
         composeTestRule.waitForIdle()
 
         composeTestRule.waitUntil(5000) {
-            viewModel.uiState.value.shiftCloseSuccessSnapshot != null
+            viewModel.uiState.value.shiftCloseSuccessSnapshot != null && !viewModel.uiState.value.isShiftCloseSubmitting
         }
 
         val request = server!!.takeRequest(2, TimeUnit.SECONDS)
@@ -1719,6 +2114,7 @@ class ShiftCloseRealOkHttpSecurityTest {
 
         // Case 1: reports-only permission -> permitted
         val repoReports = ProductionTraderRepository.forTesting(
+            merchantReadClient = summaryClient(),
             apiClient = apiClient,
             companyId = companyId,
             actorId = actorId,
@@ -1729,6 +2125,8 @@ class ShiftCloseRealOkHttpSecurityTest {
             currencyMinorUnits = 2,
             permissions = setOf("reports.financial.view")
         )
+        reviewDay = WesternFormatters.currentDate()
+        repoReports.refreshShiftSummary().getOrThrow()
         val today = WesternFormatters.currentDate()
         server!!.enqueue(
             MockResponse()
