@@ -8,6 +8,10 @@ import com.example.data.mobile.readclient.TransportRequest
 import com.example.data.mobile.readclient.TransportResponse
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasScrollToNodeAction
@@ -22,6 +26,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
+import com.example.SmallTraderApp
 import com.example.data.mobile.client.MobileMerchantApiClient
 import com.example.data.mobile.contract.ClientUuid
 import com.example.data.mobile.contract.MoneyAmount
@@ -57,12 +62,14 @@ import com.example.model.BasketItem
 import com.example.model.InvoiceRecord
 import com.example.model.Product
 import com.example.model.ProductCategory
+import com.example.model.TraderScreen
 import com.example.model.UserRole
 import com.example.model.UserSession
 import com.example.model.WesternFormatters
 import com.example.ui.screens.FinancialReportsScreen
 import com.example.ui.screens.ShiftCloseDialog
 import com.example.ui.theme.SmallTraderTheme
+import com.example.viewmodel.ReadStatus
 import com.example.viewmodel.TraderUiState
 import com.example.viewmodel.TraderViewModel
 import kotlinx.coroutines.CompletableDeferred
@@ -117,6 +124,7 @@ class ShiftCloseRealOkHttpSecurityTest {
     private var reviewDay = "2026-11-23"
     private val drawerB = "01JMB000000000000000000006"
     private var reviewedDrawer: String? = cashAccountId.value
+    private var denyShift = false
 
     private fun summaryBody() = """{
         "company_id":"${companyId.value}","shift_date":"$reviewDay",
@@ -128,7 +136,13 @@ class ShiftCloseRealOkHttpSecurityTest {
 
     private fun summaryClient() = MerchantReadClient(
         object : ReadClientTransport {
-            override fun execute(request: TransportRequest) = TransportResponse(200, body = summaryBody())
+            override fun execute(request: TransportRequest) = when {
+                request.path.endsWith("/home") -> TransportResponse(403, body = "{}")
+                request.path.endsWith("/treasury") -> TransportResponse(200,
+                    body = """{"company_id":"${companyId.value}","cash_accounts":[],"bank_accounts":[]}""")
+                denyShift -> TransportResponse(403, body = "{}")
+                else -> TransportResponse(200, body = summaryBody())
+            }
         }, "https://api.example.com", tokenProvider = MerchantReadTokenProvider { _, _ -> validToken }
     )
 
@@ -151,6 +165,184 @@ class ShiftCloseRealOkHttpSecurityTest {
         val done = CompletableDeferred<Result<ShiftCloseResponse>>()
         closeShift(count, notes) { done.complete(it) }
         return withTimeout(5_000) { done.await() }
+    }
+
+    private fun showReports(vm: TraderViewModel) {
+        vm.navigateTo(TraderScreen.FINANCIAL_REPORTS)
+        composeTestRule.setContent { SmallTraderApp(vm) }
+        composeTestRule.waitUntil(5_000) {
+            vm.uiState.value.readStatus[TraderScreen.FINANCIAL_REPORTS] == ReadStatus.READY
+        }
+        composeTestRule.onNodeWithTag("financial_reports_screen")
+            .performScrollToNode(hasTestTag("open_shift_close_dialog_button"))
+    }
+
+    private fun checkResult(vm: TraderViewModel, text: String) {
+        composeTestRule.waitUntil(5_000) { !vm.uiState.value.isShiftCloseDialogOpen }
+        composeTestRule.onNodeWithTag("shift_close_status_text").assertIsDisplayed()
+            .assert(hasText(text, substring = true))
+            .assert(SemanticsMatcher.expectValue(SemanticsProperties.LiveRegion, LiveRegionMode.Polite))
+        for (secret in listOf(cashAccountId.value, drawerB, "evening", "shiftclose-legacy")) {
+            composeTestRule.onNodeWithText(secret, substring = true).assertDoesNotExist()
+        }
+        assertNull(vm.uiState.value.lastScannedBannerAr)
+        assertNull(vm.uiState.value.lastScannedBannerEn)
+    }
+
+    @Test fun freshCountConfirmedAfterSameDayReassignment() = checkFreshResult(true)
+    @Test fun freshCountAbsentAfterSameDayReassignment() = checkFreshResult(false)
+
+    private fun checkFreshResult(recorded: Boolean) = runBlocking {
+        val repo = ProductionTraderRepository.forTesting(
+            MobileMerchantApiClient(OkHttpTransport(baseOrigin, allowHttpLoopback = true), baseOrigin) { validToken },
+            companyId, actorId, deviceId, authScopeProvider = { validScope }, merchantReadClient = summaryClient()
+        )
+        val vm = TraderViewModel(repo, AppLanguage.EN)
+        try {
+            showReports(vm)
+            composeTestRule.onNodeWithTag("open_shift_close_dialog_button").performClick()
+            composeTestRule.onNodeWithTag("shift_close_counted_cash_input").performTextInput("100.00")
+            val review = vm.uiState.value
+            assertNull(review.activeShiftCloseDraft)
+            assertEquals(cashAccountId, review.shiftCloseReview?.approvedCashAccountId)
+            val key = "shiftclose-${review.draftShiftCloseOperationId}"
+            // Only the follow-up summary changes. The original review is still valid for submission.
+            reviewedDrawer = drawerB
+            reply(if (recorded) receipt(reviewDay, "100.00") else absent(key).replace("\"evening\"", "null"))
+            composeTestRule.onNodeWithTag("confirm_shift_close_button").performClick()
+            checkResult(vm, if (recorded) "Count saved." else "The previous count wasn’t recorded.")
+            assertEquals(drawerB, vm.uiState.value.liveShiftSummary?.approvedCashAccountId?.value)
+            assertNull(vm.uiState.value.shiftCloseSuccessSnapshot)
+            composeTestRule.onNodeWithTag("shift_close_status_text")
+                .assert(hasText("Count date \u20662026-11-23\u2069", substring = true))
+                .assert(hasText("Different from the current drawer", substring = true))
+            composeTestRule.onNodeWithTag("shift_cash_variance_text").assertDoesNotExist()
+            composeTestRule.onNodeWithText("Counted cash", substring = true).assertDoesNotExist()
+            composeTestRule.runOnIdle { vm.setLanguage(AppLanguage.AR) }
+            checkResult(vm, if (recorded) "تم حفظ العدّ." else "لم يُسجّل العدّ السابق.")
+            composeTestRule.onNodeWithTag("shift_close_status_text")
+                .assert(hasText("تاريخ العدّ \u20662026-11-23\u2069", substring = true))
+                .assert(hasText("صندوق مختلف عن الحالي", substring = true))
+
+            reviewDay = "2026-11-24"
+            reviewedDrawer = null
+            repo.refreshShiftSummary().getOrThrow()
+            composeTestRule.waitUntil(5_000) { vm.uiState.value.liveShiftSummary?.shiftDate == reviewDay }
+            checkResult(vm, "تعذّرت مقارنة الصندوقين")
+            composeTestRule.onNodeWithTag("shift_close_status_text")
+                .assert(hasText("تاريخ العدّ \u20662026-11-23\u2069", substring = true))
+            composeTestRule.onNodeWithTag("open_shift_close_dialog_button").assertDoesNotExist()
+            denyShift = true
+            assertTrue(repo.refreshShiftSummary().isFailure)
+            composeTestRule.waitUntil(5_000) { vm.uiState.value.reportAccessDenied }
+            assertNull(vm.uiState.value.countFeedback)
+            composeTestRule.onNodeWithTag("shift_close_status_text").assertDoesNotExist()
+            assertEquals(1, server!!.requestCount)
+        } finally {
+            vm.viewModelScope.cancel()
+            repo.close()
+        }
+    }
+
+    @Test fun reportsShowVerifiedLegacyDateOnReassignedDrawer() = checkLegacyResult(true)
+    @Test fun reportsShowProvenAbsenceOnSameDrawer() = checkLegacyResult(false)
+
+    private fun checkLegacyResult(recorded: Boolean) = runBlocking {
+        val db = OutboxDatabase.buildDatabase(context, dbFile.absolutePath, allowMainThreadQueries = true)
+        val store = RoomMerchantCommandStore(db, cryptoEngine)
+        seedLegacy(store, "100.00", "evening")
+        reviewDay = "2026-11-25"
+        if (recorded) reviewedDrawer = drawerB
+        var scope = validScope
+        val repo = ProductionTraderRepository.forTesting(
+            MobileMerchantApiClient(OkHttpTransport(baseOrigin, allowHttpLoopback = true), baseOrigin) { validToken },
+            companyId, actorId, deviceId, commandStore = store, authScopeProvider = { scope },
+            merchantReadClient = summaryClient()
+        )
+        val vm = TraderViewModel(repo, AppLanguage.EN)
+        try {
+            showReports(vm)
+            val saved = "Saved count date \u20662026-11-23\u2069"
+            val relation = if (recorded) "Different from the current drawer" else "Same as the current drawer"
+            composeTestRule.onNodeWithTag("shift_close_status_text").assert(hasText(saved, substring = true))
+                .assert(hasText(relation, substring = true))
+            composeTestRule.onNodeWithTag("open_shift_close_dialog_button").performClick()
+            composeTestRule.onNodeWithTag("shift_close_recovering_banner").assertIsDisplayed()
+            composeTestRule.onNodeWithTag("shift_close_saved_context").assert(hasText(saved, substring = true))
+                .assert(hasText(relation, substring = true)).assertIsDisplayed()
+            composeTestRule.onNodeWithTag("shift_close_dialog_expected_cash").assertDoesNotExist()
+            composeTestRule.onNodeWithText(cashAccountId.value, substring = true).assertDoesNotExist()
+            composeTestRule.onNodeWithText(drawerB, substring = true).assertDoesNotExist()
+            reply("{}", 503)
+            composeTestRule.onNodeWithTag("confirm_shift_close_button").performClick()
+            composeTestRule.waitUntil(5_000) {
+                composeTestRule.onAllNodesWithText("Count unconfirmed.", substring = true).fetchSemanticsNodes().size == 1
+            }
+            composeTestRule.onNodeWithTag("cancel_shift_close_button").performClick()
+            checkResult(vm, "Count unconfirmed.")
+            composeTestRule.onNodeWithTag("open_shift_close_dialog_button").performScrollTo().performClick()
+            composeTestRule.onNodeWithText("Count unconfirmed.", substring = true).assertDoesNotExist()
+            reply(if (recorded) receipt("2026-11-24", "100.00") else absent("shiftclose-legacy"))
+            composeTestRule.onNodeWithTag("confirm_shift_close_button").performClick()
+            checkResult(vm, if (recorded) "Previous count confirmed." else "The previous count wasn’t recorded.")
+            composeTestRule.onNodeWithTag("shift_close_status_text").assert(hasText(saved, substring = true))
+                .assert(hasText(relation, substring = true))
+            composeTestRule.onNodeWithText("Recorded for \u20662026-11-24\u2069", substring = true)
+                .apply { if (recorded) assertIsDisplayed() else assertDoesNotExist() }
+            composeTestRule.onNodeWithTag("shift_cash_variance_text").assertDoesNotExist()
+            composeTestRule.onNodeWithText("Current shift \u20662026-11-25\u2069").assertExists()
+            composeTestRule.runOnIdle { vm.setLanguage(AppLanguage.AR) }
+            checkResult(vm, if (recorded) "تأكّدنا من تسجيل العدّ السابق." else "لم يُسجّل العدّ السابق.")
+            composeTestRule.onNodeWithTag("shift_close_status_text")
+                .assert(hasText("تاريخ العدّ المحفوظ \u20662026-11-23\u2069", substring = true))
+                .assert(hasText(if (recorded) "صندوق مختلف عن الحالي" else "الصندوق الحالي نفسه", substring = true))
+            if (recorded) composeTestRule.onNodeWithText("سُجّل ليوم \u20662026-11-24\u2069", substring = true)
+                .assertIsDisplayed()
+            assertEquals(2, server!!.requestCount)
+            if (recorded) {
+                scope = validScope.copy(companyId = actorId, generation = 2)
+                composeTestRule.runOnIdle { vm.openShiftCloseDialog(true) }
+                assertTrue(vm.uiState.value.isScopeInvalidated)
+            } else {
+                composeTestRule.runOnIdle { vm.navigateBack() }
+                composeTestRule.runOnIdle { vm.navigateTo(TraderScreen.FINANCIAL_REPORTS) }
+            }
+            assertNull(vm.uiState.value.countFeedback)
+            composeTestRule.onNodeWithText("تاريخ العدّ المحفوظ", substring = true).assertDoesNotExist()
+        } finally {
+            vm.viewModelScope.cancel()
+            repo.close()
+            db.close()
+        }
+    }
+
+    @Test fun dismissedFailureStaysOnReportsUntilAnotherAttempt() {
+        val demo = OfflineDemoTraderRepository()
+        val repo = object : TraderRepository by demo {
+            override fun getCurrentSession() = demo.getCurrentSession().copy(
+                isDemoSession = false, permissions = setOf("reports.financial.view"))
+            override val shiftSummaryFlow = kotlinx.coroutines.flow.MutableStateFlow<ShiftSummaryReportResponse?>(
+                ShiftSummaryReportResponse.fromStrictJson(StrictJsonParser.parseObject(summaryBody())))
+            override suspend fun closeShift(countedCash: BigDecimal, notes: String?, cashAccountId: String?,
+                commandId: String, reviewedShift: LiveShiftSummary?) =
+                Result.failure<ShiftCloseResponse>(IllegalStateException("private diagnostic"))
+        }
+        val vm = TraderViewModel(repo, AppLanguage.EN)
+        try {
+            showReports(vm)
+            composeTestRule.onNodeWithTag("open_shift_close_dialog_button").performClick()
+            composeTestRule.onNodeWithTag("shift_close_counted_cash_input").performTextInput("10")
+            composeTestRule.onNodeWithTag("confirm_shift_close_button").performClick()
+            composeTestRule.waitUntil(5_000) { vm.uiState.value.countFeedback != null }
+            composeTestRule.runOnIdle { vm.navigateBack() }
+            checkResult(vm, "Couldn’t record the count.")
+            composeTestRule.onNodeWithText("private diagnostic", substring = true).assertDoesNotExist()
+            composeTestRule.onNodeWithTag("open_shift_close_dialog_button").performScrollTo().performClick()
+            assertNull(vm.uiState.value.countFeedback)
+            composeTestRule.onNodeWithText("Couldn’t record the count.", substring = true).assertDoesNotExist()
+        } finally {
+            vm.viewModelScope.cancel()
+        }
     }
 
     @Test fun midnightSameDrawerRecorded() = midnight(reassigned = false, recorded = true)
@@ -237,10 +429,12 @@ class ShiftCloseRealOkHttpSecurityTest {
         repo.refreshShiftSummary().getOrThrow()
         val vm = TraderViewModel(repo)
         try {
-            vm.openShiftCloseDialog(true)
+            showReports(vm)
+            composeTestRule.onNodeWithTag("open_shift_close_dialog_button").performClick()
             reviewedDrawer = drawerB
             repo.refreshShiftSummary().getOrThrow()
             assertTrue(vm.confirm("100.00").isFailure)
+            checkResult(vm, "حدّث التقرير وراجع الصندوق قبل إعادة العدّ.")
             assertFalse(repo.isDraftRecovering("shift_close"))
             assertTrue(repo.closeShift(BigDecimal("100.00"), cashAccountId = cashAccountId.value).isFailure)
             reviewedDrawer = null
@@ -440,9 +634,11 @@ class ShiftCloseRealOkHttpSecurityTest {
                 val state = vm.uiState.value
                 assertTrue(state.isShiftCloseRecovering)
                 assertEquals("legacy", state.draftShiftCloseOperationId)
-                assertEquals("لم يصل تأكيد العدّ. تحقّق من العدّ السابق قبل تسجيل عدّ جديد.", state.lastScannedBannerAr)
-                assertEquals("Count unconfirmed. Check the previous count before recording a new one.", state.lastScannedBannerEn)
-                assertEquals(if (lang == AppLanguage.AR) state.lastScannedBannerAr else state.lastScannedBannerEn, state.shiftCloseError)
+                assertNull(state.lastScannedBannerAr)
+                assertNull(state.lastScannedBannerEn)
+                val feedback = checkNotNull(state.countFeedback)
+                assertEquals("لم يصل تأكيد العدّ. تحقّق من العدّ السابق قبل تسجيل عدّ جديد.", feedback.message(AppLanguage.AR))
+                assertEquals("Count unconfirmed. Check the previous count before recording a new one.", feedback.message(AppLanguage.EN))
                 val request = server!!.takeRequest(2, TimeUnit.SECONDS)!!
                 assertEquals(key, request.getHeader("Idempotency-Key"))
                 val fields = StrictJsonParser.parseObject(request.body.readUtf8()).properties
@@ -455,6 +651,21 @@ class ShiftCloseRealOkHttpSecurityTest {
             assertTrue(vm.confirm().isFailure)
             assertFalse(repo.isDraftRecovering("shift_close"))
             assertTrue(repo.closeShift(BigDecimal("100.00")).isFailure)
+            vm.setLanguage(AppLanguage.EN)
+            composeTestRule.setContent {
+                SmallTraderTheme(isRtl = false) { FinancialReportsScreen(vm.uiState.collectAsState().value) }
+            }
+            checkResult(vm, "Drawer comparison unavailable")
+            reply("{}", 403)
+            assertTrue(repo.refreshShiftSummary().isFailure)
+            composeTestRule.waitUntil(5_000) { vm.uiState.value.reportAccessDenied }
+            assertNull(vm.uiState.value.countFeedback)
+            composeTestRule.onNodeWithTag("shift_close_status_text").assertDoesNotExist()
+            reply(summaryBody())
+            repo.refreshShiftSummary().getOrThrow()
+            composeTestRule.waitUntil(5_000) { !vm.uiState.value.reportAccessDenied }
+            composeTestRule.onNodeWithText("Saved count date", substring = true).assertDoesNotExist()
+            assertNull(vm.uiState.value.countFeedback)
         } finally {
             vm.viewModelScope.cancel()
             repo.close()

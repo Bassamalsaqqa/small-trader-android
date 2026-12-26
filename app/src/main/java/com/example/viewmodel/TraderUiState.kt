@@ -36,6 +36,10 @@ import com.example.model.SettlementTarget
 import com.example.model.StockMovement
 import com.example.model.Supplier
 import com.example.model.SupplierPayment
+import com.example.data.mobile.contract.ServerUlid
+import com.example.data.mobile.contract.StrictJsonObject
+import com.example.data.mobile.merchantread.LiveShiftSummary
+import com.example.data.mobile.merchantread.MerchantReadValidationUtils
 import com.example.data.mobile.merchantread.ShiftCloseResponse
 import com.example.model.TraderScreen
 import com.example.model.UserRole
@@ -77,6 +81,63 @@ data class PaymentCheckMessage(val ar: String, val en: String) {
 internal val InvoiceRecord.isServerInvoice: Boolean
     get() = serverInvoiceUlid != null || serverLifecycleStatus != null || serverPaymentStatus != null ||
         outboxStatus.equals("confirmed", ignoreCase = true)
+
+// Transient presentation only. Never retain a completed draft, notes or amounts for feedback.
+class CountFeedback(
+    val outcome: Outcome,
+    val saved: SavedCount? = null,
+    val recordedDate: String? = null
+) {
+    enum class Outcome { VERIFIED, SAVED, ABSENT, STALE, PENDING, FAILED }
+
+    fun message(lang: AppLanguage) = when (outcome) {
+        Outcome.VERIFIED -> lang.tr("تأكّدنا من تسجيل العدّ السابق.", "Previous count confirmed.")
+        Outcome.SAVED -> lang.tr("تم حفظ العدّ. الوردية ما زالت مفتوحة.", "Count saved. The shift is still open.")
+        Outcome.ABSENT -> lang.tr("لم يُسجّل العدّ السابق. راجع الصندوق ثم عدّ النقد من جديد.",
+            "The previous count wasn’t recorded. Review the drawer and count again.")
+        Outcome.STALE -> lang.tr("حدّث التقرير وراجع الصندوق قبل إعادة العدّ.",
+            "Refresh the report and review the drawer before counting again.")
+        Outcome.PENDING -> lang.tr("لم يصل تأكيد العدّ. تحقّق من العدّ السابق قبل تسجيل عدّ جديد.",
+            "Count unconfirmed. Check the previous count before recording a new one.")
+        Outcome.FAILED -> lang.tr("تعذّر تسجيل العدّ. راجع المبلغ وحاول مجددًا.",
+            "Couldn’t record the count. Check the amount and try again.")
+    }
+}
+
+class SavedCount private constructor(
+    val date: String,
+    private val drawer: ServerUlid,
+    private val fromReview: Boolean = false
+) {
+    fun matches(shift: LiveShiftSummary?) = shift != null && shift.shiftDate == date &&
+        shift.approvedCashAccountId == drawer
+
+    fun label(lang: AppLanguage, current: ServerUlid?): String {
+        val relation = when (current) {
+            null -> lang.tr("تعذّرت مقارنة الصندوقين", "Drawer comparison unavailable")
+            drawer -> lang.tr("الصندوق الحالي نفسه", "Same as the current drawer")
+            else -> lang.tr("صندوق مختلف عن الحالي", "Different from the current drawer")
+        }
+        val heading = if (fromReview) lang.tr("تاريخ العدّ", "Count date")
+            else lang.tr("تاريخ العدّ المحفوظ", "Saved count date")
+        return "$heading \u2066$date\u2069\n$relation"
+    }
+
+    companion object {
+        fun reviewed(shift: LiveShiftSummary) = shift.approvedCashAccountId?.let {
+            SavedCount(shift.shiftDate, it, fromReview = true)
+        }
+
+        fun from(draft: StrictJsonObject?): SavedCount? {
+            if (draft == null) return null
+            return runCatching {
+                val date = draft.require("shift_date").asString()
+                MerchantReadValidationUtils.validateDateString(date, "shift_date")
+                SavedCount(date, MerchantReadValidationUtils.requireUlid(draft, "cash_account_id"))
+            }.getOrNull()
+        }
+    }
+}
 
 data class TraderUiState(
     // Mobile V1 Merchant Live Read Authoritative Projections
@@ -216,6 +277,7 @@ data class TraderUiState(
     val isShiftCloseSubmitting: Boolean = false,
     val shiftCloseReview: com.example.data.mobile.merchantread.LiveShiftSummary? = null,
     val shiftCloseError: String? = null,
+    val countFeedback: CountFeedback? = null,
     val shiftCloseSuccessSnapshot: ShiftCloseResponse? = null,
     val shiftCloseCountedCashInput: String = "",
     val shiftCloseNotesInput: String = "",

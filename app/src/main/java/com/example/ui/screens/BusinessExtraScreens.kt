@@ -77,7 +77,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -1114,7 +1116,7 @@ fun ShiftCloseDialog(
     val isSubmitting = state.isShiftCloseSubmitting
     val isRecovering = state.isShiftCloseRecovering
     val isReadOnly = isSubmitting || isRecovering
-    val serverError = state.shiftCloseError
+    val serverError = state.shiftCloseError ?: state.countFeedback?.message(lang)
     val isDemo = state.currentSession.isDemoSession
 
     val original = state.activeShiftCloseDraft.takeIf { isRecovering }
@@ -1202,6 +1204,10 @@ fun ShiftCloseDialog(
                                 color = MaterialTheme.colorScheme.onTertiaryContainer
                             )
                         }
+                    }
+                    state.savedCountLabel()?.let { label ->
+                        Text(label, Modifier.testTag("shift_close_saved_context"),
+                            style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
                     }
                 }
 
@@ -1310,6 +1316,7 @@ fun ShiftCloseDialog(
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("shift_close_dialog_error")
+                            .semantics { liveRegion = LiveRegionMode.Polite }
                     ) {
                         Row(
                             modifier = Modifier.padding(10.dp),

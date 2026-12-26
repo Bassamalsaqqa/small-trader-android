@@ -9,6 +9,7 @@ import com.example.ui.navigation.canVerifyPayment
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.CurrentAuthScope
+import com.example.viewmodel.CountFeedback.Outcome
 import com.example.data.mobile.merchantread.LiveCustomerStatement
 import com.example.data.HeldSaleRetry
 import com.example.data.OfflineDemoTraderRepository
@@ -428,6 +429,7 @@ class TraderViewModel(
                 isShiftCloseDialogOpen = false,
                 isShiftCloseSubmitting = false,
                 activeShiftCloseDraft = null,
+                countFeedback = null,
                 shiftCloseError = null,
                 shiftCloseCountedCashInput = "",
                 shiftCloseNotesInput = "",
@@ -864,6 +866,12 @@ class TraderViewModel(
                 liveHomeMetrics = state.liveHomeMetrics.takeIf { state.currentSession == user },
                 isShiftCloseDialogOpen = state.isShiftCloseDialogOpen && state.currentSession == user,
                 isShiftCloseSubmitting = state.isShiftCloseSubmitting && state.currentSession == user,
+                countFeedback = state.countFeedback.takeIf { state.currentSession == user },
+                activeShiftCloseDraft = state.activeShiftCloseDraft.takeIf { state.currentSession == user },
+                isShiftCloseRecovering = state.isShiftCloseRecovering && state.currentSession == user,
+                shiftCloseCountedCashInput = if (state.currentSession == user) state.shiftCloseCountedCashInput else "",
+                shiftCloseNotesInput = if (state.currentSession == user) state.shiftCloseNotesInput else "",
+                shiftCloseError = state.shiftCloseError.takeIf { state.currentSession == user },
                 shiftCloseReview = state.shiftCloseReview.takeIf { state.currentSession == user },
                 liveShiftSummary = state.liveShiftSummary.takeIf { state.currentSession == user },
                 liveTreasurySummary = state.liveTreasurySummary.takeIf { state.currentSession == user },
@@ -1143,6 +1151,7 @@ class TraderViewModel(
                 }
                 state.copy(
                     currentScreen = target,
+                    countFeedback = null,
                     // A fresh visit needs a fresh first page. Back from a receipt
                     // keeps the pages, filter and position already under review.
                     readStatus = if (target == TraderScreen.INVOICES_HISTORY &&
@@ -1223,6 +1232,7 @@ class TraderViewModel(
         _uiState.update { state ->
             state.copy(
                 currentScreen = previous,
+                countFeedback = null,
                 searchQuery = when (previous) {
                     TraderScreen.NEW_SALE -> state.saleSearchQuery
                     TraderScreen.PRODUCTS_CATALOG -> state.inventorySearchQuery
@@ -1403,12 +1413,26 @@ class TraderViewModel(
             }
         }
         viewModelScope.launch {
-            productionRepository?.reportAccess?.collect { access ->
+            val live = productionRepository ?: return@launch
+            var revision = live.reportAccess.value.revision
+            live.reportAccess.collect { access ->
                 if (!ensureActiveScope()) return@collect
+                // StateFlow can conflate a denial with a subsequent successful read.
+                val changed = access.revision != revision
+                revision = access.revision
+                val restore = !access.denied && _uiState.value.reportAccessDenied &&
+                    _uiState.value.isShiftCloseRecovering
+                val draft = if (restore) live.getActiveDraftPayload("shift_close") else null
                 _uiState.update { current ->
-                    if (!access.denied) current.copy(reportAccessDenied = false)
-                    else current.copy(
+                    if (!access.denied) current.copy(
+                        reportAccessDenied = false,
+                        countFeedback = current.countFeedback.takeUnless { changed },
+                        isShiftCloseDialogOpen = current.isShiftCloseDialogOpen && !changed,
+                        activeShiftCloseDraft = if (restore && current.currentSession == initialSession) draft
+                            else current.activeShiftCloseDraft
+                    ) else current.copy(
                         reportAccessDenied = true,
+                        countFeedback = null,
                         liveShiftSummary = null,
                         shiftCloseReview = null,
                         liveTreasurySummary = null,
@@ -7216,9 +7240,12 @@ class TraderViewModel(
         }
     }
 
+    private fun TraderUiState.canAccessCount() = !isScopeInvalidated && !reportAccessDenied &&
+        currentSession.canViewReports() && (productionRepository == null || currentSession == initialSession)
+
     fun openShiftCloseDialog(open: Boolean) {
         if (open) {
-            if (!ensureActiveScope() || reportsDenied || !_uiState.value.currentSession.canViewReports()) return
+            if (!ensureActiveScope() || reportsDenied || !_uiState.value.canAccessCount()) return
             val draftId = repository.getDraftOperationId("shift_close")
             val payload = repository.getActiveDraftPayload("shift_close")
             val isRecovering = repository.isDraftRecovering("shift_close")
@@ -7243,6 +7270,7 @@ class TraderViewModel(
                 }
                 current.copy(
                     isShiftCloseDialogOpen = true,
+                    countFeedback = null,
                     shiftCloseReview = review,
                     draftShiftCloseOperationId = draftId,
                     activeShiftCloseDraft = payload,
@@ -7266,14 +7294,14 @@ class TraderViewModel(
         if (_uiState.value.isShiftCloseRecovering) return
         val sanitized = WesternFormatters.decimalEdit(text)
         _uiState.update {
-            it.copy(shiftCloseCountedCashInput = sanitized, shiftCloseError = null)
+            it.copy(shiftCloseCountedCashInput = sanitized, shiftCloseError = null, countFeedback = null)
         }
     }
 
     fun updateShiftCloseNotes(text: String) {
         if (_uiState.value.isShiftCloseRecovering) return
         _uiState.update {
-            it.copy(shiftCloseNotesInput = text)
+            it.copy(shiftCloseNotesInput = text, countFeedback = null)
         }
     }
 
@@ -7285,7 +7313,7 @@ class TraderViewModel(
     ) {
         val current = _uiState.value
         val reportRevision = productionRepository?.reportAccess?.value?.revision
-        if (!ensureActiveScope() || reportsDenied || !current.currentSession.canViewReports()) {
+        if (!ensureActiveScope() || reportsDenied || !current.canAccessCount()) {
             onComplete?.invoke(Result.failure(SecurityException("Financial report access denied")))
             return
         }
@@ -7364,6 +7392,7 @@ class TraderViewModel(
         _uiState.update {
             it.copy(
                 isShiftCloseSubmitting = true,
+                countFeedback = null,
                 shiftCloseError = null,
                 draftShiftCloseOperationId = effectiveCommandId,
                 shiftCloseCountedCashInput = rawCount,
@@ -7372,11 +7401,12 @@ class TraderViewModel(
         }
 
         viewModelScope.launch(Dispatchers.IO) {
+            val submittedReview = current.shiftCloseReview.takeUnless { isRecovering || current.isShiftCloseRecovering }
             val result = repository.closeShift(
                 countedCash = parsed,
                 notes = effectiveNotes,
                 commandId = effectiveCommandId,
-                reviewedShift = current.shiftCloseReview.takeUnless { isRecovering || current.isShiftCloseRecovering }
+                reviewedShift = submittedReview
             )
             // A denial can arrive during the POST or its follow-up summary read.
             if (!ensureActiveScope() || _uiState.value.currentSession != current.currentSession) return@launch
@@ -7386,20 +7416,38 @@ class TraderViewModel(
                 onComplete?.invoke(Result.failure(SecurityException("Financial report access changed")))
                 return@launch
             }
+            fun TraderUiState.stillAuthorized() = isShiftCloseSubmitting && canAccessCount() &&
+                currentSession == current.currentSession && repository.isScopeActive() && !reportsDenied &&
+                reportRevision == productionRepository?.reportAccess?.value?.revision
             val error = result.exceptionOrNull()
             val absent = error is ProductionTraderRepository.CountNotRecorded
             val stale = error is ProductionTraderRepository.ShiftReviewChanged
             if (result.isSuccess || absent || stale) {
                 val nextDraftId = repository.getDraftOperationId("shift_close")
                 val visible = repository.shiftCloseSuccessFlow.value
+                val outcome = when {
+                    absent -> Outcome.ABSENT
+                    stale -> Outcome.STALE
+                    isRecovering -> Outcome.VERIFIED
+                    else -> Outcome.SAVED
+                }
+                // A fresh submission has no saved draft yet. The follow-up summary may already be for another drawer.
+                val freshReview = submittedReview?.takeIf { !stale && activePayload == null }
+                val original = if (freshReview != null) SavedCount.reviewed(freshReview) else SavedCount.from(activePayload)
+                val feedback = CountFeedback(outcome, original, result.getOrNull()?.shiftDate)
                 _uiState.update {
+                    if (!it.stillAuthorized()) return@update it.copy(isShiftCloseSubmitting = false)
                     it.copy(
+                        countFeedback = if (it.currentScreen == current.currentScreen) feedback else null,
                         isShiftCloseSubmitting = false,
                         isShiftCloseDialogOpen = false,
                         isShiftCloseRecovering = false,
                         activeShiftCloseDraft = null,
                         shiftCloseReview = null,
                         draftShiftCloseOperationId = nextDraftId,
+                        // Publish the latest comparison with the result even if the summary collector is still queued.
+                        liveShiftSummary = if (freshReview == null) it.liveShiftSummary else repository.shiftSummaryFlow.value
+                            ?.let(com.example.data.mobile.merchantread.MerchantReadAdapter::toLiveShiftSummary),
                         shiftCloseSuccessSnapshot = visible,
                         shiftClosedTimestamp = visible?.takeIf { it.isShiftClosed }?.effectiveTimestamp,
                         shiftObservedTimestamp = visible?.effectiveTimestamp,
@@ -7408,34 +7456,22 @@ class TraderViewModel(
                         shiftCloseError = null
                     )
                 }
-                when {
-                    absent -> showBanner(
-                        "لم يُسجّل العدّ السابق. راجع الصندوق ثم عدّ النقد من جديد.",
-                        "The previous count wasn’t recorded. Review the drawer and count again.", isError = true)
-                    stale -> showBanner(
-                        "حدّث التقرير وراجع الصندوق قبل إعادة العدّ.",
-                        "Refresh the report and review the drawer before counting again.", isError = true)
-                    isRecovering -> showBanner("تأكّدنا من تسجيل العدّ السابق.", "Previous count confirmed.")
-                    else -> showBanner("تم حفظ العدّ. الوردية ما زالت مفتوحة.", "Count saved. The shift is still open.")
-                }
             } else {
                 val pending = repository.isDraftRecovering("shift_close")
                 val draft = repository.getActiveDraftPayload("shift_close")
-                val ar = if (pending) "لم يصل تأكيد العدّ. تحقّق من العدّ السابق قبل تسجيل عدّ جديد."
-                    else "تعذّر تسجيل العدّ. راجع المبلغ وحاول مجددًا."
-                val en = if (pending) "Count unconfirmed. Check the previous count before recording a new one."
-                    else "Couldn’t record the count. Check the amount and try again."
+                val feedback = CountFeedback(if (pending) Outcome.PENDING else Outcome.FAILED)
                 _uiState.update {
+                    if (!it.stillAuthorized()) return@update it.copy(isShiftCloseSubmitting = false)
                     it.copy(
+                        countFeedback = if (it.currentScreen == current.currentScreen) feedback else null,
                         isShiftCloseSubmitting = false,
                         isShiftCloseRecovering = pending,
                         activeShiftCloseDraft = draft,
                         shiftCloseCountedCashInput = draft?.get("counted_cash")?.asString() ?: it.shiftCloseCountedCashInput,
                         shiftCloseNotesInput = if (pending) draft?.get("notes")?.asString().orEmpty() else it.shiftCloseNotesInput,
-                        shiftCloseError = it.language.tr(ar, en)
+                        shiftCloseError = null
                     )
                 }
-                showBanner(ar, en, isError = true)
             }
             onComplete?.invoke(result)
         }
@@ -7454,6 +7490,7 @@ class TraderViewModel(
                 activeShiftCloseDraft = null,
                 shiftCloseCountedCashInput = "",
                 shiftCloseNotesInput = "",
+                countFeedback = null,
                 shiftCloseSuccessSnapshot = null,
                 shiftClosedTimestamp = null,
                 isShiftClosedPreview = false,
