@@ -1,0 +1,50 @@
+package com.example.data
+
+import com.example.data.mobile.contract.MoneyAmount
+import com.example.data.mobile.contract.v2.PaymentDecimalConsistency
+import java.math.BigDecimal
+
+/** Local admission for new sales. The server still authorizes each execution. */
+internal enum class SaleBlock(val ar: String, val en: String) {
+    POST(
+        "لا يمكنك ترحيل المبيعات. لا تقبض نقدًا واطلب مساعدة المدير.",
+        "You cannot post sales. Do not collect cash. Ask a manager."
+    ),
+    RECEIPT(
+        "لا تقبض نقدًا. اطلب من المدير صلاحية تسجيل الدفعات وتخصيصها.",
+        "Do not collect cash. Ask a manager for permission to record and allocate receipts."
+    ),
+    OFFLINE(
+        "لا يمكنك تسجيل البيع دون اتصال. اتصل بالإنترنت وراجع الصلاحيات مع المدير.",
+        "Offline sale unavailable. Reconnect and check permissions with a manager."
+    ),
+    LIMIT(
+        "تجاوز الإجمالي الحد الأقصى للفاتورة. قلّل الكميات قبل الدفع.",
+        "The invoice total is too large. Reduce quantities before payment."
+    ),
+    TOTAL(
+        "الإجمالي غير صالح. راجع الكميات والأسعار قبل الدفع.",
+        "Invalid invoice total. Check quantities and prices before payment."
+    );
+
+    fun exception(): Exception {
+        val message = "$ar | $en"
+        return if (this == TOTAL || this == LIMIT) IllegalArgumentException(message) else SecurityException(message)
+    }
+
+    companion object {
+        fun invalidTotal(amount: BigDecimal, precision: Int): SaleBlock? = when {
+            amount > MoneyAmount.MAX_MAGNITUDE -> LIMIT
+            !PaymentDecimalConsistency.fitsSaleTotal(amount, precision) -> TOTAL
+            else -> null
+        }
+
+        fun missingGrant(grants: Set<String>, paid: Boolean, offline: Boolean = false): SaleBlock? = when {
+            "sales.invoice.create" !in grants || "sales.invoice.post" !in grants -> POST
+            paid && ("money.receipt.create" !in grants || "money.receipt.allocate" !in grants) -> RECEIPT
+            // Offline lease admission also authorizes general lookup. Online own-event checks do not.
+            offline && (!paid || "sales.invoice.view" !in grants || "money.receipt.view" !in grants) -> OFFLINE
+            else -> null
+        }
+    }
+}

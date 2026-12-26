@@ -21,6 +21,7 @@ import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.mobile.client.MobileMerchantApiClient
 import com.example.data.mobile.contract.ClientUuid
+import com.example.data.mobile.contract.MoneyAmount
 import com.example.data.mobile.contract.CanonicalJsonSerializer
 import com.example.data.mobile.contract.ServerUlid
 import com.example.data.mobile.contract.StrictJsonObject
@@ -2122,6 +2123,7 @@ class ShiftCloseRealOkHttpSecurityTest {
             authScopeProvider = { validScope },
             baseCurrency = "ILS",
             currencyMinorUnits = 2,
+            permissions = setOf("sales.invoice.create", "sales.invoice.post", "money.receipt.create", "money.receipt.allocate"),
             outboxRepository = outboxRepo
         )
 
@@ -2200,6 +2202,7 @@ class ShiftCloseRealOkHttpSecurityTest {
             ): SyncSubmitOutcome {
                 return SyncSubmitOutcome.Posted(
                     ServerSaleAck(
+                        grandTotal = MoneyAmount.of(20),
                         companyId = companyId,
                         clientEventId = clientEventId,
                         payloadDigest = payloadDigest,
@@ -2225,6 +2228,7 @@ class ShiftCloseRealOkHttpSecurityTest {
             authScopeProvider = { validScope },
             baseCurrency = "ILS",
             currencyMinorUnits = 2,
+            permissions = setOf("sales.invoice.create", "sales.invoice.post", "money.receipt.create", "money.receipt.allocate"),
             outboxRepository = outboxRepo,
             saleSyncGateway = testGateway
         )

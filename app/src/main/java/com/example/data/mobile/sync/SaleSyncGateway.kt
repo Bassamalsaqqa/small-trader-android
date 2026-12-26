@@ -1,7 +1,9 @@
 package com.example.data.mobile.sync
 
 import com.example.data.mobile.contract.ClientUuid
+import com.example.data.mobile.contract.MoneyAmount
 import com.example.data.mobile.contract.PayloadDigest
+import com.example.data.mobile.contract.SalesLineCalculator
 import com.example.data.mobile.contract.ServerUlid
 import com.example.data.mobile.contract.v2.OnlineSaleIntentProfile
 
@@ -25,11 +27,29 @@ data class ServerSaleAck(
     val invoiceUlid: ServerUlid,
     val paymentUlid: ServerUlid?,
     val serverAcknowledgedAt: String,
+    val grandTotal: MoneyAmount,
     val invoiceNumber: String? = null,
     val paymentReceiptNumber: String? = null
 ) {
     override fun toString(): String {
         return "ServerSaleAck(companyId=$companyId, clientEventId=$clientEventId, payloadDigest=$payloadDigest, invoiceUlid=$invoiceUlid, paymentUlid=$paymentUlid, serverAcknowledgedAt='$serverAcknowledgedAt', invoiceNumber=$invoiceNumber, paymentReceiptNumber=$paymentReceiptNumber)"
+    }
+}
+
+/** Only retained terms participate in confirmation. No catalog or current currency lookups. */
+internal fun OnlineSaleIntentProfile.matchesOfficialTotal(total: MoneyAmount): Boolean {
+    val calculated = lines.sumOf { line ->
+        SalesLineCalculator.preview(
+            line.quantity, line.unitPrice, line.taxRate, line.taxInclusive, currencyMinorUnits
+        ).lineTotal
+    }
+    if (total.value.signum() <= 0 || total.value.compareTo(calculated) != 0) return false
+    val paid = payment.amount.value
+    return when (payment.settlementMode) {
+        "full" -> paid.compareTo(calculated) == 0
+        "partial" -> paid.signum() > 0 && paid < calculated
+        "unpaid" -> paid.signum() == 0
+        else -> false
     }
 }
 

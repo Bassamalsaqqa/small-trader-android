@@ -110,7 +110,10 @@ class DraftRevalidationRegressionTest {
         }
     }
 
+    private val checkoutGrants = setOf("sales.invoice.create", "sales.invoice.post", "money.receipt.create", "money.receipt.allocate")
+
     private fun createProdRepo(
+        checkout: Boolean = false,
         generationProvider: () -> Long? = { 1L },
         bootstrapTaxes: List<BootstrapTax> = emptyList()
     ): ProductionTraderRepository {
@@ -123,6 +126,7 @@ class DraftRevalidationRegressionTest {
             deviceId = deviceId,
             warehouseId = warehouseId,
             bootstrapTaxes = bootstrapTaxes,
+            permissions = if (checkout) checkoutGrants else setOf("sales.invoice.create"),
             authScopeProvider = {
                 val gen = generationProvider() ?: return@forTesting null
                 CurrentAuthScope(
@@ -579,13 +583,13 @@ class DraftRevalidationRegressionTest {
             actorId = actorId,
             deviceId = deviceId,
             warehouseId = warehouseId,
-            permissions = setOf("sales.invoice.create")
+            permissions = checkoutGrants
         )
         try {
             val sellingVm = TraderViewModel(seller)
             val selling = stateFlow(sellingVm)
             assertFalse(selling.value.currentSession.isDemoSession)
-            assertEquals(setOf("sales.invoice.create"), selling.value.currentSession.permissions)
+            assertEquals(checkoutGrants, selling.value.currentSession.permissions)
             assertFalse(selling.value.currentSession.canReadCustomers())
             selling.value = selling.value.copy(savedDrafts = listOf(retained))
             enqueueOffPageLookup()
@@ -1045,7 +1049,7 @@ class DraftRevalidationRegressionTest {
             )
         )
 
-        val vm = TraderViewModel(createProdRepo())
+        val vm = TraderViewModel(createProdRepo(checkout = true))
         vm.setLanguage(AppLanguage.EN)
         val flow = stateFlow(vm)
         val pLow = sampleProdProduct(lowId, price = BigDecimal("12.00"), stock = BigDecimal("10"))
@@ -1313,7 +1317,7 @@ class DraftRevalidationRegressionTest {
 
         // 1. Stale/unknown cached stock AND stale retained warehouseAvailabilityByProduct on an ORDINARY sale
         //    (when NOT in recovery) must NEVER block checkout.
-        val vm = TraderViewModel(createProdRepo())
+        val vm = TraderViewModel(createProdRepo(checkout = true))
         vm.setLanguage(AppLanguage.EN)
         val flow = stateFlow(vm)
         val staleCachedLine = BasketItem(
@@ -1549,7 +1553,7 @@ class DraftRevalidationRegressionTest {
         val kgId = ids[0]
         val subUnitId = ids[1]
 
-        val vm = TraderViewModel(createProdRepo())
+        val vm = TraderViewModel(createProdRepo(checkout = true))
         val flow = stateFlow(vm)
         val kgProd = sampleProdProduct(kgId, price = BigDecimal("10.00"), stock = BigDecimal("1.25")).copy(
             unitAr = "كغم",
@@ -1722,7 +1726,7 @@ class DraftRevalidationRegressionTest {
             )
         )
         var currentWh = warehouseId.value
-        val baseProdRepo = createProdRepo()
+        val baseProdRepo = createProdRepo(checkout = true)
         val scopedRepo = object : TraderRepository by baseProdRepo {
             override fun activeWarehouseId(): String? = currentWh
         }
@@ -1834,7 +1838,7 @@ class DraftRevalidationRegressionTest {
     @Config(sdk = [35], qualifiers = "ar-rEG-w320dp-h640dp-mdpi")
     fun invoiceReviewScreen_narrow320dp_shortageStatusAndReduceActionSpanFullWidthInArAndEn() {
         val id = validUlidList(1).single()
-        val vm = TraderViewModel(createProdRepo())
+        val vm = TraderViewModel(createProdRepo(checkout = true))
         val flow = stateFlow(vm)
         val kgProd = sampleProdProduct(id, price = BigDecimal("10.00"), stock = BigDecimal("1.25")).copy(
             unitAr = "كغم",

@@ -75,7 +75,7 @@ class MerchantCheckoutPrecisionAndSafetyRegressionTest {
         )
         val state = TraderUiState(language = language)
         return state.copy(
-            currentSession = state.currentSession.copy(isDemoSession = false, permissions = setOf("customers.view")),
+            currentSession = state.currentSession.copy(isDemoSession = false, permissions = setOf("sales.invoice.create", "sales.invoice.post", "money.receipt.create", "money.receipt.allocate") + "customers.view"),
             customers = listOf(first, second), selectedCustomerId = second.id,
             basket = listOf(BasketItem(product, 1)), cashInputText = "40.25"
         )

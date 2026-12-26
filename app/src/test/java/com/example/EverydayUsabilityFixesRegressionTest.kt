@@ -614,7 +614,7 @@ class EverydayUsabilityFixesRegressionTest {
             saleCurrencyMinorUnits = 3
         )
         val jodState = TraderUiState(
-            currentSession = productionSession(),
+            currentSession = productionSession(permissions = setOf("sales.invoice.create", "sales.invoice.post", "money.receipt.create", "money.receipt.allocate") + "customers.view"),
             businessInfo = BusinessInfo(defaultCurrency = "JOD", defaultCurrencyMinorUnits = 3),
             customers = listOf(jodCustomer),
             selectedCustomerId = jodCustomer.id,

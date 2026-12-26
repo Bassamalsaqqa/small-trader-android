@@ -344,9 +344,11 @@ data class BasketItem(
         get() = taxRateExact != null && (taxRateId != null ||
             (taxRateExact.signum() == 0 && !isTaxInclusive))
 
-    fun calculateLine(minorUnits: Int): SalesLineCalculator.CalculationResult {
+    fun calculateLine(minorUnits: Int): SalesLineCalculator.CalculationResult = previewLine(minorUnits).toContract()
+
+    internal fun previewLine(minorUnits: Int): SalesLineCalculator.Preview {
         require(hasResolvedTax) { "Select a tax treatment for each item" }
-        return SalesLineCalculator.calculate(
+        return SalesLineCalculator.preview(
             quantity = PositiveDecimalQuantity(quantity.stripTrailingZeros()),
             unitPrice = MoneyAmount(unitPriceExact.stripTrailingZeros().toPlainString()),
             taxPercentage = TaxPercentage.fromString(requireNotNull(taxRateExact).stripTrailingZeros().toPlainString()),
@@ -359,7 +361,7 @@ data class BasketItem(
         get() {
             if (precomputedLineTotalExact != null) return precomputedLineTotalExact
             val minorUnits = product.saleCurrencyMinorUnits?.takeIf { it in 0..6 }
-            if (minorUnits != null && hasResolvedTax) return calculateLine(minorUnits).lineTotal.value
+            if (minorUnits != null && hasResolvedTax) return previewLine(minorUnits).lineTotal
 
             val subtotal = quantity.multiply(unitPriceExact)
             if (taxRateId == null || isTaxInclusive) return subtotal

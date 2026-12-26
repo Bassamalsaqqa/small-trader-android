@@ -3,6 +3,7 @@ package com.example.viewmodel
 import com.example.data.PurchaseHistoryStatus
 import com.example.data.mobile.offline.OfflineQueueSummary
 import com.example.data.mobile.contract.v2.OfflineSaleLease
+import com.example.data.SaleBlock
 import com.example.data.mobile.contract.v2.PaymentDecimalConsistency
 import com.example.data.mobile.readclient.BootstrapTax
 import com.example.ui.navigation.TraderNavigationPolicy
@@ -593,6 +594,25 @@ data class TraderUiState(
      */
     val hasUnresolvedSaleTax: Boolean
         get() = basket.any { it.product.saleCurrencyMinorUnits != null && !it.hasResolvedTax }
+
+    internal fun saleBlock(paid: Boolean): SaleBlock? {
+        if (currentSession.isDemoSession || isPaymentUnverifiedHold) return null
+        SaleBlock.missingGrant(currentSession.permissions.orEmpty(), paid, isNetworkOffline)?.let { return it }
+        if (basket.isEmpty()) return null
+        return SaleBlock.invalidTotal(basketNetTotalExact, businessInfo.defaultCurrencyMinorUnits)
+    }
+
+    internal val canChooseCredit: Boolean
+        get() = currentSession.canReadCustomers() && saleBlock(paid = false) == null
+
+    internal val checkoutBlock: SaleBlock?
+        get() = saleBlock(paid = true)?.takeUnless { canChooseCredit }
+
+    internal fun cashFractionAdvice(lang: AppLanguage) = if (canChooseCredit) {
+        lang.tr("اختر البيع الآجل أو عدّل السلة.", "Select credit sale or adjust the basket.")
+    } else {
+        lang.tr("عدّل السلة قبل قبض النقد.", "Adjust the basket before taking cash.")
+    }
 
     internal val cashTotalFitsPrecision: Boolean
         get() = PaymentDecimalConsistency.fitsCashEntry(basketNetTotalExact, businessInfo.defaultCurrencyMinorUnits)

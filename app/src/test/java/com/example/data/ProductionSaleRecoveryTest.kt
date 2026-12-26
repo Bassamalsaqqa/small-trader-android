@@ -89,7 +89,7 @@ class ProductionSaleRecoveryTest {
         withDatabase(file) { db ->
             val outbox = outbox(db)
             var online = false
-            val repo = repository(server, outbox, online = { online })
+            val repo = repository(server, outbox, online = { online }, grants = saleGrants + "customers.view")
             val vm = TraderViewModel(repo)
             val customerId = id('C').value
             fun detail(balance: String, exactLimit: String) = json("""
@@ -162,7 +162,7 @@ class ProductionSaleRecoveryTest {
             OutboxRepositoryImpl(db, clock = { now }, payloadCipher = OutboxPayloadCipher(crypto))
         val eventId = ClientUuid.random()
         val digest = withDatabase(file) { db ->
-            val repo = repository(server, timedOutbox(db))
+            val repo = repository(server, timedOutbox(db), grants = saleGrants)
             try {
                 server.enqueue(json(catalog(null, "10.00")))
                 runBlocking { repo.refreshProducts().getOrThrow() }
@@ -291,7 +291,7 @@ class ProductionSaleRecoveryTest {
     @Test
     fun mixedBasketRejectsAnUnavailablePriceBeforeCaptureButAllowsConfiguredZero() = withFixture { server, file ->
         withDatabase(file) { db ->
-            val repo = repository(server, outbox(db))
+            val repo = repository(server, outbox(db), grants = saleGrants + "customers.view")
             try {
                 server.enqueue(json(catalog(null, "10.00")))
                 runBlocking { repo.refreshProducts().getOrThrow() }
@@ -367,7 +367,7 @@ class ProductionSaleRecoveryTest {
         for (postedBeforeSubmit in listOf(false, true)) withFixture { server, file ->
             withDatabase(file) { db ->
                 val outbox = outbox(db)
-                val repo = repository(server, outbox)
+                val repo = repository(server, outbox, grants = saleGrants)
                 val vm = TraderViewModel(repo)
                 try {
                     await(vm) { !it.isPaymentUnverifiedHold }
@@ -413,7 +413,7 @@ class ProductionSaleRecoveryTest {
     fun lostAcknowledgementRestoresSameSaleAndRequiresVerifiedGet() = withFixture { server, file ->
         val (eventId, digest, statusPath) = withDatabase(file) { db ->
             val outbox = outbox(db)
-            val repo = repository(server, outbox)
+            val repo = repository(server, outbox, grants = saleGrants)
             val vm = TraderViewModel(repo)
             try {
                 await(vm) { !it.isPaymentUnverifiedHold }
@@ -577,7 +577,7 @@ class ProductionSaleRecoveryTest {
         for ((precision, subtotal) in subtotals) withFixture { server, file ->
             withDatabase(file) { db ->
                 val outbox = outbox(db)
-                val repo = repository(server, outbox, precision)
+                val repo = repository(server, outbox, precision, grants = setOf("sales.invoice.create", "sales.invoice.post", "customers.view"))
                 try {
                     fun load(tax: BootstrapTax?): BasketItem {
                         server.enqueue(json(catalog(tax)))
@@ -671,7 +671,7 @@ class ProductionSaleRecoveryTest {
             val eventId = ClientUuid.random()
             withDatabase(file) { db1 ->
                 val outbox1 = outbox(db1)
-                val repo1 = repository(server, outbox1, precision = 3, baseCurrency = "JOD")
+                val repo1 = repository(server, outbox1, precision = 3, baseCurrency = "JOD", grants = saleGrants)
                 try {
                     server.enqueue(json(catalog(inclusive, "9.830")))
                     runBlocking { repo1.refreshProducts() }.getOrThrow()
@@ -738,7 +738,7 @@ class ProductionSaleRecoveryTest {
             val eventId = ClientUuid.random()
             val (origBytes, origDigest) = withDatabase(file) { db1 ->
                 val outbox1 = outbox(db1)
-                val repo1 = repository(server, outbox1, precision = 3, baseCurrency = "JOD")
+                val repo1 = repository(server, outbox1, precision = 3, baseCurrency = "JOD", grants = saleGrants)
                 try {
                     server.enqueue(json(catalog(inclusive, "9.833")))
                     runBlocking { repo1.refreshProducts() }.getOrThrow()
@@ -802,6 +802,86 @@ class ProductionSaleRecoveryTest {
             }
         }
     }
+
+    @Test
+    fun newSaleChecksModeGrantsAndExactGrandTotalBeforeCaptureWithoutBlockingRetainedIntent() =
+        withFixture { server, file ->
+            withDatabase(file) { db ->
+                val storage = outbox(db)
+                val invoiceOnly = setOf("sales.invoice.create", "sales.invoice.post")
+                val loader = repository(server, storage, grants = setOf("inventory.stock.view"))
+                val item = try {
+                    server.enqueue(json(catalog(null, "10.00")))
+                    runBlocking { loader.refreshProducts().getOrThrow() }
+                    take(server)
+                    loader.getProducts().single().copy(taxRateExact = BigDecimal.ZERO, taxRateId = null)
+                } finally { loader.close() }
+
+                fun sale(amounts: List<String>, cash: String): InvoiceRecord {
+                    val total = amounts.sumOf { BigDecimal(it) }
+                    val tender = BigDecimal(cash)
+                    val event = ClientUuid.random().value
+                    return InvoiceRecord(
+                        id = event, invoiceNumber = 1, timestamp = "2026-12-02T08:00:00Z",
+                        items = amounts.map { BasketItem(item.copy(priceExact = BigDecimal(it)), 1) },
+                        subtotalExact = total, discountExact = BigDecimal.ZERO, netTotalExact = total,
+                        cashReceivedExact = tender, changeReturnedExact = BigDecimal.ZERO,
+                        remainingDebitExact = total - tender, customerNote = "", customerId = id('K').value,
+                        cashierNameAr = "", cashierNameEn = "", isPaidInFull = tender.compareTo(total) == 0,
+                        clientEventId = event
+                    )
+                }
+
+                fun submit(grants: Set<String>, record: InvoiceRecord, precision: Int = 2): Result<InvoiceRecord> {
+                    val repo = repository(server, storage, precision = precision, grants = grants)
+                    return try { runBlocking { repo.recordSale(record) } } finally { repo.close() }
+                }
+
+                for (missing in saleGrants) {
+                    val grants = saleGrants - missing + setOf("sales.invoice.view", "money.receipt.view")
+                    for (cash in listOf("4", "10")) {
+                        assertTrue(submit(grants, sale(listOf("10"), cash)).exceptionOrNull() is SecurityException)
+                    }
+                    if (missing in invoiceOnly) {
+                        assertTrue(submit(grants, sale(listOf("10"), "0")).exceptionOrNull() is SecurityException)
+                    }
+                }
+                val costly = sale(listOf("50000000000000.00"), "0")
+                val line = costly.items.single()
+                for ((overflow, total) in listOf(
+                    line.copy(quantity = BigDecimal("2")) to BigDecimal("100000000000000"),
+                    line.copy(unitPriceExact = BigDecimal("90000000000000"), taxRateId = exclusive.id.value,
+                        taxRateExact = exclusive.rate.value, isTaxInclusive = false) to BigDecimal("105750000000000")
+                )) {
+                    assertEquals(0, total.compareTo(overflow.lineTotalExact))
+                    val record = costly.copy(items = listOf(overflow), subtotalExact = total,
+                        netTotalExact = total, remainingDebitExact = total)
+                    val error = submit(invoiceOnly, record).exceptionOrNull()
+                    assertTrue(error is IllegalArgumentException)
+                    assertTrue(error?.message.orEmpty().contains("total"))
+                }
+                for (cash in listOf("0", "1", "100000000000000.00")) {
+                    val oversized = sale(listOf("99999999999999.99", "0.01"), cash)
+                    val error = submit(saleGrants, oversized).exceptionOrNull()
+                    assertTrue(error is IllegalArgumentException)
+                    assertTrue(error?.message.orEmpty().contains("total"))
+                }
+                assertEquals(0, db.outboxDao().eventCount())
+                assertEquals(1, server.requestCount)
+
+                // Unpaid execution needs neither receipt nor general invoice read grants.
+                val max = sale(listOf("99999999999999.999999"), "0")
+                server.enqueue(json(status(requireNotNull(max.clientEventId))))
+                server.enqueue(MockResponse().setResponseCode(500))
+                val held = submit(invoiceOnly, max, 6).getOrThrow()
+                assertEquals("unknown_ack", held.outboxStatus)
+                val retained = submit(emptySet(), max, 6).getOrThrow()
+                assertEquals(held.salePayloadDigest, retained.salePayloadDigest)
+                assertEquals(held.clientEventId, retained.clientEventId)
+                assertEquals(1, db.outboxDao().eventCount())
+                assertEquals(3, server.requestCount)
+            }
+        }
 
     private val saleGrants = setOf("sales.invoice.create", "sales.invoice.post", "money.receipt.create", "money.receipt.allocate")
 
@@ -1556,7 +1636,7 @@ class ProductionSaleRecoveryTest {
             val statusPath = "/api/mobile/v2/companies/${company.value}/offline-events/${eventId.value}/status"
             val savedDigest = withDatabase(file) { db ->
                 val outbox = outbox(db)
-                val repo = repository(server, outbox, precision = 2, baseCurrency = "ILS")
+                val repo = repository(server, outbox, precision = 2, baseCurrency = "ILS", grants = saleGrants)
                 try {
                     server.enqueue(json(boxDefaultCatalog()))
                     runBlocking { repo.refreshProducts().getOrThrow() }

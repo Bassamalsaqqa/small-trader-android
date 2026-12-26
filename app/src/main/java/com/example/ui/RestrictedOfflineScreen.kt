@@ -28,8 +28,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 internal fun offlineSettlementFits(amount: BigDecimal, precision: Int): Boolean =
-    amount.signum() > 0 &&
-        PaymentDecimalConsistency.parseAndValidateMonetaryAmount(amount.toPlainString(), precision) != null
+    PaymentDecimalConsistency.fitsSaleTotal(amount, precision)
 
 /** Cash input stays at two places. A computed fraction must remain visible exactly. */
 internal fun offlineCashAmount(amount: BigDecimal, currency: String, lang: AppLanguage): String {
@@ -259,7 +258,7 @@ private fun RestrictedCashSale(
             }
             item {
                 SelectAllNumericOutlinedTextField(
-                    value = tender, enabled = !busy, modifier = Modifier.fillMaxWidth(),
+                    value = tender, enabled = !busy && payable, modifier = Modifier.fillMaxWidth(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     onValueChange = { if (it.length <= 32) tender = it },
                     isError = tender.isNotEmpty() && cash == null,

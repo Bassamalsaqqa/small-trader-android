@@ -2583,9 +2583,7 @@ class ProductionTraderRepository(
     }
 
     private fun hasSaleExecutionGrants(intent: OnlineSaleIntentProfile): Boolean =
-        "sales.invoice.create" in permissions && "sales.invoice.post" in permissions &&
-            (intent.payment.settlementMode == "unpaid" ||
-                ("money.receipt.create" in permissions && "money.receipt.allocate" in permissions))
+        SaleBlock.missingGrant(permissions, paid = intent.payment.settlementMode != "unpaid") == null
 
     // Own-event status permission alone never authorizes execution. The server checks live grants
     // again under lock on POST. No offline lease, replacement cash account or new intent is used.
@@ -2738,6 +2736,16 @@ class ProductionTraderRepository(
             )
         }
 
+        // The restricted workspace has its own validated lease authority and no online session.
+        if (offlineScopeValidator == null) {
+            SaleBlock.missingGrant(permissions, paid = true, offline = true)?.let {
+                return@withContext Result.failure(it.exception())
+            }
+        }
+        if (!PaymentDecimalConsistency.fitsSaleTotal(netTotalExact, lease.currencyMinorUnits) ||
+            tenderedExact > MoneyAmount.MAX_MAGNITUDE
+        ) return@withContext Result.failure(SaleBlock.TOTAL.exception())
+
         val expectedTender = netTotalExact.add(changeReturnedExact)
         if (tenderedExact.compareTo(expectedTender) != 0) {
             return@withContext Result.failure(
@@ -2827,7 +2835,10 @@ class ProductionTraderRepository(
                 lineTaxInclusive = basketItem.isTaxInclusive
             }
 
-            val lineResult = basketItem.calculateLine(lease.currencyMinorUnits)
+            val lineResult = basketItem.previewLine(lease.currencyMinorUnits)
+            if (lineResult.lineTotal > MoneyAmount.MAX_MAGNITUDE) {
+                return@withContext Result.failure(SaleBlock.LIMIT.exception())
+            }
             lines.add(
                 OfflineSaleLineV2(
                     productId = prodUlid,
@@ -2839,8 +2850,8 @@ class ProductionTraderRepository(
                     taxRateId = lineTaxRateId,
                     taxRate = lineTaxRate,
                     taxInclusive = lineTaxInclusive,
-                    taxAmount = MoneyAmount(lineResult.taxAmount.value.setScale(6, RoundingMode.UNNECESSARY)),
-                    lineTotal = MoneyAmount(lineResult.lineTotal.value.setScale(6, RoundingMode.UNNECESSARY))
+                    taxAmount = MoneyAmount(lineResult.taxAmount),
+                    lineTotal = MoneyAmount(lineResult.lineTotal)
                 )
             )
         }
@@ -3139,9 +3150,12 @@ class ProductionTraderRepository(
         }
 
         val expectedTotal = invoice.items.fold(BigDecimal.ZERO) { sum, item ->
-            sum + item.calculateLine(currencyMinorUnits).lineTotal.value
+            sum + item.previewLine(currencyMinorUnits).lineTotal
         }
+        // A full payment would otherwise throw constructing MoneyAmount before returning a Result.
+        val totalBlock = SaleBlock.invalidTotal(expectedTotal, currencyMinorUnits)
         val settled = tenderedExact.min(expectedTotal)
+        if (settled > MoneyAmount.MAX_MAGNITUDE) return@withContext Result.failure(SaleBlock.LIMIT.exception())
         if (netTotalExact.compareTo(expectedTotal) != 0 || invoice.subtotalExact.compareTo(expectedTotal) != 0 ||
             tenderedExact.signum() < 0 || changeReturnedExact.signum() < 0 ||
             remainingDebitExact.compareTo(expectedTotal - settled) != 0 ||
@@ -3196,6 +3210,12 @@ class ProductionTraderRepository(
                 return@withContext Result.failure(IllegalStateException("Rejected sale has already been acknowledged; submit a new event"))
             }
             return@withContext Result.success(publishSale(invoice.withOutboxState(existing)))
+        }
+
+        // Apply new-sale checks only after recognizing an unchanged retained event.
+        if (totalBlock != null) return@withContext Result.failure(totalBlock.exception())
+        SaleBlock.missingGrant(permissions, paid = settlementMode != "unpaid")?.let {
+            return@withContext Result.failure(it.exception())
         }
 
         // A retained event above belongs to its original sale. New debt needs a personal account.

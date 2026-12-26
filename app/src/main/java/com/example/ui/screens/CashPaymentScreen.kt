@@ -166,7 +166,9 @@ fun CashPaymentScreen(
     val scrollState = rememberScrollState()
     var isCustomerPickerOpen by rememberSaveable(state.saleSessionId) { mutableStateOf(false) }
 
-    var paymentMode by rememberSaveable(state.saleSessionId) { mutableStateOf(PaymentMode.CASH) }
+    val canChooseCredit = state.canChooseCredit
+    var selectedMode by rememberSaveable(state.saleSessionId, canChooseCredit) { mutableStateOf(PaymentMode.CASH) }
+    val paymentMode = if (canChooseCredit) selectedMode else PaymentMode.CASH
     var isKeypadVisible by rememberSaveable(state.saleSessionId) { mutableStateOf(false) }
 
     val selectedCustomer = state.selectedCustomer
@@ -198,6 +200,15 @@ fun CashPaymentScreen(
             if (!state.currentSession.canReadCustomers()) {
                 TextButton(onClick = onEditInvoice) { Text(lang.tr("مراجعة الفاتورة", "Review invoice")) }
             }
+        }
+        return
+    }
+
+    val cashBlock = state.saleBlock(paid = true)
+    if (cashBlock != null && !canChooseCredit) {
+        Column(Modifier.fillMaxSize().verticalScroll(scrollState).padding(16.dp)) {
+            Text(lang.tr(cashBlock.ar, cashBlock.en), color = MaterialTheme.colorScheme.error)
+            TextButton(onClick = onEditInvoice) { Text(lang.tr("مراجعة الفاتورة", "Review invoice")) }
         }
         return
     }
@@ -336,7 +347,7 @@ fun CashPaymentScreen(
             }
 
             // 2. Compact Segmented Cash / Credit Mode Selector (Min 48dp touch targets)
-            Surface(
+            if (canChooseCredit) Surface(
                 shape = RoundedCornerShape(12.dp),
                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
@@ -351,7 +362,7 @@ fun CashPaymentScreen(
                     // Cash tab
                     Surface(
                         onClick = {
-                            paymentMode = PaymentMode.CASH
+                            selectedMode = PaymentMode.CASH
                             focusManager.clearFocus()
                         },
                         shape = RoundedCornerShape(10.dp),
@@ -393,7 +404,7 @@ fun CashPaymentScreen(
                     // Credit tab
                     Surface(
                         onClick = {
-                            paymentMode = PaymentMode.CREDIT
+                            selectedMode = PaymentMode.CREDIT
                             focusManager.clearFocus()
                         },
                         shape = RoundedCornerShape(10.dp),
@@ -437,7 +448,9 @@ fun CashPaymentScreen(
             // =========================================================================
             // 3. CASH MODE: Tender Entry, Banknote Chips, Change/Shortfall Panel & Keypad
             // =========================================================================
-            if (paymentMode == PaymentMode.CASH) {
+            if (paymentMode == PaymentMode.CASH && cashBlock != null) {
+                Text(lang.tr(cashBlock.ar, cashBlock.en), color = MaterialTheme.colorScheme.error)
+            } else if (paymentMode == PaymentMode.CASH) {
                 val cashTotalFitsEntry = state.cashTotalFitsEntry
                 StitchCard(
                     shape = RoundedCornerShape(12.dp),
@@ -834,8 +847,8 @@ fun CashPaymentScreen(
                             )
                             Text(
                                 text = if (state.cashTotalExceedsLimit) state.cashTotalLimitMessage(lang) else lang.tr(
-                                    "المبلغ الصافي (${StitchBidiUtils.formatHumanMoney2dp(state.basketNetTotalExact, currency, lang)}) يحتوي على كسور نقدية غير قابلة للتحصيل — اختر البيع الآجل أو عدّل السلة.",
-                                    "Net amount (${StitchBidiUtils.formatHumanMoney2dp(state.basketNetTotalExact, currency, lang)}) has fractions unpayable in cash — select credit sale or adjust basket."
+                                    "المبلغ الصافي (${StitchBidiUtils.formatHumanMoney2dp(state.basketNetTotalExact, currency, lang)}) يحتوي على كسور نقدية غير قابلة للتحصيل. ${state.cashFractionAdvice(lang)}",
+                                    "Net amount (${StitchBidiUtils.formatHumanMoney2dp(state.basketNetTotalExact, currency, lang)}) has fractions unpayable in cash. ${state.cashFractionAdvice(lang)}"
                                 ),
                                 style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
                                 color = MaterialTheme.colorScheme.onErrorContainer
@@ -893,9 +906,9 @@ fun CashPaymentScreen(
 
                 // Quick secondary option: Convert to Credit Sale (ST-10 Section 4)
                 val convertToCreditLabel = lang.tr("تحويل إلى بيع آجل (على الحساب)", "Convert to Credit Sale")
-                Surface(
+                if (canChooseCredit) Surface(
                     onClick = {
-                        paymentMode = PaymentMode.CREDIT
+                        selectedMode = PaymentMode.CREDIT
                         focusManager.clearFocus()
                     },
                     shape = RoundedCornerShape(10.dp),
@@ -1397,7 +1410,12 @@ fun CashPaymentScreen(
                     .padding(horizontal = 16.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                if (paymentMode == PaymentMode.CASH) {
+                if (paymentMode == PaymentMode.CASH && cashBlock != null) {
+                    Text(lang.tr(
+                        "للبيع دون قبض، اختر البيع الآجل وحدد حساب الزبون.",
+                        "To sell without taking cash, choose Credit and select the customer’s account."
+                    ))
+                } else if (paymentMode == PaymentMode.CASH) {
                     // Consequence line for cash sale
                     Text(
                         text = when {
@@ -1419,8 +1437,8 @@ fun CashPaymentScreen(
                             )
                             state.hasInvalidTender -> lang.tr("راجع المبلغ المقبوض.", "Check the cash received.")
                             state.isCashCollectionUnrepresentable -> lang.tr(
-                                "كسور نقدية غير قابلة للتحصيل — اختر البيع الآجل أو عدّل السلة.",
-                                "Unpayable cash fractions — select credit sale or adjust basket."
+                                "كسور نقدية غير قابلة للتحصيل. ${state.cashFractionAdvice(lang)}",
+                                "Unpayable cash fractions. ${state.cashFractionAdvice(lang)}"
                             )
                             !sufficient -> "$shortLabel: ${StitchBidiUtils.formatHumanMoney2dp(state.remainingUnpaidExact, currency, lang)}"
                             state.changeDueExact > java.math.BigDecimal.ZERO -> lang.tr(
@@ -1524,7 +1542,7 @@ fun CashPaymentScreen(
                     // Primary confirmation button (ST-11)
                     Button(
                         onClick = onCompleteCreditSale,
-                        enabled = eligible && state.basket.isNotEmpty() && !state.hasRecoveryScopeMismatch && !state.hasInsufficientBasketStock && !state.hasUnresolvedSaleTax && !state.isSubmittingSale && !state.isPaymentUnverifiedHold,
+                        enabled = canChooseCredit && eligible && state.basket.isNotEmpty() && !state.hasRecoveryScopeMismatch && !state.hasInsufficientBasketStock && !state.hasUnresolvedSaleTax && !state.isSubmittingSale && !state.isPaymentUnverifiedHold,
                         shape = RoundedCornerShape(10.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = if (eligible) financial.debit else MaterialTheme.colorScheme.surfaceVariant,
@@ -1574,7 +1592,7 @@ fun CashPaymentScreen(
         }
     }
 
-    if (isCustomerPickerOpen) {
+    if (isCustomerPickerOpen && canChooseCredit) {
         CustomerPickerModalSheet(
             customers = state.customers,
             selectedCustomerId = state.selectedCustomerId,

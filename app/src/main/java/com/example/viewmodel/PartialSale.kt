@@ -16,8 +16,8 @@ data class PartialSaleReview(
 )
 
 internal val TraderUiState.hasPartialTender: Boolean
-    // Only the received portion needs to fit the cash entry limit.
-    get() = !currentSession.isDemoSession && !isNetworkOffline && cashTotalFitsPrecision && !hasInvalidTender &&
+    get() = !currentSession.isDemoSession && !isNetworkOffline && currentSession.canReadCustomers() &&
+        saleBlock(paid = true) == null && cashTotalFitsEntry && !hasInvalidTender &&
         cashTenderedExact.signum() > 0 && remainingUnpaidExact.signum() > 0
 
 internal val TraderUiState.partialExceedsLimit: Boolean

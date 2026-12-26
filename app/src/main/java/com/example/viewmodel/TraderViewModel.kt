@@ -1006,6 +1006,12 @@ class TraderViewModel(
             showBanner(ar = ar, en = en, isError = true)
             return
         }
+        if (target == TraderScreen.CASH_PAYMENT) {
+            currentNavState.checkoutBlock?.let {
+                failCheckoutValidation(it.ar, it.en)
+                return
+            }
+        }
         val movedScreen = currentNavState.currentScreen != target
         _uiState.update { state ->
             if (state.currentScreen == target) {
@@ -2534,12 +2540,20 @@ class TraderViewModel(
 
     // Cash Payment & Native / Quick Tender Entry
     private fun exactCashEntry(state: TraderUiState): String? =
-        if (state.cashTotalExceedsLimit) null else PaymentDecimalConsistency.cashEntryText(
+        if (state.isPaymentUnverifiedHold || state.cashTotalExceedsLimit || state.saleBlock(paid = true) != null) null
+        else PaymentDecimalConsistency.cashEntryText(
             state.basketNetTotalExact, state.businessInfo.defaultCurrencyMinorUnits
         )
 
+    private fun canEditTender(): Boolean {
+        val state = _uiState.value
+        if (state.isPaymentUnverifiedHold || state.isSubmittingSale) return false
+        state.saleBlock(paid = true)?.let { return failCheckoutValidation(it.ar, it.en) }
+        return true
+    }
+
     fun setCashExactAmount() {
-        if (_uiState.value.isPaymentUnverifiedHold || _uiState.value.isSubmittingSale) return
+        if (!canEditTender()) return
         _uiState.update { state ->
             val entry = exactCashEntry(state)
             if (entry == null && state.cashTotalExceedsLimit) {
@@ -2551,8 +2565,8 @@ class TraderViewModel(
                 val totalFormatted = StitchBidiUtils.formatHumanMoney2dp(
                     state.basketNetTotalExact, state.businessInfo.defaultCurrency, state.language
                 )
-                val ar = "المبلغ ($totalFormatted) يحتوي على كسور تتجاوز دقة النقد بهذه العملة — اختر البيع الآجل أو عدّل السلة"
-                val en = "Amount ($totalFormatted) exceeds the cash decimal limit for this currency — select credit sale or adjust the basket"
+                val ar = "المبلغ ($totalFormatted) يحتوي على كسور تتجاوز دقة النقد بهذه العملة. ${state.cashFractionAdvice(AppLanguage.AR)}"
+                val en = "Amount ($totalFormatted) exceeds the cash decimal limit for this currency. ${state.cashFractionAdvice(AppLanguage.EN)}"
                 state.copy(
                     checkoutErrorAr = ar,
                     checkoutErrorEn = en
@@ -2564,12 +2578,12 @@ class TraderViewModel(
     }
 
     fun setCashQuickDenomination(amountIls: Int) {
-        if (_uiState.value.isPaymentUnverifiedHold || _uiState.value.isSubmittingSale) return
+        if (!canEditTender()) return
         _uiState.update { it.withCashInput(amountIls.toString()) }
     }
 
     fun addCashIncrement(deltaIls: Int) {
-        if (_uiState.value.isPaymentUnverifiedHold || _uiState.value.isSubmittingSale) return
+        if (!canEditTender()) return
         _uiState.update { state ->
             val next = state.cashTenderedExact + BigDecimal.valueOf(deltaIls.toLong())
             state.withCashInput(next.stripTrailingZeros().toPlainString())
@@ -2577,13 +2591,13 @@ class TraderViewModel(
     }
 
     fun updateCashInputText(rawInput: String) {
-        if (_uiState.value.isPaymentUnverifiedHold || _uiState.value.isSubmittingSale) return
+        if (!canEditTender()) return
         val edit = WesternFormatters.decimalEdit(rawInput)
         _uiState.update { it.withCashInput(edit) }
     }
 
     fun onCashKeypadPress(key: String) {
-        if (_uiState.value.isPaymentUnverifiedHold || _uiState.value.isSubmittingSale) return
+        if (!canEditTender()) return
         _uiState.update { state ->
             val current = state.cashInputText
             val updated = when (key) {
@@ -2710,6 +2724,11 @@ class TraderViewModel(
             return
         }
 
+        state.saleBlock(paid = !asCreditDebt)?.let {
+            failCheckoutValidation(it.ar, it.en)
+            return
+        }
+
         if (!asCreditDebt && state.hasInvalidTender) {
             failCheckoutValidation(
                 ar = "راجع المبلغ المقبوض. اكتب المبلغ دون فواصل الآلاف.",
@@ -2729,8 +2748,8 @@ class TraderViewModel(
         if (!asCreditDebt && !state.cashTotalFitsPrecision) {
             val totalFormatted = StitchBidiUtils.formatHumanMoney2dp(state.basketNetTotalExact, currency, state.language)
             failCheckoutValidation(
-                ar = "المبلغ ($totalFormatted) يحتوي على كسور تتجاوز دقة النقد بهذه العملة — اختر البيع الآجل أو عدّل السلة",
-                en = "Amount ($totalFormatted) exceeds the cash decimal limit for this currency — select credit sale or adjust the basket"
+                ar = "المبلغ ($totalFormatted) يحتوي على كسور تتجاوز دقة النقد بهذه العملة. ${state.cashFractionAdvice(AppLanguage.AR)}",
+                en = "Amount ($totalFormatted) exceeds the cash decimal limit for this currency. ${state.cashFractionAdvice(AppLanguage.EN)}"
             )
             return
         }

@@ -2,6 +2,7 @@ package com.example.data.mobile.sync
 
 import com.example.data.mobile.contract.CanonicalJsonSerializer
 import com.example.data.mobile.contract.ClientUuid
+import com.example.data.mobile.contract.MoneyAmount
 import com.example.data.mobile.contract.PayloadDigest
 import com.example.data.mobile.contract.Rfc3339Validator
 import com.example.data.mobile.contract.ServerUlid
@@ -15,7 +16,6 @@ import com.example.data.mobile.readclient.HttpMethod
 import com.example.data.mobile.readclient.ReadClientTransport
 import com.example.data.mobile.readclient.TransportRequest
 import com.example.data.mobile.readclient.http.HttpTransportException
-import java.math.BigDecimal
 import java.nio.charset.StandardCharsets
 
 /** Credential revocation was already processed by the staff coordinator and its Room bridge. */
@@ -42,7 +42,7 @@ internal fun membershipRevoked(body: String): Boolean = denial(body)?.code == "F
  *    - Unpaid: explicit null payment accepted ONLY when bound to an original admitted unpaid profile.
  *    - Full / Partial: MUST be a non-null, valid Crockford ULID, strictly distinct from invoiceUlid.
  *      Payment ULID never falls back to invoice ID.
- * 5. Partial amount semantics compare against original economic intent; no inferred mode from response.
+ * 5. Confirm online totals against retained lines and offline totals against the retained settlement.
  * 6. Commit (POST) requires authoritative status GET confirmation matching server digest before returning Posted.
  */
 class HttpSaleSyncGateway(
@@ -149,54 +149,19 @@ class HttpSaleSyncGateway(
                                 "Invalid posted_at timestamp: $postedAt"
                             }
 
-                            // Typed confirmation bound to original retained canonical profile
+                            val officialTotal = MoneyAmount.fromPositiveString(invoice.require("grand_total").asString())
                             if (expectedIntent != null) {
-                                val mode = expectedIntent.payment.settlementMode
-                                when (mode) {
-                                    "unpaid" -> {
-                                        // Unpaid explicit null payment accepted ONLY for original admitted unpaid profile
-                                        require(paymentUlid == null) {
-                                            "Payment ULID ($paymentUlid) returned for unpaid settlement profile; must be null"
-                                        }
-                                        require(paymentReceiptNumber == null) {
-                                            "Payment receipt number ($paymentReceiptNumber) returned for unpaid settlement profile; must be null"
-                                        }
-                                    }
-                                    "full", "partial" -> {
-                                        // full/partial MUST nonnull distinct real payment ULID never fallback invoice ID
-                                        require(paymentUlid != null) {
-                                            "Explicit null payment is forbidden for $mode settlement mode"
-                                        }
-                                        require(paymentUlid != invoiceUlid) {
-                                            "Payment ULID must never fall back to invoice ID"
-                                        }
-                                    }
-                                    else -> error("Unsupported settlement mode: $mode")
+                                require(expectedIntent.matchesOfficialTotal(officialTotal)) {
+                                    "Official total does not match retained sale"
                                 }
-
-                                // Compare partial/full amount semantics with original economic intent
-                                val rawGrandTotalElem = invoice["grand_total"]
-                                if (rawGrandTotalElem != null && rawGrandTotalElem !is StrictJsonNull) {
-                                    val grandTotalStr = rawGrandTotalElem.asString()
-                                    val grandTotal = BigDecimal(grandTotalStr)
-                                    val paidAmount = expectedIntent.payment.amount.value
-
-                                    if (mode == "partial") {
-                                        require(paidAmount > BigDecimal.ZERO && paidAmount < grandTotal) {
-                                            "Partial paid amount ($paidAmount) violates partial economic intent for grand total ($grandTotal)"
-                                        }
-                                    } else if (mode == "full") {
-                                        require(paidAmount.compareTo(grandTotal) == 0) {
-                                            "Full paid amount ($paidAmount) does not match grand total ($grandTotal)"
-                                        }
-                                    }
+                            }
+                            if (expectedIntent?.payment?.settlementMode == "unpaid") {
+                                require(paymentUlid == null && paymentReceiptNumber == null) {
+                                    "Unpaid settlement cannot include a payment"
                                 }
                             } else {
-                                // If expectedIntent is missing, explicit null payment is prohibited
-                                // Unpaid explicit null payment accepted ONLY for original admitted unpaid profile
-                                if (paymentUlid == null) {
-                                    error("Explicit null payment is rejected without original admitted unpaid profile")
-                                }
+                                // The distinct invoice/payment ID check above also applies to offline cash.
+                                require(paymentUlid != null) { "Paid sale requires a payment ID" }
                             }
 
                             SyncStatusOutcome.Posted(
@@ -207,6 +172,7 @@ class HttpSaleSyncGateway(
                                     invoiceUlid = invoiceUlid,
                                     paymentUlid = paymentUlid,
                                     serverAcknowledgedAt = postedAt,
+                                    grandTotal = officialTotal,
                                     invoiceNumber = invoiceNumber,
                                     paymentReceiptNumber = paymentReceiptNumber
                                 )
@@ -276,6 +242,7 @@ class HttpSaleSyncGateway(
         val path: String
         val bodyString: String
         val expectedIntent: OnlineSaleIntentProfile?
+        val offlineSettlement: MoneyAmount?
 
         if (isOfflineSale) {
             val event = try {
@@ -295,6 +262,7 @@ class HttpSaleSyncGateway(
             bodyString = CanonicalJsonSerializer.serialize(intakeRequest)
             path = "/api/mobile/v2/companies/${companyId.value}/offline-events"
             expectedIntent = null
+            offlineSettlement = event.payment.amountSettled
         } else {
             val profile = try {
                 val p = OnlineSaleIntentProfile.fromStrictJson(root)
@@ -306,6 +274,7 @@ class HttpSaleSyncGateway(
             bodyString = profile.toWireRequestJson()
             path = "/api/mobile/v2/companies/${companyId.value}/sales/online-cash"
             expectedIntent = profile
+            offlineSettlement = null
         }
 
         val request = TransportRequest(
@@ -324,7 +293,10 @@ class HttpSaleSyncGateway(
                     // scoped status resource, which supplies the persisted digest and receipt,
                     // bound to original retained canonical profile or verified offline event.
                     when (val status = checkStatus(companyId, actorId, deviceId, clientEventId, payloadDigest, expectedIntent = expectedIntent)) {
-                        is SyncStatusOutcome.Posted -> SyncSubmitOutcome.Posted(status.ack)
+                        is SyncStatusOutcome.Posted ->
+                            if (offlineSettlement != null && offlineSettlement.compareTo(status.ack.grandTotal) != 0) {
+                                SyncSubmitOutcome.TransientUnknown("Unverified offline sale total")
+                            } else SyncSubmitOutcome.Posted(status.ack)
                         is SyncStatusOutcome.Rejected -> SyncSubmitOutcome.Rejected(status.receipt)
                         is SyncStatusOutcome.AuthDenied -> SyncSubmitOutcome.AuthDenied()
                         is SyncStatusOutcome.MembershipDenied -> SyncSubmitOutcome.MembershipDenied(membershipRevoked = status.membershipRevoked)

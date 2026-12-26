@@ -2,10 +2,12 @@ package com.example.data.mobile.sync
 
 import com.example.data.mobile.contract.ClientUuid
 import com.example.data.mobile.contract.ContractConstants
+import com.example.data.mobile.contract.MoneyAmount
 import com.example.data.mobile.contract.PayloadDigest
 import com.example.data.mobile.contract.Rfc3339Validator
 import com.example.data.mobile.contract.ServerUlid
 import com.example.data.mobile.contract.StrictJsonParser
+import com.example.data.mobile.contract.v2.OfflineSaleEventV2
 import com.example.data.mobile.contract.v2.OnlineSaleIntentProfile
 import com.example.data.mobile.outbox.OutboxRecord
 import com.example.data.mobile.outbox.OutboxRepository
@@ -47,6 +49,7 @@ object SyncDiagnostics {
     const val CORRUPT_PAYLOAD_DIGEST = "CORRUPT_PAYLOAD_DIGEST_MISMATCH"
     const val PAYLOAD_OVERSIZED = "PAYLOAD_OVERSIZED"
     const val LEGACY_EVENT_VERSION = "LEGACY_EVENT_VERSION_PARKED"
+    const val INVALID_SALE_PAYLOAD = "INVALID_SALE_PAYLOAD"
     const val INVALID_SERVER_ACK = "INVALID_SERVER_ACK"
     const val QUEUE_LOCKED_AUTH_DENIED = "QUEUE_LOCKED_AUTH_DENIED"
     const val CLAIM_BATCH_FAILED = "CLAIM_BATCH_FAILED"
@@ -321,16 +324,27 @@ class SaleSyncCoordinatorImpl(
                 break
             }
 
-            // Extract original retained canonical intent profile from persisted payload bytes if available
-            val expectedIntent: OnlineSaleIntentProfile? = try {
-                if (event.eventVersion == 2) {
-                    val root = StrictJsonParser.parseObject(String(event.payloadBytes, StandardCharsets.UTF_8))
-                    if ("lines" in root.properties && "payment" in root.properties) {
-                        OnlineSaleIntentProfile.fromStrictJson(root)
-                    } else null
-                } else null
+            // The offline contract checks the line sum against the retained settlement.
+            // A malformed online intent must never fall through to offline confirmation.
+            val expectedIntent: OnlineSaleIntentProfile?
+            val offlineSettlement: MoneyAmount?
+            try {
+                val root = StrictJsonParser.parseObject(String(event.payloadBytes, StandardCharsets.UTF_8))
+                if (event.deviceLeaseId == null) {
+                    expectedIntent = OnlineSaleIntentProfile.fromStrictJson(root)
+                    offlineSettlement = null
+                } else {
+                    val offline = OfflineSaleEventV2.fromStrictJson(root)
+                    require(offline.deviceLeaseId.value == event.deviceLeaseId && offline.companyId == companyId &&
+                        offline.actorId == actorId && offline.deviceId == deviceId && offline.clientEventId == clientEventId)
+                    expectedIntent = null
+                    offlineSettlement = offline.payment.amountSettled
+                }
             } catch (_: Exception) {
-                null
+                if (outboxRepository.recordTimeout(companyId, actorId, deviceId, clientEventId,
+                        batch.claimToken, SyncDiagnostics.INVALID_SALE_PAYLOAD)) timeoutCount++
+                stoppedEarly = true
+                break
             }
 
             fun stopForDenial(membershipRevoked: Boolean) {
@@ -431,7 +445,7 @@ class SaleSyncCoordinatorImpl(
                 is SyncStatusOutcome.Posted -> {
                     // Event was already posted on server: validate exact acknowledgement fields
                     val ack = statusOutcome.ack
-                    if (isValidAck(ack, companyId, clientEventId, payloadDigest, expectedIntent)) {
+                    if (isValidAck(ack, companyId, clientEventId, payloadDigest, expectedIntent, offlineSettlement)) {
                         val confirmed = try {
                             outboxRepository.confirmDelivery(
                                 companyId = companyId,
@@ -540,7 +554,7 @@ class SaleSyncCoordinatorImpl(
                         }
                         is SyncSubmitOutcome.Posted -> {
                             val ack = submitOutcome.ack
-                            if (isValidAck(ack, companyId, clientEventId, payloadDigest, expectedIntent)) {
+                            if (isValidAck(ack, companyId, clientEventId, payloadDigest, expectedIntent, offlineSettlement)) {
                                 val confirmed = try {
                                     outboxRepository.confirmDelivery(
                                         companyId = companyId,
@@ -751,13 +765,18 @@ class SaleSyncCoordinatorImpl(
         expectedCompanyId: ServerUlid,
         expectedClientEventId: ClientUuid,
         expectedDigest: PayloadDigest,
-        expectedIntent: OnlineSaleIntentProfile? = null
+        expectedIntent: OnlineSaleIntentProfile?,
+        offlineSettlement: MoneyAmount? = null
     ): Boolean {
         if (ack.companyId != expectedCompanyId) return false
         if (ack.clientEventId != expectedClientEventId) return false
         if (ack.payloadDigest != expectedDigest) return false
         if (!ServerUlid.isValid(ack.invoiceUlid.value)) return false
         if (!Rfc3339Validator.isValid(ack.serverAcknowledgedAt)) return false
+
+        if (expectedIntent != null) {
+            if (!expectedIntent.matchesOfficialTotal(ack.grandTotal)) return false
+        } else if (offlineSettlement == null || offlineSettlement.compareTo(ack.grandTotal) != 0) return false
 
         val mode = expectedIntent?.payment?.settlementMode
         if (mode == "unpaid") {

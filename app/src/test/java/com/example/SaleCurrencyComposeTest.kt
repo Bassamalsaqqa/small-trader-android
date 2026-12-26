@@ -159,7 +159,7 @@ class SaleCurrencyComposeTest {
         val basket = listOf(BasketItem(product, BigDecimal.ONE))
         val initial = TraderUiState(language = language, products = listOf(product), basket = basket)
         val resolved = initial.copy(
-            currentSession = initial.currentSession.copy(isDemoSession = false),
+            currentSession = initial.currentSession.copy(isDemoSession = false, permissions = setOf("sales.invoice.create", "sales.invoice.post", "money.receipt.create", "money.receipt.allocate")),
             readStatus = TraderScreen.entries.associateWith { ReadStatus.READY },
             businessInfo = initial.businessInfo.copy(
                 defaultCurrency = currency, defaultCurrencyMinorUnits = scale

@@ -30,6 +30,8 @@ import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.SocketPolicy
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -376,7 +378,27 @@ class ProductionOfflineSaleTest {
                 assertEquals(captured.netTotalExact, retained.netTotalExact)
                 assertNull(retained.serverInvoiceNumber)
 
-                // 2. Second sync attempt: checkStatus GET /offline-events/{eventId}/status finds POSTED on server!
+                assertEquals("GET", take(server).method)
+                assertEquals("POST", take(server).method)
+                val correct = status(eventId, digest)
+                for (invalid in listOf(
+                    correct.replace("\"grand_total\":\"10.000000\",", ""),
+                    correct.replace("\"10.000000\"", "\"11.00\"")
+                )) {
+                    assertNotEquals(correct, invalid)
+                    server.enqueue(json(invalid))
+                    val unresolved = runBlocking { repo.syncOfflineSales().getOrThrow() }
+                    assertEquals(0, unresolved.confirmedCount)
+                    assertEquals(1, unresolved.timeoutCount)
+                    assertEquals("GET", take(server).method)
+                    val pending = outbox.getRecord(companyA, actor, device, ClientUuid.parse(eventId))!!
+                    assertEquals(OutboxStatus.UNKNOWN_ACK, pending.status)
+                    assertEquals(digest, pending.payloadDigest)
+                    assertArrayEquals(recordBeforeSync.payloadBytes, pending.payloadBytes)
+                    assertNull(pending.deliveryState.invoiceUlid)
+                }
+
+                // Only a corrected status for the same retained sale can confirm delivery.
                 server.enqueue(json(status(eventId, digest)))
                 val syncResult2 = runBlocking { repo.syncOfflineSales() }.getOrThrow()
                 assertEquals(1, syncResult2.confirmedCount)
@@ -746,6 +768,11 @@ class ProductionOfflineSaleTest {
     // Helpers
     // -------------------------------------------------------------------------
 
+    private val offlineGrants = setOf(
+        "sales.invoice.create", "sales.invoice.post", "money.receipt.create", "money.receipt.allocate",
+        "sales.invoice.view", "money.receipt.view"
+    )
+
     private fun repository(
         server: MockWebServer,
         outbox: OutboxRepositoryImpl,
@@ -753,7 +780,7 @@ class ProductionOfflineSaleTest {
         currency: String = "JOD",
         scope: CurrentAuthScope = authA,
         leaseStore: SqliteOfflineLeaseStore,
-        permissions: Set<String> = setOf("pos.sale")
+        permissions: Set<String> = offlineGrants
     ): ProductionTraderRepository {
         val origin = "http://127.0.0.1:${server.port}"
         val transport = OkHttpTransport(origin, allowHttpLoopback = true, readTimeoutMs = 1500, callTimeoutMs = 3000)
@@ -1189,6 +1216,17 @@ class ProductionOfflineSaleTest {
                     } }
                     reads.forEach { assertTrue(it.get(5, TimeUnit.SECONDS).isEmpty()) }
                 } finally { workers.shutdownNow() }
+                for (missing in offlineGrants) {
+                    val restricted = repository(server, storage, leaseStore = store, permissions = offlineGrants - missing)
+                    try {
+                        restricted.clock = { fixedClockMillis }
+                        restricted.isOfflineSalesCapabilityEnabled = true
+                        restricted.isNetworkOffline = true
+                        val denied = runBlocking { restricted.recordOfflineSale(sale("60.00")) }
+                        assertTrue(missing, denied.exceptionOrNull() is SecurityException)
+                        assertTrue(storage.getOfflineQueueRecords(companyA, actor, device).isEmpty())
+                    } finally { restricted.close() }
+                }
                 val captured = runBlocking { repo.recordOfflineSale(sale("60.00")).getOrThrow() }
                 assertEquals(1, storage.getOfflineQueueRecords(companyA, actor, device).size)
                 server.enqueue(json(status(requireNotNull(captured.clientEventId))))
@@ -1231,7 +1269,7 @@ class ProductionOfflineSaleTest {
         withDatabase(file) { db ->
             val store = SqliteOfflineLeaseStore(crypto, bootIdentity = { "test-boot" }) { db.openHelper.writableDatabase }
             val repo = repository(server, outbox(db), leaseStore = store,
-                permissions = setOf("pos.sale", "customers.view"))
+                permissions = offlineGrants + "customers.view")
             val vm = TraderViewModel(repo)
             try {
                 await(vm) { !it.isPaymentUnverifiedHold }

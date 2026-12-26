@@ -1359,7 +1359,7 @@ class BalanceAndCurrencyPresentationRegressionTest {
             accentHex = 0xFF000000L
         )
         val state = TraderUiState(
-            currentSession = ownerSession,
+            currentSession = ownerSession.copy(permissions = setOf("sales.invoice.create", "sales.invoice.post", "money.receipt.create", "money.receipt.allocate")),
             language = AppLanguage.EN,
             businessInfo = jodBusiness,
             basket = listOf(BasketItem(product = subCentProduct, quantity = BigDecimal.ONE)),

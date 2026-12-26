@@ -2394,6 +2394,16 @@ private fun ReviewCheckoutDock(
             if (state.isSaleQueueLocked) {
                 Text(state.saleLockMessage(lang), color = MaterialTheme.colorScheme.error)
             }
+            val checkoutBlock = state.checkoutBlock
+            if (state.basket.isNotEmpty() && !state.isSaleQueueLocked && !state.hasUnsupportedProductionDiscount &&
+                !state.hasUnresolvedSaleTax && !state.hasInsufficientBasketStock && !state.hasRecoveryScopeMismatch
+            ) {
+                if (checkoutBlock != null) {
+                    Text(lang.tr(checkoutBlock.ar, checkoutBlock.en), color = MaterialTheme.colorScheme.error)
+                } else if (state.saleBlock(paid = true) != null) {
+                    Text(lang.tr("البيع الآجل فقط. لا تقبض نقدًا.", "Credit sale only. Do not collect cash."))
+                }
+            }
             val offlineCustomerUnsupported = state.isNetworkOffline && state.selectedCustomerId != null &&
                 state.selectedCustomerId != state.activeOfflineSaleLease?.walkInCustomerId?.value
             if (offlineCustomerUnsupported) Text(lang.tr(
@@ -2496,6 +2506,7 @@ private fun ReviewCheckoutDock(
                         }
                     },
                     enabled = state.basket.isNotEmpty() &&
+                        checkoutBlock == null &&
                         !state.isSaleQueueLocked &&
                         !state.needsCustomerDecision &&
                         !offlineCustomerUnsupported &&

@@ -37,6 +37,7 @@ fun MerchantAction.allowed(user: UserSession): Boolean {
         return permission in permissions
     }
     return when (this) {
+    MerchantAction.SALE -> user.isDemoSession
     MerchantAction.PURCHASE -> user.canRecordPurchase()
     MerchantAction.PAY, MerchantAction.SUPPLIER -> user.canManageSuppliers()
     MerchantAction.PRODUCT -> user.canManageInventory()
