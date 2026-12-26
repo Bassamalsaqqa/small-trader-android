@@ -77,7 +77,8 @@ data class LiveShiftSummary(
     val cashDisbursements: BigDecimal,
     val operatingExpenses: BigDecimal,
     val expectedCash: BigDecimal?,
-    val salesCount: Int
+    val salesCount: Int,
+    val approvedCashAccountId: ServerUlid? = null
 ) {
     // V1 sends four placeholder zeros without an approved drawer. A known balance
     // or any actual movement distinguishes a configured drawer from that response.
@@ -293,6 +294,7 @@ object MerchantReadAdapter {
             cashDisbursements = response.cashDisbursements,
             operatingExpenses = response.operatingExpenses,
             expectedCash = response.expectedCash,
+            approvedCashAccountId = response.approvedCashAccountId,
             salesCount = response.salesCount
         )
     }

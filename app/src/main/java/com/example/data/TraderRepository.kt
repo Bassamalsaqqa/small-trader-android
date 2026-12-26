@@ -20,6 +20,8 @@ import com.example.model.Supplier
 import com.example.model.SupplierPayment
 import com.example.model.UserSession
 import com.example.model.WesternFormatters
+import com.example.data.mobile.merchantread.LiveShiftSummary
+import com.example.data.mobile.merchantread.MerchantReadAdapter
 import com.example.data.mobile.merchantread.ShiftCloseResponse
 import com.example.data.mobile.contract.ServerUlid
 import com.example.data.mobile.merchantread.CustomerStatementResponse
@@ -37,6 +39,32 @@ import kotlinx.coroutines.flow.asStateFlow
 import java.math.BigDecimal
 import java.math.RoundingMode
 import java.util.UUID
+
+// Match Laravel Str::trim by code point, including supplementary invisible characters.
+// Interior formatting marks are part of the original notes and must remain unchanged.
+internal fun cashCountNotes(value: String?): String? {
+    if (value == null) return null
+    fun edge(code: Int) = when (code) {
+        0x0000, in 0x0009..0x000D, 0x0020, 0x0085, 0x00A0, 0x00AD, 0x034F, 0x061C,
+        in 0x115F..0x1160, 0x1680, in 0x17B4..0x17B5, 0x180E, in 0x2000..0x200F,
+        in 0x2028..0x2029, 0x202F, in 0x205F..0x2065, in 0x206A..0x206F, 0x2800,
+        0x3000, 0x3164, 0xFEFF, 0xFFA0, 0x1D159, in 0x1D173..0x1D17A, 0xE0020 -> true
+        else -> false
+    }
+    var start = 0
+    var end = value.length
+    while (start < end) {
+        val code = value.codePointAt(start)
+        if (!edge(code)) break
+        start += Character.charCount(code)
+    }
+    while (end > start) {
+        val code = value.codePointBefore(end)
+        if (!edge(code)) break
+        end -= Character.charCount(code)
+    }
+    return if (start == end) null else value.substring(start, end)
+}
 
 /**
  * Bounded domain repository contract for Small Trader (التاجر الصغير).
@@ -326,7 +354,8 @@ interface TraderRepository {
         countedCash: BigDecimal,
         notes: String? = null,
         cashAccountId: String? = null,
-        commandId: String = java.util.UUID.randomUUID().toString()
+        commandId: String = java.util.UUID.randomUUID().toString(),
+        reviewedShift: LiveShiftSummary? = shiftSummaryFlow.value?.let(MerchantReadAdapter::toLiveShiftSummary)
     ): Result<ShiftCloseResponse> =
         Result.failure(UnsupportedOperationException("Shift close not supported in this repository mode"))
 
@@ -1686,7 +1715,8 @@ class OfflineDemoTraderRepository(
         countedCash: BigDecimal,
         notes: String?,
         cashAccountId: String?,
-        commandId: String
+        commandId: String,
+        reviewedShift: LiveShiftSummary?
     ): Result<ShiftCloseResponse> {
         if (countedCash.signum() < 0) {
             return Result.failure(IllegalArgumentException("Counted physical cash must be non-negative"))

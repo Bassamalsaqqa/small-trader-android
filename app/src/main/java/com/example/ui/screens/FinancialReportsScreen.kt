@@ -193,7 +193,11 @@ private fun CashCount(state: TraderUiState, open: (Boolean) -> Unit) {
             Text("\u2066${last.shiftDate}\u2069", style = MaterialTheme.typography.bodyMedium)
         }
         Text(lang.tr("العدّ لا يغيّر رصيد الصندوق.", "A count doesn’t change the drawer balance."))
-        if (recovering || (last?.isShiftClosed != true && shift?.expectedCash != null)) {
+        if (!recovering && shift?.expectedCash != null && shift.approvedCashAccountId == null) {
+            Text(lang.tr("تعذّر تحديد الصندوق. حدّث التقرير قبل العدّ.",
+                "Couldn’t identify the drawer. Refresh the report before counting."))
+        }
+        if (recovering || (last?.isShiftClosed != true && shift?.expectedCash != null && shift.approvedCashAccountId != null)) {
             Button(onClick = { open(true) }, enabled = !state.isNetworkOffline && !state.isShiftCloseSubmitting,
                 modifier = Modifier.heightIn(min = 48.dp).testTag("open_shift_close_dialog_button")) {
                 Text(when {

@@ -214,6 +214,7 @@ data class TraderUiState(
     val shiftObservedTimestamp: String? = null,
     val isShiftCloseDialogOpen: Boolean = false,
     val isShiftCloseSubmitting: Boolean = false,
+    val shiftCloseReview: com.example.data.mobile.merchantread.LiveShiftSummary? = null,
     val shiftCloseError: String? = null,
     val shiftCloseSuccessSnapshot: ShiftCloseResponse? = null,
     val shiftCloseCountedCashInput: String = "",

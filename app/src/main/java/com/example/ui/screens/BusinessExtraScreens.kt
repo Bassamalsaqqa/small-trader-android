@@ -1117,18 +1117,22 @@ fun ShiftCloseDialog(
     val serverError = state.shiftCloseError
     val isDemo = state.currentSession.isDemoSession
 
-    val liveShift = state.liveShiftSummary
-    val currency = liveShift?.currency ?: "ILS"
-    val minorUnits = liveShift?.currencyMinorUnits ?: 2
+    val original = state.activeShiftCloseDraft.takeIf { isRecovering }
+    val liveShift = state.shiftCloseReview ?: state.liveShiftSummary
+    val currency = original?.get("currency")?.asString() ?: liveShift?.currency ?: "ILS"
+    val minorUnits = original?.get("currency_minor_units")?.asInt() ?: liveShift?.currencyMinorUnits ?: 2
+    val action = if (isRecovering) lang.tr("تحقّق من العدّ", "Check count")
+        else lang.tr("تسجيل جرد النقد", "Record Cash Count")
 
     val expectedCashDisplay = when {
         !isDemo -> liveShift?.expectedCash?.let { "${WesternFormatters.formatNumber(it)} $currency" } ?: "—"
         else -> StitchBidiUtils.formatIls(state.expectedBookCashIls)
     }
 
-    var localInput by rememberSaveable { mutableStateOf(state.shiftCloseCountedCashInput) }
-    var localNotes by rememberSaveable { mutableStateOf(state.shiftCloseNotesInput) }
-    var localValidationError by rememberSaveable { mutableStateOf<String?>(null) }
+    // The form provider survives dismissal. A new count must never restore the previous cash or notes.
+    var localInput by remember(state.draftShiftCloseOperationId, isRecovering) { mutableStateOf(state.shiftCloseCountedCashInput) }
+    var localNotes by remember(state.draftShiftCloseOperationId, isRecovering) { mutableStateOf(state.shiftCloseNotesInput) }
+    var localValidationError by remember(state.draftShiftCloseOperationId, isRecovering) { mutableStateOf<String?>(null) }
 
     LaunchedEffect(state.shiftCloseCountedCashInput) {
         if (state.shiftCloseCountedCashInput.isNotBlank()) {
@@ -1152,7 +1156,7 @@ fun ShiftCloseDialog(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = lang.tr("تسجيل جرد النقد", "Record Cash Count"),
+                    text = action,
                     style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                     color = MaterialTheme.colorScheme.onSurface
                 )
@@ -1191,8 +1195,8 @@ fun ShiftCloseDialog(
                             )
                             Text(
                                 text = lang.tr(
-                                    "جارٍ التحقق من جرد النقد السابق. لا يمكن تعديل القيم حتى يكتمل التحقق.",
-                                    "Checking the previous cash count. Values are read-only during this check."
+                                    "تحقّق من العدّ السابق. لن يُسجّل عدّ جديد.",
+                                    "Check the previous count. This won’t record a new count."
                                 ),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onTertiaryContainer
@@ -1201,8 +1205,8 @@ fun ShiftCloseDialog(
                     }
                 }
 
-                // Expected Cash Reference Card
-                Surface(
+                // Today's book balance can refer to a different date or drawer.
+                if (!isRecovering) Surface(
                     shape = RoundedCornerShape(10.dp),
                     color = financial.incomeContainer.copy(alpha = 0.5f),
                     border = BorderStroke(1.dp, financial.income.copy(alpha = 0.3f)),
@@ -1286,7 +1290,7 @@ fun ShiftCloseDialog(
                         localNotes = it
                         onUpdateNotes(it)
                     },
-                    label = { Text(lang.tr("ملاحظات الإغلاق (اختياري)", "Closure Notes (Optional)")) },
+                    label = { Text(lang.tr("ملاحظات العدّ (اختياري)", "Count notes (optional)")) },
                     placeholder = { Text(lang.tr("أي ملاحظات بخصوص الجرد أو الفروقات...", "Notes on count or variance...")) },
                     maxLines = 3,
                     enabled = !isReadOnly,
@@ -1331,6 +1335,11 @@ fun ShiftCloseDialog(
         confirmButton = {
             Button(
                 onClick = {
+                    if (isRecovering) {
+                        // The immutable original is validated against Room, independent of today's edit limits.
+                        onConfirmClose(state.shiftCloseCountedCashInput, state.shiftCloseNotesInput)
+                        return@Button
+                    }
                     val raw = localInput.trim()
                     if (raw.isEmpty()) {
                         localValidationError = lang.tr("يرجى إدخال المبلغ الفعلي بالدرج", "Please enter counted cash in drawer")
@@ -1356,7 +1365,7 @@ fun ShiftCloseDialog(
                         localValidationError = lang.tr("الملاحظات تتجاوز 1000 حرف", "Notes exceed 1000 characters")
                         return@Button
                     }
-                    onConfirmClose(raw, localNotes.ifBlank { null })
+                    onConfirmClose(raw, localNotes.ifEmpty { null })
                 },
                 enabled = !isSubmitting,
                 shape = RoundedCornerShape(10.dp),
@@ -1379,10 +1388,10 @@ fun ShiftCloseDialog(
                     Spacer(modifier = Modifier.width(8.dp))
                 }
                 Text(
-                    text = if (isSubmitting) {
-                        lang.tr("جاري الحفظ...", "Saving...")
-                    } else {
-                        lang.tr("تسجيل جرد النقد", "Record Cash Count")
+                    text = when {
+                        !isSubmitting -> action
+                        isRecovering -> lang.tr("جارٍ التحقّق…", "Checking…")
+                        else -> lang.tr("جاري الحفظ...", "Saving...")
                     },
                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
                 )

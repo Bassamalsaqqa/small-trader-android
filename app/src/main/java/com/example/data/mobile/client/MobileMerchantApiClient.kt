@@ -90,14 +90,20 @@ class MobileMerchantApiClient(
             path = path,
             baseOrigin = baseOrigin,
             queryParams = queryParams,
-            headers = authHeaders(idempotencyKey),
+            headers = if (method == HttpMethod.GET && path.endsWith("/reports/shift-summary")) {
+                authHeaders() + ("X-Shift-Review" to "v1")
+            } else authHeaders(idempotencyKey),
             body = body
         )
         return try {
             val response = transport.execute(request)
-            val conflictingReceipt = idempotencyKey != null && (path.endsWith("/payments") || path.endsWith("/expenses")) &&
+            val shiftCount = path.endsWith("/reports/shift-close")
+            val conflictingReceipt = idempotencyKey != null && (shiftCount || path.endsWith("/payments") || path.endsWith("/expenses")) &&
                 response.hasReceiptConflict(idempotencyKey, extractCompanyIdFromPath(path))
             if (response.statusCode in 200..299) {
+                if (shiftCount && (response.statusCode != 200 || !isJsonMediaType(headerIgnoreCase(response.headers, "Content-Type")))) {
+                    return Result.failure(IllegalStateException("Unexpected cash count response"))
+                }
                 if (conflictingReceipt) {
                     return Result.failure(IllegalStateException("Receipt acknowledgement mismatch"))
                 }
@@ -967,32 +973,15 @@ class MobileMerchantApiClient(
         return execute(HttpMethod.GET, path)
     }
 
-    fun closeShift(
+    internal fun closeShift(
         companyId: ServerUlid,
-        countedCash: BigDecimal,
-        idempotencyKey: String = UUID.randomUUID().toString(),
-        cashAccountId: ServerUlid? = null,
-        notes: String? = null,
-        currencyMinorUnits: Int = 2
+        idempotencyKey: String,
+        request: StrictJsonObject
     ): Result<StrictJsonObject> {
         val path = "/api/mobile/v1/companies/${companyId.value}/reports/shift-close"
-        if (countedCash.signum() < 0) {
-            return Result.failure(IllegalArgumentException("Counted physical cash must be non-negative"))
-        }
-        if (countedCash.scale() > currencyMinorUnits) {
-            return Result.failure(IllegalArgumentException("Counted physical cash precision (${countedCash.scale()}) exceeds currency minor units ($currencyMinorUnits)"))
-        }
-        val jsonMap = mutableMapOf<String, StrictJsonElement>(
-            "counted_cash" to StrictJsonString(countedCash.toPlainString())
-        )
-        if (cashAccountId != null) {
-            jsonMap["cash_account_id"] = StrictJsonString(cashAccountId.value)
-        }
-        if (!notes.isNullOrBlank()) {
-            jsonMap["notes"] = StrictJsonString(notes.trim())
-        }
-        val payload = CanonicalJsonSerializer.serialize(StrictJsonObject(jsonMap))
-        return execute(HttpMethod.POST, path, body = payload, idempotencyKey = idempotencyKey)
+        val body = CanonicalJsonSerializer.serialize(request)
+        require(body.toByteArray(Charsets.UTF_8).size <= 65_536)
+        return execute(HttpMethod.POST, path, body = body, idempotencyKey = idempotencyKey)
     }
 
     // Read through the guarded merchant transport without changing the workspace or renewing a session.

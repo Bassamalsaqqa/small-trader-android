@@ -15,6 +15,7 @@ import com.example.data.OfflineDemoTraderRepository
 import com.example.data.SampleCatalog
 import com.example.data.PartyPage
 import com.example.data.TraderRepository
+import com.example.data.cashCountNotes
 import com.example.data.CatalogCreation
 import com.example.data.mobile.client.MobileMerchantApiClient
 import com.example.data.ProductionTraderRepository
@@ -140,13 +141,16 @@ class TraderViewModel(
             draftGrnOperationId = if (productionRepository == null) repository.getDraftOperationId("goods_receipt_note")
                 else java.util.UUID.randomUUID().toString(),
             reportAccessDenied = reportsDenied,
+            liveShiftSummary = repository.shiftSummaryFlow.value
+                ?.takeIf { !reportsDenied && initialSession.canViewReports() }
+                ?.let(com.example.data.mobile.merchantread.MerchantReadAdapter::toLiveShiftSummary),
             draftShiftCloseOperationId = repository.getDraftOperationId("shift_close"),
             activeShiftCloseDraft = repository.getActiveDraftPayload("shift_close"),
             isShiftCloseRecovering = repository.isDraftRecovering("shift_close"),
             shiftCloseCountedCashInput = repository.getActiveDraftPayload("shift_close")?.properties?.get("counted_cash")?.asString() ?: "",
             shiftCloseNotesInput = repository.getActiveDraftPayload("shift_close")?.properties?.get("notes")?.asString() ?: "",
             shiftCloseSuccessSnapshot = repository.getLatestCompletedShiftClose(),
-            shiftClosedTimestamp = repository.getLatestCompletedShiftClose()?.closedAt,
+            shiftClosedTimestamp = repository.getLatestCompletedShiftClose()?.takeIf { it.isShiftClosed }?.effectiveTimestamp,
             isPaymentUnverifiedHold = recoverSales != null,
             isSubmittingSale = recoverSales != null,
             productsHasMore = repository.productsHasMoreFlow.value,
@@ -416,6 +420,7 @@ class TraderViewModel(
                 liveHomeMetrics = null,
                 liveTreasurySummary = null,
                 liveShiftSummary = null,
+                shiftCloseReview = null,
                 shiftCloseSuccessSnapshot = null,
                 shiftClosedTimestamp = null,
                 shiftObservedTimestamp = null,
@@ -859,6 +864,7 @@ class TraderViewModel(
                 liveHomeMetrics = state.liveHomeMetrics.takeIf { state.currentSession == user },
                 isShiftCloseDialogOpen = state.isShiftCloseDialogOpen && state.currentSession == user,
                 isShiftCloseSubmitting = state.isShiftCloseSubmitting && state.currentSession == user,
+                shiftCloseReview = state.shiftCloseReview.takeIf { state.currentSession == user },
                 liveShiftSummary = state.liveShiftSummary.takeIf { state.currentSession == user },
                 liveTreasurySummary = state.liveTreasurySummary.takeIf { state.currentSession == user },
                 shiftCloseSuccessSnapshot = state.shiftCloseSuccessSnapshot.takeIf { state.currentSession == user },
@@ -1404,6 +1410,7 @@ class TraderViewModel(
                     else current.copy(
                         reportAccessDenied = true,
                         liveShiftSummary = null,
+                        shiftCloseReview = null,
                         liveTreasurySummary = null,
                         shiftCloseSuccessSnapshot = null,
                         shiftClosedTimestamp = null,
@@ -1433,7 +1440,8 @@ class TraderViewModel(
                 _uiState.update { current ->
                     current.copy(
                         shiftCloseSuccessSnapshot = closeSnap,
-                        shiftClosedTimestamp = closeSnap?.closedAt ?: current.shiftClosedTimestamp
+                        shiftClosedTimestamp = closeSnap?.takeIf { it.isShiftClosed }?.effectiveTimestamp,
+                        shiftObservedTimestamp = closeSnap?.effectiveTimestamp
                     )
                 }
             }
@@ -7218,21 +7226,24 @@ class TraderViewModel(
             val recNotes = payload?.properties?.get("notes")?.asString()
             _uiState.update { current ->
                 val isDemo = current.currentSession.isDemoSession
+                val review = current.liveShiftSummary.takeUnless { isRecovering }
+                val sameReview = current.shiftCloseReview == review
                 val countInput = when {
                     isRecovering && recCount != null -> recCount
-                    current.shiftCloseCountedCashInput.isNotBlank() -> current.shiftCloseCountedCashInput
+                    sameReview && current.shiftCloseCountedCashInput.isNotBlank() -> current.shiftCloseCountedCashInput
                     recCount != null -> recCount
                     !isDemo -> "" // Production requires explicitly entered actual count: no book/demo copy or defaults
                     else -> current.countedPhysicalCashText
                 }
                 val notesInput = when {
-                    isRecovering && recNotes != null -> recNotes
-                    current.shiftCloseNotesInput.isNotBlank() -> current.shiftCloseNotesInput
+                    isRecovering -> recNotes.orEmpty()
+                    sameReview && current.shiftCloseNotesInput.isNotBlank() -> current.shiftCloseNotesInput
                     recNotes != null -> recNotes
                     else -> ""
                 }
                 current.copy(
                     isShiftCloseDialogOpen = true,
+                    shiftCloseReview = review,
                     draftShiftCloseOperationId = draftId,
                     activeShiftCloseDraft = payload,
                     isShiftCloseRecovering = isRecovering,
@@ -7285,14 +7296,14 @@ class TraderViewModel(
         }
 
         val rawCount = (countedCashText ?: current.shiftCloseCountedCashInput).trim()
-        val effectiveNotes = notesText ?: current.shiftCloseNotesInput.ifBlank { null }
+        val effectiveNotes = cashCountNotes(notesText ?: current.shiftCloseNotesInput)
 
         val activePayload = repository.getActiveDraftPayload("shift_close")
         val isRecovering = repository.isDraftRecovering("shift_close")
         if (isRecovering && activePayload != null) {
             val origCount = activePayload.properties["counted_cash"]?.asString() ?: ""
             val origNotes = activePayload.properties["notes"]?.asString() ?: ""
-            if (rawCount != origCount || (effectiveNotes ?: "") != origNotes) {
+            if (rawCount != origCount || effectiveNotes != cashCountNotes(origNotes)) {
                 val err = current.language.tr(
                     "لا يمكن تعديل بيانات جرد معلق قيد الإرسال. جاري استعادة القيم الأصلية",
                     "Restoring the original cash count while confirmation is pending."
@@ -7316,7 +7327,10 @@ class TraderViewModel(
             return
         }
 
-        val parsed = WesternFormatters.enteredDecimal(rawCount)
+        // A read-only stored decimal may exceed today's editor limits. Never parse arbitrary edits as legacy.
+        val parsed = if (isRecovering && activePayload != null && activePayload["reviewed_shift"] == null) {
+            rawCount.takeIf { it.matches(Regex("""(?:0|[1-9][0-9]*)(?:\.[0-9]+)?""")) }?.toBigDecimalOrNull()
+        } else WesternFormatters.enteredDecimal(rawCount)
         if (parsed == null) {
             val err = current.language.tr("المبلغ المدخل غير صالح", "Invalid cash amount")
             _uiState.update { it.copy(shiftCloseError = err) }
@@ -7331,7 +7345,8 @@ class TraderViewModel(
             return
         }
 
-        val minorUnits = current.liveShiftSummary?.currencyMinorUnits ?: current.businessInfo.defaultCurrencyMinorUnits
+        val minorUnits = activePayload?.get("currency_minor_units")?.asInt()
+            ?: current.shiftCloseReview?.currencyMinorUnits ?: current.businessInfo.defaultCurrencyMinorUnits
         if (parsed.scale() > minorUnits) {
             val err = current.language.tr(
                 "دقة المبلغ تتجاوز الحد المسموح ($minorUnits خانات)",
@@ -7360,7 +7375,8 @@ class TraderViewModel(
             val result = repository.closeShift(
                 countedCash = parsed,
                 notes = effectiveNotes,
-                commandId = effectiveCommandId
+                commandId = effectiveCommandId,
+                reviewedShift = current.shiftCloseReview.takeUnless { isRecovering || current.isShiftCloseRecovering }
             )
             // A denial can arrive during the POST or its follow-up summary read.
             if (!ensureActiveScope() || _uiState.value.currentSession != current.currentSession) return@launch
@@ -7370,49 +7386,58 @@ class TraderViewModel(
                 onComplete?.invoke(Result.failure(SecurityException("Financial report access changed")))
                 return@launch
             }
-            if (result.isSuccess) {
-                val snapshot = result.getOrThrow()
+            val error = result.exceptionOrNull()
+            val absent = error is ProductionTraderRepository.CountNotRecorded
+            val stale = error is ProductionTraderRepository.ShiftReviewChanged
+            if (result.isSuccess || absent || stale) {
                 val nextDraftId = repository.getDraftOperationId("shift_close")
+                val visible = repository.shiftCloseSuccessFlow.value
                 _uiState.update {
                     it.copy(
                         isShiftCloseSubmitting = false,
                         isShiftCloseDialogOpen = false,
                         isShiftCloseRecovering = false,
                         activeShiftCloseDraft = null,
+                        shiftCloseReview = null,
                         draftShiftCloseOperationId = nextDraftId,
-                        shiftCloseSuccessSnapshot = snapshot,
-                        shiftClosedTimestamp = if (snapshot.isShiftClosed) (snapshot.closedAt ?: snapshot.observedAt) else null,
-                        shiftObservedTimestamp = snapshot.observedAt ?: snapshot.closedAt,
+                        shiftCloseSuccessSnapshot = visible,
+                        shiftClosedTimestamp = visible?.takeIf { it.isShiftClosed }?.effectiveTimestamp,
+                        shiftObservedTimestamp = visible?.effectiveTimestamp,
                         shiftCloseCountedCashInput = "",
                         shiftCloseNotesInput = "",
                         shiftCloseError = null
                     )
                 }
-                showBanner(
-                    ar = if (snapshot.isShiftClosed) "تم إغلاق الوردية بنجاح (${snapshot.varianceStatus})" else "تم حفظ العدّ. الوردية ما زالت مفتوحة.",
-                    en = if (snapshot.isShiftClosed) "Shift closed successfully (${snapshot.varianceStatus})" else "Count saved. The shift is still open."
-                )
-                onComplete?.invoke(Result.success(snapshot))
+                when {
+                    absent -> showBanner(
+                        "لم يُسجّل العدّ السابق. راجع الصندوق ثم عدّ النقد من جديد.",
+                        "The previous count wasn’t recorded. Review the drawer and count again.", isError = true)
+                    stale -> showBanner(
+                        "حدّث التقرير وراجع الصندوق قبل إعادة العدّ.",
+                        "Refresh the report and review the drawer before counting again.", isError = true)
+                    isRecovering -> showBanner("تأكّدنا من تسجيل العدّ السابق.", "Previous count confirmed.")
+                    else -> showBanner("تم حفظ العدّ. الوردية ما زالت مفتوحة.", "Count saved. The shift is still open.")
+                }
             } else {
-                val ex = result.exceptionOrNull() ?: RuntimeException("Failed to record shift count")
-                val errMsg = ex.message ?: "Failed to record shift count"
-                val isStillRecovering = repository.isDraftRecovering("shift_close")
-                val activeDraft = repository.getActiveDraftPayload("shift_close")
+                val pending = repository.isDraftRecovering("shift_close")
+                val draft = repository.getActiveDraftPayload("shift_close")
+                val ar = if (pending) "لم يصل تأكيد العدّ. تحقّق من العدّ السابق قبل تسجيل عدّ جديد."
+                    else "تعذّر تسجيل العدّ. راجع المبلغ وحاول مجددًا."
+                val en = if (pending) "Count unconfirmed. Check the previous count before recording a new one."
+                    else "Couldn’t record the count. Check the amount and try again."
                 _uiState.update {
                     it.copy(
                         isShiftCloseSubmitting = false,
-                        isShiftCloseRecovering = isStillRecovering,
-                        activeShiftCloseDraft = activeDraft,
-                        shiftCloseError = errMsg
+                        isShiftCloseRecovering = pending,
+                        activeShiftCloseDraft = draft,
+                        shiftCloseCountedCashInput = draft?.get("counted_cash")?.asString() ?: it.shiftCloseCountedCashInput,
+                        shiftCloseNotesInput = if (pending) draft?.get("notes")?.asString().orEmpty() else it.shiftCloseNotesInput,
+                        shiftCloseError = it.language.tr(ar, en)
                     )
                 }
-                showBanner(
-                    ar = "فشل تسجيل جرد الوردية: $errMsg",
-                    en = "Shift count failed: $errMsg",
-                    isError = true
-                )
-                onComplete?.invoke(Result.failure(ex))
+                showBanner(ar, en, isError = true)
             }
+            onComplete?.invoke(result)
         }
     }
 

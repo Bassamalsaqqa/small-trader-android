@@ -372,7 +372,7 @@ class MerchantReadClient(
             method = HttpMethod.GET,
             path = path,
             baseOrigin = validatedBaseOrigin,
-            headers = buildHeaders(resolvedToken)
+            headers = buildHeaders(resolvedToken) + ("X-Shift-Review" to "v1")
         )
 
         return executeRequest(request, companyId, retainedGeneration, resolvedToken, preserveDenial = true) { obj ->

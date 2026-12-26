@@ -42,6 +42,7 @@ import com.example.data.mobile.outbox.MerchantCommandStore
 import com.example.data.mobile.outbox.OutboxRepository
 import com.example.data.mobile.merchantread.CustomerStatementResponse
 import com.example.data.mobile.merchantread.HomeResponse
+import com.example.data.mobile.merchantread.LiveShiftSummary
 import com.example.data.mobile.merchantread.MerchantReadAdapter
 import com.example.data.mobile.merchantread.MerchantReadClient
 import com.example.data.mobile.merchantread.MerchantReadResult
@@ -361,6 +362,9 @@ class ProductionTraderRepository(
                 reviewedReceipts = reviewedReceipts
             )
 
+            if (singleGroup == "shift_close") {
+                check(record.commandType == commandType && record.status != CommandStatus.FAILED)
+            }
             if (commandType == CatalogCreation.TYPE) {
                 check(record.commandType == commandType && record.status != CommandStatus.FAILED)
                 if (reviewedProduct == null) check(record.status == CommandStatus.PENDING)
@@ -440,6 +444,11 @@ class ProductionTraderRepository(
                     val valRes = validateResponse(snapshot)
                     if (valRes.isFailure) {
                         val valErr = valRes.exceptionOrNull() ?: IllegalStateException("Authoritative response validation failed")
+                        if (singleGroup == "shift_close" && valErr is CountNotRecorded) {
+                            check(commandStore.transitionStatus(scopeAfter.companyId.value, commandId,
+                                CommandStatus.SUBMITTED, CommandStatus.FAILED, "COUNT_NOT_RECORDED"))
+                            return Result.failure(valErr)
+                        }
                         val valErrMsg = valErr.message ?: "Authoritative response validation failed"
                         commandStore.markUnknownAck(scopeAfter.companyId.value, commandId, valErrMsg)
                         return Result.failure(valErr)
@@ -447,7 +456,7 @@ class ProductionTraderRepository(
                 }
                 val snapBytes = CanonicalJsonSerializer.serialize(snapshot).toByteArray(StandardCharsets.UTF_8)
                 val persisted = commandStore.markCompleted(scopeAfter.companyId.value, commandId, snapBytes)
-                if (!persisted && receiptForm != null) {
+                if (!persisted && (receiptForm != null || singleGroup == "shift_close")) {
                     return Result.failure(IllegalStateException("Could not confirm receipt locally"))
                 }
                 return Result.success(snapshot)
@@ -461,7 +470,7 @@ class ProductionTraderRepository(
                 return Result.failure(err)
             }
             // An ordinary rejection of this retry cannot disprove an earlier committed attempt.
-            val isDefinitiveFailure = !previouslySubmitted && isValidatedAuthoritativeRejection(
+            val isDefinitiveFailure = singleGroup != "shift_close" && !previouslySubmitted && isValidatedAuthoritativeRejection(
                 err = httpErr,
                 expectedCompanyId = scopeAfter.companyId.value,
                 expectedIdempotencyKey = idempotencyKey,
@@ -5646,29 +5655,14 @@ class ProductionTraderRepository(
         } catch (_: Exception) {
             return null
         }
-        val response = try {
-            ShiftCloseResponse.fromStrictJson(obj)
-        } catch (_: Exception) {
-            return null
-        }
-
-        // Account relevance check:
-        val payloadObj = try {
-            val payloadBytes = commandStore.decryptPayload(record)
-            StrictJsonParser.parse(String(payloadBytes, StandardCharsets.UTF_8)).asObject()
-        } catch (_: Exception) { null }
-
-        val payloadAccountId = payloadObj?.properties?.get("cash_account_id")?.asString()
-        if (payloadAccountId != null && payloadAccountId != approvedCashAccount.id.value) {
-            return null
-        }
-
-        // Business date / session relevance check:
-        val effectiveShiftDate = _shiftSummaryFlow.value?.shiftDate ?: WesternFormatters.currentDate()
-        if (response.shiftDate != effectiveShiftDate) {
-            // Belongs to a different / previous date -> do not mark current shift closed ("newday no falseclosed")
-            return null
-        }
+        val intent = decryptDraftPayloadObject(record) ?: return null
+        val response = runCatching { validateCountReceipt(obj, intent) }.getOrNull() ?: return null
+        val summary = _shiftSummaryFlow.value
+        val drawer = if (summary == null) approvedCashAccount.id else summary.approvedCashAccountId ?: return null
+        if (intent["cash_account_id"] != StrictJsonString(drawer.value) ||
+            response.shiftDate != (summary?.shiftDate ?: WesternFormatters.currentDate()) ||
+            response.currency != (summary?.currency ?: baseCurrency) ||
+            response.currencyMinorUnits != (summary?.currencyMinorUnits ?: currencyMinorUnits)) return null
 
         return response
     }
@@ -5942,6 +5936,12 @@ class ProductionTraderRepository(
         try {
             val revision = reportReads.start()
             val res = client.getShiftSummary(companyId, retainedGeneration = retainedGeneration)
+            if (res !is MerchantReadResult.Success) {
+                // A failed refresh cannot authorize submission from an older open dialog.
+                reportReads.ifCurrent(revision) {
+                    _shiftSummaryFlow.value = _shiftSummaryFlow.value?.copy(approvedCashAccountId = null)
+                }
+            }
             when (res) {
                 is MerchantReadResult.Success -> {
                     reportReads.publish(revision) { _shiftSummaryFlow.value = res.value }
@@ -5967,158 +5967,156 @@ class ProductionTraderRepository(
         }
     }
 
+    internal class CountNotRecorded : IllegalStateException("Cash count was not recorded")
+    internal class ShiftReviewChanged : IllegalStateException("Cash drawer review changed")
+
+    private fun validateCountReceipt(snapshot: StrictJsonObject, intent: StrictJsonObject): ShiftCloseResponse {
+        val receipt = ShiftCloseResponse.fromStrictJson(snapshot)
+        require(snapshot["success"] == StrictJsonBoolean(true) &&
+            snapshot["observation_recorded"] == StrictJsonBoolean(true) &&
+            snapshot["is_shift_closed"] == StrictJsonBoolean(false) &&
+            snapshot.require("shift_closure_id") == snapshot.require("id"))
+        // Only unmarked pre-upgrade commands lacked a date on the wire. The server checks the legacy hash.
+        if (intent["reviewed_shift"] != null) {
+            require(intent["reviewed_shift"] == StrictJsonBoolean(true) && snapshot["shift_date"] == intent["shift_date"])
+        }
+        require(snapshot["currency"] == intent["currency"] &&
+            snapshot["currency_minor_units"] == intent["currency_minor_units"] &&
+            receipt.countedCash.compareTo(intent.require("counted_cash").asString().toBigDecimal()) == 0)
+        // Account computes status on the exact ledger, then rounds book cash and variance independently.
+        require(listOf(receipt.expectedCash, receipt.countedCash, receipt.variance).all { it.scale() <= receipt.currencyMinorUnits })
+        val unit = BigDecimal.ONE.movePointLeft(receipt.currencyMinorUnits)
+        val difference = receipt.expectedCash.add(receipt.variance).subtract(receipt.countedCash)
+        require(difference.signum() == 0 || (difference.compareTo(unit) == 0 &&
+            receipt.expectedCash.signum() > 0 && receipt.variance.signum() > 0))
+        require(when (receipt.varianceStatus) {
+            "SHORTAGE" -> receipt.variance.signum() <= 0
+            "OVERAGE" -> receipt.variance.signum() >= 0
+            else -> receipt.variance.signum() == 0
+        })
+        MerchantReadValidationUtils.validateDateTime(receipt.effectiveTimestamp, "cash count")
+        for (name in listOf("observed_at", "closed_at")) {
+            if (snapshot[name] != null) require(snapshot.require(name).asString() == receipt.effectiveTimestamp)
+        }
+        return receipt
+    }
+
     override suspend fun closeShift(
         countedCash: BigDecimal,
         notes: String?,
         cashAccountId: String?,
-        commandId: String
+        commandId: String,
+        reviewedShift: LiveShiftSummary?
     ): Result<ShiftCloseResponse> = withContext(ioDispatcher) {
-        val before = try {
-            requireActiveScope()
-        } catch (e: SecurityException) {
-            return@withContext Result.failure(e)
-        }
-
-        val reportRevision = reportReads.start()
-        // 1. Permission check (reports.financial.view ONLY - least privilege)
-        if (reportAccess.value.denied || (permissions.isNotEmpty() && !permissions.contains("reports.financial.view"))) {
-            return@withContext Result.failure(
-                SecurityException("Action is unauthorized. Missing required reports permission.")
-            )
-        }
-
-        // 2. Exact decimal validation (no negative, scale <= minor units, exact arithmetic)
-        if (countedCash.signum() < 0) {
-            return@withContext Result.failure(
-                IllegalArgumentException("Counted physical cash must be non-negative")
-            )
-        }
-        if (countedCash.scale() > currencyMinorUnits) {
-            return@withContext Result.failure(
-                IllegalArgumentException("Counted physical cash precision (${countedCash.scale()}) exceeds currency minor units ($currencyMinorUnits)")
-            )
-        }
-
-        // 3. Resolve cash account ID
-        val effectiveCashAccount = if (cashAccountId != null) {
-            if (!cashAccountId.matches(Regex("""^[0-7][0-9A-HJKMNP-TV-Z]{25}$"""))) {
-                return@withContext Result.failure(
-                    IllegalArgumentException("The specified cash account ID must be a canonical 26-character ULID string.")
-                )
-            }
-            ServerUlid.parse(cashAccountId)
-        } else {
-            approvedCashAccount.id
-        }
-
-        val effectiveCommandId = if (commandId.isNotBlank()) commandId else getDraftOperationId("shift_close")
-        val idempotencyKey = "shiftclose-$effectiveCommandId"
-        if (idempotencyKey.length > 128) {
-            return@withContext Result.failure(
-                IllegalArgumentException("Idempotency key exceeds 128 characters: $idempotencyKey")
-            )
-        }
-
-        val effectiveDate = _shiftSummaryFlow.value?.shiftDate ?: WesternFormatters.currentDate()
-
-        // 4. Construct canonical payload JSON
-        val payloadMap = mutableMapOf<String, StrictJsonElement>(
-            "counted_cash" to StrictJsonString(countedCash.toPlainString()),
-            "cash_account_id" to StrictJsonString(effectiveCashAccount.value),
-            "currency" to StrictJsonString(baseCurrency),
-            "currency_minor_units" to StrictJsonNumber(currencyMinorUnits.toString(), isInt = true),
-            "shift_date" to StrictJsonString(effectiveDate)
-        )
-        if (!notes.isNullOrBlank()) {
-            payloadMap["notes"] = StrictJsonString(notes.trim())
-        }
-        val payloadObj = StrictJsonObject(payloadMap)
-        val payloadBytes = CanonicalJsonSerializer.serializeToUtf8Bytes(payloadObj)
-        val payloadDigest = "sha256:" + java.security.MessageDigest.getInstance("SHA-256")
-            .digest(payloadBytes).joinToString("") { "%02x".format(it) }
-
-        // 5. Pre-POST conflict check: existing command with same key but different payload
-        val existingCmd = commandStore.findCommand(
-            before.companyId.value,
-            before.actorId.value,
-            before.deviceId.value,
-            idempotencyKey
-        )
-        if (existingCmd != null && existingCmd.payloadDigest != payloadDigest) {
-            return@withContext Result.failure(
-                IllegalStateException("Idempotency key [$idempotencyKey] was previously committed with different parameters")
-            )
-        }
-
-        val activeDraft = commandStore.getActiveDraftRecord(before.companyId.value, before.actorId.value, before.deviceId.value, "shift_close")
-        if (activeDraft != null && activeDraft.commandId != effectiveCommandId) {
-            return@withContext Result.failure(
-                IllegalStateException("Resolve the existing cash count attempt before starting another")
-            )
-        }
-        if (activeDraft != null && activeDraft.commandId == effectiveCommandId && activeDraft.payloadDigest != payloadDigest) {
-            return@withContext Result.failure(
-                IllegalStateException("Draft command [$effectiveCommandId] has different parameters")
-            )
-        }
-
-        // 6. Concurrent admission lock: prevents duplicate closures concurrently
         if (!shiftCloseAdmissionLock.compareAndSet(false, true)) {
-            return@withContext Result.failure(
-                IllegalStateException("Shift close is already in flight")
-            )
+            return@withContext Result.failure(IllegalStateException("Shift close is already in flight"))
         }
-
         try {
-            val postCall: suspend (String) -> Result<StrictJsonObject> = { key ->
-                reportReads.check(apiClient.closeShift(
-                    companyId = before.companyId,
-                    countedCash = countedCash,
-                    idempotencyKey = key,
-                    cashAccountId = effectiveCashAccount,
-                    notes = notes?.trim(),
-                    currencyMinorUnits = currencyMinorUnits
-                ))
+            val before = requireActiveScope()
+            val revision = reportReads.start()
+            if (reportAccess.value.denied || !currentSession.canViewReports()) {
+                throw SecurityException("Action is unauthorized. Missing required reports permission.")
             }
+            val id = commandId.ifBlank { getDraftOperationId("shift_close") }
+            val pending = getActiveDraftRecord("shift_close")
+            check(pending == null || pending.commandId == id) {
+                "Resolve the existing cash count attempt before starting another"
+            }
+            val key = pending?.idempotencyKey ?: "shiftclose-$id"
+            require(key.isNotBlank() && key.length <= 128)
+            val existing = pending ?: commandStore.findCommand(
+                before.companyId.value, before.actorId.value, before.deviceId.value, key
+            )
+            val cleanNotes = cashCountNotes(notes)
+            val intent = if (existing != null) {
+                // Restore the original immutable intent, including pre-upgrade commands.
+                check(existing.commandId == id && existing.status != CommandStatus.FAILED &&
+                    existing.commandType in setOf("shift.close", "shift_close"))
+                val saved = checkNotNull(decryptDraftPayloadObject(existing))
+                val account = MerchantReadValidationUtils.requireUlid(saved, "cash_account_id")
+                check(saved.require("counted_cash").asString() == countedCash.toPlainString() &&
+                    cashCountNotes(saved["notes"]?.asString()) == cleanNotes && (cashAccountId == null || cashAccountId == account.value)) {
+                    "Cash count was previously committed with different parameters"
+                }
+                MerchantReadValidationUtils.validateDateString(saved.require("shift_date").asString(), "shift_date")
+                MerchantReadValidationUtils.validateCurrencyCode(saved.require("currency").asString(), "currency")
+                MerchantReadValidationUtils.checkAllowedKeys(saved, setOf("counted_cash", "cash_account_id",
+                    "shift_date", "currency", "currency_minor_units", "notes", "reviewed_shift"), "cash count")
+                check(saved["reviewed_shift"] == null || saved["reviewed_shift"] == StrictJsonBoolean(true))
+                saved
+            } else {
+                val current = _shiftSummaryFlow.value?.let(MerchantReadAdapter::toLiveShiftSummary)
+                val drawer = reviewedShift?.approvedCashAccountId
+                if (reviewedShift == null || reviewedShift != current || drawer == null || reviewedShift.expectedCash == null ||
+                    (cashAccountId != null && cashAccountId != drawer.value)) throw ShiftReviewChanged()
+                val fields = mutableMapOf<String, StrictJsonElement>(
+                    "reviewed_shift" to StrictJsonBoolean(true),
+                    "counted_cash" to StrictJsonString(countedCash.toPlainString()),
+                    "cash_account_id" to StrictJsonString(drawer.value),
+                    "currency" to StrictJsonString(reviewedShift.currency),
+                    "currency_minor_units" to StrictJsonNumber(reviewedShift.currencyMinorUnits.toString(), isInt = true),
+                    "shift_date" to StrictJsonString(reviewedShift.shiftDate)
+                )
+                if (cleanNotes != null) fields["notes"] = StrictJsonString(cleanNotes)
+                StrictJsonObject(fields)
+            }
+            val units = intent.require("currency_minor_units").asInt()
+            MerchantReadValidationUtils.validateMinorUnits(units)
+            require(countedCash.signum() >= 0) { "Counted physical cash must be non-negative" }
+            require(countedCash.scale() <= units) {
+                "Counted physical cash precision (${countedCash.scale()}) exceeds currency minor units ($units)"
+            }
+            val legacy = existing != null && intent["reviewed_shift"] == null
+            require(legacy || countedCash.precision() - countedCash.scale() <= 14)
+            require(cleanNotes == null || cleanNotes.codePointCount(0, cleanNotes.length) <= 1000)
 
-            val validateShiftCloseResponse: (StrictJsonObject) -> Result<StrictJsonObject> = { snap ->
-                val closureId = snap.properties["shift_closure_id"]?.asString() ?: snap.properties["id"]?.asString()
-                if (closureId.isNullOrBlank()) {
-                    Result.failure(IllegalStateException("Server response missing shift closure id"))
-                } else {
-                    val varianceStatus = snap.properties["variance_status"]?.asString()
-                    if (varianceStatus !in listOf("EXACT", "OVERAGE", "SHORTAGE")) {
-                        Result.failure(IllegalStateException("Server returned invalid variance status: $varianceStatus"))
-                    } else {
-                        Result.success(snap)
+            // Preserve the encrypted intent and its digest. Project only reviewed fields onto the wire and proof.
+            val fields = mutableMapOf(
+                "reviewed_cash" to intent.require("counted_cash"),
+                "cash_account_id" to intent.require("cash_account_id"),
+                "shift_date" to intent.require("shift_date"),
+                "currency" to intent.require("currency"),
+                "currency_minor_units" to intent.require("currency_minor_units")
+            )
+            if (cleanNotes != null) fields["notes"] = StrictJsonString(cleanNotes)
+            val absence = StrictJsonObject(fields + mapOf(
+                "version" to StrictJsonString("v1"), "status" to StrictJsonString("not_recorded"),
+                "company_id" to StrictJsonString(before.companyId.value), "idempotency_key" to StrictJsonString(key),
+                "notes" to (fields["notes"] ?: StrictJsonNull)
+            ))
+            val mode = when {
+                existing == null -> "submit_v1"
+                legacy -> "verify_legacy_v1"
+                else -> "verify_v1"
+            }
+            val request = StrictJsonObject(fields + ("shift_review" to StrictJsonString(mode)))
+            val result = executeDurableCommand(
+                commandType = existing?.commandType ?: "shift.close",
+                commandId = id,
+                idempotencyKey = key,
+                canonicalPayloadBytes = CanonicalJsonSerializer.serializeToUtf8Bytes(intent),
+                validateResponse = { snapshot ->
+                    runCatching {
+                        if (snapshot == absence) throw CountNotRecorded()
+                        validateCountReceipt(snapshot, intent)
+                        snapshot
                     }
                 }
+            ) { durableKey ->
+                reportReads.check(apiClient.closeShift(before.companyId, durableKey, request))
             }
-
-            val durableRes = executeDurableCommand(
-                commandType = "shift.close",
-                commandId = effectiveCommandId,
-                idempotencyKey = idempotencyKey,
-                canonicalPayloadBytes = payloadBytes,
-                isReceiptStatusChecked = false,
-                validateResponse = validateShiftCloseResponse,
-                postAction = postCall
-            )
-
-            if (durableRes.isSuccess) {
-                val snapshotObj = durableRes.getOrThrow()
-                val response = ShiftCloseResponse.fromStrictJson(snapshotObj)
-                reportReads.ifCurrent(reportRevision) { _shiftCloseSuccessFlow.value = response }
-                // Authoritative validated success: rotate draft only after persisted ACK!
-                rotateDraftOperationId("shift_close")
-                try {
-                    refreshShiftSummary()
-                } catch (_: Exception) {}
-                Result.success(response)
-            } else {
-                val err = durableRes.exceptionOrNull() ?: RuntimeException("Shift close execution failed")
-                Result.failure(err)
+            if (result.isSuccess || result.exceptionOrNull() is CountNotRecorded) {
+                // Only advance a terminal draft. Never rotate a newer intent or publish A's receipt under B.
+                getDraftOperationId("shift_close")
+                if (revision == reportReads.start() && refreshShiftSummary().isFailure) {
+                    reportReads.ifCurrent(revision) { rehydrateCompletedShiftClose() }
+                }
             }
+            result.map { ShiftCloseResponse.fromStrictJson(it) }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            Result.failure(error)
         } finally {
             shiftCloseAdmissionLock.set(false)
         }

@@ -59,7 +59,7 @@ import java.util.concurrent.atomic.AtomicInteger
  *    - All requests verified against [EndpointSecurity.validateMethodAndPath] before opening a connection.
  *    - GET requests with a request body are strictly rejected before connection establishment.
  * 4. Controlled Headers:
- *    - Allow only JSON, bearer authorization, idempotency and the scoped product recovery header.
+ *    - Allow only JSON, bearer authorization, idempotency and scoped product recovery and shift review headers.
  *    - Exact allowed MIME types enforced (no 'contains' matching).
  *    - Case-insensitive duplicate headers are strictly rejected.
  *    - Authorization exact raw value validated without trim and dispatched same bytes (rejecting leading/trailing whitespace and CRLF).
@@ -160,6 +160,7 @@ class OkHttpTransport(
         var authCount = 0
         var idempotencyCount = 0
         var productRecovery = false
+        var shiftReview = false
         var validatedAuthHeader: String? = null
         var validatedIdempotencyHeader: String? = null
 
@@ -222,6 +223,14 @@ class OkHttpTransport(
                     }
                     validatedAuthHeader = value
                 }
+                name.equals("X-Shift-Review", ignoreCase = true) -> {
+                    if (shiftReview || value != "v1" || request.method != HttpMethod.GET ||
+                        !request.path.endsWith("/reports/shift-summary") || '?' in request.path ||
+                        request.queryParams.isNotEmpty()
+                    ) throw HttpTransportException(HttpTransportException.CATEGORY_SECURITY_VIOLATION,
+                        "Invalid shift review header")
+                    shiftReview = true
+                }
                 name.equals("X-Product-Create-Recovery", ignoreCase = true) -> {
                     if (productRecovery || value != "v1" || request.method != HttpMethod.POST ||
                         !request.path.endsWith("/products") || '?' in request.path ||
@@ -255,6 +264,9 @@ class OkHttpTransport(
             }
         }
 
+        if (shiftReview && (validatedAuthHeader == null || validatedIdempotencyHeader != null)) {
+            throw HttpTransportException(HttpTransportException.CATEGORY_SECURITY_VIOLATION, "Invalid shift review request")
+        }
         if (productRecovery && (validatedIdempotencyHeader == null || validatedAuthHeader == null)) {
             throw HttpTransportException(HttpTransportException.CATEGORY_SECURITY_VIOLATION,
                 "Product recovery requires authentication and idempotency")
@@ -405,6 +417,7 @@ class OkHttpTransport(
             requestBuilder.header("Idempotency-Key", validatedIdempotencyHeader)
         }
 
+        if (shiftReview) requestBuilder.header("X-Shift-Review", "v1")
         if (productRecovery) requestBuilder.header("X-Product-Create-Recovery", "v1")
 
         val requestBody = when (request.method) {
