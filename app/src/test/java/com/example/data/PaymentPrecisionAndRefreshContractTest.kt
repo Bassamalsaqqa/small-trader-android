@@ -159,6 +159,142 @@ class PaymentPrecisionAndRefreshContractTest {
         }
     """.trimIndent()
 
+    @Test
+    fun rejectedSupplierPaymentCannotMaskDelayedDetailRedaction() = runBlocking {
+        delayedDetailAfterPayment(supplier = true)
+    }
+
+    @Test
+    fun rejectedCollectionCannotMaskDelayedDetailRedaction() = runBlocking {
+        delayedDetailAfterPayment(supplier = false)
+    }
+
+    @Test
+    fun unknownPaymentKeepsItsOperationButCannotMaskDelayedDetailRedaction() = runBlocking {
+        for (supplier in listOf(true, false)) delayedDetailAfterPayment(supplier, Overlap.UNKNOWN)
+    }
+
+    @Test
+    fun rejectedPaymentClearsOnlyUnavailableSupplierFieldsAndPreservesKnownZero() = runBlocking {
+        delayedDetailAfterPayment(true, Overlap.HIDE_OWED)
+        delayedDetailAfterPayment(true, Overlap.HIDE_ADVANCE)
+    }
+
+    @Test
+    fun newerDetailAfterRejectionStillWinsOverDelayedRedaction() = runBlocking {
+        for (supplier in listOf(true, false)) delayedDetailAfterPayment(supplier, Overlap.NEWER_DETAIL)
+    }
+
+    @Test
+    fun unknownPaymentStillGuardsAgainstAnOverlappingStaleNumber() = runBlocking {
+        for (supplier in listOf(true, false)) delayedDetailAfterPayment(supplier, Overlap.STALE_NUMBER)
+    }
+
+    private enum class Overlap { REJECTED, UNKNOWN, HIDE_OWED, HIDE_ADVANCE, NEWER_DETAIL, STALE_NUMBER }
+
+    private suspend fun delayedDetailAfterPayment(
+        supplier: Boolean, scenario: Overlap = Overlap.REJECTED
+    ) = kotlinx.coroutines.coroutineScope {
+        val unknown = scenario == Overlap.UNKNOWN || scenario == Overlap.STALE_NUMBER
+        val newer = scenario == Overlap.NEWER_DETAIL
+        val advance = scenario == Overlap.HIDE_ADVANCE
+        val party = if (supplier) supplierA.value else customerA.value
+        val type = if (supplier) "supplier" else "customer"
+        val form = "${type}_payment"
+        val path = "/${type}s/$party"
+        val held = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val reads = AtomicInteger()
+        val posts = AtomicInteger()
+        val lookups = AtomicInteger()
+        val store = InMemoryMerchantCommandStore()
+        val grants = fullPermissions + setOf("purchasing.cost.view", "money.vendor_payment.create")
+        val repo = newRepo(object : ReadClientTransport {
+            override fun execute(request: TransportRequest): TransportResponse {
+                if (request.method == HttpMethod.POST && request.path.endsWith("$path/payments")) {
+                    posts.incrementAndGet()
+                    return if (unknown) TransportResponse(503, emptyMap(), "{}")
+                    else TransportResponse(403, emptyMap(), """{"error":{"code":"FORBIDDEN","message":"Permission denied"}}""")
+                }
+                if (request.path.endsWith("/receipts/status")) {
+                    lookups.incrementAndGet()
+                    return TransportResponse(503, emptyMap(), "{}")
+                }
+                check(request.method == HttpMethod.GET && request.path.endsWith(path))
+                val fields = when (reads.incrementAndGet()) {
+                    1 -> when {
+                        !supplier -> """"balance":"120.00""""
+                        advance -> """"balance_owed":"0.00","advances":"12.00""""
+                        else -> """"balance_owed":"120.00","advances":"0.00""""
+                    }
+                    2 -> {
+                        held.countDown()
+                        check(release.await(10, TimeUnit.SECONDS))
+                        when {
+                            scenario == Overlap.STALE_NUMBER -> if (supplier) {
+                                """"balance_owed":"200.00","advances":"0.00""""
+                            } else """"balance":"200.00""""
+                            !supplier -> """"balance":null"""
+                            advance -> """"balance_owed":"0.00","advances":null"""
+                            scenario == Overlap.HIDE_OWED -> """"balance_owed":null,"advances":"0.00""""
+                            else -> """"balance_owed":null,"advances":null"""
+                        }
+                    }
+                    3 -> if (supplier) """"balance_owed":"0.00","advances":"7.25"""" else """"balance":"0.00""""
+                    else -> error("Unexpected party read")
+                }
+                return TransportResponse(200, emptyMap(), """{"id":"$party","currency":"ILS","name":"Party",$fields}""")
+            }
+        }, commandStore = store, permissions = grants)
+        suspend fun detail(): Pair<BigDecimal?, BigDecimal?> = if (supplier) {
+            repo.getSupplierDetail(party).getOrThrow().let { it.balanceOwedExact to it.advancesExact }
+        } else repo.getCustomerDetail(party).getOrThrow().balanceExact to null
+
+        val zero = BigDecimal("0.00")
+        val initial = if (advance) zero to BigDecimal("12.00") else BigDecimal("120.00") to zero.takeIf { supplier }
+        val expected = when (scenario) {
+            Overlap.NEWER_DETAIL -> zero to BigDecimal("7.25").takeIf { supplier }
+            Overlap.HIDE_ADVANCE -> zero to null
+            Overlap.HIDE_OWED -> null to zero
+            Overlap.STALE_NUMBER -> initial
+            Overlap.REJECTED, Overlap.UNKNOWN -> null to null
+        }
+        assertEquals(initial, detail())
+        val op = repo.getDraftOperationId(form)
+        val delayed = async(Dispatchers.IO) { detail() }
+        try {
+            assertTrue(held.await(5, TimeUnit.SECONDS))
+            val result = if (supplier) {
+                repo.recordSupplierPayment(party, BigDecimal("10.00"), "", ownerSession.copy(permissions = grants),
+                    op, cashAccountA.value, "2026-11-28")
+            } else repo.recordCustomerPayment(party, BigDecimal("10.00"), "", op, cashAccountA.value, "2026-11-28")
+            assertTrue(result.isFailure)
+            assertEquals(!unknown, result.exceptionOrNull() is ProductionTraderRepository.PaymentRejected)
+            if (newer) assertEquals(expected, detail())
+        } finally {
+            release.countDown()
+        }
+        val returned = delayed.await()
+        assertEquals(1, posts.get())
+        assertEquals(if (unknown) 1 else 0, lookups.get())
+        assertEquals(if (newer) 3 else 2, reads.get())
+        val key = if (supplier) "suppay-$op" else "custpay-$op"
+        val record = requireNotNull(store.findCommand(companyA.value, actorA.value, deviceA.value, key))
+        assertEquals(op, record.commandId)
+        assertEquals(if (unknown) CommandStatus.UNKNOWN_ACK else CommandStatus.FAILED, record.status)
+        assertNull(record.responseSnapshot)
+        assertTrue(repo.getCustomerTransactions().isEmpty())
+        assertTrue(repo.getSupplierPayments().isEmpty())
+        assertEquals(unknown, repo.isDraftRecovering(form))
+        if (unknown) assertEquals(op, repo.getDraftOperationId(form))
+        else assertNotEquals(op, repo.getDraftOperationId(form))
+        val cached = if (supplier) {
+            repo.getSuppliers().single().let { it.balanceOwedExact to it.advancesExact }
+        } else repo.getCustomers().single().balanceExact to null
+        assertEquals("$form detail", expected, returned)
+        assertEquals("$form directory", expected, cached)
+    }
+
     private enum class Confirmation { VERIFY, RETRY, DIRECT_WITHOUT_BALANCE, DIRECT_WITH_BALANCE }
 
     @Test

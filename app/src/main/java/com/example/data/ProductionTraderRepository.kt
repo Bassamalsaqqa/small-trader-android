@@ -4100,6 +4100,11 @@ class ProductionTraderRepository(
         )
     }
 
+    // A payment attempt can make a number stale, but cannot authorize a missing amount.
+    // BalanceReads still resolves any newer accepted observation, including a verified receipt.
+    private fun detailAmount(observed: BigDecimal?, cached: BigDecimal?, canPublish: Boolean): BigDecimal? =
+        if (canPublish || observed == null) observed else cached
+
     override suspend fun getCustomerDetail(customerId: String): Result<Customer> = withContext(ioDispatcher) {
         val currentScope = authScopeProvider?.invoke()
         if (authScopeProvider != null && (currentScope == null || currentScope.companyId != companyId || currentScope.actorId != actorId || currentScope.deviceId != deviceId)) {
@@ -4147,11 +4152,6 @@ class ProductionTraderRepository(
                 val inFlightNow = customerInFlightPayments[customerId]?.get() ?: 0
                 val currentCust = _customersFlow.value.firstOrNull { it.id == customerId }
                 val canPublishBalance = (currentRevision == revisionBefore && inFlightBefore == 0 && inFlightNow == 0)
-                val resolvedBalance = if (canPublishBalance) {
-                    serverBalance
-                } else {
-                    currentCust?.balanceExact
-                }
                 val resolvedCreditLimit = if (hasCreditLimitKey && getCreditLimitRevision(customerId) == creditLimitRevisionBefore) {
                     explicitCreditLimit
                 } else {
@@ -4166,7 +4166,7 @@ class ProductionTraderRepository(
                     addressAr = address ?: currentCust?.addressAr,
                     addressEn = address ?: currentCust?.addressEn,
                     creditLimitExact = resolvedCreditLimit,
-                    balanceExact = resolvedBalance,
+                    balanceExact = detailAmount(serverBalance, currentCust?.balanceExact, canPublishBalance),
                     isWalkIn = (obj.properties["is_walk_in"] as? StrictJsonBoolean)?.value == true ||
                         currentCust?.isWalkIn == true || id == walkInCustomerId.value,
                     isDetailLoaded = canPublishBalance || currentCust?.isDetailLoaded == true
@@ -4248,11 +4248,6 @@ class ProductionTraderRepository(
                 val inFlightNow = supplierInFlightPayments[supplierId]?.get() ?: 0
                 val currentSup = _suppliersFlow.value.firstOrNull { it.id == supplierId }
                 val canPublishBalance = (currentRevision == revisionBefore && inFlightBefore == 0 && inFlightNow == 0)
-                val (balanceOwed, advances) = if (canPublishBalance) {
-                    Pair(serverBalanceOwed, serverAdvances)
-                } else {
-                    Pair(currentSup?.balanceOwedExact, currentSup?.advancesExact)
-                }
                 val built = Supplier(
                     id = id,
                     code = if ("code" in obj.properties) code else currentSup?.code,
@@ -4261,8 +4256,8 @@ class ProductionTraderRepository(
                     companyAr = company ?: currentSup?.companyAr,
                     companyEn = company ?: currentSup?.companyEn,
                     phone = if ("phone" in obj.properties) phone else currentSup?.phone,
-                    balanceOwedExact = balanceOwed,
-                    advancesExact = advances
+                    balanceOwedExact = detailAmount(serverBalanceOwed, currentSup?.balanceOwedExact, canPublishBalance),
+                    advancesExact = detailAmount(serverAdvances, currentSup?.advancesExact, canPublishBalance)
                 )
                 supplierBalanceReads.publish(read, listOf(built)) { rows ->
                     val current = rows.single()
