@@ -1,5 +1,6 @@
 package com.example.viewmodel
 
+import android.os.SystemClock
 import com.example.data.PurchaseHistoryStatus
 import com.example.ui.navigation.TraderNavigationPolicy
 import com.example.ui.navigation.MerchantAction
@@ -441,6 +442,7 @@ class TraderViewModel(
                 checkoutErrorEn = null,
                 saleTaxOptions = emptyList(),
                 activeOfflineSaleLease = null,
+                offlineLeaseDeadlineElapsed = 0L,
                 offlineQueue = null,
                 offlineQueueUnavailable = false,
                 isOfflineSyncing = false,
@@ -988,7 +990,8 @@ class TraderViewModel(
             syncProductSearchForScreen(TraderScreen.CASH_PAYMENT)
             return
         }
-        if (target == TraderScreen.CASH_PAYMENT && currentNavState.isNetworkOffline &&
+        if (target == TraderScreen.CASH_PAYMENT && !currentNavState.isPaymentUnverifiedHold &&
+            currentNavState.isNetworkOffline &&
             currentNavState.selectedCustomerId != null &&
             currentNavState.selectedCustomerId != currentNavState.activeOfflineSaleLease?.walkInCustomerId?.value) {
             showBanner("البيع دون اتصال متاح للزبون النقدي فقط؛ اختيارك محفوظ", "Offline capture supports walk-in sales only; your customer selection is retained", isError = true)
@@ -3181,6 +3184,15 @@ class TraderViewModel(
         }
     }
 
+    // A deep sleep can advance elapsedRealtime before the delayed coroutine resumes.
+    internal fun expireOfflineTenderIfNeeded() {
+        _uiState.update { current ->
+            if (current.activeOfflineSaleLease != null &&
+                SystemClock.elapsedRealtime() >= current.offlineLeaseDeadlineElapsed
+            ) current.copy(activeOfflineSaleLease = null, offlineLeaseDeadlineElapsed = 0L) else current
+        }
+    }
+
     private var offlineSummaryJob: Job? = null
 
     fun refreshOfflineLeaseState() {
@@ -3190,24 +3202,31 @@ class TraderViewModel(
         offlineSummaryJob = viewModelScope.launch {
             try {
                 val summary = repository.offlineQueueSummary()
-                val lease = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    repository.getActiveOfflineSaleLease()
-                }
+                val tender = withContext(Dispatchers.IO) { repository.tenderLease() }
                 if (!ensureActiveScope() || repository.currentAuthScopeSnapshot() != scope) return@launch
                 _uiState.update { current ->
                     if (current.isScopeInvalidated) current else current.copy(
                         isOfflineSalesCapabilityEnabled = repository.isOfflineSalesCapabilityEnabled,
                         isNetworkOffline = repository.isNetworkOffline,
-                        activeOfflineSaleLease = lease,
+                        activeOfflineSaleLease = tender?.lease,
+                        offlineLeaseDeadlineElapsed = tender?.deadlineElapsed ?: 0L,
                         offlineQueue = summary,
                         offlineQueueUnavailable = false
                     )
+                }
+                // Recompose open tender even if the cashier makes no further edits.
+                if (tender != null) {
+                    delay(tender.deadlineElapsed - SystemClock.elapsedRealtime())
+                    expireOfflineTenderIfNeeded()
                 }
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
                 if (ensureActiveScope() && repository.currentAuthScopeSnapshot() == scope) {
-                    _uiState.update { it.copy(offlineQueue = null, activeOfflineSaleLease = null, offlineQueueUnavailable = true) }
+                    _uiState.update {
+                        it.copy(offlineQueue = null, activeOfflineSaleLease = null,
+                            offlineLeaseDeadlineElapsed = 0L, offlineQueueUnavailable = true)
+                    }
                 }
             }
         }

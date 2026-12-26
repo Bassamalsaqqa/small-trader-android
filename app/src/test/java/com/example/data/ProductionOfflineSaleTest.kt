@@ -24,6 +24,7 @@ import com.example.data.mobile.session.JvmAesGcmCryptoEngine
 import com.example.data.mobile.sync.HttpSaleSyncGateway
 import com.example.model.BasketItem
 import com.example.model.InvoiceRecord
+import com.example.model.TraderScreen
 import com.example.viewmodel.TraderUiState
 import com.example.viewmodel.TraderViewModel
 import kotlinx.coroutines.runBlocking
@@ -177,6 +178,8 @@ class ProductionOfflineSaleTest {
 
                 repo.isNetworkOffline = true
                 vm.setNetworkOffline(true)
+                vm.refreshOfflineLeaseState()
+                await(vm) { it.activeOfflineSaleLease != null }
 
                 val item = repo.getProducts().single()
 
@@ -1260,6 +1263,91 @@ class ProductionOfflineSaleTest {
                 vm.assignCustomerToSale(com.example.model.Customer(id = companyB.value, nameAr = "زبون", nameEn = "Customer", isDetailLoaded = true))
                 assertNull(vm.uiState.value.selectedCustomerId)
                 assertTrue(vm.uiState.value.customers.none { it.id == companyB.value })
+            } finally { repo.close() }
+        }
+    }
+
+    @Test
+    fun namedCustomerLosingConnectionAfterTenderCannotConfirmAsWalkIn() = withLeasedTender(leaseResponse()) { vm ->
+        vm.assignCustomerToSale(com.example.model.Customer(
+            id = companyB.value, nameAr = "زبون", nameEn = "Customer", isDetailLoaded = true
+        ))
+        vm.navigateTo(TraderScreen.CASH_PAYMENT)
+        val online = vm.uiState.value
+        assertEquals(TraderScreen.CASH_PAYMENT, online.currentScreen)
+        assertTrue(online.isCashSufficient)
+        vm.setNetworkOffline(true)
+        val offline = vm.uiState.value
+        val walkIn = offline.copy(selectedCustomerId = null)
+        val lease = requireNotNull(offline.activeOfflineSaleLease)
+        assertNull(walkIn.checkoutBlock)
+        assertNull(offline.copy(selectedCustomerId = lease.walkInCustomerId.value).checkoutBlock)
+        assertNotNull(offline.checkoutBlock)
+        assertNotNull(walkIn.copy(isOfflineSalesCapabilityEnabled = false).checkoutBlock)
+        assertNotNull(walkIn.copy(activeOfflineSaleLease = lease.copy(actorId = companyB)).checkoutBlock)
+        assertNotNull(walkIn.copy(activeOfflineSaleLease = lease.copy(currencyMinorUnits = 3)).checkoutBlock)
+        assertNull(offline.copy(isPaymentUnverifiedHold = true).checkoutBlock)
+        vm.completeCashSale()
+        val blocked = vm.uiState.value
+        assertTrue(blocked.checkoutErrorEn.orEmpty().contains("walk-in"))
+        assertTrue(blocked.checkoutErrorAr.orEmpty().contains("النقدي"))
+        assertFalse(blocked.isSubmittingSale)
+        assertEquals(companyB.value, blocked.selectedCustomerId)
+        assertEquals(online.cashInputText, blocked.cashInputText)
+        assertEquals(online.currentSaleClientEventId, blocked.currentSaleClientEventId)
+        vm.setNetworkOffline(false)
+        assertNull(vm.uiState.value.checkoutBlock)
+    }
+
+    @Test
+    fun tenderExpiresAtServerDeadline() = checkTenderExpiry(leaseResponse(expiresAt = "2026-11-25T09:00:00Z"))
+
+    @Test
+    fun tenderExpiresAtShorterOfflineHoursLimit() = checkTenderExpiry(leaseResponse(maxHours = 1))
+
+    private fun checkTenderExpiry(response: String) = withLeasedTender(response) { vm ->
+        vm.setNetworkOffline(true)
+        vm.navigateTo(TraderScreen.CASH_PAYMENT)
+        val valid = vm.uiState.value
+        assertEquals(TraderScreen.CASH_PAYMENT, valid.currentScreen)
+        assertTrue(valid.isCashSufficient)
+        assertNull(valid.checkoutBlock)
+        org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofHours(1))
+        // The same snapshot must deny a tap even before the looper delivers an expiry update.
+        assertNotNull(valid.checkoutBlock)
+        if (valid.activeOfflineSaleLease?.maxOfflineHours == 1L) {
+            // Foreground resume must clear tender before the delayed task gets a turn.
+            vm.expireOfflineTenderIfNeeded()
+            assertNull(vm.uiState.value.activeOfflineSaleLease)
+        }
+        vm.completeCashSale()
+        assertTrue(vm.uiState.value.checkoutErrorEn.orEmpty().contains("Reconnect"))
+        assertEquals(valid.basket, vm.uiState.value.basket)
+        assertFalse(vm.uiState.value.isSubmittingSale)
+        await(vm) { it.activeOfflineSaleLease == null }
+    }
+
+    private fun withLeasedTender(response: String, check: (TraderViewModel) -> Unit) = withFixture { server, file ->
+        withDatabase(file) { db ->
+            val store = SqliteOfflineLeaseStore(crypto, bootIdentity = { "test-boot" }) { db.openHelper.writableDatabase }
+            val repo = repository(server, outbox(db), leaseStore = store, permissions = offlineGrants + "customers.view")
+            try {
+                server.enqueue(json(catalog(null, "10.00")))
+                runBlocking { repo.refreshProducts().getOrThrow() }
+                server.enqueue(json(response))
+                repo.isOfflineSalesCapabilityEnabled = true
+                runBlocking { repo.acquireOfflineSaleLease().getOrThrow() }
+                repo.clock = { 1795626000000L } // Wall time past expiry must not override the trusted anchor.
+                val vm = TraderViewModel(repo)
+                await(vm) { !it.isPaymentUnverifiedHold }
+                vm.refreshOfflineLeaseState()
+                await(vm) { it.activeOfflineSaleLease != null }
+                val item = repo.getProducts().single()
+                vm.addProductToBasket(item, 1)
+                vm.selectSaleLineTax(item.id, null)
+                check(vm)
+                assertEquals(0, repo.getPendingOfflineSalesCount())
+                assertEquals(2, server.requestCount)
             } finally { repo.close() }
         }
     }

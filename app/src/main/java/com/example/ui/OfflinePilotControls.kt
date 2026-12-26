@@ -43,6 +43,9 @@ internal fun OfflinePilotControls(repository: ProductionTraderRepository, viewMo
     val maxProducts = BuildConfig.OFFLINE_CATALOG_MAX_PRODUCTS.toIntOrNull()?.takeIf { it > 0 }
     val configured = BuildConfig.OFFLINE_OWNER_PILOT && maxPages != null && maxProducts != null
     val connected = hasValidatedConnection(viewModel)
+    androidx.lifecycle.compose.LifecycleEventEffect(androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+        viewModel.expireOfflineTenderIfNeeded()
+    }
     DisposableEffect(repository, configured) {
         viewModel.setOfflineSalesCapabilityEnabled(configured)
         onDispose { repository.isOfflineSalesCapabilityEnabled = false }

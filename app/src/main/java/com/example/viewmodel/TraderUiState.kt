@@ -189,6 +189,7 @@ data class TraderUiState(
     val isOfflineSalesCapabilityEnabled: Boolean = false,
     val isNetworkOffline: Boolean = false,
     val activeOfflineSaleLease: OfflineSaleLease? = null,
+    val offlineLeaseDeadlineElapsed: Long = 0L,
     val offlineQueue: OfflineQueueSummary? = null,
     val offlineQueueUnavailable: Boolean = false,
     val isOfflineSyncing: Boolean = false,
@@ -619,6 +620,17 @@ data class TraderUiState(
     internal fun saleBlock(paid: Boolean): SaleBlock? {
         if (currentSession.isDemoSession || isPaymentUnverifiedHold) return null
         SaleBlock.missingGrant(currentSession.permissions.orEmpty(), paid, isNetworkOffline)?.let { return it }
+        if (isNetworkOffline) {
+            if (!isOfflineSalesCapabilityEnabled) return SaleBlock.OFFLINE_DISABLED
+            val lease = activeOfflineSaleLease ?: return SaleBlock.OFFLINE_LEASE
+            if (lease.actorId.value != currentSession.id || lease.currency != businessInfo.defaultCurrency ||
+                lease.currencyMinorUnits != businessInfo.defaultCurrencyMinorUnits ||
+                android.os.SystemClock.elapsedRealtime() >= offlineLeaseDeadlineElapsed
+            ) return SaleBlock.OFFLINE_LEASE
+            if (selectedCustomerId != null && selectedCustomerId != lease.walkInCustomerId.value) {
+                return SaleBlock.OFFLINE_CUSTOMER
+            }
+        }
         if (basket.isEmpty()) return null
         return SaleBlock.invalidTotal(basketNetTotalExact, businessInfo.defaultCurrencyMinorUnits)
     }

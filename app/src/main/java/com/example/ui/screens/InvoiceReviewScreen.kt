@@ -2406,7 +2406,7 @@ private fun ReviewCheckoutDock(
             }
             val offlineCustomerUnsupported = state.isNetworkOffline && state.selectedCustomerId != null &&
                 state.selectedCustomerId != state.activeOfflineSaleLease?.walkInCustomerId?.value
-            if (offlineCustomerUnsupported) Text(lang.tr(
+            if (offlineCustomerUnsupported && checkoutBlock == null) Text(lang.tr(
                 "البيع دون اتصال متاح للزبون النقدي فقط. اختيارك محفوظ؛ اتصل للمتابعة أو اختر الزبون النقدي.",
                 "Offline capture supports walk-in sales only. Your customer is retained; reconnect or choose walk-in to continue."))
             val hasUnsupportedDiscount = state.hasUnsupportedProductionDiscount

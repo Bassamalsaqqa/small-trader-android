@@ -108,6 +108,50 @@ class PartialSaleTest {
         assertEquals(before.basket, vm.uiState.value.savedDrafts.single().items)
     }
 
+    @Test fun offlineWalkInWithoutLeaseCannotReachOrEditTenderButCanSaveDraft() {
+        val vm = checkout(grants = paid + setOf("sales.invoice.view", "money.receipt.view"))
+        vm.updateCashInputText("")
+        vm.setOfflineSalesCapabilityEnabled(true)
+        vm.setNetworkOffline(true)
+        vm.navigateTo(TraderScreen.INVOICE_REVIEW)
+        val before = vm.uiState.value
+        assertNull(before.selectedCustomerId)
+        assertNull(before.activeOfflineSaleLease)
+        assertNull(before.copy(isPaymentUnverifiedHold = true).checkoutBlock)
+        assertNull(before.copy(isNetworkOffline = false).checkoutBlock)
+        vm.navigateTo(TraderScreen.CASH_PAYMENT)
+        assertEquals(TraderScreen.INVOICE_REVIEW, vm.uiState.value.currentScreen)
+        assertTrue(vm.uiState.value.checkoutErrorEn.orEmpty().contains("Reconnect"))
+        assertTrue(vm.uiState.value.checkoutErrorAr.orEmpty().contains("اتصل"))
+        vm.setCashExactAmount()
+        vm.updateCashInputText("100.00")
+        assertEquals("", vm.uiState.value.cashInputText)
+        vm.completeCashSale()
+        assertTrue(posted.isEmpty())
+        assertEquals(before.currentSaleClientEventId, vm.uiState.value.currentSaleClientEventId)
+        assertTrue(vm.saveCurrentBasketAsDraft())
+        assertEquals(before.basket, vm.uiState.value.savedDrafts.single().items)
+    }
+
+    @Test fun losingConnectionOnTenderRemovesCashControlsAndShowsBothTranslations() {
+        val vm = checkout(grants = paid + setOf("sales.invoice.view", "money.receipt.view"))
+        vm.setOfflineSalesCapabilityEnabled(true)
+        vm.navigateTo(TraderScreen.CASH_PAYMENT)
+        compose.setContent {
+            val state by vm.uiState.collectAsState()
+            SmallTraderTheme(isRtl = state.language.isRtl) {
+                CashPaymentScreen(state, onSetExactAmount = {}, onSelectDenomination = {}, onCompleteSale = {})
+            }
+        }
+        compose.onNodeWithTag("cash_tender_input").assertExists()
+        compose.runOnIdle { vm.setNetworkOffline(true) }
+        compose.onNodeWithTag("cash_tender_input").assertDoesNotExist()
+        compose.onNodeWithTag("complete_sale_button").assertDoesNotExist()
+        compose.onNodeWithText("Do not collect cash", substring = true).assertIsDisplayed()
+        compose.runOnIdle { vm.setLanguage(AppLanguage.AR) }
+        compose.onNodeWithText("لا تقبض", substring = true).assertIsDisplayed()
+    }
+
     @Test fun missingReceiptGrantAllowsOnlyExplicitUnpaidSale() {
         val vm = checkout(grants = setOf("sales.invoice.create", "sales.invoice.post", "customers.view"), price = "50")
         vm.navigateTo(TraderScreen.CASH_PAYMENT)

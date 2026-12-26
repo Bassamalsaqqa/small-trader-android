@@ -2337,6 +2337,27 @@ class ProductionTraderRepository(
         return lease
     }
 
+    internal data class TenderLease(val lease: OfflineSaleLease, val deadlineElapsed: Long)
+
+    // Snapshot the remaining verified lifetime off the UI thread. Never restart it at refresh.
+    internal fun tenderLease(): TenderLease? {
+        val lease = offlineLeaseStore.getLease(companyId, actorId, deviceId) ?: return null
+        if (lease.companyId != companyId || lease.actorId != actorId || lease.deviceId != deviceId ||
+            offlineLeaseStore.getVerifiedCatalogSnapshotVersion(companyId, actorId, deviceId) != lease.catalogSnapshotVersion ||
+            !offlineLeaseStore.isCatalogComplete(companyId, actorId, deviceId)
+        ) return null
+        // Sample elapsed time first so the read cannot extend the original deadline.
+        val elapsed = android.os.SystemClock.elapsedRealtime()
+        val now = offlineLeaseStore.trustedTime(lease)
+            ?: if (offlineLeaseStore is InMemoryOfflineLeaseStore) clock() else return null
+        val issued = OfflineSaleLease.parseRfc3339Millis(lease.issuedAt) ?: return null
+        val expires = OfflineSaleLease.parseRfc3339Millis(lease.expiresAt) ?: return null
+        if (now !in issued until expires) return null
+        val remaining = minOf(expires - now, Math.multiplyExact(lease.maxOfflineHours, 3_600_000L) - (now - issued))
+        if (remaining <= 0L) return null
+        return TenderLease(lease, Math.addExact(elapsed, remaining))
+    }
+
     fun hasValidOfflineLease(): Boolean = getActiveOfflineSaleLease() != null
 
     suspend fun acquireOfflineSaleLease(): Result<OfflineSaleLease> = withContext(ioDispatcher) {

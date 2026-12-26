@@ -18,6 +18,18 @@ internal enum class SaleBlock(val ar: String, val en: String) {
         "لا يمكنك تسجيل البيع دون اتصال. اتصل بالإنترنت وراجع الصلاحيات مع المدير.",
         "Offline sale unavailable. Reconnect and check permissions with a manager."
     ),
+    OFFLINE_DISABLED(
+        "لا تقبض نقدًا. البيع دون اتصال غير مفعّل. اتصل بالإنترنت للمتابعة.",
+        "Do not collect cash. Offline sales are disabled. Reconnect to continue."
+    ),
+    OFFLINE_LEASE(
+        "لا تقبض نقدًا. لا يوجد إذن صالح للبيع دون اتصال. اتصل بالإنترنت وجهّز البيع دون اتصال.",
+        "Do not collect cash. Offline access is unavailable. Reconnect and prepare offline sales."
+    ),
+    OFFLINE_CUSTOMER(
+        "لا تقبض نقدًا. البيع دون اتصال للزبون النقدي فقط. اختيارك محفوظ. اتصل بالإنترنت للمتابعة.",
+        "Do not collect cash. Offline sales are walk-in only. Your customer is still selected. Reconnect to continue."
+    ),
     LIMIT(
         "تجاوز الإجمالي الحد الأقصى للفاتورة. قلّل الكميات قبل الدفع.",
         "The invoice total is too large. Reduce quantities before payment."
