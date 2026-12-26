@@ -73,7 +73,8 @@ class PairedProductionSaleTest {
     private suspend fun qualifyProductCreation(
         repo: ProductionTraderRepository,
         posts: List<Pair<TransportRequest, TransportResponse>>,
-        transport: ReadClientTransport
+        transport: ReadClientTransport,
+        evidence: File
     ) {
         val input = CatalogCreation(
             nameAr = "صنف تجربة", nameEn = "Paired catalog creation", barcode = "000417279",
@@ -116,8 +117,13 @@ class PairedProductionSaleTest {
         assertTrue(runCatching { repo.createCatalogProduct(duplicate) }.isFailure)
         val (original, invalid) = posts.last()
         assertEquals(422, invalid.statusCode)
+        assertEquals("VALIDATION_FAILED", StrictJsonParser.parseObject(invalid.body)
+            .require("error").asObject().require("code").asString())
         assertNull(original.headers["X-Product-Create-Recovery"])
+        val rejectedKey = original.headers.getValue("Idempotency-Key")
+        assertEquals(duplicate.bytes().decodeToString(), original.body)
         val rejected = checkNotNull(repo.pendingCatalogCreation())
+        assertEquals(duplicate.copy(pendingKey = rejectedKey), rejected)
         assertTrue(runCatching { repo.createCatalogProduct(rejected) }.isFailure)
         assertEquals(rejected, repo.pendingCatalogCreation())
         assertTrue(runCatching { repo.createCatalogProduct(rejected) }.exceptionOrNull() is MobileMerchantApiClient.ProductCreationRejected)
@@ -130,6 +136,29 @@ class PairedProductionSaleTest {
             assertEquals("PRODUCT_CREATE_REJECTED", StrictJsonParser.parseObject(response.body)
                 .require("error").asObject().require("code").asString())
         }
+        assertEquals("true", posts.last().second.headers.entries.single { it.key.equals("X-Idempotent-Replay", true) }.value)
+        assertTrue(runCatching { repo.createCatalogProduct(rejected) }.isFailure)
+        assertEquals(6, posts.size)
+
+        val correction = rejected.copy(barcode = "000417280", pendingKey = null)
+        val corrected = repo.createCatalogProduct(correction)
+        assertEquals(listOf(201, 200, 409, 422, 422, 422, 201), posts.map { it.second.statusCode })
+        val (resubmitted, accepted) = posts.last()
+        val correctedKey = resubmitted.headers.getValue("Idempotency-Key")
+        assertEquals(3, setOf(key, rejectedKey, correctedKey).size)
+        assertNull(resubmitted.headers["X-Product-Create-Recovery"])
+        assertEquals(correction.bytes().decodeToString(), resubmitted.body)
+        val receipt = correction.validateReceipt(StrictJsonParser.parseObject(accepted.body))
+        assertEquals(corrected.id.value, receipt.require("id").asString())
+        assertNotEquals(created.id, corrected.id)
+        assertNull(repo.pendingCatalogCreation())
+
+        // Match the actual Android keys and product IDs to the three durable Account receipts.
+        evidence.writeText(CanonicalJsonSerializer.serialize(mapOf(
+            "actor" to repo.actorId.value, "original_key" to key, "rejected_key" to rejectedKey,
+            "corrected_key" to correctedKey, "original_id" to created.id.value, "corrected_id" to corrected.id.value
+        )))
+        Files.setPosixFilePermissions(evidence.toPath(), setOf(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE))
     }
 
     private fun qualifyCatalogReplay(
@@ -1293,13 +1322,14 @@ class PairedProductionSaleTest {
                                     val (_, mgrRepo) = mgrPair
                                     try {
                                         qualifyCatalogReplay(transport, origin, company, onlineRejectId, managerLogin.token)
-                                        qualifyProductCreation(mgrRepo, productPosts, transport)
+                                        val dir = requireNotNull(File(path).parentFile)
+                                        qualifyProductCreation(mgrRepo, productPosts, transport, File(dir, "product-android.json"))
                                         for (account in listOf(null, bootstrap.approvedCashAccount.id)) {
                                             qualifyLegacyPurchase(transport, origin, company, fixture, mgrRepo, allExchanges, account) { managerLogin.token }
                                         }
                                         qualifyPartialReceipt(mgrRepo, fixture.require("paid_purchase_product").asString(),
                                             company, foreignCompany, upstream, grnPosts,
-                                            File(requireNotNull(File(requireNotNull(path)).parentFile), "grn-android-stock"))
+                                            File(dir, "grn-android-stock"))
                                         // Exercise the same on-demand reads as the live expense screen.
                                         val utilities = mgrRepo.loadExpenseCategories().getOrThrow().single { it.code == "PAIR-UTIL" }
                                         mgrRepo.refreshExpenses().getOrThrow()
@@ -1344,7 +1374,6 @@ class PairedProductionSaleTest {
                                             assertEquals(reversed, row.reversed)
                                         }
                                         checkHistory(false)
-                                        val dir = requireNotNull(File(path).parentFile)
                                         check(File(dir, "reverse.request").createNewFile())
                                         withTimeout(30000) {
                                             while (!File(dir, "reverse.done").exists()) delay(50)

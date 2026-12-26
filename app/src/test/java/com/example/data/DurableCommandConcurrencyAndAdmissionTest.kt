@@ -270,9 +270,17 @@ class DurableCommandConcurrencyAndAdmissionTest {
                 assertEquals(before, wire.requests.size)
                 wire.defaultResponse = TransportResponse(201, body =
                     """{"id":"${actorId.value}","sku":"M-12","price_ils":"12.35","stock_count":"0.0000"}""")
-                next.createCatalogProduct(original.copy(barcode = "0024"))
-                assertNotEquals(key, wire.requests.last().headers.getValue("Idempotency-Key"))
-                assertNull(wire.requests.last().headers["X-Product-Create-Recovery"])
+                val correction = original.copy(barcode = "0024")
+                next.createCatalogProduct(correction)
+                // A successful creation also refreshes the catalog with a GET on the same path.
+                val posts = wire.requests.drop(before).filter { it.method == HttpMethod.POST }
+                assertEquals(1, posts.size)
+                val corrected = posts.single()
+                assertEquals(sent.path, corrected.path)
+                assertEquals(correction.bytes().decodeToString(), corrected.body)
+                assertNotEquals(sent.body, corrected.body)
+                assertNotEquals(key, corrected.headers.getValue("Idempotency-Key"))
+                assertNull(corrected.headers["X-Product-Create-Recovery"])
                 assertNull(next.pendingCatalogCreation())
                 assertNull(store.transitionProductRecovery(stale, CommandStatus.SUBMITTED))
             } finally { next.close() }
