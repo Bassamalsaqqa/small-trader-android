@@ -92,6 +92,70 @@ class InvoiceDraftPresentationTest {
     )
 
     @Test
+    fun checkoutRequiresReviewOfPostedNamesAndUnitsBeforeCopyAndShare() {
+        val row = item("12.346", "posted")
+        val checkout = MerchantReadAdapter.toDomainInvoiceRecord(row).copy(
+            customerNote = "Local buyer", cashierNameAr = "Local staff", cashierNameEn = "Local staff",
+            clientEventId = "local-event", salePayloadDigest = "retained", serverPaymentStatus = null
+        )
+        val detail = MerchantReadAdapter.toLiveInvoiceRecord(row).copy(
+            customerName = "Posted buyer", lines = listOf(SalesInvoiceDetailLine(
+                ServerUlid("01JCV8X9M2NQW3TYZ4R5S67804"), ServerUlid("01JCV8X9M2NQW3TYZ4R5S67805"),
+                "Posted name", "posted box", BigDecimal.ONE, row.total, row.total, BigDecimal.ZERO, BigDecimal.ZERO
+            ))
+        )
+        val seed = TraderUiState(currentScreen = TraderScreen.RECEIPT, activeReceipt = checkout, isNewlyCompletedSale = true)
+        val ready = seed.copy(currentSession = seed.currentSession.copy(
+            isDemoSession = false, permissions = setOf("sales.invoice.view")),
+            businessInfo = seed.businessInfo.copy(nameEn = "Local shop", nameAr = "Local shop", phone = "5550169"))
+        val state = mutableStateOf(ready)
+        val app = org.robolectric.RuntimeEnvironment.getApplication()
+        val clipboard = app.getSystemService(ClipboardManager::class.java)!!
+        val shadow = org.robolectric.Shadows.shadowOf(app)
+        var reads = 0
+        compose.setContent {
+            SmallTraderTheme(isRtl = state.value.language == AppLanguage.AR) {
+                ReceiptScreen(state.value, onPrintReceipt = {}, onStartNewSale = {}, onBackToHome = {},
+                    onRetryReceiptDetail = { state.value = state.value.copy(selectedInvoiceDetail = detail) },
+                    canExportReceipt = { true }, verifyReceiptExport = { reads++; true })
+            }
+        }
+        fun tap(tag: String) {
+            compose.onNodeWithTag(tag).performScrollTo().performClick()
+            compose.waitForIdle()
+        }
+        for (language in listOf(AppLanguage.EN, AppLanguage.AR)) {
+            compose.runOnIdle { state.value = ready.copy(language = language) }
+            val before = reads
+            clipboard.setPrimaryClip(ClipData.newPlainText("", "unchanged"))
+            tap("toggle_invoice_details_button")
+            compose.onNodeWithTag("copy_receipt_text_button").assertIsNotEnabled()
+            compose.onNodeWithTag("share_receipt_button").assertIsNotEnabled()
+            tap("receipt_detail_retry")
+            compose.onNodeWithTag("thermal_receipt_paper").assertDoesNotExist()
+            compose.onNodeWithTag("copy_receipt_text_button").assertIsNotEnabled()
+            assertEquals(before, reads)
+            assertNull(shadow.nextStartedActivity)
+            assertEquals("unchanged", clipboard.primaryClip!!.getItemAt(0).text.toString())
+            tap("toggle_invoice_details_button")
+            compose.onNodeWithText("1. Posted name").assertExists()
+            compose.onNodeWithText("Posted buyer").assertExists()
+            tap("copy_receipt_text_button")
+            val text = clipboard.primaryClip!!.getItemAt(0).text.toString()
+            assertTrue(text.contains("Posted buyer") && text.contains("Posted name") && text.contains("posted box"))
+            assertFalse(text.contains("Local") || text.contains("5550169"))
+            tap("share_receipt_button")
+            val send = shadow.nextStartedActivity.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)!!
+            assertEquals(text, send.getStringExtra(Intent.EXTRA_TEXT))
+            assertEquals(before + 2, reads)
+            val unnamed = com.example.ui.screens.ReviewedReceipt(
+                checkout, detail.copy(customerName = null), ready.businessInfo, language, false
+            )
+            assertFalse(unnamed.text.contains("Local") || unnamed.text.contains("5550169"))
+        }
+    }
+
+    @Test
     fun mixedSettlementKeepsIssueTenderSeparateFromCurrentPaymentInBothLanguages() {
         // A 100 cash sale was reversed and then paid with 10 cash and 90 by bank.
         // The current wire status can still be PAID_CASH, with the same total.
@@ -604,6 +668,8 @@ class InvoiceDraftPresentationTest {
         assertFalse(text.contains("•"))
         assertFalse(text.lineSequence().any { it.endsWith(": ") })
         assertFalse(text.contains("Cash Tendered: 0.00"))
+        assertFalse(text.contains("Cash Tendered at Issue:"))
+        assertFalse(text.contains("Change Returned at Issue:"))
         assertTrue(text.contains("12.35 JOD"))
         compose.onNodeWithTag("print_bluetooth_receipt_button").assertDoesNotExist()
         compose.onNodeWithTag("open_sales_return_preview_button").assertDoesNotExist()

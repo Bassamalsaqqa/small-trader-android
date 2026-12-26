@@ -6,6 +6,7 @@ import com.example.model.BusinessInfo
 import com.example.model.InvoiceRecord
 import com.example.model.InvoicePaymentStatus
 import com.example.model.WesternFormatters
+import com.example.viewmodel.isCapturedCheckout
 import java.math.BigDecimal
 
 /** Resolve the same historical identity and exact lines for both previews, Copy and Share. */
@@ -26,12 +27,15 @@ internal class ReviewedReceipt(
         "Provisional receipt awaiting sale confirmation"
     ) else null
     val number = detail?.invoiceNumber.nonBlank() ?: receipt.documentReference(lang, demo)
-    val storeName = localized(lang, thermal?.storeNameAr, thermal?.storeNameEn) ?: business.name(lang)
-    val city = localized(lang, thermal?.cityAr, thermal?.cityEn) ?: if (thermal == null) business.city(lang) else ""
-    val phone = thermal?.phone.nonBlank() ?: if (thermal == null) business.phone else ""
-    val taxNumber = thermal?.taxNumber.nonBlank() ?: if (thermal == null) business.taxNumber else ""
-    val cashier = thermal?.cashier.nonBlank() ?: lang.tr(receipt.cashierNameAr, receipt.cashierNameEn)
-    val customer = thermal?.customerName.nonBlank() ?: detail?.customerName.nonBlank() ?: receipt.customerNote
+    // Local evidence stays visible until the cashier requests the posted invoice. Missing
+    // identity fields in a server document must stay missing, even for a known walk-in.
+    private val localPaper = demo || detail == null && (receipt.serverInvoiceUlid == null || receipt.isCapturedCheckout)
+    val storeName = localized(lang, thermal?.storeNameAr, thermal?.storeNameEn) ?: if (localPaper) business.name(lang) else ""
+    val city = localized(lang, thermal?.cityAr, thermal?.cityEn) ?: if (localPaper) business.city(lang) else ""
+    val phone = thermal?.phone.nonBlank() ?: if (localPaper) business.phone else ""
+    val taxNumber = thermal?.taxNumber.nonBlank() ?: if (localPaper) business.taxNumber else ""
+    val cashier = thermal?.cashier.nonBlank() ?: if (localPaper) lang.tr(receipt.cashierNameAr, receipt.cashierNameEn) else ""
+    val customer = thermal?.customerName.nonBlank() ?: detail?.customerName.nonBlank() ?: if (detail == null) receipt.customerNote else ""
     val date = displayDocumentDate(thermal?.dateTime.nonBlank() ?: detail?.date.nonBlank() ?: receipt.timestamp)
     val contact = listOf(city, phone).filter { it.isNotBlank() }.joinToString(" • ")
     val delivery = if (!provisional) null else when (receipt.outboxStatus?.lowercase()) {
@@ -42,7 +46,7 @@ internal class ReviewedReceipt(
     val lines = (thermal?.lines?.takeIf { it.isNotEmpty() } ?: detail?.lines)
         ?.takeIf { it.isNotEmpty() }?.map {
             Line(it.productName, it.quantity, it.unit, it.unitPrice, it.lineTotal)
-        } ?: receipt.items.map {
+        } ?: if (detail != null) emptyList() else receipt.items.map {
             Line(it.product.name(lang), it.quantity, it.product.unit(lang), it.unitPriceExact, it.lineTotalExact)
         }
 
@@ -390,12 +394,12 @@ internal fun resolveReceiptAmounts(
         hasReturns = hasReturns,
         isVoid = isVoid,
         documentLifecycle = lifecycle,
-        // V2 uses tax-inclusive line totals for the captured basket. Split out
-        // its frozen tax only in this projection and prefer the posted detail.
-        subtotalExact = liveDetail?.subtotalExact ?: if (
-            receipt.salePayloadDigest != null && receipt.clientEventId != null && receipt.taxExact != null &&
-            receipt.discountExact.signum() == 0 && receipt.subtotalExact.compareTo(receipt.netTotalExact) == 0
-        ) receipt.netTotalExact.subtract(receipt.taxExact) else receipt.subtotalExact,
+        // Show the verified checkout total before tax even when the API subtotal includes tax.
+        subtotalExact = if (receipt.isCapturedCheckout && receipt.taxExact != null &&
+            receipt.discountExact.signum() == 0 && receipt.subtotalExact.compareTo(receipt.netTotalExact) == 0 &&
+            (liveDetail == null || liveDetail.totalExact.compareTo(receipt.netTotalExact) == 0 &&
+                liveDetail.taxExact.compareTo(receipt.taxExact) == 0 && liveDetail.discountExact.signum() == 0)
+        ) receipt.netTotalExact.subtract(receipt.taxExact) else liveDetail?.subtotalExact ?: receipt.subtotalExact,
         discountExact = liveDetail?.discountExact ?: receipt.discountExact,
         taxExact = liveDetail?.taxExact ?: receipt.taxExact,
         netTotalExact = netTotal,

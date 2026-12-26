@@ -1980,6 +1980,8 @@ class LiveSurfacesIntegrationUiTest {
         assertTrue(copied.contains("Paid: 50.00 JOD"))
         assertFalse(copied.contains("Credit Sales Invoice"))
         assertFalse(copied.contains("Cash Tendered: 0.00 JOD"))
+        assertFalse(copied.contains("Cash Tendered at Issue:"))
+        assertFalse(copied.contains("Change Returned at Issue:"))
 
         vm.toggleLanguage()
         val share = vm.formatReceiptShareText(settledCreditOrigin, overrideDetail = liveSettled)
@@ -1991,6 +1993,8 @@ class LiveSurfacesIntegrationUiTest {
         assertFalse(share.contains("Credit Sales Invoice"))
         assertFalse(share.contains("Unpaid — On Customer Account"))
         assertFalse(share.contains("Cash Tendered: 0.00 JOD"))
+        assertFalse(share.contains("Cash Tendered at Issue:"))
+        assertFalse(share.contains("Change Returned at Issue:"))
     }
 
     @Test

@@ -326,6 +326,10 @@ data class TraderUiState(
             invoiceAccessDenied || !currentSession.canReadInvoices() ->
                 language.tr("لا تملك صلاحية نسخ الفاتورة أو مشاركتها.", "You don’t have permission to copy or share this invoice.")
             isNetworkOffline -> language.tr("اتصل بالإنترنت للنسخ أو المشاركة.", "Go online to copy or share.")
+            receipt.needsPostedLines && (selectedInvoiceDetail?.id != receipt.serverInvoiceUlid ||
+                selectedInvoiceDetail?.lines.isNullOrEmpty()) ->
+                language.tr("حمّل الفاتورة المرحّلة وراجعها قبل النسخ أو المشاركة.",
+                    "Load and review the posted invoice before copying or sharing.")
             else -> null
         }
     }

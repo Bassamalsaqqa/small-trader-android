@@ -29,6 +29,7 @@ import com.example.ui.navigation.MerchantAction
 import com.example.ui.navigation.allowed
 import com.example.ui.theme.TraderTheme
 import com.example.viewmodel.TraderUiState
+import com.example.viewmodel.needsPostedLines
 import java.math.BigDecimal
 import kotlinx.coroutines.launch
 
@@ -112,8 +113,10 @@ fun ReceiptScreen(
                 doc.summaryNotice?.let {
                     Text(it, Modifier.testTag("receipt_summary_notice"), style = MaterialTheme.typography.bodyMedium)
                 }
-                if (retry != null && (state.isLoadingInvoiceDetail || doc.summaryNotice != null)) {
-                    ReceiptDetailRetry(lang, state.isLoadingInvoiceDetail, retry)
+                val checkoutReview = receipt.needsPostedLines && detail?.lines.isNullOrEmpty() &&
+                    !state.isNetworkOffline && !state.isPaymentUnverifiedHold && state.currentSession.canReadInvoices()
+                if (retry != null && (state.isLoadingInvoiceDetail || doc.summaryNotice != null || checkoutReview)) {
+                    ReceiptDetailRetry(lang, state.isLoadingInvoiceDetail, retry, checkoutReview)
                 }
                 if (!expanded) {
                     doc.lines.take(3).forEach {
@@ -389,13 +392,14 @@ private fun DemoReceiptControls(
 }
 
 @Composable
-private fun ReceiptDetailRetry(lang: AppLanguage, loading: Boolean, retry: () -> Unit) {
+private fun ReceiptDetailRetry(lang: AppLanguage, loading: Boolean, retry: () -> Unit, checkout: Boolean = false) {
     OutlinedButton(
         onClick = retry,
         enabled = !loading,
         modifier = Modifier.heightIn(min = 48.dp).testTag("receipt_detail_retry")
     ) {
         Text(if (loading) lang.tr("جارٍ تحميل التفاصيل…", "Loading details…")
+            else if (checkout) lang.tr("تحميل الفاتورة المرحّلة", "Load posted invoice")
             else lang.tr("إعادة تحميل التفاصيل", "Reload details"))
     }
 }

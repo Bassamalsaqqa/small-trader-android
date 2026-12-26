@@ -703,6 +703,9 @@ class BalanceAndCurrencyPresentationRegressionTest {
                 hasAnyAncestor(hasTestTag("customer_tx_tx_hist_usd")) and hasText("< 0.01 USD", substring = true)
             ).fetchSemanticsNodes().isNotEmpty()
         )
+        composeTestRule.onNode(
+            hasAnyAncestor(hasTestTag("customer_tx_tx_hist_usd")) and hasText("Paid")
+        ).assertDoesNotExist()
         assertEquals("Short by 0.005 must NOT show Paid Cash", 0, composeTestRule.onAllNodesWithText("Paid Cash", substring = true).fetchSemanticsNodes().size)
         assertEquals("Historical USD row must NOT print ILS ₪", 0, composeTestRule.onAllNodesWithText("₪", substring = true).fetchSemanticsNodes().size)
     }

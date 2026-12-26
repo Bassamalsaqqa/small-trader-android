@@ -5,10 +5,18 @@ import com.example.model.InvoiceRecord
 import java.math.BigDecimal
 import java.math.RoundingMode
 
+// A server list summary may be linked to a captured sale. Its reviewed paper must never
+// substitute cached product, unit or customer labels for the posted document.
+internal val InvoiceRecord.needsPostedLines: Boolean
+    get() = serverInvoiceUlid != null && (salePayloadDigest != null || clientEventId != null || items.isNotEmpty())
+
+internal val InvoiceRecord.isCapturedCheckout: Boolean
+    get() = salePayloadDigest != null && clientEventId != null && serverPaymentStatus == null
+
 /** Compare the original checkout or summary with a new read, without replacing the reviewed paper. */
 internal fun InvoiceRecord.matchesInvoiceForExport(fresh: LiveInvoiceRecord, walkInId: String): Boolean {
     // A server summary can also be linked to a local event. Its subtotal and status are authoritative.
-    val captured = salePayloadDigest != null && clientEventId != null && serverPaymentStatus == null
+    val captured = isCapturedCheckout
     val expectedCustomer = if (captured) customerId ?: walkInId else customerId
     if (serverLifecycleStatus != fresh.status ||
         (serverInvoiceNumber != null && serverInvoiceNumber != fresh.invoiceNumber) ||

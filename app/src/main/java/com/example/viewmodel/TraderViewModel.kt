@@ -1519,6 +1519,15 @@ class TraderViewModel(
             onComplete?.invoke(false)
             return
         }
+        val reviewed = _uiState.value
+        val live = productionRepository
+        val scope = live?.currentAuthScopeSnapshot()
+        if (reviewed.activeReceipt?.needsPostedLines == true && live != null &&
+            (!reviewed.currentSession.canReadInvoices() || !live.canExportDocument() ||
+                live.isNetworkOffline || reviewed.isNetworkOffline || scope == null)) {
+            onComplete?.invoke(false)
+            return
+        }
         // A receipt can be reopened with the same ID while an older refresh is in flight.
         val access = invoiceAccessGeneration
         val generation = ++invoiceDetailGeneration
@@ -1531,7 +1540,11 @@ class TraderViewModel(
                     return@withContext
                 }
                 // A denial applies to the grant. Successful detail belongs only to this selection.
-                if (result.exceptionOrNull() is SecurityException) denyInvoiceAccess(invoicePublicId)
+                if (result.exceptionOrNull() is SecurityException) {
+                    // Losing history access cannot erase the cashier's local checkout evidence.
+                    val keepCheckout = reviewed.isNewlyCompletedSale && reviewed.activeReceipt?.isCapturedCheckout == true
+                    denyInvoiceAccess(invoicePublicId.takeUnless { keepCheckout })
+                }
                 if (generation != invoiceDetailGeneration) {
                     onComplete?.invoke(false)
                     return@withContext
@@ -1546,12 +1559,16 @@ class TraderViewModel(
                         detail?.id?.value != invoicePublicId) {
                         return@update current.copy(isLoadingInvoiceDetail = false)
                     }
-                    accepted = true
                     val localMatch = current.invoices.firstOrNull { (it.serverInvoiceUlid ?: it.id) == invoicePublicId }
-                    current.copy(
-                        isLoadingInvoiceDetail = false,
-                        selectedInvoiceDetail = com.example.data.mobile.merchantread.MerchantReadAdapter.toLiveInvoiceRecord(detail, localMatch)
-                    )
+                    val posted = com.example.data.mobile.merchantread.MerchantReadAdapter.toLiveInvoiceRecord(detail, localMatch)
+                    if (active?.needsPostedLines == true && live != null &&
+                        (scope == null || scope != live.currentAuthScopeSnapshot() || detail.companyId != scope.companyId ||
+                            !live.canExportDocument() || live.isNetworkOffline || current.isNetworkOffline ||
+                            active.isCapturedCheckout && !active.matchesInvoiceForExport(posted, live.walkInCustomerId.value))) {
+                        return@update current.copy(isLoadingInvoiceDetail = false)
+                    }
+                    accepted = true
+                    current.copy(isLoadingInvoiceDetail = false, selectedInvoiceDetail = posted)
                 }
                 onComplete?.invoke(accepted)
             }
@@ -5986,9 +6003,12 @@ class TraderViewModel(
             val fresh = com.example.data.mobile.merchantread.MerchantReadAdapter.toLiveInvoiceRecord(response)
             if (previous != null) {
                 // The local event link is not part of the server document.
-                previous == fresh.copy(clientEventId = previous.clientEventId)
+                previous == fresh.copy(clientEventId = previous.clientEventId) &&
+                    (!receipt.isCapturedCheckout || receipt.matchesInvoiceForExport(fresh, live.walkInCustomerId.value))
             } else {
-                receipt.matchesInvoiceForExport(fresh, live.walkInCustomerId.value)
+                // Only a labelled server list summary may omit detail. Never export a local basket.
+                !receipt.needsPostedLines && receipt.customerNote == fresh.customerName.orEmpty() &&
+                    receipt.matchesInvoiceForExport(fresh, live.walkInCustomerId.value)
             }
         }
         receiptExportJob = check

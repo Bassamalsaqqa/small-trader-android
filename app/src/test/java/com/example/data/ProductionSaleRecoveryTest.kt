@@ -952,9 +952,37 @@ class ProductionSaleRecoveryTest {
                      "discount":"0","tax":"35.00","total":"235.00","paid":"$paid","remaining":"$due",
                      "lines":[{"id":"${id('N').value}","product_id":"${product.value}","product_name":"Coffee",
                        "unit":"kg","quantity":"1","unit_price":"$firstPrice","line_total":"117.50","tax_rate":"17.5","discount":"0"},
-                      {"id":"${id('R').value}","product_id":"${second.id}","product_name":"Beans","unit":"kg",
+                      {"id":"${id('R').value}","product_id":"${second.id}","product_name":"Beans","unit":"posted unit",
                        "quantity":"1","unit_price":"99.995","line_total":"117.50","tax_rate":"17.5","discount":"0"}]}
                 """.trimIndent()
+                assertFalse(vm.canExportDocument(shown, TraderScreen.RECEIPT))
+                val initialRequests = server.requestCount
+                repo.isNetworkOffline = true
+                vm.retryReceiptDetail(shown)
+                ShadowLooper.idleMainLooper()
+                assertEquals(initialRequests, server.requestCount)
+                repo.isNetworkOffline = false
+                fun review(response: MockResponse): TraderUiState {
+                    server.enqueue(response)
+                    vm.retryReceiptDetail(vm.uiState.value)
+                    val state = await(vm) { !it.isLoadingInvoiceDetail }
+                    assertLookup(server, "/api/mobile/v1/companies/${company.value}/sales/invoices/${invoice.value}")
+                    return state
+                }
+                assertNull(review(json(original.replace(product.value, id('M').value))).selectedInvoiceDetail)
+                assertFalse(vm.canExportDocument(vm.uiState.value, TraderScreen.RECEIPT))
+                val refreshed = review(json(original))
+                val posted = requireNotNull(refreshed.selectedInvoiceDetail)
+                val document = com.example.ui.screens.ReviewedReceipt(
+                    receipt, posted, refreshed.businessInfo, refreshed.language, false
+                )
+                assertEquals("Buyer", document.customer)
+                assertFalse(document.text.contains("Layla"))
+                assertTrue(document.text.contains("Beans"))
+                assertTrue(document.text.contains("posted unit"))
+                assertEquals(0, BigDecimal("200.00").compareTo(document.amounts.subtotalExact))
+                assertEquals(0, BigDecimal("35.00").compareTo(document.amounts.taxExact))
+                assertTrue(vm.canExportDocument(refreshed, TraderScreen.RECEIPT))
                 fun verified(body: String): Boolean {
                     server.enqueue(json(body))
                     val check = vm.viewModelScope.async { vm.verifyReceiptExport(vm.uiState.value) }
@@ -963,6 +991,9 @@ class ProductionSaleRecoveryTest {
                     return runBlocking { check.await() }
                 }
                 assertTrue(verified(original))
+                assertFalse(verified(original.replace("Buyer", "Different buyer")))
+                assertFalse(verified(original.replace("Beans", "Different product")))
+                assertFalse(verified(original.replace("posted unit", "Different unit")))
                 if (!partial) assertFalse(verified(original.replace("PAID_CASH", "PAID")))
                 assertFalse(verified(original.replace(subtotal, if (mixed) "200.00" else "217.50")))
                 assertFalse(verified(original.replace(party, id('T').value)))
@@ -976,6 +1007,10 @@ class ProductionSaleRecoveryTest {
                 assertFalse(verified(original.replace("\"paid\":\"$paid\",\"remaining\":\"$due\"",
                     "\"paid\":\"3.00\",\"remaining\":\"232.00\"").replace(paymentStatus, "PARTIAL")))
                 assertTrue(verified(original))
+                val denied = review(json("{}").setResponseCode(403))
+                assertTrue(denied.invoiceAccessDenied)
+                assertNull(denied.selectedInvoiceDetail)
+                assertFalse(vm.canExportDocument(denied, TraderScreen.RECEIPT))
                 assertEquals(receipt, vm.uiState.value.activeReceipt)
                 assertEquals(1, db.outboxDao().eventCount())
                 val retained = requireNotNull(storage.getRecord(company, actor, device, ClientUuid.parse(event)))
