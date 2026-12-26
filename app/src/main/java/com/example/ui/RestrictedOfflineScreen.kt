@@ -205,7 +205,7 @@ private fun RestrictedCashSale(
     fun paymentBlock(): SaleBlock? {
         if (!resumed || requested != revision || loadingLimits) return SaleBlock.OFFLINE_CHECKING
         val current = access ?: return SaleBlock.OFFLINE_LEASE
-        return current.blockFor(total ?: return SaleBlock.TOTAL)
+        return current.blockFor(total ?: return SaleBlock.TOTAL, basket)
     }
     val block = if (review && payable && !busy) paymentBlock() else null
     fun money(value: BigDecimal) = offlineCashAmount(value, lease.currency, lang)

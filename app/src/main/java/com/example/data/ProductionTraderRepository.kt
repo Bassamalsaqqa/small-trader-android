@@ -2443,15 +2443,24 @@ class ProductionTraderRepository(
         val deadlineElapsed: Long,
         private val usage: Pair<Int, BigDecimal>?
     ) {
-        internal fun blockFor(total: BigDecimal): SaleBlock? {
+        internal fun blockFor(total: BigDecimal, basket: List<BasketItem>): SaleBlock? {
             if (android.os.SystemClock.elapsedRealtime() >= deadlineElapsed) return SaleBlock.OFFLINE_LEASE
             val (count, amount) = usage ?: return SaleBlock.OFFLINE_BUDGET
             return when {
                 count < 0 || amount.signum() < 0 -> SaleBlock.OFFLINE_BUDGET
                 lease.postedSalesCount.toLong() + count + 1L > lease.maxOfflineSalesCount -> SaleBlock.OFFLINE_COUNT
                 lease.postedTotalAmount.add(amount).add(total) > lease.maxOfflineTotalAmount -> SaleBlock.OFFLINE_AMOUNT
+                basket.any { !matchesLeaseTax(it) } -> SaleBlock.OFFLINE_TAX
                 else -> null
             }
+        }
+
+        // Match capture, including previewLine's resolved-tax requirement for explicit no tax.
+        private fun matchesLeaseTax(line: BasketItem): Boolean {
+            if (!line.hasResolvedTax || line.taxRateId != lease.taxRateId?.value) return false
+            if (lease.taxRateId == null) return line.taxRateExact?.signum() == 0 && !line.isTaxInclusive
+            return line.taxRateExact?.compareTo(requireNotNull(lease.taxRate).value) == 0 &&
+                line.isTaxInclusive == (lease.taxCalculation == "inclusive")
         }
     }
 

@@ -1070,12 +1070,14 @@ class ProductionOfflineSaleTest {
                         netTotalExact = BigDecimal("10.00"), cashReceivedExact = BigDecimal("10.00"), changeReturnedExact = BigDecimal.ZERO,
                         customerNote = "", cashierNameAr = "", cashierNameEn = "")
                     val before = requireNotNull(runBlocking { workspace.tenderLease() })
-                    assertNull(before.blockFor(invoice.netTotalExact))
-                    assertEquals(SaleBlock.OFFLINE_AMOUNT, before.blockFor(workspace.lease.maxOfflineTotalAmount.add(BigDecimal.ONE)))
+                    assertNull(before.blockFor(invoice.netTotalExact, invoice.items))
+                    val taxed = line.copy(taxRateId = inclusiveTax.id.value, taxRateExact = inclusiveTax.rate.value, isTaxInclusive = true)
+                    assertEquals(SaleBlock.OFFLINE_TAX, before.blockFor(invoice.netTotalExact, listOf(taxed)))
+                    assertEquals(SaleBlock.OFFLINE_AMOUNT, before.blockFor(workspace.lease.maxOfflineTotalAmount.add(BigDecimal.ONE), invoice.items))
                     runBlocking { workspace.capture(invoice).getOrThrow() }
                     assertEquals(1, runBlocking { workspace.pending() }.count)
                     val after = requireNotNull(runBlocking { workspace.tenderLease() })
-                    assertEquals(nextBlock, after.blockFor(invoice.netTotalExact))
+                    assertEquals(nextBlock, after.blockFor(invoice.netTotalExact, invoice.items))
                     assertEquals(2, server.requestCount)
                     sessions().clearSession()
                     assertTrue(runCatching { runBlocking { workspace.tenderLease() } }.exceptionOrNull() is SecurityException)
@@ -1329,6 +1331,55 @@ class ProductionOfflineSaleTest {
         vm.setNetworkOffline(false)
         assertNull(vm.uiState.value.checkoutBlock)
     }
+
+    @Test
+    fun noTaxLeaseBlocksSelectedTaxUntilExplicitCorrection() = withLeasedTender(leaseResponse()) { vm ->
+        val line = vm.uiState.value.basket.single()
+        vm.selectBasketLineTax(line.lineId, inclusiveTax.id.value)
+        vm.navigateTo(TraderScreen.INVOICE_REVIEW)
+        val online = vm.uiState.value
+        assertEquals(inclusiveTax.id.value, online.basket.single().taxRateId)
+        assertEquals(0, online.basketNetTotalExact.compareTo(BigDecimal.TEN))
+        assertNull(online.checkoutBlock)
+        vm.setNetworkOffline(true)
+        vm.navigateTo(TraderScreen.CASH_PAYMENT)
+        assertEquals(TraderScreen.INVOICE_REVIEW, vm.uiState.value.currentScreen)
+        vm.setCashExactAmount()
+        vm.updateCashInputText("20")
+        val blocked = vm.uiState.value
+        assertEquals("", blocked.cashInputText)
+        assertEquals(online.basket, blocked.basket)
+        assertEquals(online.currentSaleClientEventId, blocked.currentSaleClientEventId)
+        assertNull(blocked.copy(isPaymentUnverifiedHold = true).checkoutBlock)
+        assertNull(blocked.copy(isNetworkOffline = false).checkoutBlock)
+        for (invalid in listOf(line.copy(taxRateId = inclusiveTax.id.value), line.copy(isTaxInclusive = true),
+                line.copy(taxRateExact = BigDecimal("0.000001")), line.copy(taxRateExact = null))) {
+            assertNotNull(blocked.copy(basket = listOf(invalid)).checkoutBlock)
+        }
+        vm.selectBasketLineTax(line.lineId, null)
+        assertEquals(line, vm.uiState.value.basket.single())
+        assertNull(vm.uiState.value.checkoutBlock)
+        vm.navigateTo(TraderScreen.CASH_PAYMENT)
+        assertEquals(TraderScreen.CASH_PAYMENT, vm.uiState.value.currentScreen)
+    }
+
+    @Test
+    fun taxedLeaseRechecksEveryLineEvenWhenTheTotalIsUnchanged() =
+        withLeasedTender(leaseResponse(taxId = inclusiveTax.id.value, taxRate = "16.000000", taxCalc = "inclusive")) { vm ->
+            vm.setNetworkOffline(true)
+            val noTax = vm.uiState.value.basket.single()
+            assertNotNull(vm.uiState.value.checkoutBlock)
+            vm.selectBasketLineTax(noTax.lineId, inclusiveTax.id.value)
+            val state = vm.uiState.value
+            val first = state.basket.single()
+            val second = first.copy(lineId = "second", taxRateExact = BigDecimal("16.0"))
+            assertNull(state.copy(basket = listOf(first, second)).checkoutBlock)
+            for (invalid in listOf(second.copy(taxRateId = id('K').value),
+                    second.copy(taxRateExact = BigDecimal("16.000001")), second.copy(isTaxInclusive = false),
+                    second.copy(taxRateExact = null))) {
+                assertNotNull(state.copy(basket = listOf(first, invalid)).checkoutBlock)
+            }
+        }
 
     @Test
     fun exhaustedPostedCountBlocksWalkInBeforeCashButPreservesOnlineAndHeldCheckout() =

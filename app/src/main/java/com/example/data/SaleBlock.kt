@@ -42,6 +42,10 @@ internal enum class SaleBlock(val ar: String, val en: String) {
         "لا تقبض نقدًا. مبلغ البيع يتجاوز الحدّ المتبقي دون اتصال. راجع السلة أو اتصل بالإنترنت.",
         "Do not collect cash. The sale amount exceeds the remaining offline limit. Review the basket or reconnect."
     ),
+    OFFLINE_TAX(
+        "لا تقبض نقدًا. ضريبة أحد الأصناف لا تطابق إذن البيع دون اتصال. راجع الضريبة أو اتصل بالإنترنت.",
+        "Do not collect cash. An item's tax does not match the offline sales settings. Review the tax or reconnect."
+    ),
     OFFLINE_CUSTOMER(
         "لا تقبض نقدًا. البيع دون اتصال للزبون النقدي فقط. اختيارك محفوظ. اتصل بالإنترنت للمتابعة.",
         "Do not collect cash. Offline sales are walk-in only. Your customer is still selected. Reconnect to continue."

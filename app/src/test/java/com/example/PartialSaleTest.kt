@@ -155,25 +155,53 @@ class PartialSaleTest {
         compose.onNodeWithText("لا تقبض", substring = true).assertIsDisplayed()
     }
 
-    @Test fun exhaustedLeaseRemovesCashControlsAndExplainsTheLimitInBothLanguages() {
+    private fun offlineCheckout(postedCount: Int): com.example.viewmodel.TraderUiState {
         val vm = checkout(grants = paid + setOf("sales.invoice.view", "money.receipt.view"))
         val base = vm.uiState.value
         fun id(suffix: Char) = ServerUlid.parse("01JCV8X9M2NQW3TYZ4R5S6789$suffix")
         val lease = OfflineSaleLease(
             leaseId = ClientUuid.random(), companyId = id('A'), actorId = id('B'), deviceId = ClientUuid.random(),
             catalogSnapshotVersion = "1", issuedAt = "2026-11-25T08:00:00Z", expiresAt = "2026-11-25T16:00:00Z",
-            postedSalesCount = 1, postedTotalAmount = BigDecimal.TEN,
+            postedSalesCount = postedCount, postedTotalAmount = BigDecimal.TEN * postedCount.toBigDecimal(),
             currency = base.businessInfo.defaultCurrency, currencyMinorUnits = base.businessInfo.defaultCurrencyMinorUnits,
             warehouseId = id('C'), cashAccountId = id('D'), walkInCustomerId = id('E'),
             taxRateId = null, taxRate = null, taxCalculation = null,
             maxOfflineHours = 8, maxOfflineSalesCount = 1, maxOfflineTotalAmount = BigDecimal("500")
         )
         val deadline = android.os.SystemClock.elapsedRealtime() + 60_000L
-        val offline = base.copy(
+        return base.copy(
             currentSession = base.currentSession.copy(id = lease.actorId.value),
             isNetworkOffline = true, isOfflineSalesCapabilityEnabled = true, activeOfflineSaleLease = lease,
             offlineTender = com.example.data.ProductionTraderRepository.TenderLease(lease, deadline, 0 to BigDecimal.ZERO)
         )
+    }
+
+    @Test fun taxMismatchRemovesOpenTenderInBothLanguagesWithoutChangingTheTotal() {
+        val offline = offlineCheckout(postedCount = 0)
+        val taxed = offline.copy(basket = listOf(offline.basket.single().copy(
+            taxRateId = "01JCV8X9M2NQW3TYZ4R5S6789J", taxRateExact = BigDecimal("16"), isTaxInclusive = true
+        )))
+        assertEquals(0, offline.basketNetTotalExact.compareTo(taxed.basketNetTotalExact))
+        val displayed = androidx.compose.runtime.mutableStateOf(taxed.copy(isNetworkOffline = false))
+        compose.setContent {
+            val state = displayed.value
+            SmallTraderTheme(isRtl = state.language.isRtl) {
+                CashPaymentScreen(state, onSetExactAmount = {}, onSelectDenomination = {}, onCompleteSale = {})
+            }
+        }
+        compose.onNodeWithTag("cash_tender_input").assertExists()
+        for (language in listOf(AppLanguage.EN, AppLanguage.AR)) {
+            compose.runOnIdle { displayed.value = taxed.copy(language = language) }
+            compose.onNodeWithTag("cash_tender_input").assertDoesNotExist()
+            compose.onNodeWithTag("complete_sale_button").assertDoesNotExist()
+            compose.onNodeWithText(language.tr("ضريبة", "tax"), substring = true).assertIsDisplayed()
+        }
+        compose.runOnIdle { displayed.value = offline }
+        compose.onNodeWithTag("cash_tender_input").assertExists()
+    }
+
+    @Test fun exhaustedLeaseRemovesCashControlsAndExplainsTheLimitInBothLanguages() {
+        val offline = offlineCheckout(postedCount = 1)
         val displayed = androidx.compose.runtime.mutableStateOf(offline)
         compose.setContent {
             val state = displayed.value

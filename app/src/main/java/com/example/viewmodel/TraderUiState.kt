@@ -641,7 +641,7 @@ data class TraderUiState(
         if (basket.isEmpty()) return null
         val total = basketNetTotalExact
         SaleBlock.invalidTotal(total, businessInfo.defaultCurrencyMinorUnits)?.let { return it }
-        return if (isNetworkOffline) offlineTender?.blockFor(total) else null
+        return if (isNetworkOffline) offlineTender?.blockFor(total, basket) else null
     }
 
     internal val canChooseCredit: Boolean
