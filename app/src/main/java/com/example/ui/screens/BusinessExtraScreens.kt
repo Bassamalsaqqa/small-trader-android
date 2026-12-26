@@ -1108,6 +1108,7 @@ fun ShiftCloseDialog(
     onUpdateCountedCash: (String) -> Unit = {},
     onUpdateNotes: (String) -> Unit = {}
 ) {
+    if (state.isScopeInvalidated || state.reportAccessDenied || !state.currentSession.canViewReports()) return
     val lang = state.language
     val financial = TraderTheme.financial
     val isSubmitting = state.isShiftCloseSubmitting

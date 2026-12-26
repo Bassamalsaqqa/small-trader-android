@@ -712,7 +712,7 @@ private fun TraderContent(traderViewModel: TraderViewModel, onSignOut: (() -> Un
                             state.language, state.currentSession, state.businessInfo.defaultCurrency,
                             traderViewModel.catalogUnits, state.isActionBusy,
                             traderViewModel::pendingCatalogCreation, traderViewModel::createCatalogProduct,
-                            initial = traderViewModel.catalogEntry,
+                            form = traderViewModel.catalogForm,
                             onEdit = { traderViewModel.updateCatalogEntry(state.currentSession, it) },
                             onDismiss = { traderViewModel.openCustomItemDialog(false) }
                         )

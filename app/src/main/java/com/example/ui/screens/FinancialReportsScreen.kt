@@ -27,7 +27,7 @@ fun FinancialReportsScreen(
 ) {
     val lang = state.language
     val session = state.currentSession
-    if (state.isScopeInvalidated || !session.canViewReports()) {
+    if (state.isScopeInvalidated || state.reportAccessDenied || !session.canViewReports()) {
         Text(lang.tr("لا تملك صلاحية عرض تقارير المال.", "You don’t have access to financial reports."),
             Modifier.padding(24.dp).testTag("financial_reports_screen"))
         return
@@ -104,8 +104,7 @@ fun FinancialReportsScreen(
                 }
             }
         }
-        if (shift != null || state.isShiftCloseRecovering ||
-            (!loading && !failure && state.shiftCloseSuccessSnapshot != null)) item("observation") {
+        if (shift != null || state.isShiftCloseRecovering) item("observation") {
             CashCount(state, onOpenShiftCloseDialog)
         }
         if (treasury != null) {
@@ -167,8 +166,8 @@ private fun CashCount(state: TraderUiState, open: (Boolean) -> Unit) {
     val lang = state.language
     val shift = state.liveShiftSummary
     val last = state.shiftCloseSuccessSnapshot?.takeIf {
-        it.observationRecorded && it.success &&
-            (shift == null || (it.shiftDate == shift.shiftDate && it.currency == shift.currency))
+        it.observationRecorded && it.success && shift != null &&
+            it.shiftDate == shift.shiftDate && it.currency == shift.currency
     }
     val recovering = state.isShiftCloseRecovering
     Column(Modifier.fillMaxWidth().testTag("live_shift_close_card"), verticalArrangement = Arrangement.spacedBy(8.dp)) {

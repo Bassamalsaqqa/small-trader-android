@@ -93,6 +93,7 @@ class TraderViewModel(
 ) : ViewModel() {
 
     private val productionRepository = repository as? ProductionTraderRepository
+    private val reportsDenied get() = productionRepository?.reportAccess?.value?.denied == true
     private val customersDenied get() = productionRepository?.customerDirectoryAccess?.value?.denied == true
     private val suppliersDenied get() = productionRepository?.supplierDirectoryAccess?.value?.denied == true
     internal val billReader: (suspend (PurchaseBill) -> PurchaseBill)? = productionRepository?.let { it::readBillDetail }
@@ -138,6 +139,7 @@ class TraderViewModel(
             draftSupplierCreateOperationId = repository.getDraftOperationId("supplier_create"),
             draftGrnOperationId = if (productionRepository == null) repository.getDraftOperationId("goods_receipt_note")
                 else java.util.UUID.randomUUID().toString(),
+            reportAccessDenied = reportsDenied,
             draftShiftCloseOperationId = repository.getDraftOperationId("shift_close"),
             activeShiftCloseDraft = repository.getActiveDraftPayload("shift_close"),
             isShiftCloseRecovering = repository.isDraftRecovering("shift_close"),
@@ -378,7 +380,7 @@ class TraderViewModel(
     }
 
     private fun invalidateForInactiveScope() {
-        catalogEntry = CatalogEntry()
+        catalogForm = CatalogForm()
         purchaseRefreshJob?.cancel()
         productSearchJob?.cancel()
         productSearchGeneration++
@@ -420,6 +422,7 @@ class TraderViewModel(
                 isShiftClosedPreview = false,
                 isShiftCloseDialogOpen = false,
                 isShiftCloseSubmitting = false,
+                activeShiftCloseDraft = null,
                 shiftCloseError = null,
                 shiftCloseCountedCashInput = "",
                 shiftCloseNotesInput = "",
@@ -796,7 +799,7 @@ class TraderViewModel(
         val currentState = _uiState.value
         if (currentState.isPaymentUnverifiedHold || currentState.isSubmittingSale) return
         if (user != currentState.currentSession) invoiceAccessGeneration++
-        catalogEntry = CatalogEntry()
+        catalogForm = CatalogForm()
         productSearchJob?.cancel()
         productSearchGeneration++
         customerSearchJob?.cancel()
@@ -854,6 +857,8 @@ class TraderViewModel(
                 currentSession = user,
                 isCustomItemDialogOpen = false,
                 liveHomeMetrics = state.liveHomeMetrics.takeIf { state.currentSession == user },
+                isShiftCloseDialogOpen = state.isShiftCloseDialogOpen && state.currentSession == user,
+                isShiftCloseSubmitting = state.isShiftCloseSubmitting && state.currentSession == user,
                 liveShiftSummary = state.liveShiftSummary.takeIf { state.currentSession == user },
                 liveTreasurySummary = state.liveTreasurySummary.takeIf { state.currentSession == user },
                 shiftCloseSuccessSnapshot = state.shiftCloseSuccessSnapshot.takeIf { state.currentSession == user },
@@ -1387,6 +1392,27 @@ class TraderViewModel(
                             val metrics = com.example.data.mobile.merchantread.MerchantReadAdapter.toLiveHomeMetrics(it)
                             if (current.invoiceAccessDenied) metrics.withoutInvoices() else metrics
                         }
+                    )
+                }
+            }
+        }
+        viewModelScope.launch {
+            productionRepository?.reportAccess?.collect { access ->
+                if (!ensureActiveScope()) return@collect
+                _uiState.update { current ->
+                    if (!access.denied) current.copy(reportAccessDenied = false)
+                    else current.copy(
+                        reportAccessDenied = true,
+                        liveShiftSummary = null,
+                        liveTreasurySummary = null,
+                        shiftCloseSuccessSnapshot = null,
+                        shiftClosedTimestamp = null,
+                        shiftObservedTimestamp = null,
+                        isShiftCloseDialogOpen = false,
+                        activeShiftCloseDraft = null,
+                        shiftCloseCountedCashInput = "",
+                        shiftCloseNotesInput = "",
+                        shiftCloseError = null
                     )
                 }
             }
@@ -2287,18 +2313,18 @@ class TraderViewModel(
                 return
             }
         }
-        if (!open || !state.isCustomItemDialogOpen) catalogEntry = CatalogEntry()
+        if (!open || !state.isCustomItemDialogOpen) catalogForm = CatalogForm()
         _uiState.update { it.copy(isCustomItemDialogOpen = open) }
     }
 
-    internal var catalogEntry = CatalogEntry()
+    internal var catalogForm = CatalogForm()
         private set
 
     internal fun updateCatalogEntry(session: UserSession, entry: CatalogEntry) {
         val state = _uiState.value
         if (ensureActiveScope() && state.isCustomItemDialogOpen && session == state.currentSession &&
             session.canEditProducts() && !session.isDemoSession && !state.isActionBusy) {
-            catalogEntry = if (session.canViewCost()) entry else entry.copy(cost = "")
+            catalogForm.entry = if (session.canViewCost()) entry else entry.copy(cost = "")
         }
     }
 
@@ -2312,19 +2338,20 @@ class TraderViewModel(
         return draft
     }
 
-    internal fun createCatalogProduct(input: CatalogCreation, onComplete: (CatalogSaveResult) -> Unit) {
+    internal fun createCatalogProduct(input: CatalogCreation) {
+        val form = catalogForm
         val state = _uiState.value
         val live = productionRepository
         if (live == null || !ensureActiveScope() || state.isNetworkOffline ||
             !state.isCustomItemDialogOpen || !state.currentSession.canEditProducts() ||
             (input.cost != null && !state.currentSession.canViewCost()) || !acquireActionLock()) {
-            onComplete(CatalogSaveResult.UNCONFIRMED)
+            form.failed(input, rejected = false)
             return
         }
         viewModelScope.launch {
             try {
                 val result = live.createCatalogProduct(input)
-                if (!ensureActiveScope() || _uiState.value.currentSession != state.currentSession) return@launch
+                if (!ensureActiveScope() || catalogForm !== form || _uiState.value.currentSession != state.currentSession) return@launch
                 openCustomItemDialog(false)
                 if (result.inCatalog) {
                     showBanner("تم حفظ الصنف بلا مخزون", "Product saved without opening stock")
@@ -2332,15 +2359,11 @@ class TraderViewModel(
                     _uiState.update { it.copy(readStatus = it.readStatus - TraderScreen.PRODUCTS_CATALOG) }
                     showBanner("تم حفظ الصنف. حدّث دليل الأصناف لعرضه.", "Product saved. Refresh the catalog to see it.")
                 }
-                onComplete(CatalogSaveResult.SAVED)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                if (!ensureActiveScope() || _uiState.value.currentSession != state.currentSession) return@launch
-                if (error is MobileMerchantApiClient.ProductCreationRejected) {
-                    catalogEntry = CatalogEntry(input)
-                    onComplete(CatalogSaveResult.REJECTED)
-                } else onComplete(CatalogSaveResult.UNCONFIRMED)
+                if (!ensureActiveScope() || catalogForm !== form || _uiState.value.currentSession != state.currentSession) return@launch
+                form.failed(input, rejected = error is MobileMerchantApiClient.ProductCreationRejected)
             } finally {
                 releaseActionLock()
             }
@@ -7187,6 +7210,7 @@ class TraderViewModel(
 
     fun openShiftCloseDialog(open: Boolean) {
         if (open) {
+            if (!ensureActiveScope() || reportsDenied || !_uiState.value.currentSession.canViewReports()) return
             val draftId = repository.getDraftOperationId("shift_close")
             val payload = repository.getActiveDraftPayload("shift_close")
             val isRecovering = repository.isDraftRecovering("shift_close")
@@ -7249,6 +7273,11 @@ class TraderViewModel(
         onComplete: ((Result<com.example.data.mobile.merchantread.ShiftCloseResponse>) -> Unit)? = null
     ) {
         val current = _uiState.value
+        val reportRevision = productionRepository?.reportAccess?.value?.revision
+        if (!ensureActiveScope() || reportsDenied || !current.currentSession.canViewReports()) {
+            onComplete?.invoke(Result.failure(SecurityException("Financial report access denied")))
+            return
+        }
         val effectiveCommandId = when {
             !commandId.isNullOrBlank() -> commandId
             current.draftShiftCloseOperationId.isNotBlank() -> current.draftShiftCloseOperationId
@@ -7333,6 +7362,14 @@ class TraderViewModel(
                 notes = effectiveNotes,
                 commandId = effectiveCommandId
             )
+            // A denial can arrive during the POST or its follow-up summary read.
+            if (!ensureActiveScope() || _uiState.value.currentSession != current.currentSession) return@launch
+            if (reportRevision != productionRepository?.reportAccess?.value?.revision) {
+                val recovering = repository.isDraftRecovering("shift_close")
+                _uiState.update { it.copy(isShiftCloseSubmitting = false, isShiftCloseRecovering = recovering) }
+                onComplete?.invoke(Result.failure(SecurityException("Financial report access changed")))
+                return@launch
+            }
             if (result.isSuccess) {
                 val snapshot = result.getOrThrow()
                 val nextDraftId = repository.getDraftOperationId("shift_close")

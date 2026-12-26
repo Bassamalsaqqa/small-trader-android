@@ -83,6 +83,7 @@ data class TraderUiState(
     val liveHomeMetrics: com.example.data.mobile.merchantread.LiveHomeMetrics? = null,
     val liveShiftSummary: com.example.data.mobile.merchantread.LiveShiftSummary? = null,
     val liveTreasurySummary: com.example.data.mobile.merchantread.LiveTreasurySummary? = null,
+    val reportAccessDenied: Boolean = false,
     val invoiceAccessDenied: Boolean = false,
     val invoicePageFailed: Boolean = false,
     val liveInvoicesHasMore: Boolean = false,

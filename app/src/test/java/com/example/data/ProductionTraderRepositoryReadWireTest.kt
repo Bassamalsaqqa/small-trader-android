@@ -2,6 +2,7 @@ package com.example.data
 
 import com.example.data.mobile.client.MobileMerchantApiClient
 import com.example.data.mobile.contract.ClientUuid
+import com.example.data.mobile.contract.PayloadDigest
 import com.example.data.mobile.contract.ServerUlid
 import com.example.data.mobile.contract.StrictJsonObject
 import com.example.data.mobile.merchantread.MerchantReadClient
@@ -14,6 +15,7 @@ import com.example.data.mobile.readclient.HttpMethod
 import com.example.data.mobile.readclient.ReadClientTransport
 import com.example.data.mobile.readclient.TransportRequest
 import com.example.data.mobile.readclient.TransportResponse
+import com.example.data.mobile.readclient.http.HttpTransportException
 import com.example.model.AppLanguage
 import com.example.model.BasketItem
 import com.example.model.ExpenseCategory
@@ -25,6 +27,8 @@ import com.example.data.mobile.contract.StrictJsonParser
 import com.example.data.mobile.contract.StrictJsonNull
 import androidx.lifecycle.viewModelScope
 import com.example.model.TraderScreen
+import com.example.model.WesternFormatters
+import com.example.viewmodel.CatalogEntry
 import com.example.viewmodel.MissingProductEditStatus
 import com.example.viewmodel.ReadStatus
 import com.example.viewmodel.TraderViewModel
@@ -254,23 +258,82 @@ class ProductionTraderRepositoryReadWireTest {
             assertEquals(draft.copy(pendingKey = wire.requests.single().headers.getValue("Idempotency-Key")), restored)
             assertTrue(runCatching { next.createCatalogProduct(restored.copy(nameAr = "مختلف")) }.isFailure)
             assertEquals(1, wire.requests.size)
-            wire.responseQueue += TransportResponse(201, body =
+            val receipt = TransportResponse(201, body =
                 """{"id":"${productId.value}","name":"Oil","sku":"M-32","price_ils":"19.90","stock_count":"0.0000"}""")
+            val conflicts = listOf(
+                mapOf("Idempotency-Key" to "wrong"),
+                mapOf("Company-Id" to actorId.value),
+                mapOf("Idempotency-Key" to checkNotNull(restored.pendingKey), "x-idempotency-key" to "wrong"),
+                mapOf("Company-Id" to companyId.value, "X-Company-Id" to actorId.value)
+            )
+            for (status in listOf(200, 201)) for (headers in conflicts) {
+                wire.responseQueue += receipt.copy(statusCode = status, headers = headers)
+                assertTrue(runCatching { next.createCatalogProduct(restored) }.isFailure)
+                assertEquals(restored, next.pendingCatalogCreation())
+            }
+            // A legacy success without optional receipt headers is still supported.
+            wire.responseQueue += receipt
             wire.defaultResponse = TransportResponse(503, body = "{}")
             val created = next.createCatalogProduct(restored)
             assertEquals(productId, created.id)
             assertFalse(created.inCatalog)
             assertTrue(next.getProducts().isEmpty())
             val requests = wire.requests.filter { it.method == HttpMethod.POST }
-            assertEquals(2, requests.size)
-            assertEquals(requests[0].headers.getValue("Idempotency-Key"), requests[1].headers.getValue("Idempotency-Key"))
-            assertEquals(requests[0].body, requests[1].body)
-            assertNull(requests[0].headers["X-Product-Create-Recovery"])
-            assertEquals("v1", requests[1].headers["X-Product-Create-Recovery"])
+            assertEquals(2 + 2 * conflicts.size, requests.size)
+            assertNull(requests.first().headers["X-Product-Create-Recovery"])
+            for (retry in requests.drop(1)) {
+                assertEquals(restored.pendingKey, retry.headers["Idempotency-Key"])
+                assertEquals(requests.first().body, retry.body)
+                assertEquals("v1", retry.headers["X-Product-Create-Recovery"])
+            }
             assertNull(next.pendingCatalogCreation())
             assertTrue(runCatching { next.createCatalogProduct(restored) }.isFailure)
-            assertEquals(2, wire.requests.count { it.method == HttpMethod.POST })
+            assertEquals(requests.size, wire.requests.count { it.method == HttpMethod.POST })
         } finally { next.close() }
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun verifiedProductCorrectionBelongsOnlyToTheSubmittingForm() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val wire = QueueMockTransport()
+        val unit = com.example.data.mobile.readclient.BootstrapUnit(actorId, "kg", "Kilogram", "kg", true, 3)
+        val (repo, _) = createRepository(wire, editPermissions = setOf("inventory.product.manage"),
+            dispatcher = dispatcher, units = listOf(unit))
+        Dispatchers.setMain(dispatcher)
+        val vm = TraderViewModel(repo)
+        try {
+            wire.defaultResponse = TransportResponse(503, body = "{}")
+            val original = CatalogCreation("زيت", "Oil", "001234", unit.id, BigDecimal("19.90"), null)
+            assertTrue(runCatching { repo.createCatalogProduct(original) }.isFailure)
+            vm.openCustomItemDialog(true)
+            val pending = checkNotNull(vm.pendingCatalogCreation())
+            val key = checkNotNull(pending.pendingKey)
+            val hash = PayloadDigest.fromUtf8String(checkNotNull(wire.requests.single().body)).hexString
+            wire.defaultResponse = TransportResponse(422, mapOf("Idempotency-Key" to key), """
+                {"error":{"code":"PRODUCT_CREATE_REJECTED","message":"Product creation was rejected.","details":{
+                 "version":"v1","command_type":"product_create","status":"rejected","company_id":"${companyId.value}",
+                 "idempotency_key":"$key","request_sha256":"$hash"}}}
+            """.trimIndent())
+            vm.createCatalogProduct(pending)
+            advanceUntilIdle()
+            assertTrue(vm.catalogForm.failure.value?.rejected == true)
+            assertEquals(CatalogEntry(original), vm.catalogForm.entry)
+            assertNull(vm.pendingCatalogCreation())
+            vm.createCatalogProduct(original.copy(barcode = "001235"))
+            advanceUntilIdle()
+            assertEquals(3, wire.requests.size)
+            assertTrue(wire.requests.last().headers.getValue("Idempotency-Key") != key)
+            assertNull(wire.requests.last().headers["X-Product-Create-Recovery"])
+            vm.switchUserSession(vm.uiState.value.currentSession.copy(permissions = emptySet()))
+            assertFalse(vm.uiState.value.isCustomItemDialogOpen)
+            assertEquals(CatalogEntry(), vm.catalogForm.entry)
+            assertNull(vm.catalogForm.failure.value)
+        } finally {
+            vm.viewModelScope.cancel()
+            repo.close()
+            Dispatchers.resetMain()
+        }
     }
 
     @Test
@@ -317,6 +380,86 @@ class ProductionTraderRepositoryReadWireTest {
         assertEquals(3, writes.size)
         assertTrue(writes.all { it.headers["Idempotency-Key"] == key && it.body == first.body })
         assertNull(repo.findProductById(productId.value))
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun reportDenialHidesCompletedCountAndClosesDialogWithoutDiscardingPendingCount() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val wire = QueueMockTransport()
+        val today = WesternFormatters.currentDate()
+        val summary = TransportResponse(200, body = """
+            {"company_id":"${companyId.value}","shift_date":"$today","currency":"ILS","currency_minor_units":2,
+             "opening_float":null,"cash_sales":"0.00","cash_collections":"0.00","cash_disbursements":"0.00",
+             "operating_expenses":"0.00","expected_cash":null,"sales_count":0}
+        """.trimIndent())
+        val denied = TransportResponse(403, body = """{"error":{"code":"FORBIDDEN","message":"Denied"}}""")
+        val (repo, _) = createRepository(wire, dispatcher = dispatcher)
+        Dispatchers.setMain(dispatcher)
+        try {
+            wire.responseQueue += TransportResponse(200, body = """
+                {"id":"${productId.value}","shift_date":"$today","currency":"ILS","currency_minor_units":2,
+                 "expected_cash":"10.00","counted_cash":"12.00","variance":"2.00","variance_status":"OVERAGE"}
+            """.trimIndent())
+            wire.responseQueue += summary
+            val completed = repo.closeShift(BigDecimal("12.00"), commandId = "saved-count").getOrThrow()
+            wire.defaultResponse = TransportResponse(503, body = "{}")
+            assertTrue(repo.closeShift(BigDecimal("13.00"), commandId = "pending-count").isFailure)
+            val pending = checkNotNull(repo.getActiveDraftRecord("shift_close"))
+            val vm = TraderViewModel(repo)
+            try {
+                val screen = TraderScreen.FINANCIAL_REPORTS
+                vm.navigateTo(screen)
+                advanceUntilIdle()
+                for (denyTreasury in listOf(false, true)) {
+                    assertEquals(completed, vm.uiState.value.shiftCloseSuccessSnapshot)
+                    vm.openShiftCloseDialog(true)
+                    assertEquals("13.00", vm.uiState.value.shiftCloseCountedCashInput)
+                    wire.responseQueue += denied // Home has its own grant.
+                    if (denyTreasury) wire.responseQueue += summary
+                    wire.responseQueue += denied
+                    vm.loadScreen(screen, retry = true)
+                    advanceUntilIdle()
+                    val hidden = vm.uiState.value
+                    assertTrue(hidden.reportAccessDenied)
+                    assertEquals(ReadStatus.FAILED, hidden.readStatus[screen])
+                    assertFalse(hidden.isShiftCloseDialogOpen)
+                    assertNull(hidden.liveShiftSummary)
+                    assertNull(hidden.liveTreasurySummary)
+                    assertNull(hidden.shiftCloseSuccessSnapshot)
+                    assertNull(repo.getLatestCompletedShiftClose())
+                    assertNull(hidden.activeShiftCloseDraft)
+                    assertTrue(hidden.shiftCloseCountedCashInput.isEmpty())
+                    vm.openShiftCloseDialog(true)
+                    assertFalse(vm.uiState.value.isShiftCloseDialogOpen)
+                    assertEquals(pending, repo.getActiveDraftRecord("shift_close"))
+                    wire.responseQueue += summary
+                    assertNull(checkNotNull(repo.refreshShiftSummary().getOrThrow()).expectedCash)
+                    advanceUntilIdle()
+                    assertFalse(vm.uiState.value.reportAccessDenied)
+                    assertTrue(vm.uiState.value.isShiftCloseRecovering)
+                    assertEquals(completed, vm.uiState.value.shiftCloseSuccessSnapshot)
+                }
+            } finally { vm.viewModelScope.cancel() }
+        } finally {
+            repo.close()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    fun unreadableForbiddenReportResponsesStillRevokeAccess() = runBlocking {
+        val transport = object : ReadClientTransport {
+            override fun execute(request: TransportRequest): TransportResponse {
+                throw HttpTransportException(HttpTransportException.CATEGORY_NETWORK_IO, "Unreadable", 403)
+            }
+        }
+        val (repo, _) = createRepository(transport)
+        try {
+            assertTrue(repo.refreshShiftSummary().exceptionOrNull() is SecurityException)
+            assertTrue(repo.refreshTreasuryReport().exceptionOrNull() is SecurityException)
+            assertTrue(repo.reportAccess.value.denied)
+        } finally { repo.close() }
     }
 
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)

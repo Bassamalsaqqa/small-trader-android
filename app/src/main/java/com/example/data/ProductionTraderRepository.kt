@@ -819,6 +819,15 @@ class ProductionTraderRepository(
     private val _treasuryReportFlow = MutableStateFlow<TreasuryReportResponse?>(null)
     override val treasuryReportFlow: StateFlow<TreasuryReportResponse?> = _treasuryReportFlow.asStateFlow()
 
+    // Shift and treasury share reports.financial.view. Only a fresh shift read can
+    // restore count details after denial. Keep durable commands intact for recovery.
+    private val reportReads = DirectoryAccess {
+        _shiftSummaryFlow.value = null
+        _treasuryReportFlow.value = null
+        _shiftCloseSuccessFlow.value = null
+    }
+    internal val reportAccess = reportReads.state
+
     private val _serverInvoicesFlow = MutableStateFlow<List<SalesInvoiceListItem>>(emptyList())
     override val serverInvoicesFlow: StateFlow<List<SalesInvoiceListItem>> = _serverInvoicesFlow.asStateFlow()
 
@@ -5607,6 +5616,8 @@ class ProductionTraderRepository(
     }
 
     override fun getActiveDraftPayload(formType: String): StrictJsonObject? {
+        if ((formType == "shift_close" || formType == "shift.close") &&
+            (reportAccess.value.denied || !currentSession.canViewReports())) return null
         val scope = authScopeProvider?.invoke() ?: return null
         ensureCachedReceiptValidated(scope, formType)
         return commandStore.getActiveDraftPayload(scope.companyId.value, scope.actorId.value, scope.deviceId.value, formType)
@@ -5619,6 +5630,7 @@ class ProductionTraderRepository(
     }
 
     override fun getLatestCompletedShiftClose(): ShiftCloseResponse? {
+        if (reportAccess.value.denied || !currentSession.canViewReports()) return null
         val scope = authScopeProvider?.invoke() ?: return null
         val record = commandStore.getLatestCompletedCommand(
             companyId = scope.companyId.value,
@@ -5905,6 +5917,7 @@ class ProductionTraderRepository(
                     Result.success(null)
                 }
                 is MerchantReadResult.AuthDenial -> {
+                    reportReads.deny()
                     _homeMetricsFlow.value = null
                     Result.failure(SecurityException("Authentication denied: ${res.error?.message ?: "UNAUTHENTICATED"}"))
                 }
@@ -5927,21 +5940,17 @@ class ProductionTraderRepository(
     override suspend fun refreshShiftSummary(): Result<ShiftSummaryReportResponse?> = withContext(ioDispatcher) {
         val client = merchantReadClient ?: return@withContext Result.failure(IllegalStateException("MerchantReadClient not configured"))
         try {
+            val revision = reportReads.start()
             val res = client.getShiftSummary(companyId, retainedGeneration = retainedGeneration)
             when (res) {
                 is MerchantReadResult.Success -> {
-                    _shiftSummaryFlow.value = res.value
-                    rehydrateCompletedShiftClose()
+                    reportReads.publish(revision) { _shiftSummaryFlow.value = res.value }
+                    reportReads.ifCurrent(revision) { rehydrateCompletedShiftClose() }
                     Result.success(res.value)
                 }
-                is MerchantReadResult.Forbidden -> {
-                    // Missing reports.financial.view permission -> remains null, no fake 0
-                    _shiftSummaryFlow.value = null
-                    Result.success(null)
-                }
-                is MerchantReadResult.AuthDenial -> {
-                    _shiftSummaryFlow.value = null
-                    Result.failure(SecurityException("Authentication denied: ${res.error?.message ?: "UNAUTHENTICATED"}"))
+                is MerchantReadResult.Forbidden, is MerchantReadResult.AuthDenial -> {
+                    reportReads.deny()
+                    Result.failure(SecurityException("Financial report access denied"))
                 }
                 is MerchantReadResult.NetworkError -> {
                     Result.failure(java.io.IOException("Network error loading shift summary: ${res.message}"))
@@ -5970,8 +5979,9 @@ class ProductionTraderRepository(
             return@withContext Result.failure(e)
         }
 
+        val reportRevision = reportReads.start()
         // 1. Permission check (reports.financial.view ONLY - least privilege)
-        if (permissions.isNotEmpty() && !permissions.contains("reports.financial.view")) {
+        if (reportAccess.value.denied || (permissions.isNotEmpty() && !permissions.contains("reports.financial.view"))) {
             return@withContext Result.failure(
                 SecurityException("Action is unauthorized. Missing required reports permission.")
             )
@@ -6061,14 +6071,14 @@ class ProductionTraderRepository(
 
         try {
             val postCall: suspend (String) -> Result<StrictJsonObject> = { key ->
-                apiClient.closeShift(
+                reportReads.check(apiClient.closeShift(
                     companyId = before.companyId,
                     countedCash = countedCash,
                     idempotencyKey = key,
                     cashAccountId = effectiveCashAccount,
                     notes = notes?.trim(),
                     currencyMinorUnits = currencyMinorUnits
-                )
+                ))
             }
 
             val validateShiftCloseResponse: (StrictJsonObject) -> Result<StrictJsonObject> = { snap ->
@@ -6098,7 +6108,7 @@ class ProductionTraderRepository(
             if (durableRes.isSuccess) {
                 val snapshotObj = durableRes.getOrThrow()
                 val response = ShiftCloseResponse.fromStrictJson(snapshotObj)
-                _shiftCloseSuccessFlow.value = response
+                reportReads.ifCurrent(reportRevision) { _shiftCloseSuccessFlow.value = response }
                 // Authoritative validated success: rotate draft only after persisted ACK!
                 rotateDraftOperationId("shift_close")
                 try {
@@ -6117,20 +6127,16 @@ class ProductionTraderRepository(
     override suspend fun refreshTreasuryReport(): Result<TreasuryReportResponse?> = withContext(ioDispatcher) {
         val client = merchantReadClient ?: return@withContext Result.failure(IllegalStateException("MerchantReadClient not configured"))
         try {
+            val revision = reportReads.start()
             val res = client.getTreasury(companyId, retainedGeneration = retainedGeneration)
             when (res) {
                 is MerchantReadResult.Success -> {
-                    _treasuryReportFlow.value = res.value
+                    reportReads.ifCurrent(revision) { _treasuryReportFlow.value = res.value }
                     Result.success(res.value)
                 }
-                is MerchantReadResult.Forbidden -> {
-                    // Missing reports.financial.view permission -> remains null, no fake 0
-                    _treasuryReportFlow.value = null
-                    Result.success(null)
-                }
-                is MerchantReadResult.AuthDenial -> {
-                    _treasuryReportFlow.value = null
-                    Result.failure(SecurityException("Authentication denied: ${res.error?.message ?: "UNAUTHENTICATED"}"))
+                is MerchantReadResult.Forbidden, is MerchantReadResult.AuthDenial -> {
+                    reportReads.deny()
+                    Result.failure(SecurityException("Financial report access denied"))
                 }
                 is MerchantReadResult.NetworkError -> {
                     Result.failure(java.io.IOException("Network error loading treasury report: ${res.message}"))

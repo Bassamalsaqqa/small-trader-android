@@ -17,7 +17,7 @@ import com.example.data.CatalogCreation
 import com.example.data.mobile.readclient.BootstrapUnit
 import com.example.model.*
 import com.example.viewmodel.CatalogEntry
-import com.example.viewmodel.CatalogSaveResult
+import com.example.viewmodel.CatalogForm
 import java.math.BigDecimal
 import kotlinx.coroutines.CancellationException
 
@@ -29,20 +29,21 @@ internal fun CreateCatalogProductDialog(
     units: List<BootstrapUnit>,
     busy: Boolean,
     loadPending: suspend () -> CatalogCreation?,
-    submit: (CatalogCreation, (CatalogSaveResult) -> Unit) -> Unit,
-    initial: CatalogEntry,
+    submit: (CatalogCreation) -> Unit,
+    form: CatalogForm,
     onEdit: (CatalogEntry) -> Unit,
     onDismiss: () -> Unit
 ) {
     if (session.isDemoSession || !session.canEditProducts()) return
-    var pending by remember(session) { mutableStateOf<CatalogCreation?>(null) }
-    var checking by remember(session) { mutableStateOf(true) }
-    var unavailable by remember(session) { mutableStateOf(false) }
-    var retry by remember(session) { mutableIntStateOf(0) }
-    var error by remember(session) { mutableStateOf<CatalogSaveResult?>(null) }
-    var validate by remember(session) { mutableStateOf(false) }
-    var entry by remember(session) { mutableStateOf(initial) }
-    var picker by remember(session) { mutableStateOf(false) }
+    var pending by remember(session, form) { mutableStateOf<CatalogCreation?>(null) }
+    var checking by remember(session, form) { mutableStateOf(true) }
+    var unavailable by remember(session, form) { mutableStateOf(false) }
+    var retry by remember(session, form) { mutableIntStateOf(0) }
+    val failure by form.failure.collectAsState()
+    var error by remember(session, form, failure) { mutableStateOf(failure) }
+    var validate by remember(session, form) { mutableStateOf(false) }
+    var entry by remember(session, form) { mutableStateOf(form.entry) }
+    var picker by remember(session, form) { mutableStateOf(false) }
     val scroll = rememberScrollState()
     fun edit(next: CatalogEntry) {
         if (pending != null || checking || busy) return
@@ -56,17 +57,20 @@ internal fun CreateCatalogProductDialog(
     val costText = entry.cost
     val priceText = entry.price
     val selected = if (entry.unitId == null) units.singleOrNull() else units.singleOrNull { it.id == entry.unitId }
-    LaunchedEffect(session, retry) {
+    LaunchedEffect(session, form, retry, failure) {
         checking = true
         unavailable = false
         try {
             val saved = loadPending()
             // A stale retry that disappeared elsewhere is not permission to resubmit the same details.
-            if (pending != null && saved == null && error != CatalogSaveResult.REJECTED) {
+            val reviewedKey = pending?.pendingKey ?: failure?.pendingKey
+            val rejected = failure?.rejected == true && failure?.pendingKey == reviewedKey
+            if (saved == null && reviewedKey != null && !rejected) {
                 unavailable = true
             } else {
                 pending = saved
                 if (saved != null) entry = CatalogEntry(saved)
+                else if (rejected) entry = form.entry
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -104,7 +108,7 @@ internal fun CreateCatalogProductDialog(
                         "لم نتأكد من الحفظ. سنعيد الطلب نفسه بالمرجع نفسه.",
                         "Saving is unconfirmed. Retry uses the same details and reference."
                     ), Modifier.semantics { liveRegion = LiveRegionMode.Polite })
-                    else if (error == CatalogSaveResult.REJECTED) Text(lang.tr(
+                    else if (error?.rejected == true) Text(lang.tr(
                         "لم يُحفظ الصنف. راجع الاسم والباركود والوحدة ثم احفظه من جديد.",
                         "Product wasn’t created. Check the name, barcode and unit, then save again."
                     ), Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = MaterialTheme.colorScheme.error)
@@ -164,13 +168,7 @@ internal fun CreateCatalogProductDialog(
                     val unitId = pending?.unitId ?: selected?.id
                     if (unitId != null && !missingName && price != null && !badCost) {
                         val draft = pending ?: CatalogCreation(ar, en, barcode, unitId, price, cost)
-                        submit(draft) { result ->
-                            if (result != CatalogSaveResult.SAVED) {
-                                error = result
-                                checking = true
-                                retry++
-                            }
-                        }
+                        submit(draft)
                     }
                 }, enabled = !busy, modifier = Modifier.heightIn(min = 48.dp).testTag("catalog_create_confirm")
             ) {

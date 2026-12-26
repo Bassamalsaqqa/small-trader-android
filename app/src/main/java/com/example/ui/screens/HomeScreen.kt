@@ -128,7 +128,7 @@ fun HomeScreen(
             Surface(shape = MaterialTheme.shapes.medium, modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     TodayHeader(lang.tr("اليوم", "Today"), if (demo) state.todayDate else live?.today)
-                    if (demo || live != null) {
+                    if (demo || (live != null && !state.reportAccessDenied)) {
                         var expanded by rememberSaveable(session.id) { mutableStateOf(false) }
                         val currency = live?.businessInfo?.defaultCurrency
                         val sales = if (demo) WesternFormatters.formatIls(state.todaySalesTotalIls)

@@ -340,7 +340,10 @@ class MobileMerchantApiClient(
             return Result.failure(IllegalStateException("Product creation unconfirmed", e))
         }
         if (response.statusCode == 200 || response.statusCode == 201) {
-            return runCatching { StrictJsonParser.parseObject(response.body) }
+            return runCatching {
+                check(!response.hasReceiptConflict(key, companyId.value)) { "Receipt acknowledgement mismatch" }
+                StrictJsonParser.parseObject(response.body)
+            }
         }
         val verified = response.statusCode == 422 &&
             response.headers.entries.singleOrNull { it.key.equals("Idempotency-Key", true) }?.value == key &&

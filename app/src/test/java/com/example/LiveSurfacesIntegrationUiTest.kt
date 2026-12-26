@@ -23,8 +23,7 @@ import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.assertIsNotEnabled
 import com.example.data.CatalogCreation
 import com.example.data.mobile.readclient.BootstrapUnit
-import com.example.viewmodel.CatalogEntry
-import com.example.viewmodel.CatalogSaveResult
+import com.example.viewmodel.CatalogForm
 import com.example.ui.screens.CreateCatalogProductDialog
 import com.example.data.OfflineDemoTraderRepository
 import com.example.data.SampleCatalog
@@ -206,14 +205,14 @@ class LiveSurfacesIntegrationUiTest {
     fun creatingAProductRetainsAnUnsentEditAndRequiresAnExactPriceAndAnActualUnit() {
         val owner = TraderUiState().currentSession.copy(isDemoSession = false, permissions = setOf("inventory.product.manage"))
         val unit = BootstrapUnit(ServerUlid.parse("01JCV8X9M2NQW3TYZ4R5S6789P"), "kg", "Kilogram", "kg", true, 3)
-        var retained = CatalogEntry()
+        val form = CatalogForm()
         var request: CatalogCreation? = null
         val restoration = StateRestorationTester(composeTestRule)
         restoration.setContent {
             SmallTraderTheme {
                 CreateCatalogProductDialog(
                     AppLanguage.AR, owner, "ILS", listOf(unit), false, { null },
-                    { input, _ -> request = input }, retained, { retained = it }, {}
+                    { request = it }, form, { form.entry = it }, {}
                 )
             }
         }
@@ -232,7 +231,7 @@ class LiveSurfacesIntegrationUiTest {
         composeTestRule.onNodeWithTag("catalog_create_confirm").assertIsDisplayed().performClick()
         composeTestRule.runOnIdle {
             assertEquals(CatalogCreation("زيتون", "", "001234", unit.id, BigDecimal("12.50"), null), request)
-            assertFalse(retained.toString().contains("زيتون"))
+            assertFalse(form.entry.toString().contains("زيتون"))
         }
     }
 
@@ -241,11 +240,12 @@ class LiveSurfacesIntegrationUiTest {
         val owner = TraderUiState().currentSession.copy(isDemoSession = false, permissions = setOf("inventory.product.manage"))
         val original = CatalogCreation("زيتون", "Olives", "00540",
             ServerUlid.parse("01JCV8X9M2NQW3TYZ4R5S6789P"), BigDecimal("17.95"), null)
+        val form = CatalogForm()
         var submitted: CatalogCreation? = null
         composeTestRule.setContent {
             SmallTraderTheme {
                 CreateCatalogProductDialog(AppLanguage.EN, owner, "ILS", emptyList(), false, { original },
-                    { input, _ -> submitted = input }, CatalogEntry(), { error("review is read-only") }, {})
+                    { submitted = it }, form, { error("review is read-only") }, {})
             }
         }
         composeTestRule.onNodeWithTag("catalog_create_name").assertIsNotEnabled().assertTextContains("Olives")
@@ -289,7 +289,7 @@ class LiveSurfacesIntegrationUiTest {
     }
 
     @Test
-    fun rejectedProductKeepsValuesAndAllowsSelectingTheOnlyRemainingUnit() {
+    fun rejectionAfterRotationKeepsValuesAndAllowsSelectingTheOnlyRemainingUnit() {
         val owner = TraderUiState().currentSession.copy(isDemoSession = false, permissions = setOf("inventory.product.manage"))
         val original = CatalogCreation("زيتون", "Olives", "00540",
             ServerUlid.parse("01JCV8X9M2NQW3TYZ4R5S6789P"), BigDecimal("17.95"), null, pendingKey = "original")
@@ -297,18 +297,27 @@ class LiveSurfacesIntegrationUiTest {
         var saved: CatalogCreation? = original
         val submitted = mutableListOf<CatalogCreation>()
         val lang = mutableStateOf(AppLanguage.EN)
-        composeTestRule.setContent {
+        val form = CatalogForm()
+        val busy = mutableStateOf(false)
+        val restoration = StateRestorationTester(composeTestRule)
+        restoration.setContent {
             SmallTraderTheme(isRtl = lang.value.isRtl) {
-                CreateCatalogProductDialog(lang.value, owner, "ILS", listOf(unit), false, { saved },
-                    { input, finish ->
+                CreateCatalogProductDialog(lang.value, owner, "ILS", listOf(unit), busy.value, { saved },
+                    { input ->
                         submitted.add(input)
-                        saved = null
-                        finish(CatalogSaveResult.REJECTED)
-                    }, CatalogEntry(), {}, {})
+                        busy.value = true
+                    }, form, { form.entry = it }, {})
             }
         }
         composeTestRule.onNodeWithTag("catalog_create_unit").assertIsNotEnabled()
         composeTestRule.onNodeWithTag("catalog_create_confirm").performClick()
+        restoration.emulateSavedInstanceStateRestore()
+        composeTestRule.onNodeWithTag("catalog_create_name").assertIsNotEnabled().assertTextContains("Olives")
+        composeTestRule.runOnIdle {
+            saved = null
+            form.failed(submitted.single(), rejected = true)
+            busy.value = false
+        }
         composeTestRule.onNodeWithText("Product wasn’t created", substring = true).assertExists()
         composeTestRule.onNodeWithTag("catalog_create_name").assertTextContains("Olives")
         composeTestRule.runOnIdle { lang.value = AppLanguage.AR }
@@ -355,6 +364,9 @@ class LiveSurfacesIntegrationUiTest {
             composeTestRule.onNodeWithText(unavailable).assertDoesNotExist()
             composeTestRule.onNodeWithText("0.00 USD", substring = true).assertDoesNotExist()
         }
+        composeTestRule.runOnIdle { state.value = state.value.copy(reportAccessDenied = true) }
+        composeTestRule.onNodeWithTag("home_sales_total").assertDoesNotExist()
+        composeTestRule.onNodeWithText("47.25 USD", substring = true).assertDoesNotExist()
     }
 
     @Test
@@ -1371,6 +1383,19 @@ class LiveSurfacesIntegrationUiTest {
             composeTestRule.runOnIdle { state.value = base.copy(shiftCloseSuccessSnapshot = saved) }
             composeTestRule.onNodeWithText("10.00 USD", substring = true).assertExists()
             composeTestRule.onNodeWithTag("open_shift_close_dialog_button").assertDoesNotExist()
+            composeTestRule.runOnIdle { state.value = base.copy(shiftCloseSuccessSnapshot = saved, liveShiftSummary = null) }
+            composeTestRule.onNodeWithTag("shift_cash_variance_text").assertDoesNotExist()
+            composeTestRule.onNodeWithText("10.00 USD", substring = true).assertDoesNotExist()
+            for (recovering in listOf(false, true)) {
+                composeTestRule.runOnIdle {
+                    state.value = base.copy(shiftCloseSuccessSnapshot = saved, isShiftCloseRecovering = recovering,
+                        reportAccessDenied = true)
+                }
+                composeTestRule.onNodeWithText(lang.tr("لا تملك صلاحية عرض تقارير المال.",
+                    "You don’t have access to financial reports.")).assertExists()
+                composeTestRule.onNodeWithTag("live_shift_close_card").assertDoesNotExist()
+                composeTestRule.onNodeWithText(unavailable, substring = true).assertDoesNotExist()
+            }
             composeTestRule.runOnIdle { state.value = base.copy(liveShiftSummary = missing.copy(openingFloat = zero, expectedCash = zero)) }
             composeTestRule.onNodeWithText(unavailable, substring = true).assertDoesNotExist()
             assertEquals(6, composeTestRule.onAllNodesWithText("⁦0.00 USD⁩").fetchSemanticsNodes().size)
