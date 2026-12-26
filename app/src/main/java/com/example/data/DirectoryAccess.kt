@@ -18,11 +18,15 @@ internal class DirectoryAccess(private val clear: () -> Unit) {
 
     fun <T> check(response: Result<T>): Result<T> {
         val status = (response.exceptionOrNull() as? HttpTransportException)?.httpStatusCode
-        if (status == 401 || status == 403) synchronized(this) {
-            current.value = State(start() + 1, true)
-            clear()
-        }
+        if (status == 401 || status == 403) deny()
         return response
+    }
+
+    @Synchronized
+    fun deny(expected: State? = null) {
+        if (expected != null && current.value != expected) return
+        current.value = State(start() + 1, true)
+        clear()
     }
 
     // A successful edit is not permission to reopen a denied directory.

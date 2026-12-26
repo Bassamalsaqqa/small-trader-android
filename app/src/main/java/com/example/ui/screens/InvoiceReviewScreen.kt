@@ -140,6 +140,27 @@ import com.example.viewmodel.maxUnitQuantityForBaseStock
 import com.example.viewmodel.normalizedConversionToBase
 import java.math.BigDecimal
 
+// Display copies only. Resume, recovery and deletion still address the original draft by ID.
+private fun TraderUiState.draftsForReview(): List<SaleDraft> {
+    if (savedDrafts.none { it.customerId != null }) return savedDrafts
+    val allowed = currentSession.canReadCustomers() && !isScopeInvalidated
+    if (allowed && currentSession.isDemoSession) return savedDrafts
+    val directory = if (allowed) customers.associateBy { it.id } else emptyMap()
+    return savedDrafts.map { draft ->
+        val id = draft.customerId ?: return@map draft
+        val customer = directory[id]
+        when {
+            customer == null -> draft.copy(
+                titleAr = "مسودة بيع — الزبون غير متاح",
+                titleEn = "Sale draft — Customer unavailable"
+            )
+            // A custom title is saved verbatim in both languages. Never reuse a generated name.
+            draft.titleAr == draft.titleEn -> draft
+            else -> draft.copy(titleAr = "مسودة: ${customer.nameAr}", titleEn = "Draft: ${customer.nameEn}")
+        }
+    }
+}
+
 /**
  * Rebuilt Native Invoice Review Screen for Small Trader (التاجر الصغير).
  *
@@ -184,12 +205,19 @@ fun InvoiceReviewScreen(
 ) {
     val lang = state.language
     var isCustomerPickerOpen by rememberSaveable { mutableStateOf(false) }
-    // Never restore a previous review across workspace or activity recreation.
-    var quotation by remember(state.currentSession, state.isScopeInvalidated) {
+    // Retire the reviewed state even if denial and reauthorization arrive in the same frame.
+    val party = state.selectedCustomer
+    var quotation by remember(
+        state.currentSession, state.isScopeInvalidated, state.selectedCustomerId,
+        party?.name(lang), state.customerDirectoryRevision
+    ) {
         mutableStateOf<Pair<TraderUiState, String>?>(null)
     }
     var pendingReplaceDraftId by rememberSaveable { mutableStateOf<String?>(null) }
-    val activePendingDraft = pendingReplaceDraftId?.let { id -> state.savedDrafts.firstOrNull { it.id == id } }
+    val reviewDrafts = remember(state.savedDrafts, state.customers, state.currentSession, state.isScopeInvalidated) {
+        state.draftsForReview()
+    }
+    val activePendingDraft = pendingReplaceDraftId?.let { id -> reviewDrafts.firstOrNull { it.id == id } }
     if (pendingReplaceDraftId != null && (
             activePendingDraft == null ||
                 state.basket.isEmpty() ||
@@ -219,7 +247,7 @@ fun InvoiceReviewScreen(
             EmptyReviewBasketState(
                 lang = lang,
                 currency = state.businessInfo.defaultCurrency,
-                savedDrafts = state.savedDrafts,
+                savedDrafts = reviewDrafts,
                 isResumingDraft = state.isResumingDraft,
                 resumingDraftId = state.resumingDraftId,
                 activeRecoveryDraftId = state.activeRecoveryDraftId,
@@ -326,13 +354,14 @@ fun InvoiceReviewScreen(
                 // 4. Drafts & Quotation Action Bar + Collapsed Saved Drafts Group (ST-09 Section 5)
                 item(key = "drafts_and_quotation_bar") {
                     DraftsAndQuotationBar(
-                        savedDrafts = state.savedDrafts,
+                        savedDrafts = reviewDrafts,
                         isResumingDraft = state.isResumingDraft,
                         resumingDraftId = state.resumingDraftId,
                         activeRecoveryDraftId = state.activeRecoveryDraftId,
                         lang = lang,
                         currency = state.businessInfo.defaultCurrency,
                         onSaveDraft = onSaveDraft,
+                        canOpenQuotation = !state.needsCustomerDecision,
                         onOpenQuotation = { quotation = state to onFormatQuotation?.invoke().orEmpty() },
                         onResumeDraft = onResumeDraft?.let { _ ->
                             { draftId ->
@@ -431,7 +460,7 @@ fun InvoiceReviewScreen(
     if (isCustomerPickerOpen) {
         CustomerPickerModalSheet(
             customers = state.customers,
-            selectedCustomerId = state.selectedCustomer?.id,
+            selectedCustomerId = if (state.needsCustomerDecision) state.selectedCustomerId else party?.id,
             basketNetTotalIls = state.basketNetTotalIls,
             lang = lang,
             onDismiss = { isCustomerPickerOpen = false },
@@ -1854,6 +1883,7 @@ private fun DraftsAndQuotationBar(
     lang: AppLanguage,
     currency: String = "ILS",
     onSaveDraft: (() -> Unit)?,
+    canOpenQuotation: Boolean,
     onOpenQuotation: () -> Unit,
     onResumeDraft: ((String) -> Unit)?,
     onDeleteDraft: ((String) -> Unit)?
@@ -1898,6 +1928,7 @@ private fun DraftsAndQuotationBar(
             }
             OutlinedButton(
                 onClick = onOpenQuotation,
+                enabled = canOpenQuotation,
                 shape = RoundedCornerShape(10.dp),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 colors = ButtonDefaults.outlinedButtonColors(

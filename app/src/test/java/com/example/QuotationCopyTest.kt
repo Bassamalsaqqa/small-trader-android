@@ -53,6 +53,10 @@ class QuotationCopyTest {
             if (owner == null) SmallTraderApp(vm)
             else CompositionLocalProvider(LocalLifecycleOwner provides owner) { SmallTraderApp(vm) }
         }
+        return openQuotation()
+    }
+
+    private fun openQuotation(): String {
         val open = "open_quotation_preview_button"
         compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag(open))
         compose.onNodeWithTag(open).performClick()
@@ -83,6 +87,7 @@ class QuotationCopyTest {
         var scope = CurrentAuthScope(company, actor, device, "test-token", 1L, 100L)
         var now = 99L
         var problem = ""
+        var detailStatus = 200
         var duringRead = {}
         val calls = mutableListOf<String>()
         var hold = false
@@ -127,7 +132,10 @@ class QuotationCopyTest {
                     "code" -> product.toString().replace("BTL", "JAR")
                     else -> product.toString()
                 }
+                "customers" -> """{"company_id":"${company.value}","generated_at":"2026-11-28T10:00:00Z",
+                    "customers":[],"has_more":false,"next_cursor":null}"""
                 "customers/${customer.id}" -> {
+                    if (detailStatus != 200) return TransportResponse(detailStatus, body = "{}")
                     val name = if (problem == "customer") "New name" else "Tariq"
                     val nameAr = if (problem == "arabicName") "تغيّر الاسم" else if (bilingual) "طارق" else name
                     """{"id":"${customer.id}","name":"$name","name_ar":"$nameAr","name_en":"$name",
@@ -140,6 +148,8 @@ class QuotationCopyTest {
                         "revoked" -> return TransportResponse(401, body = "{}")
                         "forbidden" -> return TransportResponse(403, body = "{}")
                         "failure" -> return TransportResponse(503, body = "{}")
+                        "foreignActor" -> boot.toString().replace(actor.value, customer.id).replace("customers.view", "removed")
+                        "foreignCompany" -> boot.toString().replace(company.value, customer.id).replace("customers.view", "removed")
                         "actor" -> boot.toString().replace(actor.value, customer.id)
                         "company" -> boot.toString().replace(company.value, customer.id)
                         "shop" -> boot.toString().replace("Test Company", "New owner")
@@ -162,7 +172,7 @@ class QuotationCopyTest {
         tap()
         assertEquals(reviewed, copied())
         for (issue in listOf("revoked", "forbidden", "failure", "actor", "company", "shop", "sales.invoice.create",
-                "customers.view", "inventory.stock.view", "customer", "product", "unit", "code")) {
+                "inventory.stock.view", "customer", "product", "unit", "code")) {
             reset()
             shop.problem = issue
             tap()
@@ -173,6 +183,205 @@ class QuotationCopyTest {
         assertEquals(reviewed, copied())
         assertEquals(draft, shop.vm.uiState.value.basket)
         assertTrue(shop.calls.count { it == "bootstrap" } >= 2)
+
+        // A definitive directory denial ends this review. It cannot be retried in place.
+        reset()
+        shop.problem = "customers.view"
+        tap()
+        assertClosed()
+    }
+
+    private fun assertClosed() {
+        assertEquals("unchanged", copied())
+        compose.onNodeWithTag("quotation_preview_text").assertDoesNotExist()
+        compose.onNodeWithTag("copy_quotation_button").assertDoesNotExist()
+    }
+
+    @Test fun customerDetailForbiddenRetiresEnglishReview() = deniedReview(AppLanguage.EN, 403)
+    @Test fun customerDetailForbiddenRetiresArabicReview() = deniedReview(AppLanguage.AR, 403)
+    @Test fun customerDetailUnauthorizedRetiresArabicReview() = deniedReview(AppLanguage.AR, 401)
+    @Test fun missingCustomerGrantAtBootstrapRetiresArabicReview() = deniedReview(AppLanguage.AR, 200)
+
+    private fun deniedReview(lang: AppLanguage, detailStatus: Int) = Shop(bilingual = true).use { shop ->
+        shop.vm.setLanguage(lang)
+        val reviewed = review(shop.vm)
+        assertTrue(reviewed.contains(lang.tr("موجه إلى: طارق", "Prepared for: Tariq")))
+        val before = shop.vm.uiState.value
+        val id = requireNotNull(before.selectedCustomerId)
+        val start = shop.calls.size
+        shop.detailStatus = detailStatus
+        if (detailStatus == 200) shop.problem = "customers.view"
+        tap()
+        val reads = shop.calls.drop(start)
+        assertTrue("customers/$id" in reads)
+        assertEquals(if (detailStatus == 200) "bootstrap" else "customers/$id", reads.last())
+        assertClosed()
+        val denied = shop.vm.uiState.value
+        assertEquals(before.basket, denied.basket)
+        assertEquals(id, denied.selectedCustomerId)
+        assertTrue(denied.needsCustomerDecision)
+        assertEquals("", shop.vm.formatQuotationShareText())
+        assertTrue(shop.repo.customerDirectoryAccess.value.denied)
+        compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("open_quotation_preview_button"))
+        compose.onNodeWithTag("open_quotation_preview_button").assertIsNotEnabled()
+        compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("sale_customer_review_required"))
+        for (name in listOf("Tariq", "طارق")) {
+            compose.onAllNodesWithText(name, substring = true, useUnmergedTree = true).assertCountEquals(0)
+        }
+
+        shop.detailStatus = 200
+        shop.problem = ""
+        kotlinx.coroutines.runBlocking { shop.repo.getCustomerDetail(id).getOrThrow() }
+        compose.waitForIdle()
+        assertEquals(id, shop.vm.uiState.value.selectedCustomer?.id)
+        assertClosed()
+        val fresh = openQuotation()
+        assertTrue(fresh.contains(lang.tr("موجه إلى: طارق", "Prepared for: Tariq")))
+        tap()
+        assertEquals(fresh, copied())
+    }
+
+    @Test fun deniedEnglishDraftAndReplaceDialogUseOnlyCurrentDirectoryNames() = heldDraft(AppLanguage.EN)
+    @Test fun deniedArabicDraftAndReplaceDialogUseOnlyCurrentDirectoryNames() = heldDraft(AppLanguage.AR)
+
+    private fun heldDraft(lang: AppLanguage) = Shop(bilingual = true).use { shop ->
+        val vm = shop.vm
+        vm.setLanguage(lang)
+        val before = vm.uiState.value
+        val customer = requireNotNull(before.selectedCustomer)
+        assertTrue(vm.saveCurrentBasketAsDraft())
+        val draft = vm.uiState.value.savedDrafts.single()
+        vm.addProductToBasket(before.basket.single().product)
+        vm.assignCustomerToSale(customer)
+        review(vm)
+        shop.detailStatus = 403
+        tap()
+        assertClosed()
+        val toggle = "toggle_saved_drafts_button"
+        compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag(toggle))
+        compose.onNodeWithTag(toggle).performClick()
+        val resume = "resume_draft_${draft.id}"
+        compose.onNodeWithTag(resume).performScrollTo()
+        val fallback = lang.tr("مسودة بيع — الزبون غير متاح", "Sale draft — Customer unavailable")
+        compose.onNodeWithText(fallback).assertExists()
+        compose.onNodeWithTag(resume).performClick()
+        compose.onNodeWithTag("confirm_replace_basket_dialog").assertExists()
+        compose.onNodeWithText(lang.tr("بمسودة «$fallback»", "replaced with \"$fallback\""), substring = true).assertExists()
+        for (name in listOf("Tariq", "طارق")) {
+            compose.onAllNodesWithText(name, substring = true, useUnmergedTree = true).assertCountEquals(0)
+        }
+        assertEquals(draft, vm.uiState.value.savedDrafts.single())
+        assertEquals(customer.id, vm.uiState.value.selectedCustomerId)
+        assertTrue(vm.uiState.value.needsCustomerDecision)
+
+        // The still-open dialog must follow the reauthorized row, even after a rename.
+        shop.detailStatus = 200
+        shop.problem = lang.tr("arabicName", "customer")
+        kotlinx.coroutines.runBlocking { shop.repo.getCustomerDetail(customer.id).getOrThrow() }
+        compose.waitForIdle()
+        val renamed = lang.tr("مسودة: تغيّر الاسم", "Draft: New name")
+        compose.onNodeWithText(lang.tr("بمسودة «$renamed»", "replaced with \"$renamed\""), substring = true).assertExists()
+        compose.onNodeWithTag("cancel_replace_basket_button").performClick()
+        compose.onNodeWithText(renamed).assertExists()
+        assertEquals(draft, vm.uiState.value.savedDrafts.single())
+    }
+
+    @Test fun emptyBasketRedactsLinkedCustomTitleUntilThatRowReturns() = Shop(bilingual = true).use { shop ->
+        val vm = shop.vm
+        val id = requireNotNull(vm.uiState.value.selectedCustomerId)
+        val title = "Tariq pickup"
+        assertTrue(vm.saveCurrentBasketAsDraft(title))
+        val draft = vm.uiState.value.savedDrafts.single()
+        vm.navigateTo(TraderScreen.INVOICE_REVIEW)
+        compose.setContent { SmallTraderApp(vm) }
+        compose.onNodeWithText(title).assertExists()
+        shop.detailStatus = 403
+        kotlinx.coroutines.runBlocking { assertTrue(shop.repo.getCustomerDetail(id).isFailure) }
+        compose.waitForIdle()
+        compose.onNodeWithText(title).assertDoesNotExist()
+        compose.onNodeWithText("Sale draft — Customer unavailable").assertExists()
+        kotlinx.coroutines.runBlocking { shop.repo.refreshCustomers().getOrThrow() }
+        compose.waitForIdle()
+        compose.onNodeWithText(title).assertDoesNotExist()
+        assertEquals(draft, vm.uiState.value.savedDrafts.single())
+        shop.detailStatus = 200
+        kotlinx.coroutines.runBlocking { shop.repo.getCustomerDetail(id).getOrThrow() }
+        compose.waitForIdle()
+        compose.onNodeWithText(title).assertExists()
+        assertEquals(draft, vm.uiState.value.savedDrafts.single())
+    }
+
+    @Test fun englishWalkInIsCurrentOnlyAfterExplicitChoice() = walkInChoice(AppLanguage.EN)
+    @Test fun arabicWalkInIsCurrentOnlyAfterExplicitChoice() = walkInChoice(AppLanguage.AR)
+
+    private fun walkInChoice(lang: AppLanguage) = Shop(bilingual = true).use { shop ->
+        val vm = shop.vm
+        vm.setLanguage(lang)
+        review(vm)
+        val before = vm.uiState.value
+        shop.detailStatus = 403
+        tap()
+        assertClosed()
+        compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("sale_customer_review_required"))
+        compose.onNodeWithTag("proceed_to_cash_payment_button").assertIsNotEnabled()
+        compose.onNodeWithText(lang.tr("اختيار زبون", "Choose a customer")).performClick()
+        val walkIn = "picker_walk_in_option"
+        val current = lang.tr("الحالي", "Current")
+        compose.onNodeWithTag(walkIn).assertExists()
+        compose.onNodeWithText(current, useUnmergedTree = true).assertDoesNotExist()
+        assertEquals(before.selectedCustomerId, vm.uiState.value.selectedCustomerId)
+        assertTrue(vm.uiState.value.needsCustomerDecision)
+        compose.onNodeWithTag(walkIn).performClick()
+        compose.waitForIdle()
+        assertNull(vm.uiState.value.selectedCustomerId)
+        assertFalse(vm.uiState.value.needsCustomerDecision)
+        assertEquals(before.basket, vm.uiState.value.basket)
+        compose.onNodeWithTag("select_customer_button").performClick()
+        compose.onNodeWithText(current, useUnmergedTree = true).assertExists()
+        assertNull(vm.uiState.value.selectedCustomerId)
+    }
+
+    @Test fun samePartyCanRetryAfterTransientCustomerReadFailure() = Shop().use { shop ->
+        val reviewed = review(shop.vm)
+        val start = shop.calls.size
+        shop.detailStatus = 503
+        tap()
+        assertTrue(shop.calls.drop(start).any { it.startsWith("customers/") })
+        assertEquals("unchanged", copied())
+        compose.onNodeWithTag("quotation_preview_text").assertTextEquals(reviewed)
+        shop.detailStatus = 200
+        tap()
+        assertEquals(reviewed, copied())
+    }
+
+    @Test fun missingDirectoryRowRetiresReviewWithoutChangingTheSale() = Shop().use { shop ->
+        review(shop.vm)
+        val before = shop.vm.uiState.value
+        assertNotNull(before.selectedCustomer)
+        kotlinx.coroutines.runBlocking { shop.repo.refreshCustomers().getOrThrow() }
+        compose.waitForIdle()
+        val after = shop.vm.uiState.value
+        assertEquals(before.basket, after.basket)
+        assertEquals(before.selectedCustomerId, after.selectedCustomerId)
+        assertTrue(after.needsCustomerDecision)
+        assertFalse(shop.repo.customerDirectoryAccess.value.denied)
+        assertClosed()
+    }
+
+    @Test fun regrantBeforeTheNextFrameCannotRestoreAReviewedName() = Shop().use { shop ->
+        review(shop.vm)
+        val id = requireNotNull(shop.vm.uiState.value.selectedCustomerId)
+        compose.runOnIdle {
+            kotlinx.coroutines.runBlocking {
+                shop.detailStatus = 403
+                assertTrue(shop.repo.getCustomerDetail(id).isFailure)
+                shop.detailStatus = 200
+                shop.repo.getCustomerDetail(id).getOrThrow()
+            }
+        }
+        compose.waitForIdle()
+        assertEquals(id, shop.vm.uiState.value.selectedCustomer?.id)
+        assertClosed()
     }
 
     @Test fun directoryDisplayNameAndLocalizedDetailAreVerifiedAgainstTheirOwnFields() =
@@ -242,10 +451,113 @@ class QuotationCopyTest {
         assertEquals("unchanged", copied())
     }
 
+    @Test fun englishWalkInCopyRetiresRevokedDirectoryOnce() = walkInRevocation(AppLanguage.EN)
+    @Test fun arabicWalkInCopyRetiresRevokedDirectoryOnce() = walkInRevocation(AppLanguage.AR)
+
+    private fun walkInRevocation(lang: AppLanguage) = Shop(bilingual = true).use { shop ->
+        val vm = shop.vm
+        vm.setLanguage(lang)
+        val product = vm.uiState.value.basket.single().product
+        val id = requireNotNull(vm.uiState.value.selectedCustomerId)
+        val party = kotlinx.coroutines.runBlocking { shop.repo.getCustomerDetail(id).getOrThrow() }
+        val custom = lang.tr("استلام طارق", "Tariq pickup")
+        val unlinked = lang.tr("توصيل", "Delivery")
+        assertTrue(vm.saveCurrentBasketAsDraft())
+        val automatic = vm.uiState.value.savedDrafts.single()
+        vm.addProductToBasket(product)
+        vm.assignCustomerToSale(party)
+        assertTrue(vm.saveCurrentBasketAsDraft(custom))
+        vm.addProductToBasket(product)
+        assertTrue(vm.saveCurrentBasketAsDraft(unlinked))
+        vm.addProductToBasket(product)
+        review(vm)
+        val before = vm.uiState.value
+        assertNull(before.selectedCustomerId)
+        assertEquals(id, before.customers.single().id)
+        val start = shop.calls.size
+        shop.problem = "customers.view"
+        tap()
+        val denied = shop.repo.customerDirectoryAccess.value
+        assertTrue(denied.denied)
+        assertEquals(before.customerDirectoryRevision + 1, denied.revision)
+        assertTrue(shop.repo.getCustomers().isEmpty())
+        assertTrue(vm.uiState.value.customers.isEmpty())
+        assertClosed()
+
+        // Reopening is sufficient for an unlinked quotation. No directory read or regrant needed.
+        val fresh = openQuotation()
+        assertTrue(fresh.contains(lang.tr("موجه إلى: زبون كريم", "Prepared for: Valued Customer")))
+        tap()
+        assertEquals(fresh, copied())
+        assertEquals(denied, shop.repo.customerDirectoryAccess.value)
+        assertEquals(2, shop.calls.drop(start).count { it == "bootstrap" })
+        assertFalse(shop.calls.drop(start).any { it.startsWith("customers") })
+        compose.onNodeWithText(lang.tr("إغلاق", "Close")).performClick()
+        compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("select_customer_button"))
+        compose.onNodeWithTag("select_customer_button").performClick()
+        compose.onNodeWithTag("customer_option_$id").assertDoesNotExist()
+        compose.onNodeWithTag("picker_walk_in_option").performClick()
+
+        val toggle = "toggle_saved_drafts_button"
+        compose.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag(toggle))
+        compose.onNodeWithTag(toggle).performClick()
+        val resume = "resume_draft_${automatic.id}"
+        compose.onNodeWithTag(resume).performScrollTo()
+        val fallback = lang.tr("مسودة بيع — الزبون غير متاح", "Sale draft — Customer unavailable")
+        compose.onAllNodesWithText(fallback).assertCountEquals(2)
+        compose.onNodeWithText(unlinked).assertExists()
+        compose.onNodeWithTag(resume).performClick()
+        compose.onNodeWithText(lang.tr("بمسودة «$fallback»", "replaced with \"$fallback\""), substring = true).assertExists()
+        for (name in listOf("Tariq", "طارق")) {
+            compose.onAllNodesWithText(name, substring = true, useUnmergedTree = true).assertCountEquals(0)
+        }
+        compose.onNodeWithTag("cancel_replace_basket_button").performClick()
+        shop.problem = lang.tr("arabicName", "customer")
+        kotlinx.coroutines.runBlocking { shop.repo.getCustomerDetail(id).getOrThrow() }
+        compose.waitForIdle()
+        compose.onNodeWithText(lang.tr("مسودة: تغيّر الاسم", "Draft: New name")).assertExists()
+        compose.onNodeWithText(custom).assertExists()
+        assertEquals(before.basket, vm.uiState.value.basket)
+        assertEquals(before.savedDrafts, vm.uiState.value.savedDrafts)
+        assertNull(vm.uiState.value.selectedCustomerId)
+    }
+
+    @Test fun foreignOrLateWalkInBootstrapCannotRetireCurrentDirectory() = Shop(bilingual = true).use { shop ->
+        val vm = shop.vm
+        val id = requireNotNull(vm.uiState.value.selectedCustomerId)
+        kotlinx.coroutines.runBlocking { shop.repo.getCustomerDetail(id).getOrThrow() }
+        vm.assignCustomerToSale(null)
+        val original = shop.repo.customerDirectoryAccess.value
+        val text = review(vm)
+        for (problem in listOf("foreignActor", "foreignCompany", "failure")) {
+            shop.problem = problem
+            tap()
+            assertEquals("unchanged", copied())
+            assertEquals(original, shop.repo.customerDirectoryAccess.value)
+            compose.onNodeWithTag("quotation_preview_text").assertTextEquals(text)
+        }
+        shop.problem = "customers.view"
+        shop.duringRead = {
+            kotlinx.coroutines.runBlocking {
+                shop.detailStatus = 403
+                assertTrue(shop.repo.getCustomerDetail(id).isFailure)
+                shop.detailStatus = 200
+                shop.repo.getCustomerDetail(id).getOrThrow()
+            }
+        }
+        tap()
+        assertClosed()
+        assertEquals(original.revision + 1, shop.repo.customerDirectoryAccess.value.revision)
+        assertFalse(shop.repo.customerDirectoryAccess.value.denied)
+        assertEquals(id, shop.repo.getCustomers().single().id)
+    }
+
     @Test fun walkInNeedsNoCustomerReadOrPostingGrant() = Shop(linked = false).use { shop ->
         val reviewed = review(shop.vm)
+        val access = shop.repo.customerDirectoryAccess.value
         tap()
         assertEquals(reviewed, copied())
+        assertEquals(access, shop.repo.customerDirectoryAccess.value)
         assertTrue("bootstrap" in shop.calls)
         assertFalse(shop.calls.any { it.startsWith("customers") })
     }

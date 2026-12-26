@@ -218,6 +218,7 @@ data class TraderUiState(
     // Customers & Balances
     val customers: List<Customer> = emptyList(),
     val customersHasMore: Boolean = false,
+    val customerDirectoryRevision: Long = 0,
     val customerSearchQuery: String = "",
     val customerSearchNextCursor: String? = null,
     val customerSearchHasMore: Boolean = false,

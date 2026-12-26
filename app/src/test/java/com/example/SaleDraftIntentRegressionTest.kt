@@ -183,6 +183,95 @@ class SaleDraftIntentRegressionTest {
         }
     }
 
+    @Test fun liveDraftNeverStoresAnAutomaticDirectoryNameAndKeepsTheUnresolvedPartyOnResume() {
+        val h = harness()
+        seed(h)
+        val flow = state(h.vm)
+        val before = flow.value
+        val customer = requireNotNull(before.selectedCustomer)
+        assertTrue(h.vm.saveCurrentBasketAsDraft())
+        val draft = flow.value.savedDrafts.single()
+        assertEquals("Sale Draft", draft.titleEn)
+        assertEquals("مسودة بيع", draft.titleAr)
+        assertFalse(flow.value.lastScannedBannerEn.orEmpty().contains(customer.nameEn))
+        assertFalse(flow.value.lastScannedBannerAr.orEmpty().contains(customer.nameAr))
+        flow.value = flow.value.copy(customers = emptyList())
+        assertTrue(runBlocking { h.vm.resumeSaleDraftAsync(draft.id).isSuccess })
+        assertEquals(customer.id, flow.value.selectedCustomerId)
+        assertTrue(flow.value.needsCustomerDecision)
+        assertEquals(before.customerNote, flow.value.customerNote)
+        assertEquals(before.basket.single().lineId, flow.value.basket.single().lineId)
+        assertTrue(h.vm.saveCurrentBasketAsDraft())
+        val held = flow.value.savedDrafts.single()
+        assertEquals(customer.id, held.customerId)
+        assertEquals(before.customerNote, held.customerNote)
+        assertEquals("Sale Draft", held.titleEn)
+        assertEquals("مسودة بيع", held.titleAr)
+    }
+
+    @Test fun linkedCustomTitleStaysOutOfSaveUpdateAndResumeBanners() {
+        val h = harness()
+        val product = seed(h, "2", isTracked = true, stock = "10")
+        val flow = state(h.vm)
+        val title = "Tariq pickup"
+        fun assertPrivateBanner() {
+            assertFalse(requireNotNull(flow.value.lastScannedBannerAr).contains(title))
+            assertFalse(requireNotNull(flow.value.lastScannedBannerEn).contains(title))
+        }
+        assertTrue(h.vm.saveCurrentBasketAsDraft(title))
+        assertPrivateBanner()
+        val draft = flow.value.savedDrafts.single()
+        flow.value = flow.value.copy(customers = emptyList())
+        h.serverItems[product.id] = toCatalogItem(product.copy(stockCountExact = BigDecimal.ONE))
+        assertTrue(runBlocking { h.vm.resumeSaleDraftAsync(draft.id, allowInsufficientStock = true).isSuccess })
+        assertEquals(draft.id, flow.value.activeRecoveryDraftId)
+        assertTrue(h.vm.saveCurrentBasketAsDraft())
+        assertPrivateBanner()
+        val updated = flow.value.savedDrafts.single()
+        assertEquals(draft.id, updated.id)
+        assertEquals(draft.customerId, updated.customerId)
+        assertEquals(title, updated.titleEn)
+        h.serverItems[product.id] = toCatalogItem(product)
+        assertTrue(runBlocking { h.vm.resumeSaleDraftAsync(updated.id).isSuccess })
+        assertPrivateBanner()
+        assertTrue(flow.value.needsCustomerDecision)
+        assertEquals(draft.customerId, flow.value.selectedCustomerId)
+    }
+
+    @Test fun changingOrClearingAnUnavailablePartyDropsItsRecoveryTitle() {
+        for (clear in listOf(false, true)) {
+            val h = harness()
+            val product = seed(h, "2", isTracked = true, stock = "10")
+            val flow = state(h.vm)
+            val original = requireNotNull(flow.value.selectedCustomer)
+            val title = "Tariq pickup / استلام طارق"
+            assertTrue(h.vm.saveCurrentBasketAsDraft(title))
+            val draft = flow.value.savedDrafts.single()
+            flow.value = flow.value.copy(customers = emptyList())
+            h.serverItems[product.id] = toCatalogItem(product.copy(stockCountExact = BigDecimal.ONE))
+            assertTrue(runBlocking { h.vm.resumeSaleDraftAsync(draft.id, allowInsufficientStock = true).isSuccess })
+            val unresolved = flow.value
+            assertEquals(draft.id, unresolved.activeRecoveryDraftId)
+            assertEquals(original.id, unresolved.selectedCustomerId)
+            assertTrue(unresolved.needsCustomerDecision)
+            val replacement = if (clear) null else original.copy(
+                id = "01JCV8X9M5T2V3V4W5X6Y7Z891", nameAr = "هدى", nameEn = "Huda", isDetailLoaded = true
+            )
+            h.vm.assignCustomerToSale(replacement)
+            assertFalse(flow.value.needsCustomerDecision)
+            assertEquals(replacement?.id, flow.value.selectedCustomerId)
+            assertEquals(unresolved.basket, flow.value.basket)
+            assertEquals(draft, flow.value.savedDrafts.single())
+            assertTrue(h.vm.saveCurrentBasketAsDraft())
+            val saved = flow.value.savedDrafts.single()
+            assertEquals(draft.id, saved.id)
+            assertEquals(replacement?.id, saved.customerId)
+            assertEquals(draft.customerNote, saved.customerNote)
+            assertEquals(if (clear) "Draft: Keep party note" else "Sale Draft", saved.titleEn)
+            assertEquals(if (clear) "مسودة: Keep party note" else "مسودة بيع", saved.titleAr)
+        }
+    }
+
     @Test fun explicitUnsupportedDiscountSurvivesAndStillBlocksPosting() {
         for (preset in listOf(DiscountPreset.CUSTOM_ILS, DiscountPreset.PERCENT_10)) {
             val h = harness()

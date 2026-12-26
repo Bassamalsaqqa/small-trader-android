@@ -548,10 +548,13 @@ class TraderViewModel(
     private fun observeDirectoryAccess() {
         val live = productionRepository ?: return
         viewModelScope.launch {
-            var revision = 0L
             live.customerDirectoryAccess.collect { access ->
-                if (access.revision == revision || !ensureActiveScope()) return@collect
-                revision = access.revision
+                if (access.revision == 0L || !ensureActiveScope()) return@collect
+                if (access.revision == _uiState.value.customerDirectoryRevision) {
+                    // A successful read may publish rows before lifting the denial at this revision.
+                    if (!access.denied) syncCustomers()
+                    return@collect
+                }
                 customerDetailGeneration++
                 customerDetailJob?.cancel()
                 customerStatementJob?.cancel()
@@ -561,7 +564,8 @@ class TraderViewModel(
                     // Preserve a draft's customer ID. A missing row requires an explicit decision,
                     // never a silent fallback to a walk-in sale.
                     state.copy(
-                        customers = if (access.denied) emptyList() else live.getCustomers(),
+                        customerDirectoryRevision = access.revision,
+                        customers = if (access.denied || !state.currentSession.canReadCustomers()) emptyList() else live.getCustomers(),
                         customerPaymentCheck = null,
                         lastCustomerPaymentMessageAr = null, lastCustomerPaymentMessageEn = null,
                         customerSearchResults = null, customerSearchNextCursor = null,
@@ -5126,6 +5130,10 @@ class TraderViewModel(
         val resumeGeneration: Long
     )
 
+    // Banners outlive the directory access that was valid when they were created.
+    private fun SaleDraft.bannerTitle(lang: AppLanguage): String =
+        if (customerId != null && !_uiState.value.currentSession.isDemoSession) timestamp else title(lang)
+
     fun saveCurrentBasketAsDraft(customTitle: String = ""): Boolean {
         if (!ensureActiveScope()) return false
         val state = _uiState.value
@@ -5146,12 +5154,14 @@ class TraderViewModel(
             wh
         }
         val normalizedItems = state.basket.withStableLineIds()
-        val linkedCust = state.selectedCustomer
+        // Live customer labels come from the current directory at display time, never a saved name or note.
+        val linkedCust = state.selectedCustomer.takeIf { isDemo }
+        val noteTitle = state.customerNote.trim().takeIf { it.isNotEmpty() && (isDemo || state.selectedCustomerId == null) }
         val fallbackAr = linkedCust?.let { "مسودة: ${it.nameAr}" }
-            ?: state.customerNote.trim().takeIf { it.isNotEmpty() }?.let { "مسودة: $it" }
+            ?: noteTitle?.let { "مسودة: $it" }
             ?: "مسودة بيع"
         val fallbackEn = linkedCust?.let { "Draft: ${it.nameEn}" }
-            ?: state.customerNote.trim().takeIf { it.isNotEmpty() }?.let { "Draft: $it" }
+            ?: noteTitle?.let { "Draft: $it" }
             ?: "Sale Draft"
         val cleanTitle = customTitle.trim()
         val existingDraft = state.activeRecoveryDraftId?.let { id ->
@@ -5165,10 +5175,12 @@ class TraderViewModel(
             )
             return false
         }
+        // A recovery edit can change or clear the party. Do not relabel that sale with the previous party.
+        val priorTitle = existingDraft?.takeIf { isDemo || it.customerId == state.selectedCustomerId }
         val draft = SaleDraft(
             id = existingDraft?.id ?: "draft_${System.currentTimeMillis()}_${++draftIdCounter}",
-            titleAr = cleanTitle.ifEmpty { existingDraft?.titleAr ?: fallbackAr },
-            titleEn = cleanTitle.ifEmpty { existingDraft?.titleEn ?: fallbackEn },
+            titleAr = cleanTitle.ifEmpty { priorTitle?.titleAr ?: fallbackAr },
+            titleEn = cleanTitle.ifEmpty { priorTitle?.titleEn ?: fallbackEn },
             timestamp = WesternFormatters.currentTimestamp(),
             items = normalizedItems,
             customerId = state.selectedCustomerId,
@@ -5192,14 +5204,14 @@ class TraderViewModel(
         }
         if (existingDraft != null) {
             showBanner(
-                ar = "تم تحديث مسودة البيع: ${draft.titleAr}",
-                en = "Updated sale draft: ${draft.titleEn}",
+                ar = "تم تحديث مسودة البيع: ${draft.bannerTitle(AppLanguage.AR)}",
+                en = "Updated sale draft: ${draft.bannerTitle(AppLanguage.EN)}",
                 isError = false
             )
         } else {
             showBanner(
-                ar = "تم حفظ السلة كمسودة بيع: ${draft.titleAr}",
-                en = "Saved basket as sale draft: ${draft.titleEn}",
+                ar = "تم حفظ السلة كمسودة بيع: ${draft.bannerTitle(AppLanguage.AR)}",
+                en = "Saved basket as sale draft: ${draft.bannerTitle(AppLanguage.EN)}",
                 isError = false
             )
         }
@@ -5302,8 +5314,8 @@ class TraderViewModel(
             )
         } else {
             showBanner(
-                ar = "تم استئناف المسودة: ${draft.titleAr}",
-                en = "Resumed sale draft: ${draft.titleEn}",
+                ar = "تم استئناف المسودة: ${draft.bannerTitle(AppLanguage.AR)}",
+                en = "Resumed sale draft: ${draft.bannerTitle(AppLanguage.EN)}",
                 isError = false
             )
         }
@@ -5810,6 +5822,8 @@ class TraderViewModel(
             reviewed.currentSession.isDemoSession && repository.isScopeActive()
         val scope = live.currentAuthScopeSnapshot() ?: return false
         val customer = reviewed.selectedCustomer
+        val access = live.customerDirectoryAccess.value
+        if (access.revision != reviewed.customerDirectoryRevision || (customer != null && access.denied)) return false
         if (reviewed.isNetworkOffline || live.isNetworkOffline || !live.canExportDocument() ||
             reviewed.currentSession != live.getCurrentSession() || reviewed.businessInfo != live.getBusinessInfo() ||
             reviewed.selectedCustomerId != customer?.id) return false
@@ -5821,13 +5835,13 @@ class TraderViewModel(
             return false
         }
         return verified && _uiState.value === reviewed && !live.isNetworkOffline && live.canExportDocument() &&
-            scope == live.currentAuthScopeSnapshot() && (customer == null || !customersDenied)
+            scope == live.currentAuthScopeSnapshot() && live.customerDirectoryAccess.value == access
     }
 
     fun formatQuotationShareText(): String = formatQuotationShareText(_uiState.value)
 
     internal fun formatQuotationShareText(state: TraderUiState): String {
-        if (state.basket.isEmpty()) return ""
+        if (state.basket.isEmpty() || state.needsCustomerDecision) return ""
         val lang = state.language
         val b = state.businessInfo
         fun money(value: BigDecimal?) = StitchBidiUtils.formatHumanMoney2dp(value, b.defaultCurrency, lang)

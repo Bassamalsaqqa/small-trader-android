@@ -291,7 +291,14 @@ class ProductionTraderRepository(
         checkScope()
         val fresh = apiClient.readQuotationBootstrap(companyId)
         checkScope()
-        fresh.staff.id == actorId && permitted(fresh.staff.permissions) &&
+        if (fresh.staff.id != actorId) return@withContext false
+        // Even a walk-in review can coexist with linked drafts. Retire the lost grant once,
+        // so a fresh walk-in review can still be copied without directory access.
+        if (!access.denied && "customers.view" in permissions && "customers.view" !in fresh.staff.permissions) {
+            customerReads.deny(access)
+            return@withContext false
+        }
+        permitted(fresh.staff.permissions) &&
             fresh.companyName == businessInfo.name(language) && fresh.baseCurrency == baseCurrency &&
             fresh.defaultWarehouse.id == defaultWarehouse.id && fresh.walkInCustomerId == walkInCustomerId
     }
