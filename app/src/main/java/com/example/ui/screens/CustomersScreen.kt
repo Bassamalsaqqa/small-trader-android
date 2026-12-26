@@ -1405,7 +1405,7 @@ private fun CustomerStatementRow(
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                text = lang.tr("مسددة نقداً", "Paid Cash"),
+                                text = lang.tr("مسددة", "Paid"),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = financial.income
                             )

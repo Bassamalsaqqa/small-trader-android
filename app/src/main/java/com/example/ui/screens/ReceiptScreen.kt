@@ -220,9 +220,9 @@ private fun ReceiptSummary(state: TraderUiState, doc: ReviewedReceipt, receipt: 
                 } else {
                     if (a.paidExact.signum() > 0 || a.hasReturns) line(lang.tr("المسدّد", "Paid"), a.paidExact)
                     if (a.hasReturns) line(lang.tr("المرتجع", "Returned"), requireNotNull(a.returnedExact))
-                    if (a.isCashFull && !receipt.hasLocalTenderDetails) {
+                    if (a.isPaidInFull && !receipt.hasLocalTenderDetails) {
                         Text(lang.tr("تفاصيل المقبوض والباقي غير متاحة", "Tender & Change: Unavailable"))
-                    } else if (receipt.hasLocalTenderDetails && receipt.cashReceivedExact.signum() > 0 && a.isCashFull) {
+                    } else if (receipt.hasLocalTenderDetails && receipt.cashReceivedExact.signum() > 0 && (a.isPaidInFull || a.isPartial)) {
                         line(lang.tr("المقبوض عند الإصدار", "Cash Tendered at Issue"), receipt.cashReceivedExact)
                         if (receipt.changeReturnedExact.signum() > 0)
                             line(lang.tr("الباقي عند الإصدار", "Change Returned at Issue"), receipt.changeReturnedExact)

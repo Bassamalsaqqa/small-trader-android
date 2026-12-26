@@ -110,7 +110,9 @@ class LiveSurfacesIntegrationUiTest {
         val loadedProduct = com.example.data.SampleCatalog.initialProducts.first()
         var reads = 0
         val repository = object : com.example.data.TraderRepository by demo {
-            override fun getCurrentSession() = demo.getCurrentSession().copy(isDemoSession = false)
+            override fun getCurrentSession() = demo.getCurrentSession().copy(
+                isDemoSession = false, permissions = setOf("sales.invoice.create", "inventory.stock.view")
+            )
             override fun getProducts() = productsState.value
             override val productsFlow = productsState
             override suspend fun refreshProducts(): Result<Unit> {
@@ -670,8 +672,9 @@ class LiveSurfacesIntegrationUiTest {
         composeTestRule.onAllNodesWithText("135", substring = true)[0].assertIsDisplayed()
         composeTestRule.onAllNodesWithText("USD", substring = true)[0].assertIsDisplayed()
 
-        // Settlement truth: Paid Cash badge
-        composeTestRule.onNodeWithText("Paid Cash", substring = true).assertIsDisplayed()
+        // A settled server invoice can include several payment methods.
+        composeTestRule.onNodeWithText("Paid in Full").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Paid Cash", substring = true).assertDoesNotExist()
         if (!hasLocalLines) return
         composeTestRule.onNodeWithTag("toggle_invoice_details_button").performScrollTo().performClick()
         composeTestRule.onNodeWithText("1. Server Grade Olive Oil 1L").assertExists()
@@ -2531,10 +2534,10 @@ class LiveSurfacesIntegrationUiTest {
         assertFalse(paidNonCashShare.contains("Paid in Full (Cash)"))
         assertFalse(paidNonCashShare.contains("Cash Sales Invoice"))
 
-        // Local over-tender share preserves Cash Tendered: 100.00 and Change Returned: 50.00 while settled portion is 50.00
+        // Local tender and change describe issuance separately from the current settlement.
         val overTenderShare = vm.formatReceiptShareText(localOverTenderMerged)
-        assertTrue(overTenderShare.contains("Cash Tendered: 100.00 JOD"))
-        assertTrue(overTenderShare.contains("Change Returned: 50.00 JOD"))
+        assertTrue(overTenderShare.contains("Cash Tendered at Issue: 100.00 JOD"))
+        assertTrue(overTenderShare.contains("Change Returned at Issue: 50.00 JOD"))
         assertEquals(0, java.math.BigDecimal("50.00").compareTo(localOverTenderMerged.settledPaidExact))
 
         // Intermediate server with returned == null preserves Paid: 20.00 and Remaining: 50.00 without inventing 30.00 or 0.00 return

@@ -125,6 +125,12 @@ internal class ReviewedReceipt(
         }
         sb.appendLine("${lang.tr("الصافي المطلوب", "Net Total")}: ${fmtMoney(netTotal)}")
 
+        fun appendIssueTender() {
+            sb.appendLine("${lang.tr("المقبوض نقداً عند الإصدار", "Cash Tendered at Issue")}: ${fmtMoney(receipt.cashReceivedExact)}")
+            if (receipt.changeReturnedExact.signum() > 0) {
+                sb.appendLine("${lang.tr("الباقي للزبون عند الإصدار", "Change Returned at Issue")}: ${fmtMoney(receipt.changeReturnedExact)}")
+            }
+        }
         val directLocalCash = canShowDirectLocalCashTender(receipt, amounts)
         val isFullAmountPaid = settledPaid.compareTo(netTotal) >= 0
         if (isPaidFull) {
@@ -149,11 +155,8 @@ internal class ReviewedReceipt(
                 } else if (amounts.returnedExact == null && !isFullAmountPaid) {
                     sb.appendLine("${lang.tr("المرتجع", "Returned")}: ${lang.tr("غير متاح", "Unavailable")}")
                 }
-                if (receipt.hasLocalTenderDetails && isCashFull && receipt.cashReceivedExact.signum() > 0) {
-                    sb.appendLine("${lang.tr("المقبوض نقداً عند الإصدار", "Cash Tendered at Issue")}: ${fmtMoney(receipt.cashReceivedExact)}")
-                    if (receipt.changeReturnedExact.signum() > 0) {
-                        sb.appendLine("${lang.tr("الباقي للزبون عند الإصدار", "Change Returned at Issue")}: ${fmtMoney(receipt.changeReturnedExact)}")
-                    }
+                if (receipt.hasLocalTenderDetails && receipt.cashReceivedExact.signum() > 0) {
+                    appendIssueTender()
                 } else {
                     sb.appendLine("${lang.tr("المقبوض نقداً", "Cash Tendered")}: ${lang.tr("غير متاح", "Unavailable")}")
                     sb.appendLine("${lang.tr("الباقي للزبون", "Change Returned")}: ${lang.tr("غير متاح", "Unavailable")}")
@@ -178,7 +181,7 @@ internal class ReviewedReceipt(
                 else -> lang.tr("ذمة آجلة على حساب الزبون", "Unpaid — On Customer Account")
             }
             if (!provisional) sb.appendLine("${lang.tr("الحالة", "Status")}: $statusStr")
-            val localCashMatchesPaid = receipt.hasLocalTenderDetails &&
+            val localCashMatchesPaid = receipt.hasLocalTenderDetails && receipt.changeReturnedExact.signum() == 0 &&
                 settledPaid.compareTo(receipt.cashReceivedExact) == 0
             if (localCashMatchesPaid) {
                 if (receipt.cashReceivedExact.signum() > 0) {
@@ -189,7 +192,7 @@ internal class ReviewedReceipt(
                     sb.appendLine("${lang.tr("المدفوع", "Paid")}: ${fmtMoney(settledPaid)}")
                 }
                 if (receipt.hasLocalTenderDetails && receipt.cashReceivedExact.signum() > 0) {
-                    sb.appendLine("${lang.tr("المدفوع عند الإصدار", "Cash Paid at Issue")}: ${fmtMoney(receipt.cashReceivedExact)}")
+                    appendIssueTender()
                 } else if (!receipt.hasLocalTenderDetails) {
                     sb.appendLine("${lang.tr("تفاصيل المقبوض والباقي", "Tender & Change")}: ${lang.tr("غير متاح", "Unavailable")}")
                 }
@@ -272,7 +275,7 @@ internal fun InvoiceRecord.documentReference(lang: AppLanguage, demo: Boolean): 
 
 internal enum class ReceiptSettlementKind {
     PAID_CASH,
-    PAID_NON_CASH,
+    PAID,
     SETTLED_BY_RETURN,
     SETTLED_NO_PAYMENT,
     PARTIAL,
@@ -348,9 +351,10 @@ internal fun resolveReceiptAmounts(
         isVoid -> ReceiptSettlementKind.ON_CREDIT
         liveDetail != null -> when {
             !hasRemaining && liveDetail.isPaidInFull -> when {
-                paid.signum() > 0 -> if (liveDetail.isFullCashSale) ReceiptSettlementKind.PAID_CASH else ReceiptSettlementKind.PAID_NON_CASH
+                // PAID_CASH can include bank allocations. Only a local checkout proves cash at issue.
+                paid.signum() > 0 -> ReceiptSettlementKind.PAID
                 hasReturns -> ReceiptSettlementKind.SETTLED_BY_RETURN
-                netTotal.signum() <= 0 -> ReceiptSettlementKind.PAID_CASH
+                netTotal.signum() <= 0 -> ReceiptSettlementKind.PAID
                 else -> ReceiptSettlementKind.SETTLED_NO_PAYMENT
             }
             paid.signum() > 0 || liveDetail.paymentStatus == "PARTIAL" -> ReceiptSettlementKind.PARTIAL
@@ -360,15 +364,11 @@ internal fun resolveReceiptAmounts(
             receipt.serverPaymentStatus == "ON_CREDIT" -> ReceiptSettlementKind.ON_CREDIT
             receipt.serverPaymentStatus == "PARTIAL" -> ReceiptSettlementKind.PARTIAL
             receipt.isPaidInFull || !hasRemaining -> when {
-                paid.signum() > 0 -> if (receipt.serverPaymentStatus == "PAID_CASH" ||
-                    (receipt.serverPaymentStatus == null && receipt.paymentStatus == InvoicePaymentStatus.PAID_CASH)
-                ) {
+                lifecycle == ReceiptDocumentLifecycle.LOCAL && receipt.paymentStatus == InvoicePaymentStatus.PAID_CASH ->
                     ReceiptSettlementKind.PAID_CASH
-                } else {
-                    ReceiptSettlementKind.PAID_NON_CASH
-                }
+                paid.signum() > 0 -> ReceiptSettlementKind.PAID
                 hasReturns -> ReceiptSettlementKind.SETTLED_BY_RETURN
-                netTotal.signum() <= 0 -> ReceiptSettlementKind.PAID_CASH
+                netTotal.signum() <= 0 -> ReceiptSettlementKind.PAID
                 else -> ReceiptSettlementKind.SETTLED_NO_PAYMENT
             }
             receipt.paymentStatus == InvoicePaymentStatus.PARTIAL -> ReceiptSettlementKind.PARTIAL
@@ -377,7 +377,7 @@ internal fun resolveReceiptAmounts(
     }
 
     val isPaidFull = settlementKind == ReceiptSettlementKind.PAID_CASH ||
-        settlementKind == ReceiptSettlementKind.PAID_NON_CASH
+        settlementKind == ReceiptSettlementKind.PAID
     val isCashFull = settlementKind == ReceiptSettlementKind.PAID_CASH
     val isPartial = settlementKind == ReceiptSettlementKind.PARTIAL
 

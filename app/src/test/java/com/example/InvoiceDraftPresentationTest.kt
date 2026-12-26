@@ -39,6 +39,7 @@ import com.example.ui.staff.FakeStaffSessionCoordinator
 import com.example.data.SampleCatalog
 import com.example.data.TraderRepository
 import com.example.data.mobile.merchantread.LiveCustomerStatement
+import com.example.data.mobile.merchantread.LiveInvoiceRecord
 import com.example.model.Customer
 import com.example.model.InvoiceRecord
 import com.example.model.TraderScreen
@@ -89,6 +90,69 @@ class InvoiceDraftPresentationTest {
         returned = BigDecimal.ZERO, totalExact = BigDecimal(total), paidExact = BigDecimal.ZERO,
         returnedExact = BigDecimal.ZERO, remainingExact = if (status == "void") BigDecimal.ZERO else BigDecimal(total)
     )
+
+    @Test
+    fun mixedSettlementKeepsIssueTenderSeparateFromCurrentPaymentInBothLanguages() {
+        // A 100 cash sale was reversed and then paid with 10 cash and 90 by bank.
+        // The current wire status can still be PAID_CASH, with the same total.
+        val row = item("100", "posted")
+        val paid = BigDecimal("100")
+        val history = MerchantReadAdapter.toDomainInvoiceRecord(row).copy(
+            serverPaymentStatus = "PAID_CASH", isPaidInFull = true, serverPaidExact = paid,
+            remainingDebitExact = BigDecimal.ZERO, cashReceivedExact = paid, hasLocalTenderDetails = false
+        )
+        val checkout = history.copy(
+            serverPaymentStatus = null, serverPaidExact = null, hasLocalTenderDetails = true,
+            cashReceivedExact = BigDecimal("120"), changeReturnedExact = BigDecimal("20")
+        )
+        val detail = MerchantReadAdapter.toLiveInvoiceRecord(row).copy(
+            paymentStatus = "PAID_CASH", paidExact = paid, remainingDebitExact = BigDecimal.ZERO
+        )
+        val seed = TraderUiState()
+        val lang = mutableStateOf(AppLanguage.EN)
+        val showHistory = mutableStateOf(true)
+        compose.setContent {
+            SmallTraderTheme(isRtl = lang.value == AppLanguage.AR) {
+                if (showHistory.value) RecentInvoiceRow(history, lang.value, onClick = {}, demo = false)
+                else ReceiptScreen(seed.copy(
+                    currentSession = seed.currentSession.copy(isDemoSession = false, permissions = setOf("sales.invoice.view")),
+                    activeReceipt = checkout, selectedInvoiceDetail = detail, language = lang.value
+                ), onPrintReceipt = {}, onStartNewSale = {}, onBackToHome = {})
+            }
+        }
+        for (language in listOf(AppLanguage.EN, AppLanguage.AR)) {
+            compose.runOnIdle { lang.value = language; showHistory.value = true }
+            val ar = language == AppLanguage.AR
+            val cashBadge = if (ar) "مدفوعة نقداً" else "Paid Cash"
+            compose.onNodeWithText(cashBadge).assertDoesNotExist()
+            compose.onNodeWithText(if (ar) "مدفوعة" else "Paid").assertExists()
+            compose.runOnIdle { showHistory.value = false }
+            compose.onNodeWithText(cashBadge).assertDoesNotExist()
+            compose.onNodeWithText(if (ar) "مدفوعة بالكامل" else "Paid in Full").assertExists()
+            compose.onNodeWithText(if (ar) "المقبوض عند الإصدار" else "Cash Tendered at Issue").assertExists()
+            compose.onNodeWithText(if (ar) "الباقي عند الإصدار" else "Change Returned at Issue").assertExists()
+
+            fun paper(receipt: InvoiceRecord, current: LiveInvoiceRecord?) =
+                com.example.ui.screens.ReviewedReceipt(receipt, current, seed.businessInfo, language, false).text
+            for (current in listOf(null, detail)) {
+                val unknown = paper(history, current)
+                val retained = paper(checkout, current)
+                for (text in listOf(unknown, retained)) {
+                    assertTrue(text.contains(if (ar) "مدفوع بالكامل" else "Paid in Full"))
+                    assertFalse(text.contains(if (ar) "مدفوع نقداً" else "Paid in Full (Cash)"))
+                    assertFalse(text.contains(if (ar) "مبيعات نقدية" else "Cash Sales Invoice"))
+                }
+                assertFalse(unknown.contains(if (ar) "عند الإصدار" else "at Issue"))
+                assertTrue(retained.contains(if (ar) "المقبوض نقداً عند الإصدار: 120.00" else "Cash Tendered at Issue: 120.00"))
+                assertTrue(retained.contains(if (ar) "الباقي للزبون عند الإصدار: 20.00" else "Change Returned at Issue: 20.00"))
+            }
+            val returned = paper(checkout, detail.copy(paidExact = BigDecimal("90"), returnedExact = BigDecimal.TEN))
+            assertTrue(returned.contains(if (ar) "مدفوع ومرتجع" else "Paid & Returned"))
+            assertFalse(returned.contains(if (ar) "مدفوع نقداً" else "Paid Cash"))
+            val reallocated = paper(checkout, detail.copy(paymentStatus = "PAID"))
+            assertTrue(reallocated.contains(if (ar) "المقبوض نقداً عند الإصدار" else "Cash Tendered at Issue"))
+        }
+    }
 
     @Test
     fun historyDoesNotPublishAnEmptyDayWhileLoadingOrShowRowsAfterAccessLoss() {
