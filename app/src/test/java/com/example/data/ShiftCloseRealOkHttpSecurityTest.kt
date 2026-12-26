@@ -177,6 +177,14 @@ class ShiftCloseRealOkHttpSecurityTest {
             .performScrollToNode(hasTestTag("open_shift_close_dialog_button"))
     }
 
+    // A direct repository refresh queues the ViewModel collector on Robolectric's paused main looper.
+    private fun waitForReportRefresh(condition: () -> Boolean) {
+        composeTestRule.waitUntil(5_000) {
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            condition()
+        }
+    }
+
     private fun checkResult(vm: TraderViewModel, text: String) {
         composeTestRule.waitUntil(5_000) { !vm.uiState.value.isShiftCloseDialogOpen }
         composeTestRule.onNodeWithTag("shift_close_status_text").assertIsDisplayed()
@@ -227,14 +235,14 @@ class ShiftCloseRealOkHttpSecurityTest {
             reviewDay = "2026-11-24"
             reviewedDrawer = null
             repo.refreshShiftSummary().getOrThrow()
-            composeTestRule.waitUntil(5_000) { vm.uiState.value.liveShiftSummary?.shiftDate == reviewDay }
+            waitForReportRefresh { vm.uiState.value.liveShiftSummary?.shiftDate == reviewDay }
             checkResult(vm, "تعذّرت مقارنة الصندوقين")
             composeTestRule.onNodeWithTag("shift_close_status_text")
                 .assert(hasText("تاريخ العدّ \u20662026-11-23\u2069", substring = true))
             composeTestRule.onNodeWithTag("open_shift_close_dialog_button").assertDoesNotExist()
             denyShift = true
             assertTrue(repo.refreshShiftSummary().isFailure)
-            composeTestRule.waitUntil(5_000) { vm.uiState.value.reportAccessDenied }
+            waitForReportRefresh { vm.uiState.value.reportAccessDenied }
             assertNull(vm.uiState.value.countFeedback)
             composeTestRule.onNodeWithTag("shift_close_status_text").assertDoesNotExist()
             assertEquals(1, server!!.requestCount)
@@ -658,12 +666,12 @@ class ShiftCloseRealOkHttpSecurityTest {
             checkResult(vm, "Drawer comparison unavailable")
             reply("{}", 403)
             assertTrue(repo.refreshShiftSummary().isFailure)
-            composeTestRule.waitUntil(5_000) { vm.uiState.value.reportAccessDenied }
+            waitForReportRefresh { vm.uiState.value.reportAccessDenied }
             assertNull(vm.uiState.value.countFeedback)
             composeTestRule.onNodeWithTag("shift_close_status_text").assertDoesNotExist()
             reply(summaryBody())
             repo.refreshShiftSummary().getOrThrow()
-            composeTestRule.waitUntil(5_000) { !vm.uiState.value.reportAccessDenied }
+            waitForReportRefresh { !vm.uiState.value.reportAccessDenied }
             composeTestRule.onNodeWithText("Saved count date", substring = true).assertDoesNotExist()
             assertNull(vm.uiState.value.countFeedback)
         } finally {
