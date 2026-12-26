@@ -562,6 +562,60 @@ class QuotationCopyTest {
         assertFalse(shop.calls.any { it.startsWith("customers") })
     }
 
+    @Test fun pilotResumeRetiresQuotationEvenWhenTheLeaseSummaryIsUnchanged() = Shop().use { shop ->
+        val owner = object : LifecycleOwner {
+            override val lifecycle = LifecycleRegistry(this)
+        }
+        val vm = shop.vm
+        compose.runOnUiThread {
+            owner.lifecycle.currentState = Lifecycle.State.RESUMED
+            vm.setOfflineSalesCapabilityEnabled(true)
+        }
+        review(vm, owner)
+        val before = vm.uiState.value
+        assertTrue(before.isOfflineSalesCapabilityEnabled)
+        assertFalse(before.checkingOfflineTender)
+        assertNotNull(before.offlineQueue)
+        compose.runOnIdle {
+            owner.lifecycle.currentState = Lifecycle.State.STARTED
+            owner.lifecycle.currentState = Lifecycle.State.RESUMED
+            // Same refresh as the configured pilot's second ON_RESUME, without a pilot build.
+            vm.refreshOfflineLeaseState()
+        }
+        compose.waitForIdle()
+        val after = vm.uiState.value
+        assertNotSame(before, after)
+        assertFalse(after.checkingOfflineTender)
+        assertEquals(before.offlineQueue?.sales, after.offlineQueue?.sales)
+        assertEquals(before.basket, after.basket)
+        assertClosed()
+        val text = openQuotation()
+        assertTrue(text.contains("Prepared for: Tariq"))
+        tap()
+        assertEquals(text, copied())
+    }
+
+    @Test fun quotationOpenedDuringPilotRefreshRetiresWhenTheReadCompletes() = Shop().use { shop ->
+        val vm = shop.vm
+        compose.runOnUiThread {
+            shop.hold = true
+            vm.setOfflineSalesCapabilityEnabled(true)
+        }
+        review(vm)
+        assertTrue(vm.uiState.value.checkingOfflineTender)
+        compose.runOnIdle {
+            shop.hold = false
+            while (shop.pending.isNotEmpty()) shop.pending.removeFirst().run()
+        }
+        compose.waitForIdle()
+        assertFalse(vm.uiState.value.checkingOfflineTender)
+        assertClosed()
+        val text = openQuotation()
+        assertTrue(text.contains("Prepared for: Tariq"))
+        tap()
+        assertEquals(text, copied())
+    }
+
     @Test fun pausingAndResumingDuringVerificationRequiresANewTap() = Shop().use { shop ->
         val owner = object : LifecycleOwner {
             override val lifecycle = LifecycleRegistry(this)

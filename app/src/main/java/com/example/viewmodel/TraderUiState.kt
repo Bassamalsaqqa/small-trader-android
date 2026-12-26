@@ -192,6 +192,7 @@ data class TraderUiState(
     val activeOfflineSaleLease: OfflineSaleLease? = null,
     val offlineTender: TenderLease? = null,
     val checkingOfflineTender: Boolean = false,
+    val offlineRefreshRevision: Long = 0L,
     val offlineQueue: OfflineQueueSummary? = null,
     val offlineQueueUnavailable: Boolean = false,
     val isOfflineSyncing: Boolean = false,

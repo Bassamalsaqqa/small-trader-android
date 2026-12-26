@@ -27,6 +27,11 @@ internal class BalanceReads<Row, Balance>(
     @Synchronized
     fun start(party: String? = null): Read = Read(party).also { pending.add(it) }
 
+    // Delivery observes every accepted amount, even from a detail already in flight.
+    // It never publishes back into the read order or outlives the Main callback.
+    @Synchronized
+    fun observeDelivery(): Read = Read(null).also { pending.add(0, it) }
+
     @Synchronized
     fun finish(read: Read) {
         pending.remove(read)
@@ -54,13 +59,16 @@ internal class BalanceReads<Row, Balance>(
         }
     }
 
+    // Caller holds this monitor through the corresponding repository or UI commit.
+    fun resolve(read: Read, rows: List<Row>): List<Row> = rows.map { row ->
+        val key = id(row)
+        if (read.newer.containsKey(key)) replace(row, read.newer[key]) else row
+    }
+
     // Resolve and publish together so a receipt cannot interleave the two.
     @Synchronized
     fun <T> publish(read: Read, rows: List<Row>, commit: (List<Row>) -> T): T {
-        val current = rows.map { row ->
-            val key = id(row)
-            if (read.newer.containsKey(key)) replace(row, read.newer[key]) else row
-        }
+        val current = resolve(read, rows)
         // A rejected directory publication must not influence older reads.
         val result = commit(current)
         if (pending.firstOrNull() !== read) {

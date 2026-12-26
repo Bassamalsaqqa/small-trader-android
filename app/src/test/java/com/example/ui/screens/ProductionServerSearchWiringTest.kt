@@ -30,6 +30,9 @@ import com.example.model.TraderScreen
 import com.example.model.UserRole
 import com.example.model.UserSession
 import com.example.viewmodel.TraderViewModel
+import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Delay
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
@@ -407,15 +410,326 @@ class ProductionServerSearchWiringTest {
         assertEquals("Selected customer must survive clearing search", "01JMBCST000000000000008500", vm.uiState.value.selectedCustomer?.id)
     }
 
-    private fun partyRepository(transport: ReadClientTransport): ProductionTraderRepository =
+    private fun partyRepository(
+        transport: ReadClientTransport, extraGrants: Set<String> = emptySet()
+    ): ProductionTraderRepository =
         ProductionTraderRepository.forTesting(
             apiClient = MobileMerchantApiClient(transport, "https://api.example.com") { validToken },
             companyId = companyId, actorId = actorId, deviceId = deviceId,
             commandStore = InMemoryMerchantCommandStore(),
             authScopeProvider = { validScope },
-            permissions = setOf("customers.view", "vendors.view", "sales.invoice.create"),
+            permissions = setOf("customers.view", "vendors.view", "sales.invoice.create") + extraGrants,
             ioDispatcher = testDispatcher
         )
+
+    @Test
+    fun completedCustomerSearchCannotReturnAfterDenial() =
+        lateCustomerPage(regrant = false, more = false)
+
+    @Test
+    fun completedCustomerSearchCannotReturnAfterRegrant() =
+        lateCustomerPage(regrant = true, more = false)
+
+    @Test
+    fun completedCustomerNextPageCannotReturnAfterRegrant() =
+        lateCustomerPage(regrant = true, more = true)
+
+    @OptIn(kotlinx.coroutines.InternalCoroutinesApi::class)
+    private fun lateCustomerPage(regrant: Boolean, more: Boolean) = runTest(testDispatcher) {
+        // Keep the real debounce on virtual time. Hold Main only while IO is completing the
+        // successful search, then let an independent directory denial reach the ViewModel.
+        var hold = false
+        val pending = ArrayDeque<Runnable>()
+        Dispatchers.setMain(object : CoroutineDispatcher(), Delay by testDispatcher {
+            override fun dispatch(context: CoroutineContext, block: Runnable) {
+                if (hold) pending.addLast(block) else testDispatcher.dispatch(context, block)
+            }
+        })
+        var name = "Initial"
+        var deny = false
+        val searches = mutableListOf<String?>()
+        val repo = partyRepository(object : ReadClientTransport {
+            override fun execute(request: TransportRequest): TransportResponse {
+                check(request.method == HttpMethod.GET && request.path.endsWith("/customers"))
+                if (deny) return TransportResponse(403, body =
+                    """{"error":{"code":"FORBIDDEN","message":"Directory access unavailable"}}""")
+                if (request.queryParams["search"] != null) {
+                    searches += request.queryParams["cursor"]
+                    hold = name == "Retired"
+                }
+                val row = """{"id":"01JMBCST000000000000008500","name":"$name","code":"A10","phone":null,"is_walk_in":false}"""
+                return TransportResponse(200, body =
+                    """{"company_id":"${companyId.value}","generated_at":"2026-11-22T10:00:00Z",
+                        "customers":[$row],"has_more":true,"next_cursor":"next_$name"}""")
+            }
+        })
+        try {
+            repo.refreshCustomers().getOrThrow()
+            val vm = TraderViewModel(repo)
+            advanceUntilIdle()
+            if (more) {
+                vm.searchCustomers("A10")
+                advanceUntilIdle()
+                assertEquals("next_Initial", vm.uiState.value.customerSearchNextCursor)
+            }
+            name = "Retired"
+            if (more) vm.loadMoreCustomers() else vm.searchCustomers("A10")
+            advanceUntilIdle()
+            hold = false
+            // Prove the repository has committed this page, rather than delaying the HTTP response.
+            assertEquals("Retired", repo.getCustomers().single().nameEn)
+            assertTrue(pending.isNotEmpty())
+            assertTrue(if (more) vm.uiState.value.isLoadingMoreCustomers else vm.uiState.value.isSearchingCustomers)
+            assertEquals(if (more) "next_Initial" else null, searches.last())
+
+            deny = true
+            assertTrue(repo.refreshCustomers().isFailure)
+            advanceUntilIdle()
+            assertTrue(repo.customerDirectoryAccess.value.denied)
+            assertEquals(1L, vm.uiState.value.customerDirectoryRevision)
+            assertTrue(vm.uiState.value.customers.isEmpty())
+            assertEquals(null, vm.uiState.value.customerSearchResults)
+            deny = false
+            if (regrant) {
+                name = "Reauthorized"
+                repo.refreshCustomers().getOrThrow()
+                advanceUntilIdle()
+                assertFalse(repo.customerDirectoryAccess.value.denied)
+                assertEquals(name, vm.uiState.value.customers.single().nameEn)
+            }
+
+            while (pending.isNotEmpty()) pending.removeFirst().run()
+            advanceUntilIdle()
+            val after = vm.uiState.value
+            assertEquals("A10", after.customerSearchQuery)
+            assertEquals(null, after.customerSearchResults)
+            assertEquals(null, after.customerSearchNextCursor)
+            assertFalse(after.customerSearchHasMore || after.isSearchingCustomers || after.isLoadingMoreCustomers)
+            assertEquals(null, after.customerSearchError)
+            assertEquals(if (regrant) listOf("Reauthorized") else emptyList<String>(), after.customers.map { it.nameEn })
+
+            // The new search itself may lift denial without advancing its revision.
+            name = "Fresh"
+            vm.searchCustomers("A10")
+            advanceUntilIdle()
+            assertFalse(repo.customerDirectoryAccess.value.denied)
+            assertEquals(1L, vm.uiState.value.customerDirectoryRevision)
+            assertEquals("Fresh", vm.uiState.value.customerSearchResults!!.single().nameEn)
+            assertEquals("next_Fresh", vm.uiState.value.customerSearchNextCursor)
+            assertEquals(if (more) 3 else 2, searches.size)
+        } finally {
+            repo.close()
+        }
+    }
+
+    @Test
+    fun completedSupplierSearchCannotReturnAfterDenial() = supplierDelivery(deny = true)
+
+    @Test
+    fun completedSupplierSearchCannotReturnAfterRegrant() = supplierDelivery(deny = true, refresh = true)
+
+    @Test
+    fun completedSupplierSearchHonorsRedactedRefresh() = supplierDelivery(refresh = true)
+
+    @Test
+    fun completedOffPageSupplierSearchHonorsRedactedSearch() = supplierDelivery(offPage = true)
+
+    @Test
+    fun visibleSupplierSearchHonorsRedactedRefresh() = supplierDelivery(refresh = true, visible = true)
+
+    @OptIn(kotlinx.coroutines.InternalCoroutinesApi::class)
+    private class HeldMain(private val dispatcher: kotlinx.coroutines.test.TestDispatcher) :
+        CoroutineDispatcher(), Delay by dispatcher {
+        var hold = false
+        private val pending = ArrayDeque<Runnable>()
+        override fun dispatch(context: CoroutineContext, block: Runnable) {
+            if (hold) pending.addLast(block) else dispatcher.dispatch(context, block)
+        }
+
+        fun release() {
+            hold = false
+            assertTrue(pending.isNotEmpty())
+            while (pending.isNotEmpty()) pending.removeFirst().run()
+        }
+    }
+
+    private fun supplierDelivery(
+        deny: Boolean = false, refresh: Boolean = false, offPage: Boolean = false, visible: Boolean = false
+    ) = runTest(testDispatcher) {
+        val main = HeldMain(testDispatcher)
+        Dispatchers.setMain(main)
+        var forbidden = false
+        var name = "Initial"
+        val queries = mutableListOf<String>()
+        val repo = partyRepository(object : ReadClientTransport {
+            override fun execute(request: TransportRequest): TransportResponse {
+                check(request.method == HttpMethod.GET && request.path.endsWith("/suppliers"))
+                if (forbidden) return TransportResponse(403, body =
+                    """{"error":{"code":"FORBIDDEN","message":"Directory access unavailable"}}""")
+                request.queryParams["search"]?.let {
+                    queries += it
+                    main.hold = name == "Nour"
+                }
+                val amounts = when (name) {
+                    "Nour" -> """"balance_owed":"12.34","advances":"0.00""""
+                    "Fresh" -> """"balance_owed":"8.90","advances":"1.20""""
+                    else -> """"balance_owed":null,"advances":null"""
+                }
+                val row = """{"id":"01JMBCST000000000000008500","name":"$name","code":"A10",$amounts}"""
+                return TransportResponse(200, body =
+                    """{"company_id":"${companyId.value}","suppliers":[$row],"has_more":true}""")
+            }
+        }, setOf("purchasing.cost.view", "vendors.statement.view"))
+        try {
+            if (!offPage) repo.refreshSuppliers().getOrThrow()
+            val vm = TraderViewModel(repo)
+            advanceUntilIdle()
+            assertTrue(vm.uiState.value.currentSession.canReadVendorBalances())
+            name = "Nour"
+            vm.searchSuppliers("A10")
+            advanceUntilIdle()
+            main.hold = false
+            assertTrue(vm.uiState.value.isSearchingSuppliers)
+            assertEquals(listOf("A10"), queries)
+            if (offPage) assertTrue(repo.getSuppliers().isEmpty()) else {
+                val accepted = repo.getSuppliers().single()
+                assertEquals("Nour", accepted.nameEn)
+                assertEquals(BigDecimal("12.34"), accepted.balanceOwedExact)
+                assertEquals(BigDecimal("0.00"), accepted.advancesExact)
+            }
+            if (visible) {
+                main.release()
+                advanceUntilIdle()
+                assertEquals(BigDecimal("12.34"), vm.uiState.value.supplierSearchResults!!.single().balanceOwedExact)
+            }
+            if (deny) {
+                forbidden = true
+                assertTrue(repo.refreshSuppliers().isFailure)
+                advanceUntilIdle()
+                assertTrue(repo.supplierDirectoryAccess.value.denied)
+                assertEquals(1L, vm.uiState.value.supplierDirectoryRevision)
+                assertTrue(vm.uiState.value.suppliers.isEmpty())
+                assertEquals(null, vm.uiState.value.supplierSearchResults)
+                forbidden = false
+            }
+            name = "Redacted"
+            if (refresh) {
+                repo.refreshSuppliers().getOrThrow()
+                advanceUntilIdle()
+                assertFalse(repo.supplierDirectoryAccess.value.denied)
+                assertEquals(name, repo.getSuppliers().single().nameEn)
+                assertEquals(null, repo.getSuppliers().single().balanceOwedExact)
+            } else if (offPage) {
+                assertEquals(null, repo.searchSuppliers("other").getOrThrow().rows.single().balanceOwedExact)
+                assertTrue(repo.getSuppliers().isEmpty())
+            }
+            if (!visible) main.release()
+            advanceUntilIdle()
+            val after = vm.uiState.value
+            assertEquals("A10", after.supplierSearchQuery)
+            assertEquals(if (deny) 1L else 0L, after.supplierDirectoryRevision)
+            assertFalse(after.isSearchingSuppliers)
+            assertEquals(null, after.supplierSearchError)
+            if (deny) {
+                assertEquals(null, after.supplierSearchResults)
+                assertFalse(after.supplierSearchHasMore)
+            } else {
+                val hit = after.supplierSearchResults!!.single()
+                assertEquals("A10", hit.code)
+                assertEquals(null, hit.balanceOwedExact)
+                assertEquals(null, hit.advancesExact)
+                assertTrue(after.supplierSearchHasMore)
+            }
+            assertEquals(if (refresh) listOf("Redacted") else emptyList<String>(), after.suppliers.map { it.nameEn })
+
+            name = "Fresh"
+            if (refresh && !deny) {
+                repo.refreshSuppliers().getOrThrow()
+                advanceUntilIdle()
+                val updated = vm.uiState.value.supplierSearchResults!!.single()
+                assertEquals(BigDecimal("8.90"), updated.balanceOwedExact)
+                assertEquals(BigDecimal("1.20"), updated.advancesExact)
+                assertEquals("A10", vm.uiState.value.supplierSearchQuery)
+            }
+            vm.searchSuppliers("A10")
+            advanceUntilIdle()
+            assertFalse(repo.supplierDirectoryAccess.value.denied)
+            val fresh = vm.uiState.value.supplierSearchResults!!.single()
+            assertEquals("Fresh", fresh.nameEn)
+            assertEquals(BigDecimal("8.90"), fresh.balanceOwedExact)
+            assertEquals(BigDecimal("1.20"), fresh.advancesExact)
+            assertEquals(if (offPage) listOf("A10", "other", "A10") else listOf("A10", "A10"), queries)
+        } finally {
+            repo.close()
+        }
+    }
+
+    @Test
+    fun completedCustomerSearchHonorsRedactedDetail() = customerDelivery(more = false)
+
+    @Test
+    fun customerNextPageKeepsEarlierHitRedacted() = customerDelivery(more = true)
+
+    private fun customerDelivery(more: Boolean) = runTest(testDispatcher) {
+        val main = HeldMain(testDispatcher)
+        Dispatchers.setMain(main)
+        val id = "01JMBCST000000000000008500"
+        val second = "01JMBCST000000000000008501"
+        var amount = "\"12.34\""
+        var delayDelivery = true
+        val repo = partyRepository(object : ReadClientTransport {
+            override fun execute(request: TransportRequest): TransportResponse {
+                check(request.method == HttpMethod.GET)
+                if (request.path.endsWith("/customers/$id")) return TransportResponse(200, body =
+                    """{"id":"$id","name":"Nour","balance":$amount}""")
+                check(request.path.endsWith("/customers") && request.queryParams["search"] == "A10")
+                val next = request.queryParams["cursor"] == "next_A10"
+                main.hold = delayDelivery && next == more
+                val key = if (next) second else id
+                val row = """{"id":"$key","name":"Match","code":"A10","phone":null,"is_walk_in":false}"""
+                return TransportResponse(200, body =
+                    """{"company_id":"${companyId.value}","generated_at":"2026-11-22T10:00:00Z",
+                       "customers":[$row],"has_more":${!next},"next_cursor":${if (next) "null" else "\"next_A10\""}}""")
+            }
+        }, setOf("sales.statement.view"))
+        try {
+            assertEquals(BigDecimal("12.34"), repo.getCustomerDetail(id).getOrThrow().balanceExact)
+            val vm = TraderViewModel(repo)
+            advanceUntilIdle()
+            vm.searchCustomers("A10")
+            advanceUntilIdle()
+            if (more) {
+                assertEquals(BigDecimal("12.34"), vm.uiState.value.customerSearchResults!!.single().balanceExact)
+                vm.loadMoreCustomers()
+                advanceUntilIdle()
+            }
+            main.hold = false
+            assertEquals("Match", repo.getCustomers().single().nameEn)
+            assertTrue(if (more) vm.uiState.value.isLoadingMoreCustomers else vm.uiState.value.isSearchingCustomers)
+            amount = "null"
+            assertEquals(null, repo.getCustomerDetail(id).getOrThrow().balanceExact)
+            advanceUntilIdle()
+            if (more) assertEquals(null, vm.uiState.value.customerSearchResults!!.single().balanceExact)
+            main.release()
+            advanceUntilIdle()
+            val after = vm.uiState.value
+            assertEquals(0L, after.customerDirectoryRevision)
+            assertEquals(null, after.customers.single().balanceExact)
+            assertEquals(if (more) listOf(id, second) else listOf(id), after.customerSearchResults!!.map { it.id })
+            assertEquals(null, after.customerSearchResults!!.first().balanceExact)
+            assertEquals(if (more) null else "next_A10", after.customerSearchNextCursor)
+            assertFalse(after.isSearchingCustomers || after.isLoadingMoreCustomers)
+
+            delayDelivery = false
+            amount = "\"8.90\""
+            repo.getCustomerDetail(id).getOrThrow()
+            vm.searchCustomers("A10")
+            advanceUntilIdle()
+            assertEquals(BigDecimal("8.90"), vm.uiState.value.customerSearchResults!!.single().balanceExact)
+        } finally {
+            repo.close()
+        }
+    }
 
     @Test
     fun deniedCustomerSearchRetiresTheLoadedDirectoryAndSelection() = revokedPartySearch(false)

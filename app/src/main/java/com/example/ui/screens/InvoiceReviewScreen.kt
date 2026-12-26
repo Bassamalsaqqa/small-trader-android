@@ -209,7 +209,8 @@ fun InvoiceReviewScreen(
     val party = state.selectedCustomer
     var quotation by remember(
         state.currentSession, state.isScopeInvalidated, state.selectedCustomerId,
-        party?.name(lang), state.customerDirectoryRevision
+        party?.name(lang), state.customerDirectoryRevision,
+        state.offlineRefreshRevision, state.checkingOfflineTender
     ) {
         mutableStateOf<Pair<TraderUiState, String>?>(null)
     }

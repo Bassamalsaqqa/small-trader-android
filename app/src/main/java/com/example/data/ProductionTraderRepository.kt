@@ -1079,6 +1079,32 @@ class ProductionTraderRepository(
         }
     }
 
+    // Keep observing through the Main handoff, including redactions for off-page hits.
+    // Use the same balance -> directory lock order as detail and payment publication.
+    internal class SearchDelivery<Row, Balance>(
+        private val order: BalanceReads<Row, Balance>,
+        private val directory: DirectoryAccess
+    ) : java.io.Closeable {
+        // A denial between opening the observation and starting IO retires it too.
+        private val openedAt = directory.start()
+        private val observation = order.observeDelivery()
+
+        fun publish(page: PartyPage<Row>, update: ((List<Row>) -> List<Row>) -> Unit) {
+            val revision = page.directoryRevision ?: return
+            if (revision != openedAt) return
+            synchronized(order) {
+                directory.ifCurrent(revision) {
+                    update { rows -> order.resolve(observation, rows) }
+                }
+            }
+        }
+
+        override fun close() = order.finish(observation)
+    }
+
+    internal fun customerSearchDelivery() = SearchDelivery(customerBalanceReads, customerReads)
+    internal fun supplierSearchDelivery() = SearchDelivery(supplierBalanceReads, supplierReads)
+
     override suspend fun searchCustomers(query: String, cursor: String?): Result<PartyPage<Customer>> = withContext(ioDispatcher) {
         if (authScopeProvider != null && !isScopeActive()) {
             return@withContext Result.failure(SecurityException("Scope validation failed: current session is superseded or revoked."))
@@ -1124,7 +1150,7 @@ class ProductionTraderRepository(
                                 code = fresh.code, isWalkIn = fresh.isWalkIn)
                         }
                     }
-                    Result.success(PartyPage(list.distinctBy(Customer::id), page.hasMore, next))
+                    Result.success(PartyPage(list.distinctBy(Customer::id), page.hasMore, next, revision))
                 }
             } else {
                 Result.failure(res.exceptionOrNull() ?: RuntimeException("Failed to search customers"))
@@ -1392,7 +1418,7 @@ class ProductionTraderRepository(
                         val matches = current.associateBy(Supplier::id)
                         _suppliersFlow.update { directory -> directory.map { matches[it.id] ?: it } }
                         val more = (root.properties["has_more"] as? StrictJsonBoolean)?.value == true
-                        Result.success(PartyPage(current.distinctBy(Supplier::id), more))
+                        Result.success(PartyPage(current.distinctBy(Supplier::id), more, directoryRevision = revision))
                     }
                 }
             } else {

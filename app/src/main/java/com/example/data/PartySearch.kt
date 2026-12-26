@@ -31,4 +31,9 @@ internal class PartySearch(raw: String) {
     }
 }
 
-class PartyPage<T>(val rows: List<T>, val hasMore: Boolean = false, val cursor: String? = null)
+class PartyPage<T>(
+    val rows: List<T>,
+    val hasMore: Boolean = false,
+    val cursor: String? = null,
+    internal val directoryRevision: Long? = null
+)

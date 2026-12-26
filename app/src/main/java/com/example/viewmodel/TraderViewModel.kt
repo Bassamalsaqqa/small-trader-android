@@ -185,6 +185,11 @@ class TraderViewModel(
                     if (!current.currentSession.canReadCustomers() || customersDenied) return@update current
                     current.copy(
                         customers = list,
+                        customerSearchResults = current.customerSearchResults?.map { hit ->
+                            val fresh = list.firstOrNull { it.id == hit.id }
+                            if (productionRepository == null || fresh == null) hit
+                            else hit.copy(balanceExact = fresh.balanceExact)
+                        },
                         selectedCustomerForDetail = current.selectedCustomerForDetail?.afterDirectoryRead(list)
                     )
                 }
@@ -196,6 +201,11 @@ class TraderViewModel(
                 _uiState.update { current ->
                     current.copy(
                         suppliers = list,
+                        supplierSearchResults = current.supplierSearchResults?.map { hit ->
+                            val fresh = list.firstOrNull { it.id == hit.id }
+                            if (productionRepository == null || fresh == null) hit
+                            else hit.copy(balanceOwedExact = fresh.balanceOwedExact, advancesExact = fresh.advancesExact)
+                        },
                         selectedSupplierForDetail = current.selectedSupplierForDetail?.let { sel ->
                             list.firstOrNull { it.id == sel.id } ?: sel
                         }
@@ -3215,7 +3225,11 @@ class TraderViewModel(
         val scope = repository.currentAuthScopeSnapshot()
         offlineSummaryJob?.cancel()
         _uiState.update {
-            it.copy(activeOfflineSaleLease = null, offlineTender = null, checkingOfflineTender = true)
+            // A fast resume can replace the reviewed snapshot and finish before the next frame.
+            it.copy(
+                activeOfflineSaleLease = null, offlineTender = null, checkingOfflineTender = true,
+                offlineRefreshRevision = it.offlineRefreshRevision + 1
+            )
         }
         // A resume or status tap must not republish the old lease during replacement.
         if (preparingOfflineLease) return
@@ -6417,20 +6431,25 @@ class TraderViewModel(
     private fun <T> partySearch(
         delayFirstPage: Boolean,
         current: () -> Boolean,
+        delivery: () -> ProductionTraderRepository.SearchDelivery<T, *>?,
         fetch: suspend () -> Result<PartyPage<T>>,
-        publish: (PartyPage<T>?, String?) -> Unit
+        publish: (PartyPage<T>?, String?, (List<T>) -> List<T>) -> Unit
     ) = viewModelScope.launch {
         if (delayFirstPage) delay(250)
         if (!current() || !ensureActiveScope()) return@launch
-        val page = try {
-            fetch().getOrThrow()
-        } catch (cancelled: kotlinx.coroutines.CancellationException) {
-            throw cancelled
-        } catch (error: Exception) {
-            if (current() && ensureActiveScope()) publish(null, error.message ?: "Search failed")
-            return@launch
+        delivery().use { live ->
+            val page = try {
+                fetch().getOrThrow()
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                if (current() && ensureActiveScope()) publish(null, error.message ?: "Search failed") { it }
+                return@launch
+            }
+            if (!current() || !ensureActiveScope()) return@launch
+            if (live == null) publish(page, null) { it }
+            else live.publish(page) { resolve -> publish(page, null, resolve) }
         }
-        if (current() && ensureActiveScope()) publish(page, null)
     }
 
     fun searchSuppliers(query: String) {
@@ -6451,11 +6470,12 @@ class TraderViewModel(
         supplierSearchJob = partySearch(
             delayFirstPage = true,
             current = { generation == supplierSearchGeneration && session == _uiState.value.currentSession },
+            delivery = { productionRepository?.supplierSearchDelivery() },
             fetch = { repository.searchSuppliers(query.trim()) }
-        ) { page, error ->
+        ) { page, error, resolve ->
             _uiState.update {
                 it.copy(
-                    supplierSearchResults = page?.rows.orEmpty(),
+                    supplierSearchResults = resolve(page?.rows.orEmpty()),
                     supplierSearchHasMore = page?.hasMore == true,
                     isSearchingSuppliers = false,
                     supplierSearchError = error
@@ -6492,12 +6512,14 @@ class TraderViewModel(
         customerSearchJob = partySearch(
             delayFirstPage = cursor == null,
             current = { generation == customerSearchGeneration && session == _uiState.value.currentSession },
+            delivery = { productionRepository?.customerSearchDelivery() },
             fetch = { repository.searchCustomers(query.trim(), cursor) }
-        ) { page, error ->
+        ) { page, error, resolve ->
             _uiState.update { state ->
                 val preceding = if (cursor != null && page != null) state.customerSearchResults.orEmpty() else emptyList()
+                val rows = (preceding + page?.rows.orEmpty()).associateBy(Customer::id).values.toList()
                 state.copy(
-                    customerSearchResults = (preceding + page?.rows.orEmpty()).associateBy(Customer::id).values.toList(),
+                    customerSearchResults = resolve(rows),
                     customerSearchHasMore = page?.hasMore == true,
                     customerSearchNextCursor = page?.cursor,
                     isSearchingCustomers = false,
