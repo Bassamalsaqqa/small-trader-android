@@ -849,10 +849,10 @@ class ProductionTraderRepository(
     internal val supplierDirectoryAccess = supplierReads.state
 
     private val supplierBalanceReads = BalanceReads<Supplier, SupplierBalance>(
-        Supplier::id, { SupplierBalance(it.balanceOwedExact, it.advancesExact) }, Supplier::withBalance
+        supplierReads, Supplier::id, { SupplierBalance(it.balanceOwedExact, it.advancesExact) }, Supplier::withBalance
     )
     private val customerBalanceReads = BalanceReads<Customer, BigDecimal>(
-        Customer::id, Customer::balanceExact, { row, balance -> row.copy(balanceExact = balance) }
+        customerReads, Customer::id, Customer::balanceExact, { row, balance -> row.copy(balanceExact = balance) }
     )
     private val supplierRevisions = ConcurrentHashMap<String, AtomicLong>()
     private val supplierLocks = ConcurrentHashMap<String, Any>()
@@ -1081,7 +1081,7 @@ class ProductionTraderRepository(
 
     // Keep observing through the Main handoff, including redactions for off-page hits.
     // Use the same balance -> directory lock order as detail and payment publication.
-    internal class SearchDelivery<Row, Balance>(
+    internal class PartyDelivery<Row, Balance>(
         private val order: BalanceReads<Row, Balance>,
         private val directory: DirectoryAccess
     ) : java.io.Closeable {
@@ -1089,11 +1089,17 @@ class ProductionTraderRepository(
         private val openedAt = directory.start()
         private val observation = order.observeDelivery()
 
+        fun detail(row: Row, update: (Row) -> Unit) = deliver { resolve ->
+            update(resolve(listOf(row)).single())
+        }
+
         fun publish(page: PartyPage<Row>, update: ((List<Row>) -> List<Row>) -> Unit) {
-            val revision = page.directoryRevision ?: return
-            if (revision != openedAt) return
+            if (page.directoryRevision == openedAt) deliver(update)
+        }
+
+        private fun deliver(update: ((List<Row>) -> List<Row>) -> Unit) {
             synchronized(order) {
-                directory.ifCurrent(revision) {
+                directory.ifCurrent(openedAt) {
                     update { rows -> order.resolve(observation, rows) }
                 }
             }
@@ -1102,8 +1108,14 @@ class ProductionTraderRepository(
         override fun close() = order.finish(observation)
     }
 
-    internal fun customerSearchDelivery() = SearchDelivery(customerBalanceReads, customerReads)
-    internal fun supplierSearchDelivery() = SearchDelivery(supplierBalanceReads, supplierReads)
+    internal suspend fun collectCustomerBalances(update: (Long, Map<String, BigDecimal?>) -> Unit) =
+        customerBalanceReads.collectChanges(update)
+
+    internal suspend fun collectSupplierBalances(update: (Long, Map<String, SupplierBalance?>) -> Unit) =
+        supplierBalanceReads.collectChanges(update)
+
+    internal fun customerPartyDelivery() = PartyDelivery(customerBalanceReads, customerReads)
+    internal fun supplierPartyDelivery() = PartyDelivery(supplierBalanceReads, supplierReads)
 
     override suspend fun searchCustomers(query: String, cursor: String?): Result<PartyPage<Customer>> = withContext(ioDispatcher) {
         if (authScopeProvider != null && !isScopeActive()) {
@@ -1451,12 +1463,7 @@ class ProductionTraderRepository(
             ?: return null
         val company = obj.properties["company_name"].toNullableString() ?: obj.properties["company"].toNullableString()
         val phone = obj.properties["phone"].toNullableString()
-        val balanceStr = obj.properties["balance_owed"].toNullableString()
-            ?: obj.properties["owed"].toNullableString()
-            ?: obj.properties["balance"].toNullableString()
-        val balanceExact = balanceStr?.let { try { BigDecimal(it) } catch (_: Exception) { null } }
-        val advancesStr = obj.properties["advances"].toNullableString()
-        val advancesExact = advancesStr?.let { try { BigDecimal(it) } catch (_: Exception) { null } }
+        val (balanceExact, advancesExact) = obj.supplierBalance()
         return Supplier(
             id = id,
             code = code,
@@ -4225,12 +4232,7 @@ class ProductionTraderRepository(
             val company = obj.properties["company_name"].toNullableString() ?: obj.properties["company"].toNullableString()
             val phone = obj.properties["phone"].toNullableString()
             val code = obj.properties["code"].toNullableString()
-            val balanceStr = obj.properties["balance_owed"].toNullableString()
-                ?: obj.properties["owed"].toNullableString()
-                ?: obj.properties["balance"].toNullableString()
-            val serverBalanceOwed = balanceStr?.let { try { BigDecimal(it) } catch (_: Exception) { null } }
-            val advancesStr = obj.properties["advances"].toNullableString()
-            val serverAdvances = advancesStr?.let { try { BigDecimal(it) } catch (_: Exception) { null } }
+            val (serverBalanceOwed, serverAdvances) = obj.supplierBalance()
 
             val detail = synchronized(getSupplierLock(supplierId)) {
                 val currentRevision = getSupplierRevision(supplierId)
@@ -5697,7 +5699,7 @@ class ProductionTraderRepository(
         private val liveBalance: () -> Balance? = { null }
     ) : java.io.Closeable {
         private val access = directory.state.value
-        private val read = order.start(id)
+        private val read = order.observeDelivery(id)
 
         fun publish(show: (Balance?) -> Unit) {
             synchronized(order) {

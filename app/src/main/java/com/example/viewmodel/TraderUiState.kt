@@ -231,6 +231,7 @@ data class TraderUiState(
     val customerSearchError: String? = null,
     val customerTransactions: List<CustomerTransaction> = emptyList(),
     val selectedCustomerForDetail: Customer? = null,
+    val customerBalanceMessageId: String? = null,
     val lastCustomerPaymentMessageAr: String? = null,
     val lastCustomerPaymentMessageEn: String? = null,
     val activeCustomerCreateDraft: com.example.data.mobile.contract.StrictJsonObject? = null,

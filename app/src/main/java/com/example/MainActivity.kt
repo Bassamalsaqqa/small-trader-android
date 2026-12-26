@@ -654,8 +654,8 @@ private fun TraderContent(traderViewModel: TraderViewModel, onSignOut: (() -> Un
                         onSearchCustomers = traderViewModel::searchCustomers,
                         onSearchSuppliers = traderViewModel::searchSuppliers,
                         onSelectCustomer = { customer ->
-                            traderViewModel.consumeAction()
                             traderViewModel.openPaymentCollectionForCustomer(customer)
+                            traderViewModel.consumeAction()
                         },
                         onSelectSupplier = { supplier ->
                             traderViewModel.openSupplierPayment(supplier)

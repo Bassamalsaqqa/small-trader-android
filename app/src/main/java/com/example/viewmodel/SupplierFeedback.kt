@@ -12,7 +12,8 @@ data class SupplierFeedback(
     val en: String,
     val supplierId: String? = null,
     val billId: String? = null,
-    val isError: Boolean = false
+    val isError: Boolean = false,
+    val includesBalance: Boolean = false
 ) {
     enum class Action { CONTACT, PURCHASE, PAYMENT, RECEIPT }
 

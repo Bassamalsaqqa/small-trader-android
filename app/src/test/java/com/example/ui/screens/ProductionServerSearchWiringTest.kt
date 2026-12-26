@@ -505,7 +505,7 @@ class ProductionServerSearchWiringTest {
             assertEquals(null, after.customerSearchResults)
             assertEquals(null, after.customerSearchNextCursor)
             assertFalse(after.customerSearchHasMore || after.isSearchingCustomers || after.isLoadingMoreCustomers)
-            assertEquals(null, after.customerSearchError)
+            assertNotNull(after.customerSearchError)
             assertEquals(if (regrant) listOf("Reauthorized") else emptyList<String>(), after.customers.map { it.nameEn })
 
             // The new search itself may lift denial without advancing its revision.
@@ -541,9 +541,14 @@ class ProductionServerSearchWiringTest {
     private class HeldMain(private val dispatcher: kotlinx.coroutines.test.TestDispatcher) :
         CoroutineDispatcher(), Delay by dispatcher {
         var hold = false
+        var inlineDelivery = false
         private val pending = ArrayDeque<Runnable>()
         override fun dispatch(context: CoroutineContext, block: Runnable) {
-            if (hold) pending.addLast(block) else dispatcher.dispatch(context, block)
+            when {
+                hold -> pending.addLast(block)
+                inlineDelivery -> block.run()
+                else -> dispatcher.dispatch(context, block)
+            }
         }
 
         fun release() {
@@ -629,7 +634,7 @@ class ProductionServerSearchWiringTest {
             assertEquals("A10", after.supplierSearchQuery)
             assertEquals(if (deny) 1L else 0L, after.supplierDirectoryRevision)
             assertFalse(after.isSearchingSuppliers)
-            assertEquals(null, after.supplierSearchError)
+            if (deny) assertNotNull(after.supplierSearchError) else assertEquals(null, after.supplierSearchError)
             if (deny) {
                 assertEquals(null, after.supplierSearchResults)
                 assertFalse(after.supplierSearchHasMore)
@@ -729,6 +734,392 @@ class ProductionServerSearchWiringTest {
         } finally {
             repo.close()
         }
+    }
+
+    private val partyId = "01JMBCST000000000000008500"
+    private val otherId = "01JMBCST000000000000008501"
+
+    // A supplier can lose statement access and retain access to New bill.
+    private inner class PartyTransport(val main: HeldMain) : ReadClientTransport {
+        var forbidden = false
+        var failDetail = false
+        var holdDetail = false
+        var omitted = false
+        var noHits = false
+        var amount = "\"12.34\""
+        var advances = "\"0.00\""
+        var alias = ""
+        var name = "Nour"
+        var details = 0
+
+        fun redact() {
+            amount = "null"
+            advances = "null"
+        }
+
+        override fun execute(request: TransportRequest): TransportResponse {
+            check(request.method == HttpMethod.GET)
+            val kind = if ("/suppliers" in request.path) "suppliers" else "customers"
+            val detail = request.path.endsWith("/$kind/$partyId")
+            if (!detail && !request.path.endsWith("/$kind")) return TransportResponse(404, body = "{}")
+            if (forbidden) return TransportResponse(403, body =
+                """{"error":{"code":"FORBIDDEN","message":"Directory unavailable"}}""")
+            val searching = request.queryParams["search"] != null
+            val id = if (omitted && !detail && !searching) otherId else partyId
+            val fields = when {
+                kind == "suppliers" -> ""","balance_owed":$amount,"advances":$advances$alias"""
+                detail -> ""","balance":$amount"""
+                else -> ""
+            }
+            val row = """{"id":"$id","name":"$name","code":"A10","phone":null,"is_walk_in":false$fields}"""
+            if (detail) {
+                details++
+                if (failDetail) return TransportResponse(503, body = "{}")
+                if (holdDetail) main.hold = true
+                return TransportResponse(200, body = row)
+            }
+            val rows = if (searching && noHits) "" else row
+            return TransportResponse(200, body =
+                """{"company_id":"${companyId.value}","generated_at":"2026-11-22T10:00:00Z",
+                   "$kind":[$rows],"has_more":false,"next_cursor":null}""")
+        }
+    }
+
+    private fun partyCase(
+        block: suspend kotlinx.coroutines.test.TestScope.(
+            PartyTransport, ProductionTraderRepository, TraderViewModel
+        ) -> Unit
+    ) = runTest(testDispatcher) {
+        val main = HeldMain(testDispatcher)
+        Dispatchers.setMain(main)
+        val wire = PartyTransport(main)
+        val repo = partyRepository(wire, setOf(
+            "purchasing.cost.view", "vendors.statement.view", "purchasing.purchase.view",
+            "purchasing.purchase.create", "purchasing.purchase.post", "money.receipt.create"
+        ))
+        try {
+            val vm = TraderViewModel(repo)
+            advanceUntilIdle()
+            assertTrue(vm.uiState.value.currentSession.canReadVendorBalances())
+            assertTrue(vm.uiState.value.currentSession.canRecordPurchase())
+            block(this, wire, repo, vm)
+        } finally {
+            repo.close()
+        }
+    }
+
+    @Test
+    fun failedOffPageSupplierDetailFollowsBillSearchAndPartialRegrant() = partyCase { wire, repo, vm ->
+        vm.searchSuppliers("A10")
+        advanceUntilIdle()
+        val original = vm.uiState.value.supplierSearchResults!!.single()
+        assertEquals(BigDecimal("12.34"), original.balanceOwedExact)
+        wire.failDetail = true
+        vm.selectSupplierForDetail(original)
+        advanceUntilIdle()
+        assertEquals(1, wire.details)
+        assertTrue(repo.getSuppliers().isEmpty())
+        assertEquals(original, vm.uiState.value.selectedSupplierForDetail)
+        vm.openReceivePurchaseDialog(true)
+        assertTrue(vm.uiState.value.isReceivePurchaseDialogOpen)
+        assertEquals(original.id, vm.uiState.value.purchaseFormSupplierId)
+        wire.redact()
+        vm.searchSuppliers("Nour")
+        advanceUntilIdle()
+        assertEquals(null, vm.uiState.value.supplierSearchResults!!.single().balanceOwedExact)
+        vm.openReceivePurchaseDialog(false)
+        vm.searchSuppliers("")
+        advanceUntilIdle()
+        assertFalse(vm.uiState.value.isReceivePurchaseDialogOpen)
+        val selected = requireNotNull(vm.uiState.value.selectedSupplierForDetail)
+        assertEquals(original.id, selected.id)
+        assertEquals(null, selected.balanceOwedExact)
+        assertEquals(null, selected.advancesExact)
+        wire.advances = "\"2.15\""
+        vm.searchSuppliers("A10")
+        advanceUntilIdle()
+        val restored = requireNotNull(vm.uiState.value.selectedSupplierForDetail)
+        assertEquals(null, restored.balanceOwedExact)
+        assertEquals(BigDecimal("2.15"), restored.advancesExact)
+        assertTrue(repo.getSuppliers().isEmpty())
+    }
+
+    @Test
+    fun heldSupplierDetailCannotRestoreRedactedAmountsAfterPageTurn() = heldDetail(true)
+
+    @Test
+    fun heldCustomerDetailCannotRestoreRedactedAmountsAfterPageTurn() = heldDetail(false)
+
+    private fun heldDetail(supplier: Boolean) = partyCase { wire, repo, vm ->
+        if (supplier) vm.searchSuppliers("A10") else {
+            repo.getCustomerDetail(partyId).getOrThrow()
+            vm.searchCustomers("A10")
+        }
+        advanceUntilIdle()
+        wire.name = "Detail"
+        wire.holdDetail = true
+        if (supplier) vm.selectSupplierForDetail(vm.uiState.value.supplierSearchResults!!.single())
+        else vm.selectCustomerForDetail(vm.uiState.value.customerSearchResults!!.single())
+        advanceUntilIdle()
+        wire.holdDetail = false
+        wire.main.hold = false
+        // Detail has committed. Hold both the queued row notification and its direct return.
+        assertEquals("Detail", if (supplier) repo.getSuppliers().single().nameEn else repo.getCustomers().single().nameEn)
+        wire.redact()
+        wire.omitted = true
+        if (supplier) {
+            assertEquals(null, repo.searchSuppliers("bill").getOrThrow().rows.single().balanceOwedExact)
+            repo.refreshSuppliers().getOrThrow()
+        } else {
+            assertEquals(null, repo.getCustomerDetail(partyId).getOrThrow().balanceExact)
+            repo.refreshCustomers().getOrThrow()
+        }
+        wire.main.release()
+        advanceUntilIdle()
+        val state = vm.uiState.value
+        if (supplier) {
+            assertEquals(otherId, state.suppliers.single().id)
+            val selected = requireNotNull(state.selectedSupplierForDetail)
+            assertEquals(partyId, selected.id)
+            assertEquals(null, selected.balanceOwedExact)
+            assertEquals(null, selected.advancesExact)
+            assertEquals(null, state.supplierSearchResults!!.single().balanceOwedExact)
+            assertEquals(null, state.supplierSearchResults!!.single().advancesExact)
+        } else {
+            assertEquals(otherId, state.customers.single().id)
+            val selected = requireNotNull(state.selectedCustomerForDetail)
+            assertEquals(partyId, selected.id)
+            assertEquals(null, selected.balanceExact)
+            assertEquals(null, state.customerSearchResults!!.single().balanceExact)
+        }
+    }
+
+    @Test
+    fun visibleOffPageSupplierFollowsIndependentRedactionEvenWithoutDirectoryEmission() = partyCase { wire, repo, vm ->
+        vm.searchSuppliers("A10")
+        advanceUntilIdle()
+        wire.failDetail = true
+        vm.selectSupplierForDetail(vm.uiState.value.supplierSearchResults!!.single())
+        advanceUntilIdle()
+        wire.redact()
+        repo.searchSuppliers("Nour").getOrThrow()
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.suppliers.isEmpty())
+        assertEquals(null, vm.uiState.value.supplierSearchResults!!.single().advancesExact)
+        assertEquals(null, requireNotNull(vm.uiState.value.selectedSupplierForDetail).balanceOwedExact)
+    }
+
+    @Test
+    fun redactionBeforeAnotherPageCannotDisappearWithConflatedCustomerRows() = partyCase { wire, repo, vm ->
+        val original = repo.getCustomerDetail(partyId).getOrThrow()
+        vm.searchCustomers("A10")
+        advanceUntilIdle()
+        vm.selectCustomerForDetail(original)
+        advanceUntilIdle()
+        wire.main.hold = true
+        wire.redact()
+        repo.getCustomerDetail(partyId).getOrThrow()
+        wire.omitted = true
+        repo.refreshCustomers().getOrThrow()
+        wire.main.release()
+        advanceUntilIdle()
+        assertEquals(otherId, vm.uiState.value.customers.single().id)
+        assertEquals(null, vm.uiState.value.customerSearchResults!!.single().balanceExact)
+        assertEquals(null, requireNotNull(vm.uiState.value.selectedCustomerForDetail).balanceExact)
+    }
+
+    @Test
+    fun staleSupplierTapAfterFastRegrantUsesOnlyReauthorizedRow() = staleTap(true)
+
+    @Test
+    fun staleCustomerTapAfterFastRegrantKeepsLinkedSaleAndReauthorizedRow() = staleTap(false)
+
+    private fun staleTap(supplier: Boolean) = partyCase { wire, repo, vm ->
+        val vendor = repo.getSupplierDetail(partyId).getOrThrow()
+        val customer = repo.getCustomerDetail(partyId).getOrThrow()
+        advanceUntilIdle()
+        if (!supplier) vm.assignCustomerToSale(customer)
+        wire.main.hold = true
+        wire.forbidden = true
+        suspend fun refresh() = if (supplier) repo.refreshSuppliers() else repo.refreshCustomers()
+        assertTrue(refresh().isFailure)
+        wire.forbidden = false
+        wire.name = "Reauthorized"
+        wire.redact()
+        refresh().getOrThrow()
+        wire.main.release()
+        advanceUntilIdle()
+        wire.failDetail = true
+        if (supplier) {
+            vm.selectSupplierForDetail(vendor)
+            advanceUntilIdle()
+            val selected = requireNotNull(vm.uiState.value.selectedSupplierForDetail)
+            assertEquals("Reauthorized", selected.nameEn)
+            assertEquals(null, selected.balanceOwedExact)
+            assertEquals(null, selected.advancesExact)
+            assertEquals(customer, vm.uiState.value.customers.single())
+        } else {
+            vm.assignCustomerToSale(customer)
+            vm.selectCustomerForDetail(customer)
+            advanceUntilIdle()
+            val state = vm.uiState.value
+            assertEquals(partyId, state.selectedCustomerId)
+            assertEquals("Reauthorized", requireNotNull(state.selectedCustomer).nameEn)
+            assertEquals(null, requireNotNull(state.selectedCustomerForDetail).balanceExact)
+            assertEquals(vendor, state.suppliers.single())
+        }
+    }
+
+    @Test
+    fun supplierDirectoryReopensWhenRowsAreConsumedWhileStillDenied() = partyCase { wire, repo, vm ->
+        wire.forbidden = true
+        assertTrue(repo.refreshSuppliers().isFailure)
+        advanceUntilIdle()
+        assertEquals(1L, vm.uiState.value.supplierDirectoryRevision)
+        wire.forbidden = false
+        wire.main.inlineDelivery = true
+        repo.refreshSuppliers().getOrThrow()
+        wire.main.inlineDelivery = false
+        advanceUntilIdle()
+        assertFalse(repo.supplierDirectoryAccess.value.denied)
+        assertEquals(partyId, repo.getSuppliers().single().id)
+        assertEquals(repo.getSuppliers(), vm.uiState.value.suppliers)
+    }
+
+    @Test
+    fun retiredSupplierQueryNeedsRetryUntilConfirmedEmpty() = retiredQuery(true)
+
+    @Test
+    fun retiredCustomerQueryNeedsRetryUntilConfirmedEmpty() = retiredQuery(false)
+
+    private fun retiredQuery(supplier: Boolean) = partyCase { wire, repo, vm ->
+        fun search() = if (supplier) vm.searchSuppliers("A10") else vm.searchCustomers("A10")
+        fun error() = if (supplier) vm.uiState.value.supplierSearchError else vm.uiState.value.customerSearchError
+        suspend fun refresh() = if (supplier) repo.refreshSuppliers() else repo.refreshCustomers()
+        search()
+        advanceUntilIdle()
+        assertEquals(null, error())
+        wire.forbidden = true
+        assertTrue(refresh().isFailure)
+        advanceUntilIdle()
+        assertNotNull(error())
+        wire.forbidden = false
+        refresh().getOrThrow()
+        advanceUntilIdle()
+        assertNotNull(error())
+        wire.noHits = true
+        search()
+        advanceUntilIdle()
+        assertEquals(null, error())
+        val state = vm.uiState.value
+        assertTrue(if (supplier) state.supplierSearchResults!!.isEmpty() else state.customerSearchResults!!.isEmpty())
+    }
+
+    @Test
+    fun collectionTapAfterRedactedDetailDoesNotRestoreTheEarlierAmount() = partyCase { wire, repo, vm ->
+        val original = repo.getCustomerDetail(partyId).getOrThrow()
+        advanceUntilIdle()
+        wire.redact()
+        repo.getCustomerDetail(partyId).getOrThrow()
+        advanceUntilIdle()
+        vm.openPaymentCollectionForCustomer(original)
+        assertTrue(vm.uiState.value.isPaymentCollectionDialogOpen)
+        assertEquals(null, requireNotNull(vm.uiState.value.selectedCustomerForDetail).balanceExact)
+    }
+
+    @Test
+    fun explicitNullSupplierOwedNeverFallsThroughToLegacyBalance() = partyCase { wire, repo, _ ->
+        wire.redact()
+        wire.alias = ""","balance":"91.23""""
+        assertEquals(null, repo.searchSuppliers("Nour").getOrThrow().rows.single().balanceOwedExact)
+        assertEquals(null, repo.getSupplierDetail(partyId).getOrThrow().balanceOwedExact)
+    }
+
+    @Test
+    fun typedSupplierSearchCannotCrossDenialDuringDebounce() = retiredDebounce(true)
+
+    @Test
+    fun typedCustomerSearchCannotCrossDenialDuringDebounce() = retiredDebounce(false)
+
+    private fun retiredDebounce(supplier: Boolean) = partyCase { wire, repo, vm ->
+        if (supplier) vm.searchSuppliers("A10") else vm.searchCustomers("A10")
+        advanceTimeBy(100)
+        wire.forbidden = true
+        suspend fun refresh() = if (supplier) repo.refreshSuppliers() else repo.refreshCustomers()
+        assertTrue(refresh().isFailure)
+        wire.forbidden = false
+        refresh().getOrThrow()
+        advanceUntilIdle()
+        val state = vm.uiState.value
+        assertEquals(null, if (supplier) state.supplierSearchResults else state.customerSearchResults)
+        assertNotNull(if (supplier) state.supplierSearchError else state.customerSearchError)
+        assertFalse(state.isSearchingSuppliers || state.isSearchingCustomers)
+    }
+
+    @Test
+    fun fixtureGrantRestoresOnlyTheCurrentNamedCustomerAndSupplier() = partyCase { wire, repo, vm ->
+        val customer = repo.getCustomerDetail(partyId).getOrThrow()
+        repo.getSupplierDetail(partyId).getOrThrow()
+        advanceUntilIdle()
+        val session = vm.uiState.value.currentSession
+        vm.assignCustomerToSale(customer)
+        vm.switchUserSession(session.copy(permissions = setOf("sales.invoice.create")))
+        assertEquals(partyId, vm.uiState.value.selectedCustomerId)
+        assertTrue(vm.uiState.value.needsCustomerDecision)
+        wire.name = "Current"
+        wire.redact()
+        repo.getCustomerDetail(partyId).getOrThrow()
+        repo.getSupplierDetail(partyId).getOrThrow()
+        advanceUntilIdle()
+        assertTrue(vm.uiState.value.customers.isEmpty())
+        assertTrue(vm.uiState.value.suppliers.isEmpty())
+        vm.switchUserSession(session)
+        advanceUntilIdle()
+        val state = vm.uiState.value
+        assertEquals(partyId, state.selectedCustomerId)
+        assertEquals("Current", requireNotNull(state.selectedCustomer).nameEn)
+        assertEquals(null, requireNotNull(state.selectedCustomer).balanceExact)
+        assertEquals("Current", state.suppliers.single().nameEn)
+        assertEquals(null, state.suppliers.single().balanceOwedExact)
+        assertEquals(null, state.suppliers.single().advancesExact)
+    }
+
+    @Test
+    fun oldOffPageChoicesCannotRecreateRetiredIdentities() = partyCase { wire, repo, vm ->
+        val customer = repo.getCustomerDetail(partyId).getOrThrow()
+        val vendor = repo.getSupplierDetail(partyId).getOrThrow()
+        advanceUntilIdle()
+        vm.assignCustomerToSale(customer)
+        wire.forbidden = true
+        assertTrue(repo.refreshSuppliers().isFailure)
+        assertTrue(repo.refreshCustomers().isFailure)
+        advanceUntilIdle()
+        wire.forbidden = false
+        wire.omitted = true
+        repo.refreshCustomers().getOrThrow()
+        repo.refreshSuppliers().getOrThrow()
+        advanceUntilIdle()
+        val count = wire.details
+        vm.assignCustomerToSale(customer)
+        vm.selectCustomerForDetail(customer)
+        vm.openPaymentCollectionForCustomer(customer)
+        vm.selectSupplierForDetail(vendor)
+        advanceUntilIdle()
+        val state = vm.uiState.value
+        assertEquals(partyId, state.selectedCustomerId)
+        assertTrue(state.needsCustomerDecision)
+        assertEquals(null, state.selectedCustomerForDetail)
+        assertEquals(null, state.selectedSupplierForDetail)
+        assertFalse(state.isPaymentCollectionDialogOpen)
+        assertEquals(count, wire.details)
+        vm.searchCustomers("Nour")
+        vm.searchSuppliers("Nour")
+        advanceUntilIdle()
+        vm.assignCustomerToSale(vm.uiState.value.customerSearchResults!!.single())
+        vm.selectSupplierForDetail(vm.uiState.value.supplierSearchResults!!.single())
+        advanceUntilIdle()
+        assertEquals(partyId, vm.uiState.value.selectedCustomer?.id)
+        assertEquals(partyId, vm.uiState.value.selectedSupplierForDetail?.id)
     }
 
     @Test

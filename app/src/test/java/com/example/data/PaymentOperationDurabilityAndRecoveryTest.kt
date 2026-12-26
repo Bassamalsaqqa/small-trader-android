@@ -1113,9 +1113,9 @@ class PaymentOperationDurabilityAndRecoveryTest {
                         """{"id":"R-23","${party}_id":"$id","amount":"80.00","currency":"ILS","allocations":[],$old}""")
                 }
                 if (request.path.endsWith("/${party}s/$id")) {
-                    details.incrementAndGet()
+                    val subsequentRead = details.incrementAndGet() > 1
                     val fields = when {
-                        hidden -> """"balance":null,"balance_owed":null,"advances":null"""
+                        hidden || subsequentRead -> """"balance":null,"balance_owed":null,"advances":null"""
                         supplier -> """"balance_owed":"187.25","advances":"7.25""""
                         else -> """"balance":"180.00""""
                     }
@@ -1224,6 +1224,30 @@ class PaymentOperationDurabilityAndRecoveryTest {
             assertTrue(ar.contains("غير مخصصة"))
             assertTrue(en.contains(if (hidden) "Balance unavailable" else "180.00"))
             assertTrue(ar.contains(if (hidden) "الرصيد غير متاح" else "180.00"))
+            if (change == DirectChange.OFF_PAGE_AMOUNT) {
+                // Feedback has already been rendered. Redact, then turn the page before Main.
+                runBlocking {
+                    if (supplier) {
+                        repo.getSupplierDetail(id).getOrThrow()
+                        repo.refreshSuppliers().getOrThrow()
+                    } else {
+                        repo.getCustomerDetail(id).getOrThrow()
+                        repo.refreshCustomers().getOrThrow()
+                    }
+                }
+                drain()
+                val redacted = vm.uiState.value
+                if (supplier) {
+                    assertNull(requireNotNull(redacted.selectedSupplierForDetail).balanceOwedExact)
+                    assertNull(requireNotNull(redacted.selectedSupplierForDetail).advancesExact)
+                    assertNull(redacted.supplierFeedback)
+                } else {
+                    assertNull(requireNotNull(redacted.selectedCustomerForDetail).balanceExact)
+                    assertNull(redacted.lastCustomerPaymentMessageEn)
+                    assertNull(redacted.lastCustomerPaymentMessageAr)
+                }
+                assertEquals(1, posts.get())
+            }
         } finally {
             vm.viewModelScope.cancel()
             drain()
@@ -1734,31 +1758,109 @@ class PaymentOperationDurabilityAndRecoveryTest {
     }
 
     @Test
-    fun quickPayUsesTheSelectedSearchResultWhileTheDirectoryStillHasAnOlderAmount() {
-        server!!.dispatcher = object : Dispatcher() {
-            override fun dispatch(request: RecordedRequest) = MockResponse().setResponseCode(404).setBody("{}")
-        }
-        val db = OutboxDatabase.buildDatabase(context, dbFile.absolutePath, allowMainThreadQueries = true)
-        try {
-            val repo = newRepo(RoomMerchantCommandStore(db, cryptoEngine))
-            val stale = Supplier(supplierA.value, "مورد", "Supplier", balanceOwedExact = BigDecimal("120"))
-            val field = ProductionTraderRepository::class.java.getDeclaredField("_suppliersFlow")
-            field.isAccessible = true
-            @Suppress("UNCHECKED_CAST")
-            val directory = field.get(repo) as kotlinx.coroutines.flow.MutableStateFlow<List<Supplier>>
-            directory.value = listOf(stale)
-            val vm = TraderViewModel(repo)
-            composeTestRule.setContent { com.example.SmallTraderApp(vm) }
-            composeTestRule.waitUntil(5_000) {
-                org.robolectric.shadows.ShadowLooper.idleMainLooper()
-                vm.uiState.value.suppliers.any { it.id == stale.id }
+    fun quickPayUsesTheSelectedSearchResultWhileTheDirectoryStillHasAnOlderAmount() =
+        quickPayAfterRead(QuickPayRead.SEARCH)
+
+    @Test
+    fun quickPayStaleTapUsesTheRefreshedPayableWhenDetailFails() =
+        quickPayAfterRead(QuickPayRead.REFRESH)
+
+    @Test
+    fun quickPayStaleTapCannotRestoreARedactedPayable() =
+        quickPayAfterRead(QuickPayRead.REDACTED)
+
+    @Test
+    fun quickPayStaleTapCannotOpenADeniedSupplier() =
+        quickPayAfterRead(QuickPayRead.DENIED)
+
+    private enum class QuickPayRead { SEARCH, REFRESH, REDACTED, DENIED }
+
+    private fun quickPayAfterRead(read: QuickPayRead) {
+        val id = supplierA.value
+        var details = 0
+        var refreshed = false
+        val transport = object : ReadClientTransport {
+            override fun execute(request: TransportRequest): TransportResponse {
+                if (request.path.endsWith("/suppliers/$id")) {
+                    details++
+                    return TransportResponse(503, body = "{}")
+                }
+                if (!request.path.endsWith("/suppliers")) return TransportResponse(404, body = "{}")
+                if (refreshed && read == QuickPayRead.DENIED) return TransportResponse(403, body =
+                    """{"error":{"code":"FORBIDDEN","message":"Denied"}}""")
+                val fields = when {
+                    refreshed && read == QuickPayRead.REDACTED -> """"balance_owed":null,"advances":null"""
+                    refreshed || request.queryParams["search"] == "Supplier" -> """"balance_owed":"20.00","advances":"0.00""""
+                    else -> """"balance_owed":"120.00","advances":"0.00""""
+                }
+                return TransportResponse(200, body =
+                    """{"company_id":"${companyA.value}","has_more":false,"suppliers":[{"id":"$id","name":"Supplier","currency":"ILS",$fields}]}""")
             }
-            composeTestRule.runOnIdle { vm.openSupplierPayment(stale.copy(balanceOwedExact = BigDecimal("20"))) }
+        }
+        val repo = ProductionTraderRepository.forTesting(
+            apiClient = MobileMerchantApiClient(transport, baseOrigin) { validToken },
+            companyId = companyA, actorId = actorA, deviceId = deviceA,
+            permissions = ownerSession.permissions.orEmpty(), authScopeProvider = { validScope },
+            ioDispatcher = Dispatchers.Unconfined
+        )
+        val vm = TraderViewModel(repo)
+        try {
+            composeTestRule.setContent { com.example.SmallTraderApp(vm) }
+            composeTestRule.runOnIdle { vm.openMerchantAction(com.example.ui.navigation.MerchantAction.PAY) }
+            val option = composeTestRule.onNodeWithTag("quick_party_option_$id")
+            option.assertIsDisplayed()
+            val captured = vm.uiState.value.suppliers.single()
+            assertEquals(BigDecimal("120.00"), captured.netBalanceExact)
+            if (read == QuickPayRead.SEARCH) {
+                composeTestRule.onNodeWithTag("quick_party_search_input").performTextInput("Supplier")
+                composeTestRule.waitUntil(5_000) {
+                    org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(300, TimeUnit.MILLISECONDS)
+                    vm.uiState.value.supplierSearchResults != null
+                }
+                val hit = requireNotNull(vm.uiState.value.supplierSearchResults).single()
+                assertEquals(BigDecimal("20.00"), hit.netBalanceExact)
+                assertEquals(hit, repo.getSuppliers().single())
+                option.performClick()
+            } else {
+                refreshed = true
+                val result = runBlocking { repo.refreshSuppliers() }
+                composeTestRule.waitForIdle()
+                if (read == QuickPayRead.DENIED) {
+                    assertTrue(result.isFailure)
+                    assertTrue(repo.supplierDirectoryAccess.value.denied)
+                    composeTestRule.runOnIdle { vm.openSupplierPayment(captured) }
+                    assertNull(vm.uiState.value.selectedSupplierForDetail)
+                    assertEquals(0, details)
+                    composeTestRule.onNodeWithTag("supplier_pay_amount_input").assertDoesNotExist()
+                    return
+                }
+                result.getOrThrow()
+                val current = repo.getSuppliers().single()
+                assertEquals(current, vm.uiState.value.suppliers.single())
+                assertEquals(0L, repo.supplierDirectoryAccess.value.revision)
+                assertNull(vm.uiState.value.supplierSearchResults)
+                assertNull(vm.uiState.value.selectedSupplierForDetail)
+                assertEquals(if (read == QuickPayRead.REDACTED) null else BigDecimal("20.00"), current.netBalanceExact)
+                // Reproduce the old row callback after both directory observers have caught up.
+                composeTestRule.runOnIdle { vm.openSupplierPayment(captured) }
+            }
             composeTestRule.waitForIdle()
-            composeTestRule.onNodeWithTag("supplier_pay_amount_input").performScrollTo().assertTextContains("20.00")
-            assertEquals(BigDecimal("20"), vm.uiState.value.selectedSupplierForDetail?.netBalanceExact)
+            assertEquals(1, details)
+            val selected = requireNotNull(vm.uiState.value.selectedSupplierForDetail)
+            assertEquals(id, selected.id)
+            val field = composeTestRule.onNodeWithTag("supplier_pay_amount_input").performScrollTo()
+            if (read == QuickPayRead.REDACTED) {
+                assertNull(selected.balanceOwedExact)
+                assertNull(selected.advancesExact)
+                field.assertTextContains("")
+                composeTestRule.onNodeWithTag("confirm_supplier_payment_button").assertIsNotEnabled()
+            } else {
+                assertEquals(BigDecimal("20.00"), selected.netBalanceExact)
+                field.assertTextContains("20.00")
+            }
         } finally {
-            db.close()
+            vm.viewModelScope.cancel()
+            repo.close()
         }
     }
 
