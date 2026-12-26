@@ -131,7 +131,7 @@ object MerchantReadAdapter {
                 ?: authoritativePaid,
             changeReturnedExact = localMatch?.takeIf { it.hasLocalTenderDetails }?.changeReturnedExact ?: BigDecimal.ZERO,
             customerId = serverItem.customerId.value,
-            customerNote = serverItem.customerName?.takeIf { it.isNotBlank() } ?: localMatch?.customerNote.orEmpty(),
+            customerNote = serverItem.customerName?.takeIf { it.isNotBlank() }.orEmpty(),
             cashierNameAr = localMatch?.cashierNameAr ?: "",
             cashierNameEn = localMatch?.cashierNameEn ?: "",
             isPaidInFull = serverItem.isPaidInFull,

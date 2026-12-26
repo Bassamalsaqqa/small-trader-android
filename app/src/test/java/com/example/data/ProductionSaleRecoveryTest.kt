@@ -411,6 +411,84 @@ class ProductionSaleRecoveryTest {
     }
 
     @Test
+    fun confirmedHistoryKeepsTenderButNeverInheritsTheCheckoutNoteAcrossRestart() = withFixture { server, file ->
+        val event = ClientUuid.random().value
+        val party = id('K').value
+        val note = "Tariq • pickup"
+        val unnamed = """
+            {"company_id":"${company.value}","count":1,"has_more":false,"next_cursor":null,"invoices":[{
+              "id":"${invoice.value}","invoice_number":"INV-100","status":"posted","customer_id":"$party",
+              "customer_name":null,"date":"2026-11-25","created_at":"2026-11-25T08:00:00Z",
+              "subtotal":"10.00","discount":"0.00","tax":"0.00","total":"10.00","paid":"10.00",
+              "returned":"0.00","remaining":"0.00","total_exact":"10.000000","paid_exact":"10.000000",
+              "returned_exact":"0.000000","remaining_exact":"0.000000","currency":"JOD",
+              "currency_minor_units":2,"payment_status":"PAID_CASH"
+            }]}
+        """.trimIndent()
+        fun read(repo: ProductionTraderRepository): List<InvoiceRecord> {
+            server.enqueue(json(unnamed))
+            val rows = runBlocking { repo.refreshInvoices().getOrThrow() }
+            assertEquals("GET", take(server).method)
+            return rows
+        }
+
+        val digest = withDatabase(file) { db ->
+            val repo = repository(server, outbox(db), grants = saleGrants + setOf("sales.invoice.view", "customers.view"))
+            try {
+                server.enqueue(json(catalog(null, "10.00")))
+                runBlocking { repo.refreshProducts().getOrThrow() }
+                take(server)
+                val item = repo.getProducts().single().copy(taxRateExact = BigDecimal.ZERO, taxRateId = null)
+                val sale = InvoiceRecord(
+                    id = event, invoiceNumber = 1, timestamp = "2026-11-25T08:00:00Z", clientEventId = event,
+                    customerId = party, customerNote = note, cashierNameAr = "Owner", cashierNameEn = "Owner",
+                    items = listOf(BasketItem(item, 1)), subtotalExact = BigDecimal.TEN, discountExact = BigDecimal.ZERO,
+                    netTotalExact = BigDecimal.TEN, cashReceivedExact = BigDecimal("20.00"), changeReturnedExact = BigDecimal("10.00")
+                )
+                server.enqueue(json(status(event)))
+                server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST))
+                val held = runBlocking { repo.recordSale(sale).getOrThrow() }
+                assertEquals("GET", take(server).method)
+                assertEquals("POST", take(server).method)
+                assertEquals("unknown_ack", held.outboxStatus)
+                // An unlinked server row must not consume the pending cashier evidence.
+                assertEquals(held, read(repo).single { it.clientEventId == event })
+                val retained = requireNotNull(held.salePayloadDigest)
+                server.enqueue(json(status(event, retained)))
+                val checkout = runBlocking { repo.checkHeldSaleStatus(event).getOrThrow() }
+                assertEquals("GET", take(server).method)
+                assertEquals("CONFIRMED", checkout.outboxStatus)
+                assertEquals(note, checkout.customerNote)
+
+                val posted = read(repo).single()
+                assertEquals(invoice.value, posted.serverInvoiceUlid)
+                assertEquals(event, posted.clientEventId)
+                assertEquals(retained, posted.salePayloadDigest)
+                assertEquals(payment.value, posted.serverPaymentUlid)
+                assertEquals(party, posted.customerId)
+                assertEquals(BigDecimal("10.000000"), posted.serverPaidExact)
+                assertEquals(sale.items, posted.items)
+                assertTrue(posted.hasLocalTenderDetails)
+                assertEquals(sale.cashReceivedExact, posted.cashReceivedExact)
+                assertEquals(sale.changeReturnedExact, posted.changeReturnedExact)
+                assertEquals("", posted.customerNote)
+                retained
+            } finally { repo.close() }
+        }
+
+        withDatabase(file) { db ->
+            val repo = repository(server, outbox(db), grants = setOf("sales.invoice.view"))
+            try {
+                val reopened = read(repo).single()
+                assertEquals(event, reopened.clientEventId)
+                assertEquals(digest, reopened.salePayloadDigest)
+                assertEquals("", reopened.customerNote)
+                assertFalse(reopened.hasLocalTenderDetails)
+            } finally { repo.close() }
+        }
+    }
+
+    @Test
     fun lostAcknowledgementRestoresSameSaleAndRequiresVerifiedGet() = withFixture { server, file ->
         val (eventId, digest, statusPath) = withDatabase(file) { db ->
             val outbox = outbox(db)

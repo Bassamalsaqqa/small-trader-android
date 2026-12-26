@@ -21,6 +21,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.onNodeWithText
 import com.example.data.CurrentAuthScope
@@ -540,6 +541,76 @@ class InvoiceDraftPresentationTest {
                 .assertTextEquals("Couldn’t copy or share. Check that you’re signed in and reopen the document.")
             assertNull(org.robolectric.Shadows.shadowOf(app).nextStartedActivity)
             assertEquals("unchanged", clipboard.primaryClip!!.getItemAt(0).text.toString())
+        }
+    }
+
+    @Test
+    fun voidHistorySearchUsesOnlyTheServerCustomerSnapshot() {
+        val sale = item("12.346", "void").copy(customerName = null)
+        val checkout = MerchantReadAdapter.toDomainInvoiceRecord(item("12.346", "posted")).copy(
+            customerNote = "Tariq • pickup", clientEventId = "local-event", serverPaymentStatus = null
+        )
+        val unnamed = MerchantReadAdapter.toDomainInvoiceRecord(sale, checkout)
+        val named = MerchantReadAdapter.toDomainInvoiceRecord(sale.copy(customerName = "Original buyer"), checkout)
+        val seed = TraderUiState()
+        val state = mutableStateOf(seed.copy(
+            currentSession = seed.currentSession.copy(isDemoSession = false, permissions = setOf("sales.invoice.view")),
+            readStatus = mapOf(TraderScreen.INVOICES_HISTORY to ReadStatus.READY), invoices = listOf(unnamed)
+        ))
+        compose.setContent {
+            SmallTraderTheme(isRtl = state.value.language == AppLanguage.AR) {
+                InvoicesHistoryScreen(state.value, {}, {})
+            }
+        }
+        val search = compose.onNodeWithTag("invoice_search_input")
+        for (lang in listOf(AppLanguage.EN, AppLanguage.AR)) {
+            compose.runOnIdle { state.value = state.value.copy(language = lang, invoices = listOf(unnamed)) }
+            search.performTextReplacement("INV-801")
+            compose.onNodeWithTag("recent_invoice_801").assertExists()
+            for (query in listOf("Tariq", "pickup")) {
+                search.performTextReplacement(query)
+                compose.onNodeWithText(lang.tr("لا تطابق في الفواتير المحمّلة.", "No match in loaded invoices.")).assertExists()
+                compose.onNodeWithTag("recent_invoice_801").assertDoesNotExist()
+            }
+            compose.runOnIdle { state.value = state.value.copy(invoices = listOf(named)) }
+            search.performTextReplacement("original")
+            compose.onNodeWithText("Original buyer").assertExists()
+        }
+    }
+
+    @Test
+    fun postedReviewAndExportNeverSubstituteCheckoutNotesForMissingNames() {
+        val sale = item("12.346", "posted").copy(customerName = null)
+        val checkout = MerchantReadAdapter.toDomainInvoiceRecord(sale).copy(
+            customerNote = "Tariq • pickup", clientEventId = "local-event", serverPaymentStatus = null
+        )
+        val summary = MerchantReadAdapter.toDomainInvoiceRecord(sale, checkout)
+        val named = MerchantReadAdapter.toDomainInvoiceRecord(sale.copy(customerName = "Original buyer"), checkout)
+        assertEquals("Original buyer", named.customerNote)
+        val line = SalesInvoiceDetailLine(ServerUlid("01JCV8X9M2NQW3TYZ4R5S67804"), null,
+            "Coffee", "box", BigDecimal.ONE, sale.total, sale.total, BigDecimal.ZERO, BigDecimal.ZERO)
+        val detail = MerchantReadAdapter.toLiveInvoiceRecord(detailResponse(sale, settled = false, lines = listOf(line)), checkout)
+        assertNull(detail.customerName)
+        assertNull(MerchantReadAdapter.toLiveInvoiceRecord(sale, checkout).customerName)
+        val seed = TraderUiState()
+        val reviewed = seed.copy(activeReceipt = summary, currentScreen = TraderScreen.RECEIPT,
+            currentSession = seed.currentSession.copy(isDemoSession = false, permissions = setOf("sales.invoice.view")))
+        assertNotNull(reviewed.receiptExportBlock())
+        assertNull(reviewed.copy(selectedInvoiceDetail = detail).receiptExportBlock())
+        for (lang in listOf(AppLanguage.EN, AppLanguage.AR)) {
+            fun paper(row: InvoiceRecord, loaded: LiveInvoiceRecord?) =
+                com.example.ui.screens.ReviewedReceipt(row, loaded, seed.businessInfo, lang, false)
+            val preview = paper(summary, null)
+            assertEquals("", preview.customer)
+            assertEquals("", MerchantReadAdapter.toDomainInvoiceRecord(sale, named).customerNote)
+            assertTrue(preview.text.contains(sale.invoiceNumber))
+            val posted = paper(checkout, detail)
+            assertEquals("", posted.customer)
+            assertTrue(posted.text.contains("Coffee"))
+            for (text in listOf(preview.text, posted.text)) {
+                assertFalse(text.contains("Tariq") || text.contains("pickup"))
+            }
+            assertTrue(paper(summary, detail.copy(customerName = "Original buyer")).text.contains("Original buyer"))
         }
     }
 
