@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.mobile.client.MobileMerchantApiClient
 import com.example.data.mobile.contract.ClientUuid
+import com.example.data.mobile.contract.PayloadDigest
+import com.example.data.mobile.readclient.BootstrapUnit
 import com.example.data.mobile.contract.ServerUlid
 import com.example.data.mobile.outbox.CommandStatus
 import com.example.data.mobile.outbox.MerchantCommandStore
@@ -174,6 +176,106 @@ class DurableCommandConcurrencyAndAdmissionTest {
             block(db)
         } finally {
             db.close()
+        }
+    }
+
+    @Test
+    fun lostProductRejectionRequiresExactProofAcrossRestartsAndRetiresOnlyThatRequest() = runBlocking {
+        val unit = BootstrapUnit(actorId, "kg", "Kilogram", "kg", true, 3)
+        val original = CatalogCreation("زيت", "Oil", "0023", unit.id, BigDecimal("12.35"), null)
+        val wire = ProductionTraderRepositoryReadWireTest.QueueMockTransport()
+        var active = validScope
+        var changeScope = false
+        val transport = object : ReadClientTransport {
+            override fun execute(request: TransportRequest) = wire.execute(request).also {
+                if (changeScope) active = validScope.copy(generation = validScope.generation + 1)
+            }
+        }
+        fun repo(db: OutboxDatabase) = ProductionTraderRepository.forTesting(
+            MobileMerchantApiClient(transport, "https://api.example.com") { validToken }, companyId, actorId, deviceId,
+            commandStore = RoomMerchantCommandStore(db, cryptoEngine), authScopeProvider = { active },
+            permissions = setOf("inventory.product.manage"), bootstrapUnits = listOf(unit)
+        )
+        withDatabase { db ->
+            val first = repo(db)
+            try {
+                wire.defaultResponse = TransportResponse(503, body = "{}")
+                assertTrue(runCatching { first.createCatalogProduct(original) }.isFailure)
+            } finally { first.close() }
+        }
+        val sent = wire.requests.single()
+        val key = sent.headers.getValue("Idempotency-Key")
+        assertNull(sent.headers["X-Product-Create-Recovery"])
+        val hash = PayloadDigest.fromUtf8String(checkNotNull(sent.body)).hexString
+        val proof = TransportResponse(422, mapOf("Idempotency-Key" to key), """
+            {"error":{"code":"PRODUCT_CREATE_REJECTED","message":"Product creation was rejected.","details":{
+             "version":"v1","command_type":"product_create","status":"rejected","company_id":"${companyId.value}",
+             "idempotency_key":"$key","request_sha256":"$hash"}}}
+        """.trimIndent())
+        val oldServer = """{"error":{"code":"VALIDATION_FAILED","message":"Duplicate barcode"}}"""
+        withDatabase { db ->
+            val next = repo(db)
+            try {
+                val saved = checkNotNull(next.pendingCatalogCreation())
+                assertEquals(original.copy(pendingKey = key), saved)
+                for (bad in listOf(
+                    proof.copy(body = oldServer), proof.copy(statusCode = 404), proof.copy(statusCode = 409),
+                    proof.copy(statusCode = 403), proof.copy(statusCode = 401), proof.copy(headers = emptyMap()),
+                    proof.copy(headers = mapOf("X-Idempotency-Key" to key)),
+                    proof.copy(headers = mapOf("Idempotency-Key" to "wrong")),
+                    proof.copy(headers = proof.headers + ("X-Company-Id" to actorId.value)),
+                    proof.copy(body = proof.body.replace(companyId.value, actorId.value)),
+                    proof.copy(body = proof.body.replace(key, "wrong")),
+                    proof.copy(body = proof.body.replace(hash, hash.uppercase())),
+                    proof.copy(body = proof.body.replace("request_sha256", "missing")),
+                    proof.copy(body = proof.body.replace("product_create", "other")),
+                    proof.copy(body = proof.body.replace("\"rejected\"", "\"unknown\"")),
+                    proof.copy(body = proof.body.replace("\"v1\"", "1")),
+                    proof.copy(body = proof.body.replace("PRODUCT_CREATE_REJECTED", "VALIDATION_FAILED"))
+                )) {
+                    wire.defaultResponse = bad
+                    val before = wire.requests.size
+                    assertTrue(runCatching { next.createCatalogProduct(saved) }.isFailure)
+                    assertEquals(before + 1, wire.requests.size)
+                    assertEquals(saved, next.pendingCatalogCreation())
+                    assertEquals(sent.body, wire.requests.last().body)
+                    assertEquals(key, wire.requests.last().headers["Idempotency-Key"])
+                    assertEquals("v1", wire.requests.last().headers["X-Product-Create-Recovery"])
+                }
+                // A valid reply arriving after a staff change must not unlock this workspace.
+                wire.defaultResponse = proof
+                changeScope = true
+                assertTrue(runCatching { next.createCatalogProduct(saved) }.exceptionOrNull() is SecurityException)
+                assertEquals(CommandStatus.SUBMITTED, next.commandStore.findCommand(
+                    companyId.value, actorId.value, deviceId.value, key)?.status)
+                changeScope = false
+            } finally { next.close() }
+        }
+        withDatabase { db ->
+            val next = repo(db)
+            try {
+                val saved = checkNotNull(next.pendingCatalogCreation())
+                val store = next.commandStore
+                fun command() = checkNotNull(store.findCommand(companyId.value, actorId.value, deviceId.value, key))
+                val stale = command()
+                assertNull(store.transitionProductRecovery(stale.copy(actorId = companyId.value), CommandStatus.FAILED))
+                assertNull(store.transitionProductRecovery(stale.copy(payloadDigest = "wrong"), CommandStatus.FAILED))
+                assertNull(store.transitionProductRecovery(stale.copy(updatedAt = stale.updatedAt - 1), CommandStatus.FAILED))
+                wire.defaultResponse = proof
+                assertTrue(runCatching { next.createCatalogProduct(saved) }.isFailure)
+                assertEquals(CommandStatus.FAILED, command().status)
+                assertNull(next.pendingCatalogCreation())
+                val before = wire.requests.size
+                assertTrue(runCatching { next.createCatalogProduct(saved) }.isFailure)
+                assertEquals(before, wire.requests.size)
+                wire.defaultResponse = TransportResponse(201, body =
+                    """{"id":"${actorId.value}","sku":"M-12","price_ils":"12.35","stock_count":"0.0000"}""")
+                next.createCatalogProduct(original.copy(barcode = "0024"))
+                assertNotEquals(key, wire.requests.last().headers.getValue("Idempotency-Key"))
+                assertNull(wire.requests.last().headers["X-Product-Create-Recovery"])
+                assertNull(next.pendingCatalogCreation())
+                assertNull(store.transitionProductRecovery(stale, CommandStatus.SUBMITTED))
+            } finally { next.close() }
         }
     }
 

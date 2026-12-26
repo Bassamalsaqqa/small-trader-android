@@ -24,6 +24,7 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import com.example.data.CatalogCreation
 import com.example.data.mobile.readclient.BootstrapUnit
 import com.example.viewmodel.CatalogEntry
+import com.example.viewmodel.CatalogSaveResult
 import com.example.ui.screens.CreateCatalogProductDialog
 import com.example.data.OfflineDemoTraderRepository
 import com.example.data.SampleCatalog
@@ -284,6 +285,42 @@ class LiveSurfacesIntegrationUiTest {
         composeTestRule.onNodeWithTag("home_quick_custom_item_button").assertDoesNotExist()
         for (value in listOf("999.99", "876.54", "765.43", "654.32")) {
             composeTestRule.onNodeWithText(value, substring = true).assertDoesNotExist()
+        }
+    }
+
+    @Test
+    fun rejectedProductKeepsValuesAndAllowsSelectingTheOnlyRemainingUnit() {
+        val owner = TraderUiState().currentSession.copy(isDemoSession = false, permissions = setOf("inventory.product.manage"))
+        val original = CatalogCreation("زيتون", "Olives", "00540",
+            ServerUlid.parse("01JCV8X9M2NQW3TYZ4R5S6789P"), BigDecimal("17.95"), null, pendingKey = "original")
+        val unit = BootstrapUnit(ServerUlid.parse("01JCV8X9M2NQW3TYZ4R5S6789Q"), "kg", "Kilogram", "kg", true, 3)
+        var saved: CatalogCreation? = original
+        val submitted = mutableListOf<CatalogCreation>()
+        val lang = mutableStateOf(AppLanguage.EN)
+        composeTestRule.setContent {
+            SmallTraderTheme(isRtl = lang.value.isRtl) {
+                CreateCatalogProductDialog(lang.value, owner, "ILS", listOf(unit), false, { saved },
+                    { input, finish ->
+                        submitted.add(input)
+                        saved = null
+                        finish(CatalogSaveResult.REJECTED)
+                    }, CatalogEntry(), {}, {})
+            }
+        }
+        composeTestRule.onNodeWithTag("catalog_create_unit").assertIsNotEnabled()
+        composeTestRule.onNodeWithTag("catalog_create_confirm").performClick()
+        composeTestRule.onNodeWithText("Product wasn’t created", substring = true).assertExists()
+        composeTestRule.onNodeWithTag("catalog_create_name").assertTextContains("Olives")
+        composeTestRule.runOnIdle { lang.value = AppLanguage.AR }
+        composeTestRule.onNodeWithText("لم يُحفظ الصنف", substring = true).assertExists()
+        composeTestRule.onNodeWithTag("catalog_create_name").assertTextContains("زيتون")
+        composeTestRule.onNodeWithTag("catalog_create_price").assertTextContains("17.95")
+        composeTestRule.onNodeWithTag("catalog_create_unit").performScrollTo().performClick()
+        composeTestRule.onNodeWithText("Kilogram", substring = true).performClick()
+        composeTestRule.onNodeWithTag("catalog_create_barcode").performScrollTo().assertTextContains("00540").performTextReplacement("00541")
+        composeTestRule.onNodeWithTag("catalog_create_confirm").performClick()
+        composeTestRule.runOnIdle {
+            assertEquals(listOf(original, original.copy(unitId = unit.id, barcode = "00541", pendingKey = null)), submitted)
         }
     }
 

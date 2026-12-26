@@ -59,7 +59,7 @@ import java.util.concurrent.atomic.AtomicInteger
  *    - All requests verified against [EndpointSecurity.validateMethodAndPath] before opening a connection.
  *    - GET requests with a request body are strictly rejected before connection establishment.
  * 4. Controlled Headers:
- *    - Only 'Accept', 'Content-Type', and validated 'Authorization' (Bearer token) are permitted. Arbitrary headers are rejected.
+ *    - Allow only JSON, bearer authorization, idempotency and the scoped product recovery header.
  *    - Exact allowed MIME types enforced (no 'contains' matching).
  *    - Case-insensitive duplicate headers are strictly rejected.
  *    - Authorization exact raw value validated without trim and dispatched same bytes (rejecting leading/trailing whitespace and CRLF).
@@ -159,6 +159,7 @@ class OkHttpTransport(
         var contentTypeCount = 0
         var authCount = 0
         var idempotencyCount = 0
+        var productRecovery = false
         var validatedAuthHeader: String? = null
         var validatedIdempotencyHeader: String? = null
 
@@ -221,6 +222,14 @@ class OkHttpTransport(
                     }
                     validatedAuthHeader = value
                 }
+                name.equals("X-Product-Create-Recovery", ignoreCase = true) -> {
+                    if (productRecovery || value != "v1" || request.method != HttpMethod.POST ||
+                        !request.path.endsWith("/products") || '?' in request.path ||
+                        request.queryParams.isNotEmpty() || request.body.isNullOrBlank()
+                    ) throw HttpTransportException(HttpTransportException.CATEGORY_SECURITY_VIOLATION,
+                        "Invalid product recovery header")
+                    productRecovery = true
+                }
                 name.equals("Idempotency-Key", ignoreCase = true) -> {
                     idempotencyCount++
                     if (idempotencyCount > 1) {
@@ -244,6 +253,11 @@ class OkHttpTransport(
                     )
                 }
             }
+        }
+
+        if (productRecovery && (validatedIdempotencyHeader == null || validatedAuthHeader == null)) {
+            throw HttpTransportException(HttpTransportException.CATEGORY_SECURITY_VIOLATION,
+                "Product recovery requires authentication and idempotency")
         }
 
         // 4. Query Parameter Validation & Bounding
@@ -390,6 +404,8 @@ class OkHttpTransport(
         if (validatedIdempotencyHeader != null) {
             requestBuilder.header("Idempotency-Key", validatedIdempotencyHeader)
         }
+
+        if (productRecovery) requestBuilder.header("X-Product-Create-Recovery", "v1")
 
         val requestBody = when (request.method) {
             HttpMethod.GET -> null

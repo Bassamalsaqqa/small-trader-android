@@ -5,6 +5,7 @@ import com.example.model.CatalogDraft
 import com.example.data.mobile.contract.CanonicalJsonSerializer
 import com.example.data.mobile.contract.ClientUuid
 import com.example.data.mobile.contract.MoneyAmount
+import com.example.data.mobile.contract.PayloadDigest
 import com.example.data.mobile.contract.NonnegativeDecimalQuantity
 import com.example.data.mobile.contract.PositiveDecimalQuantity
 import com.example.data.mobile.contract.ServerUlid
@@ -324,8 +325,43 @@ class MobileMerchantApiClient(
         }
     }
 
-    internal fun createProduct(companyId: ServerUlid, body: String, key: String): Result<StrictJsonObject> =
-        execute(HttpMethod.POST, "/api/mobile/v1/companies/${companyId.value}/products", body = body, idempotencyKey = key)
+    internal class ProductCreationRejected : RuntimeException("Product creation was rejected.")
+
+    internal fun createProduct(companyId: ServerUlid, body: String, key: String, recovering: Boolean = false): Result<StrictJsonObject> {
+        val path = EndpointSecurity.productsPath(companyId)
+        if (!recovering) return execute(HttpMethod.POST, path, body = body, idempotencyKey = key)
+
+        // Ordinary validation errors (including replies from older servers) cannot resolve a lost reply.
+        val response = try {
+            transport.execute(TransportRequest(HttpMethod.POST, path, baseOrigin,
+                headers = authHeaders(key) + ("X-Product-Create-Recovery" to "v1"), body = body))
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            return Result.failure(IllegalStateException("Product creation unconfirmed", e))
+        }
+        if (response.statusCode == 200 || response.statusCode == 201) {
+            return runCatching { StrictJsonParser.parseObject(response.body) }
+        }
+        val verified = response.statusCode == 422 &&
+            response.headers.entries.singleOrNull { it.key.equals("Idempotency-Key", true) }?.value == key &&
+            !response.hasReceiptConflict(key, companyId.value) &&
+            isJsonMediaType(headerIgnoreCase(response.headers, "Content-Type")) &&
+            runCatching {
+                val root = StrictJsonParser.parseObject(response.body)
+                val error = ReadClientErrorResponse.fromStrictJson(root)
+                error.code == "PRODUCT_CREATE_REJECTED" && error.message == "Product creation was rejected." &&
+                    "conflict_evidence" !in root.require("error").asObject().properties &&
+                    error.details == StrictJsonObject(mapOf(
+                        "version" to StrictJsonString("v1"),
+                        "command_type" to StrictJsonString("product_create"),
+                        "status" to StrictJsonString("rejected"),
+                        "company_id" to StrictJsonString(companyId.value),
+                        "idempotency_key" to StrictJsonString(key),
+                        "request_sha256" to StrictJsonString(PayloadDigest.fromUtf8String(body).hexString)
+                    ))
+            }.getOrDefault(false)
+        return Result.failure(if (verified) ProductCreationRejected() else IllegalStateException("Product creation unconfirmed"))
+    }
 
     fun changeSalePrice(
         companyId: ServerUlid,

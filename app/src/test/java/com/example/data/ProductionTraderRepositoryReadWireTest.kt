@@ -250,13 +250,14 @@ class ProductionTraderRepositoryReadWireTest {
         // The original unit has since been retired. Only the original command may be retried.
         val next = createRepository(wire, 3L, grants, commands = store, units = listOf(kg)).first
         try {
-            assertEquals(draft, next.pendingCatalogCreation())
-            assertTrue(runCatching { next.createCatalogProduct(draft.copy(nameAr = "مختلف")) }.isFailure)
+            val restored = checkNotNull(next.pendingCatalogCreation())
+            assertEquals(draft.copy(pendingKey = wire.requests.single().headers.getValue("Idempotency-Key")), restored)
+            assertTrue(runCatching { next.createCatalogProduct(restored.copy(nameAr = "مختلف")) }.isFailure)
             assertEquals(1, wire.requests.size)
             wire.responseQueue += TransportResponse(201, body =
                 """{"id":"${productId.value}","name":"Oil","sku":"M-32","price_ils":"19.90","stock_count":"0.0000"}""")
             wire.defaultResponse = TransportResponse(503, body = "{}")
-            val created = next.createCatalogProduct(draft)
+            val created = next.createCatalogProduct(restored)
             assertEquals(productId, created.id)
             assertFalse(created.inCatalog)
             assertTrue(next.getProducts().isEmpty())
@@ -264,7 +265,11 @@ class ProductionTraderRepositoryReadWireTest {
             assertEquals(2, requests.size)
             assertEquals(requests[0].headers.getValue("Idempotency-Key"), requests[1].headers.getValue("Idempotency-Key"))
             assertEquals(requests[0].body, requests[1].body)
+            assertNull(requests[0].headers["X-Product-Create-Recovery"])
+            assertEquals("v1", requests[1].headers["X-Product-Create-Recovery"])
             assertNull(next.pendingCatalogCreation())
+            assertTrue(runCatching { next.createCatalogProduct(restored) }.isFailure)
+            assertEquals(2, wire.requests.count { it.method == HttpMethod.POST })
         } finally { next.close() }
     }
 

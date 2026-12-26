@@ -16,6 +16,7 @@ import com.example.data.SampleCatalog
 import com.example.data.PartyPage
 import com.example.data.TraderRepository
 import com.example.data.CatalogCreation
+import com.example.data.mobile.client.MobileMerchantApiClient
 import com.example.data.ProductionTraderRepository
 import com.example.model.CatalogDraft
 import com.example.model.ProductEditSnapshot
@@ -2311,13 +2312,13 @@ class TraderViewModel(
         return draft
     }
 
-    internal fun createCatalogProduct(input: CatalogCreation, onComplete: (Boolean) -> Unit) {
+    internal fun createCatalogProduct(input: CatalogCreation, onComplete: (CatalogSaveResult) -> Unit) {
         val state = _uiState.value
         val live = productionRepository
         if (live == null || !ensureActiveScope() || state.isNetworkOffline ||
             !state.isCustomItemDialogOpen || !state.currentSession.canEditProducts() ||
             (input.cost != null && !state.currentSession.canViewCost()) || !acquireActionLock()) {
-            onComplete(false)
+            onComplete(CatalogSaveResult.UNCONFIRMED)
             return
         }
         viewModelScope.launch {
@@ -2331,11 +2332,15 @@ class TraderViewModel(
                     _uiState.update { it.copy(readStatus = it.readStatus - TraderScreen.PRODUCTS_CATALOG) }
                     showBanner("تم حفظ الصنف. حدّث دليل الأصناف لعرضه.", "Product saved. Refresh the catalog to see it.")
                 }
-                onComplete(true)
+                onComplete(CatalogSaveResult.SAVED)
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (_: Exception) {
-                if (ensureActiveScope() && _uiState.value.currentSession == state.currentSession) onComplete(false)
+            } catch (error: Exception) {
+                if (!ensureActiveScope() || _uiState.value.currentSession != state.currentSession) return@launch
+                if (error is MobileMerchantApiClient.ProductCreationRejected) {
+                    catalogEntry = CatalogEntry(input)
+                    onComplete(CatalogSaveResult.REJECTED)
+                } else onComplete(CatalogSaveResult.UNCONFIRMED)
             } finally {
                 releaseActionLock()
             }

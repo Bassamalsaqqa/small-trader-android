@@ -84,6 +84,7 @@ class PairedProductionSaleTest {
         assertTrue(runCatching { repo.createCatalogProduct(input) }.isFailure)
         val (sent, committed) = posts.single()
         assertEquals(201, committed.statusCode)
+        assertNull(sent.headers["X-Product-Create-Recovery"])
         assertEquals(input.bytes().decodeToString(), sent.body)
         val key = requireNotNull(sent.headers["Idempotency-Key"])
         val snapshot = input.validateReceipt(StrictJsonParser.parseObject(committed.body))
@@ -97,6 +98,7 @@ class PairedProductionSaleTest {
         assertEquals(2, posts.size)
         val (retry, replay) = posts.last()
         assertEquals(200, replay.statusCode)
+        assertEquals("v1", retry.headers["X-Product-Create-Recovery"])
         assertEquals(key, retry.headers["Idempotency-Key"])
         assertEquals(sent.body, retry.body)
         assertEquals("true", replay.headers.entries.single { it.key.equals("X-Idempotent-Replay", true) }.value)
@@ -107,6 +109,27 @@ class PairedProductionSaleTest {
         assertEquals(409, conflict.statusCode)
         assertEquals("IDEMPOTENCY_KEY_CONFLICT", StrictJsonParser.parseObject(conflict.body)
             .require("error").asObject().require("code").asString())
+
+        // Reuse the live barcode with a new command. Lose both the validation reply
+        // and the first recovery proof, then replay the same rejection from Account.
+        val duplicate = input.copy(nameEn = "Paired duplicate barcode")
+        assertTrue(runCatching { repo.createCatalogProduct(duplicate) }.isFailure)
+        val (original, invalid) = posts.last()
+        assertEquals(422, invalid.statusCode)
+        assertNull(original.headers["X-Product-Create-Recovery"])
+        val rejected = checkNotNull(repo.pendingCatalogCreation())
+        assertTrue(runCatching { repo.createCatalogProduct(rejected) }.isFailure)
+        assertEquals(rejected, repo.pendingCatalogCreation())
+        assertTrue(runCatching { repo.createCatalogProduct(rejected) }.exceptionOrNull() is MobileMerchantApiClient.ProductCreationRejected)
+        assertNull(repo.pendingCatalogCreation())
+        for ((request, response) in posts.takeLast(2)) {
+            assertEquals(original.body, request.body)
+            assertEquals(original.headers["Idempotency-Key"], request.headers["Idempotency-Key"])
+            assertEquals("v1", request.headers["X-Product-Create-Recovery"])
+            assertEquals(422, response.statusCode)
+            assertEquals("PRODUCT_CREATE_REJECTED", StrictJsonParser.parseObject(response.body)
+                .require("error").asObject().require("code").asString())
+        }
     }
 
     private fun qualifyCatalogReplay(
@@ -593,6 +616,9 @@ class PairedProductionSaleTest {
                     productPosts.add(request to response)
                     if (productPosts.size == 1 && response.statusCode == 201) {
                         throw HttpTransportException(HttpTransportException.CATEGORY_NETWORK_IO, "Dropped committed product reply")
+                    }
+                    if (response.statusCode == 422 && productPosts.count { it.second.statusCode == 422 } <= 2) {
+                        throw HttpTransportException(HttpTransportException.CATEGORY_NETWORK_IO, "Dropped product rejection")
                     }
                 }
                 if (request.method == HttpMethod.POST && request.path.endsWith("/grn")) {

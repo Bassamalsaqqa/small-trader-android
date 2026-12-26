@@ -329,6 +329,7 @@ class ProductionTraderRepository(
         reviewedReceipts: Set<String> = emptySet(),
         validateResponse: ((StrictJsonObject) -> Result<StrictJsonObject>)? = null,
         onLocalReplay: (() -> Unit)? = null,
+        reviewedProduct: MerchantCommandRecord? = null,
         postAction: suspend (key: String) -> Result<StrictJsonObject>
     ): Result<StrictJsonObject> {
         val scopeBefore = requireActiveScope()
@@ -360,6 +361,11 @@ class ProductionTraderRepository(
                 reviewedReceipts = reviewedReceipts
             )
 
+            if (commandType == CatalogCreation.TYPE) {
+                check(record.commandType == commandType && record.status != CommandStatus.FAILED)
+                if (reviewedProduct == null) check(record.status == CommandStatus.PENDING)
+                else check(reviewedProduct == record && reviewedProduct.updatedAt == record.updatedAt)
+            }
             // A retired purchase must never be claimed by a stale submitter.
             if ((singleGroup == "purchase" || commandType == "purchase.grn") && record.status == CommandStatus.FAILED) {
                 return Result.failure(IllegalStateException("Purchase operation is closed"))
@@ -397,14 +403,17 @@ class ProductionTraderRepository(
                 }
             }
 
-            if (record.status != CommandStatus.SUBMITTED) {
-                if (!commandStore.transitionStatus(scopeBefore.companyId.value, commandId, record.status, CommandStatus.SUBMITTED)) {
-                    return Result.failure(IllegalStateException("Command is already being submitted"))
-                }
+            val previouslySubmitted = record.status == CommandStatus.UNKNOWN_ACK || record.status == CommandStatus.SUBMITTED
+            val productClaim = if (commandType == CatalogCreation.TYPE && previouslySubmitted) {
+                checkNotNull(commandStore.transitionProductRecovery(record, CommandStatus.SUBMITTED))
             } else {
-                if (!commandStore.claimSubmittedCommand(scopeBefore.companyId.value, commandId, record.updatedAt)) {
-                    return Result.failure(IllegalStateException("Command is already being submitted"))
+                val claimed = if (record.status == CommandStatus.SUBMITTED) {
+                    commandStore.claimSubmittedCommand(scopeBefore.companyId.value, commandId, record.updatedAt)
+                } else {
+                    commandStore.transitionStatus(scopeBefore.companyId.value, commandId, record.status, CommandStatus.SUBMITTED)
                 }
+                if (!claimed) return Result.failure(IllegalStateException("Command is already being submitted"))
+                null
             }
 
             val postResult = try {
@@ -447,8 +456,11 @@ class ProductionTraderRepository(
             val err = postResult.exceptionOrNull()
             val errMsg = err?.message ?: "Command execution failed"
             val httpErr = err as? com.example.data.mobile.readclient.http.HttpTransportException
-            // A rejection of this retry cannot disprove an earlier committed attempt.
-            val previouslySubmitted = record.status == CommandStatus.UNKNOWN_ACK || record.status == CommandStatus.SUBMITTED
+            if (productClaim != null && err is MobileMerchantApiClient.ProductCreationRejected) {
+                checkNotNull(commandStore.transitionProductRecovery(productClaim, CommandStatus.FAILED))
+                return Result.failure(err)
+            }
+            // An ordinary rejection of this retry cannot disprove an earlier committed attempt.
             val isDefinitiveFailure = !previouslySubmitted && isValidatedAuthoritativeRejection(
                 err = httpErr,
                 expectedCompanyId = scopeAfter.companyId.value,
@@ -2153,6 +2165,7 @@ class ProductionTraderRepository(
         val record = commandStore.getActiveDraftRecord(companyId.value, actorId.value, deviceId.value, CatalogCreation.TYPE)
             ?: return@withContext null
         val draft = CatalogCreation.read(commandStore.decryptPayload(record), currentSession.canViewCost())
+            .copy(pendingKey = record.idempotencyKey)
         check(scope == requireActiveScope())
         draft
     }
@@ -2164,8 +2177,9 @@ class ProductionTraderRepository(
         val type = CatalogCreation.TYPE
         val bytes = input.bytes()
         val pending = commandStore.getActiveDraftRecord(companyId.value, actorId.value, deviceId.value, type)
+        check(input.pendingKey == pending?.idempotencyKey) { "Product request changed. Review it again." }
         if (pending != null) {
-            // An acknowledged retry must replay the reviewed command, even if the unit was later retired.
+            // Replay the reviewed command even if the unit was later retired.
             check(commandStore.decryptPayload(pending).contentEquals(bytes))
         } else {
             require(bootstrapUnits.any { it.id == input.unitId })
@@ -2173,9 +2187,11 @@ class ProductionTraderRepository(
         val key = pending?.idempotencyKey ?: UUID.randomUUID().toString()
         check(scope == requireActiveScope())
         val response = executeDurableCommand(type, pending?.commandId ?: key, key, bytes,
-            validateResponse = { result -> runCatching { input.validateReceipt(result) } }
+            reviewedProduct = pending, validateResponse = { result -> runCatching { input.validateReceipt(result) } }
         ) { originalKey ->
-            apiClient.createProduct(companyId, bytes.decodeToString(), originalKey)
+            check(scope == requireActiveScope())
+            apiClient.createProduct(companyId, bytes.decodeToString(), originalKey,
+                recovering = pending?.status == CommandStatus.UNKNOWN_ACK || pending?.status == CommandStatus.SUBMITTED)
         }.getOrThrow()
         val id = ServerUlid.parse(response.properties.getValue("id").asString())
         check(scope == requireActiveScope())

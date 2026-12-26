@@ -17,6 +17,7 @@ import com.example.data.CatalogCreation
 import com.example.data.mobile.readclient.BootstrapUnit
 import com.example.model.*
 import com.example.viewmodel.CatalogEntry
+import com.example.viewmodel.CatalogSaveResult
 import java.math.BigDecimal
 import kotlinx.coroutines.CancellationException
 
@@ -28,7 +29,7 @@ internal fun CreateCatalogProductDialog(
     units: List<BootstrapUnit>,
     busy: Boolean,
     loadPending: suspend () -> CatalogCreation?,
-    submit: (CatalogCreation, (Boolean) -> Unit) -> Unit,
+    submit: (CatalogCreation, (CatalogSaveResult) -> Unit) -> Unit,
     initial: CatalogEntry,
     onEdit: (CatalogEntry) -> Unit,
     onDismiss: () -> Unit
@@ -38,7 +39,7 @@ internal fun CreateCatalogProductDialog(
     var checking by remember(session) { mutableStateOf(true) }
     var unavailable by remember(session) { mutableStateOf(false) }
     var retry by remember(session) { mutableIntStateOf(0) }
-    var error by remember(session) { mutableStateOf(false) }
+    var error by remember(session) { mutableStateOf<CatalogSaveResult?>(null) }
     var validate by remember(session) { mutableStateOf(false) }
     var entry by remember(session) { mutableStateOf(initial) }
     var picker by remember(session) { mutableStateOf(false) }
@@ -46,7 +47,7 @@ internal fun CreateCatalogProductDialog(
     fun edit(next: CatalogEntry) {
         if (pending != null || checking || busy) return
         entry = next
-        error = false
+        error = null
         onEdit(next)
     }
     val ar = entry.ar
@@ -59,10 +60,13 @@ internal fun CreateCatalogProductDialog(
         checking = true
         unavailable = false
         try {
-            pending = loadPending()
-            pending?.let { saved ->
-                entry = CatalogEntry(saved.nameAr, saved.nameEn, saved.barcode, saved.unitId,
-                    saved.price.toPlainString(), saved.cost?.toPlainString().orEmpty())
+            val saved = loadPending()
+            // A stale retry that disappeared elsewhere is not permission to resubmit the same details.
+            if (pending != null && saved == null && error != CatalogSaveResult.REJECTED) {
+                unavailable = true
+            } else {
+                pending = saved
+                if (saved != null) entry = CatalogEntry(saved)
             }
         } catch (cancelled: CancellationException) {
             throw cancelled
@@ -79,7 +83,7 @@ internal fun CreateCatalogProductDialog(
     val missingName = ar.isBlank() && en.isBlank()
     val missingUnit = pending == null && units.isEmpty()
     LaunchedEffect(checking, error, validate) {
-        if (!checking && (error || (validate && (missingName || selected == null)))) scroll.scrollTo(0)
+        if (!checking && (error != null || (validate && (missingName || selected == null)))) scroll.scrollTo(0)
     }
     val amountHint = lang.tr("أدخل مبلغاً موجباً أو صفراً بمنزلتين عشريتين كحد أقصى", "Enter zero or more, with up to two decimal places")
     AlertDialog(
@@ -100,7 +104,11 @@ internal fun CreateCatalogProductDialog(
                         "لم نتأكد من الحفظ. سنعيد الطلب نفسه بالمرجع نفسه.",
                         "Saving is unconfirmed. Retry uses the same details and reference."
                     ), Modifier.semantics { liveRegion = LiveRegionMode.Polite })
-                    else if (error) Text(lang.tr("تعذّر الحفظ. راجع الاسم والباركود وأعد المحاولة.",
+                    else if (error == CatalogSaveResult.REJECTED) Text(lang.tr(
+                        "لم يُحفظ الصنف. راجع الاسم والباركود والوحدة ثم احفظه من جديد.",
+                        "Product wasn’t created. Check the name, barcode and unit, then save again."
+                    ), Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = MaterialTheme.colorScheme.error)
+                    else if (error != null) Text(lang.tr("تعذّر الحفظ. راجع الاسم والباركود وأعد المحاولة.",
                         "Couldn’t save. Check the name and barcode, then try again."),
                         Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = MaterialTheme.colorScheme.error)
                     val arabic = lang == AppLanguage.AR
@@ -113,7 +121,7 @@ internal fun CreateCatalogProductDialog(
                     )
                     if (validate && missingName) Text(lang.tr("أدخل اسماً", "Enter a name"), color = MaterialTheme.colorScheme.error)
                     Box {
-                        OutlinedButton(onClick = { picker = true }, enabled = editable && units.size > 1,
+                        OutlinedButton(onClick = { picker = true }, enabled = editable && (units.size > 1 || selected == null),
                             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("catalog_create_unit")) {
                             Text(selected?.let { it.name + " · \u2066" + it.code + "\u2069" }
                                 ?: if (pending != null) lang.tr("وحدة الطلب الأصلي لم تعد متاحة", "Original unit no longer listed")
@@ -156,9 +164,9 @@ internal fun CreateCatalogProductDialog(
                     val unitId = pending?.unitId ?: selected?.id
                     if (unitId != null && !missingName && price != null && !badCost) {
                         val draft = pending ?: CatalogCreation(ar, en, barcode, unitId, price, cost)
-                        submit(draft) { success ->
-                            if (!success) {
-                                error = true
+                        submit(draft) { result ->
+                            if (result != CatalogSaveResult.SAVED) {
+                                error = result
                                 checking = true
                                 retry++
                             }

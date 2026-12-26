@@ -15,7 +15,9 @@ internal data class CatalogCreation(
     val barcode: String,
     val unitId: ServerUlid,
     val price: BigDecimal,
-    val cost: BigDecimal?
+    val cost: BigDecimal?,
+    // Local identity only. A stale retry must never become a new product submission.
+    val pendingKey: String? = null
 ) {
     override fun toString() = "CatalogCreation(redacted)"
 
