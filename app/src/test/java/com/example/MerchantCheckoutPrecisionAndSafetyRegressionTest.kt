@@ -1,16 +1,30 @@
 package com.example
 
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.text.TextLayoutResult
 import com.example.data.OfflineDemoTraderRepository
 import com.example.data.ProductionTraderRepository
 import com.example.data.TraderRepository
@@ -37,7 +51,10 @@ import com.example.model.UserRole
 import com.example.model.UserSession
 import com.example.ui.screens.CashPaymentScreen
 import com.example.ui.screens.InvoiceReviewScreen
+import com.example.ui.theme.CardSurfaceLight
 import com.example.ui.theme.SmallTraderTheme
+import com.example.ui.theme.SurfaceVariantLight
+import com.example.ui.theme.TraderTheme
 import com.example.viewmodel.TraderUiState
 import com.example.viewmodel.TraderViewModel
 import java.io.File
@@ -79,6 +96,53 @@ class MerchantCheckoutPrecisionAndSafetyRegressionTest {
             customers = listOf(first, second), selectedCustomerId = second.id,
             basket = listOf(BasketItem(product, 1)), cashInputText = "40.25"
         )
+    }
+
+    private fun assertContrast(foreground: Color, background: Color, minimum: Float) {
+        val fg = foreground.compositeOver(background).luminance()
+        val bg = background.luminance()
+        val ratio = (maxOf(fg, bg) + 0.05f) / (minOf(fg, bg) + 0.05f)
+        assertTrue("$foreground on $background has contrast $ratio, expected at least $minimum", ratio >= minimum)
+    }
+
+    @Test
+    fun enabledDialogControlsAndChangeTextMeetContrastInBothThemes() {
+        composeTestRule.setContent {
+            for (dark in listOf(false, true)) {
+                SmallTraderTheme(darkTheme = dark) {
+                    val colors = MaterialTheme.colorScheme
+                    val field = OutlinedTextFieldDefaults.colors().unfocusedIndicatorColor
+                    val unit = ButtonDefaults.outlinedButtonBorder(enabled = true).brush as SolidColor
+                    assertContrast(field, colors.surfaceContainerHigh, 3f)
+                    assertContrast(unit.value, colors.surfaceContainerHigh, 3f)
+                    assertContrast(field, colors.surface, 3f)
+                    val financial = TraderTheme.financial
+                    assertContrast(financial.income, financial.incomeContainer, 4.5f)
+                    assertContrast(financial.onIncomeContainer, financial.incomeContainer, 4.5f)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun enabledBillBelowTotalKeepsBothAmountAndCurrencyReadable() {
+        val state = namesakeSale(AppLanguage.EN)
+        composeTestRule.setContent {
+            SmallTraderTheme(darkTheme = false, isRtl = false) {
+                CashPaymentScreen(state, onSetExactAmount = {}, onSelectDenomination = {}, onCompleteSale = {})
+            }
+        }
+        composeTestRule.onNodeWithTag("cash_bill_10").assertIsEnabled()
+        val labels = composeTestRule.onAllNodes(
+            hasAnyAncestor(hasTestTag("cash_bill_10")) and SemanticsMatcher.keyIsDefined(SemanticsActions.GetTextLayoutResult),
+            useUnmergedTree = true
+        ).assertCountEquals(2)
+        val background = SurfaceVariantLight.copy(alpha = 0.4f).compositeOver(CardSurfaceLight)
+        for (index in 0..1) {
+            val layouts = mutableListOf<TextLayoutResult>()
+            labels[index].performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+            assertContrast(layouts.single().layoutInput.style.color, background, 4.5f)
+        }
     }
 
     @Test

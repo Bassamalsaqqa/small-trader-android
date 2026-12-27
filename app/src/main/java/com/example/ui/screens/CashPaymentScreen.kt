@@ -534,7 +534,6 @@ fun CashPaymentScreen(
                             shape = RoundedCornerShape(10.dp),
                             colors = OutlinedTextFieldDefaults.colors(
                                 focusedBorderColor = MaterialTheme.colorScheme.primary,
-                                unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
                                 focusedContainerColor = MaterialTheme.colorScheme.surface,
                                 unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)
                             ),
@@ -652,17 +651,14 @@ fun CashPaymentScreen(
                                             color = when {
                                                 isSelectedBill -> MaterialTheme.colorScheme.onPrimaryContainer
                                                 coversDue -> MaterialTheme.colorScheme.onSurface
-                                                else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                                                else -> MaterialTheme.colorScheme.onSurfaceVariant
                                             }
                                         )
                                         Text(
                                             text = currencyShortTag,
                                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
-                                            color = when {
-                                                isSelectedBill -> MaterialTheme.colorScheme.primary
-                                                coversDue -> MaterialTheme.colorScheme.onSurfaceVariant
-                                                else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
-                                            }
+                                            color = if (isSelectedBill) MaterialTheme.colorScheme.primary
+                                                else MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
                                 }
