@@ -170,14 +170,14 @@ class ShiftCloseRealOkHttpSecurityTest {
     private fun showReports(vm: TraderViewModel) {
         vm.navigateTo(TraderScreen.FINANCIAL_REPORTS)
         composeTestRule.setContent { SmallTraderApp(vm) }
-        composeTestRule.waitUntil(5_000) {
+        waitForReportRefresh {
             vm.uiState.value.readStatus[TraderScreen.FINANCIAL_REPORTS] == ReadStatus.READY
         }
         composeTestRule.onNodeWithTag("financial_reports_screen")
             .performScrollToNode(hasTestTag("open_shift_close_dialog_button"))
     }
 
-    // A direct repository refresh queues the ViewModel collector on Robolectric's paused main looper.
+    // Report entry and direct refreshes queue ViewModel work on Robolectric's paused main looper.
     private fun waitForReportRefresh(condition: () -> Boolean) {
         composeTestRule.waitUntil(5_000) {
             org.robolectric.shadows.ShadowLooper.idleMainLooper()
