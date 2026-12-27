@@ -61,6 +61,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
@@ -68,6 +69,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -87,6 +89,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.BuildConfig
+import com.example.data.cashCountNotes
 import com.example.model.AppLanguage
 import com.example.model.ExpenseCategory
 import com.example.model.ExpenseEntry
@@ -1261,50 +1264,67 @@ fun ShiftCloseDialog(
                     }
                 }
 
-                // Counted Cash Input Field
-                SelectAllNumericOutlinedTextField(
-                    value = localInput,
-                    onValueChange = { raw ->
-                        val sanitized = WesternFormatters.decimalEdit(raw)
-                        localInput = sanitized
-                        onUpdateCountedCash(sanitized)
-                        localValidationError = null
-                    },
-                    label = {
-                        Text(
-                            lang.tr(
-                                "النقد الفعلي المعدود بالدرج ($currency) *",
-                                "Actual Counted Cash ($currency) *"
-                            )
+                if (isRecovering) {
+                    // Show the exact saved strings used by Check count, without editor limits or rounding.
+                    CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
+                        ReportLine(
+                            lang.tr("النقد المعدود", "Counted cash"),
+                            "\u2066${state.shiftCloseCountedCashInput} $currency\u2069",
+                            "shift_close_saved_cash"
                         )
-                    },
-                    placeholder = { Text("0.00") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    singleLine = true,
-                    enabled = !isReadOnly,
-                    isError = localValidationError != null || serverError != null,
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("shift_close_counted_cash_input")
-                )
+                        val notes = state.shiftCloseNotesInput
+                        ReportLine(
+                            lang.tr("ملاحظات العدّ", "Count notes"),
+                            if (cashCountNotes(notes) == null) "—" else notes,
+                            "shift_close_saved_notes"
+                        )
+                    }
+                } else {
+                    // Counted Cash Input Field
+                    SelectAllNumericOutlinedTextField(
+                        value = localInput,
+                        onValueChange = { raw ->
+                            val sanitized = WesternFormatters.decimalEdit(raw)
+                            localInput = sanitized
+                            onUpdateCountedCash(sanitized)
+                            localValidationError = null
+                        },
+                        label = {
+                            Text(
+                                lang.tr(
+                                    "النقد الفعلي المعدود بالدرج ($currency) *",
+                                    "Actual Counted Cash ($currency) *"
+                                )
+                            )
+                        },
+                        placeholder = { Text("0.00") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        enabled = !isReadOnly,
+                        isError = localValidationError != null || serverError != null,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("shift_close_counted_cash_input")
+                    )
 
-                // Notes Input Field
-                OutlinedTextField(
-                    value = localNotes,
-                    onValueChange = {
-                        localNotes = it
-                        onUpdateNotes(it)
-                    },
-                    label = { Text(lang.tr("ملاحظات العدّ (اختياري)", "Count notes (optional)")) },
-                    placeholder = { Text(lang.tr("أي ملاحظات بخصوص الجرد أو الفروقات...", "Notes on count or variance...")) },
-                    maxLines = 3,
-                    enabled = !isReadOnly,
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("shift_close_notes_input")
-                )
+                    // Notes Input Field
+                    OutlinedTextField(
+                        value = localNotes,
+                        onValueChange = {
+                            localNotes = it
+                            onUpdateNotes(it)
+                        },
+                        label = { Text(lang.tr("ملاحظات العدّ (اختياري)", "Count notes (optional)")) },
+                        placeholder = { Text(lang.tr("أي ملاحظات بخصوص الجرد أو الفروقات...", "Notes on count or variance...")) },
+                        maxLines = 3,
+                        enabled = !isReadOnly,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("shift_close_notes_input")
+                    )
+                }
 
                 // Error Message Banner (truthful server error or local validation)
                 val displayedError = localValidationError ?: serverError

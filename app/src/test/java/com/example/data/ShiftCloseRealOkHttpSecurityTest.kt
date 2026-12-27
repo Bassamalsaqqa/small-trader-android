@@ -9,10 +9,12 @@ import com.example.data.mobile.readclient.TransportResponse
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasTestTag
@@ -24,7 +26,10 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.test.core.app.ApplicationProvider
 import com.example.SmallTraderApp
 import com.example.data.mobile.client.MobileMerchantApiClient
@@ -68,6 +73,8 @@ import com.example.model.UserSession
 import com.example.model.WesternFormatters
 import com.example.ui.screens.FinancialReportsScreen
 import com.example.ui.screens.ShiftCloseDialog
+import com.example.ui.theme.OnCardSurfaceDark
+import com.example.ui.theme.OnCardSurfaceLight
 import com.example.ui.theme.SmallTraderTheme
 import com.example.viewmodel.ReadStatus
 import com.example.viewmodel.TraderUiState
@@ -255,6 +262,26 @@ class ShiftCloseRealOkHttpSecurityTest {
     @Test fun reportsShowVerifiedLegacyDateOnReassignedDrawer() = checkLegacyResult(true)
     @Test fun reportsShowProvenAbsenceOnSameDrawer() = checkLegacyResult(false)
 
+    private fun assertRecoverySummary(language: AppLanguage, dark: Boolean, count: String, notes: String) {
+        composeTestRule.onNodeWithTag("shift_close_counted_cash_input").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("shift_close_notes_input").assertDoesNotExist()
+        composeTestRule.onNodeWithText(language.tr("النقد المعدود", "Counted cash")).assertExists()
+        composeTestRule.onNodeWithText(language.tr("ملاحظات العدّ", "Count notes")).assertExists()
+        for ((tag, text) in listOf(
+            "shift_close_saved_cash" to "\u2066$count ILS\u2069",
+            "shift_close_saved_notes" to notes
+        )) {
+            val node = composeTestRule.onNodeWithTag(tag).performScrollTo()
+                .assertIsDisplayed().assertIsEnabled().assertTextEquals(text)
+            assertFalse(node.fetchSemanticsNode().config.contains(SemanticsActions.SetText))
+            val layouts = mutableListOf<TextLayoutResult>()
+            node.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+            val input = layouts.single().layoutInput
+            assertEquals(if (dark) OnCardSurfaceDark else OnCardSurfaceLight, input.style.color)
+            assertEquals(if (language.isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr, input.layoutDirection)
+        }
+    }
+
     private fun checkLegacyResult(recorded: Boolean) = runBlocking {
         val db = OutboxDatabase.buildDatabase(context, dbFile.absolutePath, allowMainThreadQueries = true)
         val store = RoomMerchantCommandStore(db, cryptoEngine)
@@ -281,6 +308,10 @@ class ShiftCloseRealOkHttpSecurityTest {
             composeTestRule.onNodeWithTag("shift_close_dialog_expected_cash").assertDoesNotExist()
             composeTestRule.onNodeWithText(cashAccountId.value, substring = true).assertDoesNotExist()
             composeTestRule.onNodeWithText(drawerB, substring = true).assertDoesNotExist()
+            assertRecoverySummary(AppLanguage.EN, vm.uiState.value.isDarkTheme, "100.00", "evening")
+            composeTestRule.runOnIdle { vm.setLanguage(AppLanguage.AR) }
+            assertRecoverySummary(AppLanguage.AR, vm.uiState.value.isDarkTheme, "100.00", "evening")
+            composeTestRule.runOnIdle { vm.setLanguage(AppLanguage.EN) }
             reply("{}", 503)
             composeTestRule.onNodeWithTag("confirm_shift_close_button").performClick()
             composeTestRule.waitUntil(5_000) {
@@ -498,12 +529,14 @@ class ShiftCloseRealOkHttpSecurityTest {
         resolveLegacy("100.00", "\u200Fجرد\u200B المساء\u200B", recorded = true)
 
     @Test fun legacyOversizedCountCanBeProvenAbsentWithoutResubmission() =
-        resolveLegacy("100000000000000.00", "\u200F\u200B", recorded = false)
+        resolveLegacy("100000000000000.00", "\u200F\u200B", recorded = false, expectedNotes = "—")
 
     @Test fun legacyVerificationDoesNotApplyTheEditorLengthLimit() =
-        resolveLegacy("1".repeat(65) + ".00", "\u200B", recorded = false)
+        resolveLegacy("1".repeat(65) + ".00", "\u200B", recorded = false, expectedNotes = "—")
 
-    private fun resolveLegacy(count: String, notes: String, recorded: Boolean) = runBlocking {
+    private fun resolveLegacy(
+        count: String, notes: String, recorded: Boolean, expectedNotes: String = notes
+    ) = runBlocking {
         val db = OutboxDatabase.buildDatabase(context, dbFile.absolutePath, allowMainThreadQueries = true)
         val store = RoomMerchantCommandStore(db, cryptoEngine)
         val bytes = seedLegacy(store, count, notes)
@@ -519,6 +552,20 @@ class ShiftCloseRealOkHttpSecurityTest {
             val key = "shiftclose-legacy"
             val original = repo.getActiveDraftRecord("shift_close")!!
             vm.openShiftCloseDialog(true)
+            vm.setDarkTheme(true)
+            vm.setLanguage(AppLanguage.EN)
+            composeTestRule.setContent {
+                val state = vm.uiState.collectAsState().value
+                if (state.isShiftCloseDialogOpen && state.isShiftCloseRecovering) {
+                    SmallTraderTheme(darkTheme = state.isDarkTheme, isRtl = state.language.isRtl) {
+                        ShiftCloseDialog(state, onDismiss = {}, onConfirmClose = { _, _ -> error("Unexpected submit") })
+                    }
+                }
+            }
+            assertRecoverySummary(AppLanguage.EN, true, count, expectedNotes)
+            composeTestRule.runOnIdle { vm.setLanguage(AppLanguage.AR) }
+            assertRecoverySummary(AppLanguage.AR, true, count, expectedNotes)
+
             val proof = absent(key).replace("100.00", count).replace("\"evening\"", "null")
             reply(if (recorded) receipt(reviewDay, "101.00") else proof.replace("2026-11-23", reviewDay))
             assertTrue(vm.confirm().isFailure)
