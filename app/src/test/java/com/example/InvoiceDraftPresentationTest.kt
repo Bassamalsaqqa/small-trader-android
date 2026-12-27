@@ -10,6 +10,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasTestTag
@@ -1600,6 +1601,12 @@ class InvoiceDraftPresentationTest {
             button.performClick()
             compose.waitForIdle()
         }
+        // Control only the printed minute. Authorization still uses the repository clock.
+        val dateLine = Regex("""(?m)^تاريخ الكشف: \d{4}-\d{2}-\d{2} \d{2}:\d{2}$""")
+        val firstDate = "تاريخ الكشف: 2026-12-27 14:23"
+        var displayDate = firstDate
+        fun previewText() = compose.onNodeWithTag("customer_statement_preview_text")
+            .fetchSemanticsNode().config[SemanticsProperties.Text].single().text
         fun preview() {
             if (!statement) return
             val tag = "share_customer_statement_button"
@@ -1614,7 +1621,9 @@ class InvoiceDraftPresentationTest {
                         CustomerDetailScreen(reviewed, {}, {}, {},
                             canExportStatement = { vm.canExportDocument(reviewed, TraderScreen.CUSTOMER_DETAIL) },
                             verifyStatementExport = { vm.verifyStatementExport(reviewed) },
-                            onFormatStatementText = { vm.formatCustomerStatementText(customer) })
+                            onFormatStatementText = {
+                                vm.formatCustomerStatementText(customer).replaceFirst(dateLine, displayDate)
+                            })
                     } else {
                         ReceiptScreen(reviewed, onPrintReceipt = {}, onStartNewSale = {}, onBackToHome = {},
                             canExportReceipt = { vm.canExportDocument(reviewed, TraderScreen.RECEIPT) },
@@ -1624,6 +1633,7 @@ class InvoiceDraftPresentationTest {
             }
             if (!statement) tap("toggle_invoice_details_button")
             preview()
+            val firstPreview = if (statement) previewText() else null
             tap(copy)
             if (!statement) assertEquals(2, receiptReads.get())
             val copied = clipboard.primaryClip!!.getItemAt(0).text.toString()
@@ -1636,6 +1646,8 @@ class InvoiceDraftPresentationTest {
                 compose.onNodeWithText("Customer: Reviewed customer").assertExists()
                 compose.onNodeWithText("Reviewed customer").assertExists()
             } else {
+                assertEquals(firstPreview, copied)
+                assertTrue(copied.contains(firstDate))
                 assertTrue(copied.contains("رصيد مقدم للزبون"))
                 compose.onNodeWithTag("customer_statement_preview_text").assertTextEquals(copied)
             }
@@ -1696,8 +1708,20 @@ class InvoiceDraftPresentationTest {
                 expiresAt = java.time.Instant.ofEpochMilli(expires + 10_000).toString()
             ))
             preview()
+            if (statement) assertEquals(copied, previewText())
             tap(copy)
             assertEquals(copied, clipboard.primaryClip!!.getItemAt(0).text.toString())
+            if (statement) {
+                // Reopening across a minute boundary must copy the newly reviewed text.
+                compose.onNodeWithText("إغلاق").performClick()
+                compose.onNodeWithTag("customer_statement_preview_text").assertDoesNotExist()
+                displayDate = "تاريخ الكشف: 2026-12-27 14:24"
+                preview()
+                val reopened = previewText()
+                assertEquals(copied.replaceFirst(firstDate, displayDate), reopened)
+                tap(copy)
+                assertEquals(reopened, clipboard.primaryClip!!.getItemAt(0).text.toString())
+            }
         } finally {
             repo.close()
         }
