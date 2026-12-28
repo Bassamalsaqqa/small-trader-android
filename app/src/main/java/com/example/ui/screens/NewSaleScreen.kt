@@ -51,7 +51,6 @@ import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
-import androidx.compose.material.icons.filled.PointOfSale
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Search
@@ -98,7 +97,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.example.model.AppLanguage
 import com.example.model.BasketItem
 import com.example.model.Product
@@ -131,7 +129,7 @@ import com.example.viewmodel.singleCatalogLine
  * 1. Unified Search & Scanner: 48dp tactile search field with barcode entry trigger,
  *    clearing shortcut, and horizontal scrolling category pills.
  * 2. Dense Product Cards: Standard 12dp Stitch cards with 8dp spacing and 16dp gutters.
- *    Long Arabic titles wrap cleanly across 2 lines without clipping on narrow 360dp screens.
+ *    Long Arabic titles wrap cleanly without clipping on narrow 360dp screens.
  * 3. Exception-Based Stock: Stock badges appear strictly by exception (out-of-stock, low-stock),
  *    eliminating visual noise for healthy items.
  * 4. Zero Add -> Tactile Stepper: Unselected products feature a clear 48dp (+) add button;
@@ -157,7 +155,8 @@ fun NewSaleScreen(
     onIncrementLine: ((String) -> Unit)? = null,
     onDecrementLine: ((String) -> Unit)? = null,
     onRemoveLine: ((String) -> Unit)? = null,
-    onRetryCatalog: (() -> Unit)? = null
+    onRetryCatalog: (() -> Unit)? = null,
+    showTitle: Boolean = true
 ) {
     val lang = state.language
     var isBasketExpanded by remember { mutableStateOf(false) }
@@ -180,6 +179,7 @@ fun NewSaleScreen(
                         .fillMaxHeight()
                 ) {
                     PosSearchAndCategoryHeader(
+                        showTitle = showTitle,
                         state = state,
                         isSearching = isDebouncingOrSearching,
                         onSearchQueryChange = onSearchQueryChange,
@@ -238,6 +238,7 @@ fun NewSaleScreen(
         } else {
             Column(modifier = Modifier.fillMaxSize()) {
                 PosSearchAndCategoryHeader(
+                    showTitle = showTitle,
                     state = state,
                     isSearching = isDebouncingOrSearching,
                     onSearchQueryChange = onSearchQueryChange,
@@ -310,7 +311,6 @@ private fun PosCatalogResultsBody(
             guardState = guardState,
             lang = lang,
             searchQuery = state.searchQuery,
-            searchError = state.productSearchError,
             onRetrySearch = onSearchQueryChange,
             modifier = modifier
         )
@@ -385,6 +385,7 @@ private fun PosCatalogResultsBody(
  */
 @Composable
 private fun PosSearchAndCategoryHeader(
+    showTitle: Boolean,
     state: TraderUiState,
     isSearching: Boolean = false,
     onSearchQueryChange: (String) -> Unit,
@@ -412,8 +413,6 @@ private fun PosSearchAndCategoryHeader(
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        shadowElevation = 1.dp,
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 8.dp)
@@ -424,32 +423,18 @@ private fun PosSearchAndCategoryHeader(
                 .padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // Hero Title & Context Row (Strictly Card-Contained, responsive to 2.0x font scaling)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    modifier = Modifier.size(36.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Default.PointOfSale,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                }
                 Column(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    Text(
-                        text = lang.tr("نقطة البيع (بيع جديد)", "New Sale (POS)"),
+                    if (showTitle) Text(
+                        text = if (LocalDensity.current.fontScale > 1.15f) lang.tr("بيع جديد", "New sale")
+                            else lang.tr("نقطة البيع (بيع جديد)", "New Sale (POS)"),
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
@@ -459,7 +444,7 @@ private fun PosSearchAndCategoryHeader(
                         text = "${state.businessInfo.name(lang)} • ${lang.tr("الكاشير:", "Cashier:")} ${state.currentSession.name}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
+                        maxLines = 3,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
@@ -536,13 +521,11 @@ private fun PosSearchAndCategoryHeader(
                     if (state.searchQuery.isEmpty()) {
                         Text(
                             text = lang.tr(
-                                "ابحث باسم الصنف أو الباركود...",
-                                "Search product or barcode..."
+                                "اسم الصنف أو الباركود",
+                                "Product or barcode"
                             ),
                             style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                     BasicTextField(
@@ -608,20 +591,8 @@ private fun PosSearchAndCategoryHeader(
                             .size(48.dp)
                             .testTag("clear_search_button")
                     ) {
-                        Surface(
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.outlineVariant,
-                            modifier = Modifier.size(22.dp)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Default.Clear,
-                                    contentDescription = lang.tr("مسح البحث", "Clear search"),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                            }
-                        }
+                        Icon(Icons.Default.Clear, contentDescription = lang.tr("مسح البحث", "Clear search"),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
                     }
                 }
 
@@ -661,7 +632,6 @@ private fun PosSearchAndCategoryHeader(
                         onClick = onOpenCustomItem,
                         shape = RoundedCornerShape(9999.dp),
                         color = MaterialTheme.colorScheme.surfaceVariant,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                         modifier = Modifier
                             .heightIn(min = 48.dp)
                             .testTag("sale_custom_item_chip")
@@ -899,7 +869,7 @@ private fun ZeroResultCatalogState(
 
 /**
  * Compact Dense Retail POS Product Row (ST-06 / ST-07 / ST-53):
- * - Standard StitchCard (12dp radius, 1dp subtle border) matching Google Stitch design.
+ * - Neutral surface with an outline on selected items.
  * - Arabic title wraps cleanly over 2 lines without clipping on narrow 360dp screens.
  * - Unselected: Tabular price + quiet 48dp (+) add button. Stock shown strictly by exception.
  * - Selected: Exact selected-line total (including saved units/prices/tax) +
@@ -938,9 +908,7 @@ private fun ProductSaleCatalogRow(
 
     val cardBorder = if (isSelected) {
         BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f))
-    } else {
-        BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-    }
+    } else null
 
     val cardBg = if (isSelected) {
         MaterialTheme.colorScheme.primaryContainer.copy(alpha = if (isDarkTheme) 0.22f else 0.35f)
@@ -958,96 +926,56 @@ private fun ProductSaleCatalogRow(
             .clickable(enabled = canAddCatalogUnit) { onAdd() }
             .testTag("product_card_${product.id}")
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            // Product Information Column (RTL Start)
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(end = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(3.dp)
-            ) {
-                Text(
-                    text = product.name(lang),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    color = if (isOutOfStock) {
-                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
-                    } else {
-                        MaterialTheme.colorScheme.onSurface
-                    }
-                )
-
-                if (isSelected) {
-                    // Selected amount comes from the actual basket lines, not catalog price × mixed-unit quantity.
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Text(
-                            text = pendingAmount?.label(lang)
-                                ?: StitchBidiUtils.formatHumanMoney2dp(basketTotalExact, currencyCode, lang),
-                            modifier = Modifier.testTag("product_basket_total_${product.id}"),
-                            style = MaterialTheme.typography.bodyMedium.copy(
-                                textDirection = TextDirection.Ltr
-                            ),
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-
-                        if (isMaxStockReached) {
-                            StitchBadge(
-                                text = lang.tr(
-                                    "الحد الأقصى (${WesternFormatters.formatQuantity(availability.availableQuantityExact)})",
-                                    "Max (${WesternFormatters.formatQuantity(availability.availableQuantityExact)})"
-                                ),
-                                tone = StitchBadgeTone.WARNING
-                            )
-                        }
-                    }
+        val wideName = LocalDensity.current.fontScale > 1.15f
+        val productName: @Composable () -> Unit = {
+            Text(
+                text = product.name(lang),
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
+                modifier = Modifier.testTag("catalog_name_${product.id}"),
+                color = if (isOutOfStock) {
+                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
                 } else {
-                    // Unselected: Packaging unit + exception-only stock status
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        val unitLabel = product.unit(lang).trim()
-                        if (unitLabel.isNotEmpty()) {
-                            Text(
-                                text = unitLabel,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(
-                                    alpha = if (isOutOfStock) 0.6f else 0.85f
-                                )
-                            )
-                        }
+                    MaterialTheme.colorScheme.onSurface
+                }
+            )
+        }
+        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp)) {
+            if (wideName) productName()
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                // Product Information Column (RTL Start)
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    if (!wideName) productName()
 
-                        if (showBarcode && product.barcode.isNotBlank()) {
+                    if (isSelected) {
+                        // Selected amount comes from the actual basket lines, not catalog price × mixed-unit quantity.
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
                             Text(
-                                text = "• ${product.barcode}",
-                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
-                                color = MaterialTheme.colorScheme.primary
+                                text = pendingAmount?.label(lang)
+                                    ?: StitchBidiUtils.formatHumanMoney2dp(basketTotalExact, currencyCode, lang),
+                                modifier = Modifier.testTag("product_basket_total_${product.id}"),
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    textDirection = TextDirection.Ltr
+                                ),
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                softWrap = false
                             )
-                        }
 
-                        // Stock Exceptions ONLY: Clean semantic badges for low/out of stock
-                        when {
-                            isOutOfStock -> {
-                                StitchBadge(
-                                    text = lang.tr("نفد", "Out"),
-                                    tone = StitchBadgeTone.DANGER
-                                )
-                            }
-                            isMaxStockReached -> {
+                            if (isMaxStockReached) {
                                 StitchBadge(
                                     text = lang.tr(
                                         "الحد الأقصى (${WesternFormatters.formatQuantity(availability.availableQuantityExact)})",
@@ -1056,160 +984,203 @@ private fun ProductSaleCatalogRow(
                                     tone = StitchBadgeTone.WARNING
                                 )
                             }
-                            availability.isStockTracked &&
-                                availability.availableQuantityExact > BigDecimal.ZERO &&
-                                availability.availableQuantityExact < BigDecimal("5") -> {
-                                StitchBadge(
-                                    text = lang.tr(
-                                        "متبقي ${WesternFormatters.formatQuantity(availability.availableQuantityExact)}",
-                                        "Only ${WesternFormatters.formatQuantity(availability.availableQuantityExact)} left"
-                                    ),
-                                    tone = StitchBadgeTone.WARNING
-                                )
-                            }
-                            !availability.isStockTracked -> {
-                                Text(
-                                    text = lang.tr("• خدمة", "• Service"),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
                         }
-                    }
-                }
-            }
-
-            // Action / Stepper Column (RTL End)
-            if (!isSelected) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = StitchBidiUtils.formatHumanMoney2dp(product.priceExact, currencyCode, lang),
-                        style = MaterialTheme.typography.titleMedium.copy(
-                            textDirection = TextDirection.Ltr
-                        ),
-                        fontWeight = FontWeight.Bold,
-                        color = if (isOutOfStock) {
-                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
-                        } else {
-                            MaterialTheme.colorScheme.onSurface
-                        },
-                        maxLines = 1,
-                        softWrap = false
-                    )
-
-                    if (isOutOfStock) {
-                        StitchBadge(
-                            text = lang.tr("نفدت الكمية", "Out of Stock"),
-                            tone = StitchBadgeTone.DANGER
-                        )
                     } else {
-                        // 48dp tactile (+) Add trigger
-                        Surface(
-                            onClick = onAdd,
-                            enabled = canAddCatalogUnit,
-                            shape = RoundedCornerShape(10.dp),
-                            color = if (canAddCatalogUnit) {
-                                MaterialTheme.colorScheme.primaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.surfaceVariant
-                            },
-                            contentColor = if (canAddCatalogUnit) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
-                            },
-                            border = BorderStroke(
-                                1.dp,
-                                if (canAddCatalogUnit) {
-                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)
-                                } else {
-                                    MaterialTheme.colorScheme.outlineVariant
-                                }
-                            ),
-                            modifier = Modifier
-                                .size(48.dp)
-                                .testTag("add_product_${product.id}")
+                        // Unselected: Packaging unit + exception-only stock status
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Default.Add,
-                                    contentDescription = lang.tr("إضافة للسلة", "Add to basket"),
-                                    modifier = Modifier.size(20.dp)
+                            val unitLabel = product.unit(lang).trim()
+                            if (unitLabel.isNotEmpty()) {
+                                Text(
+                                    text = unitLabel,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(
+                                        alpha = if (isOutOfStock) 0.6f else 0.85f
+                                    )
                                 )
+                            }
+
+                            if (showBarcode && product.barcode.isNotBlank()) {
+                                Text(
+                                    text = "• ${product.barcode}",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+
+                            // Stock Exceptions ONLY: Clean semantic badges for low/out of stock
+                            when {
+                                isOutOfStock -> {
+                                    StitchBadge(
+                                        text = lang.tr("نفد", "Out"),
+                                        tone = StitchBadgeTone.DANGER
+                                    )
+                                }
+                                isMaxStockReached -> {
+                                    StitchBadge(
+                                        text = lang.tr(
+                                            "الحد الأقصى (${WesternFormatters.formatQuantity(availability.availableQuantityExact)})",
+                                            "Max (${WesternFormatters.formatQuantity(availability.availableQuantityExact)})"
+                                        ),
+                                        tone = StitchBadgeTone.WARNING
+                                    )
+                                }
+                                availability.isStockTracked &&
+                                    availability.availableQuantityExact > BigDecimal.ZERO &&
+                                    availability.availableQuantityExact < BigDecimal("5") -> {
+                                    StitchBadge(
+                                        text = lang.tr(
+                                            "متبقي ${WesternFormatters.formatQuantity(availability.availableQuantityExact)}",
+                                            "Only ${WesternFormatters.formatQuantity(availability.availableQuantityExact)} left"
+                                        ),
+                                        tone = StitchBadgeTone.WARNING
+                                    )
+                                }
+                                !availability.isStockTracked -> {
+                                    Text(
+                                        text = lang.tr("• خدمة", "• Service"),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                             }
                         }
                     }
                 }
-            } else {
-                // Tactile Stepper Capsule (- qty +) with min 48dp touch targets
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        IconButton(
-                            onClick = onDecrement,
-                            enabled = singleLineQuantity != null,
-                            modifier = Modifier
-                                .size(48.dp)
-                                .testTag("dec_product_${product.id}")
-                        ) {
-                            Icon(
-                                imageVector = if (removesLine) {
-                                    Icons.Default.DeleteOutline
-                                } else {
-                                    Icons.Default.Remove
-                                },
-                                contentDescription = if (singleLineQuantity == null) {
-                                    lang.tr("عدّل الكمية في السلة", "Edit quantity in basket")
-                                } else lang.tr("إنقاص", "Decrease"),
-                                tint = when {
-                                    singleLineQuantity == null -> LocalContentColor.current
-                                    removesLine -> MaterialTheme.colorScheme.error
-                                    else -> MaterialTheme.colorScheme.onSurface
-                                },
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
 
+                // Action / Stepper Column (RTL End)
+                if (!isSelected) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         Text(
-                            text = singleLineQuantity?.let { WesternFormatters.formatQuantity(it) }
-                                ?: lang.basketLineCount(selectedLineCount),
-                            style = MaterialTheme.typography.titleMedium,
+                            text = StitchBidiUtils.formatHumanMoney2dp(product.priceExact, currencyCode, lang),
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                textDirection = TextDirection.Ltr
+                            ),
                             fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary,
-                            textAlign = TextAlign.Center,
-                            modifier = Modifier
-                                .widthIn(min = 26.dp)
-                                .padding(horizontal = 2.dp)
-                                .testTag("qty_product_${product.id}"),
+                            color = if (isOutOfStock) {
+                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            },
                             maxLines = 1,
                             softWrap = false
                         )
 
-                        IconButton(
-                            onClick = onAdd,
-                            enabled = !isMaxStockReached,
-                            modifier = Modifier
-                                .size(48.dp)
-                                .testTag("inc_product_${product.id}")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Add,
-                                contentDescription = lang.tr("زيادة", "Increase"),
-                                tint = if (isMaxStockReached) {
-                                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
-                                } else {
-                                    MaterialTheme.colorScheme.primary
-                                },
-                                modifier = Modifier.size(18.dp)
+                        if (isOutOfStock) {
+                            StitchBadge(
+                                text = lang.tr("نفدت الكمية", "Out of Stock"),
+                                tone = StitchBadgeTone.DANGER
                             )
+                        } else {
+                            // 48dp tactile (+) Add trigger
+                            Surface(
+                                onClick = onAdd,
+                                enabled = canAddCatalogUnit,
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (canAddCatalogUnit) {
+                                    MaterialTheme.colorScheme.primaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceVariant
+                                },
+                                contentColor = if (canAddCatalogUnit) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
+                                },
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (canAddCatalogUnit) {
+                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)
+                                    } else {
+                                        MaterialTheme.colorScheme.outlineVariant
+                                    }
+                                ),
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("add_product_${product.id}")
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Default.Add,
+                                        contentDescription = lang.tr("إضافة للسلة", "Add to basket"),
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    // Tactile Stepper Capsule (- qty +) with min 48dp touch targets
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            IconButton(
+                                onClick = onDecrement,
+                                enabled = singleLineQuantity != null,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("dec_product_${product.id}")
+                            ) {
+                                Icon(
+                                    imageVector = if (removesLine) {
+                                        Icons.Default.DeleteOutline
+                                    } else {
+                                        Icons.Default.Remove
+                                    },
+                                    contentDescription = if (singleLineQuantity == null) {
+                                        lang.tr("عدّل الكمية في السلة", "Edit quantity in basket")
+                                    } else lang.tr("إنقاص", "Decrease"),
+                                    tint = when {
+                                        singleLineQuantity == null -> LocalContentColor.current
+                                        removesLine -> MaterialTheme.colorScheme.error
+                                        else -> MaterialTheme.colorScheme.onSurface
+                                    },
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+
+                            Text(
+                                text = singleLineQuantity?.let { WesternFormatters.formatQuantity(it) }
+                                    ?: lang.basketLineCount(selectedLineCount),
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier
+                                    .widthIn(min = 26.dp)
+                                    .padding(horizontal = 2.dp)
+                                    .testTag("qty_product_${product.id}"),
+                                maxLines = 1,
+                                softWrap = false
+                            )
+
+                            IconButton(
+                                onClick = onAdd,
+                                enabled = !isMaxStockReached,
+                                modifier = Modifier
+                                    .size(48.dp)
+                                    .testTag("inc_product_${product.id}")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Add,
+                                    contentDescription = lang.tr("زيادة", "Increase"),
+                                    tint = if (isMaxStockReached) {
+                                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
+                                    } else {
+                                        MaterialTheme.colorScheme.primary
+                                    },
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
                         }
                     }
                 }
@@ -1260,7 +1231,6 @@ private fun BasketStickyBottomSheet(
         // Quiet, flat 48dp status bar when basket is empty (ST-06)
         Surface(
             color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
@@ -1367,10 +1337,8 @@ private fun BasketStickyBottomSheet(
     }
     Surface(
         color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 3.dp,
-        shadowElevation = 8.dp,
+        shadowElevation = 2.dp,
         shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(
@@ -1468,8 +1436,6 @@ private fun BasketStickyBottomSheet(
                                         text = item.product.name(lang),
                                         style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.SemiBold,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis,
                                         color = MaterialTheme.colorScheme.onSurface
                                     )
                                     Text(
@@ -1649,9 +1615,10 @@ private fun BasketStickyBottomSheet(
                                     ) {
                                         Text(
                                             text = dockLabel,
+                                            modifier = Modifier.weight(1f, fill = false),
                                             style = MaterialTheme.typography.labelSmall,
                                             color = if (hasDiscount) financial.income else MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
+                                            maxLines = 3,
                                             overflow = TextOverflow.Ellipsis
                                         )
                                         Icon(
@@ -1995,18 +1962,14 @@ private fun WidePersistentCartPane(
                     Surface(
                         shape = RoundedCornerShape(10.dp),
                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 10.dp, vertical = 8.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Column(
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier.fillMaxWidth(),
                                 verticalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
                                 Text(
@@ -2036,13 +1999,14 @@ private fun WidePersistentCartPane(
                             }
 
                             Row(
+                                modifier = Modifier.align(Alignment.End),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 IconButton(
                                     onClick = { onRemoveLine?.invoke(item.lineId) ?: onRemove(item.product.id) },
                                     modifier = Modifier
-                                        .size(36.dp)
+                                        .size(48.dp)
                                         .testTag("basket_remove_$tagKey")
                                 ) {
                                     Icon(
@@ -2055,7 +2019,7 @@ private fun WidePersistentCartPane(
                                 IconButton(
                                     onClick = { onDecrementLine?.invoke(item.lineId) ?: onDecrement(item.product.id) },
                                     modifier = Modifier
-                                        .size(36.dp)
+                                        .size(48.dp)
                                         .testTag("basket_dec_$tagKey")
                                 ) {
                                     Icon(
@@ -2074,7 +2038,7 @@ private fun WidePersistentCartPane(
                                     onClick = { onIncrementLine?.invoke(item.lineId) ?: onIncrement(item.product) },
                                     enabled = !atMaxStock,
                                     modifier = Modifier
-                                        .size(36.dp)
+                                        .size(48.dp)
                                         .testTag("basket_inc_$tagKey")
                                 ) {
                                     Icon(
@@ -2164,7 +2128,7 @@ private fun WidePersistentCartPane(
                 enabled = hasItems,
                 modifier = Modifier
                     .weight(1f)
-                    .height(48.dp)
+                    .heightIn(min = 48.dp)
                     .testTag("open_sale_options_button")
             ) {
                 Icon(
@@ -2189,7 +2153,7 @@ private fun WidePersistentCartPane(
                 ),
                 modifier = Modifier
                     .weight(1.5f)
-                    .height(48.dp)
+                    .heightIn(min = 48.dp)
                     .testTag("review_invoice_button")
             ) {
                 Text(

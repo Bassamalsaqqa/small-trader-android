@@ -115,9 +115,8 @@ private fun PaymentDialog(
         val valid = !busy && !blocked && canSubmit && review.ready &&
             (entry.links.isEmpty() || (supportsLinks && (isRecovering || targetsError == null)))
         val scroll = rememberScrollState()
-        fun money(n: BigDecimal) = if (isRecovering && n.stripTrailingZeros().scale() > 2)
-            "\u2066${n.recoveryText()} $currency\u2069"
-        else StitchBidiUtils.formatHumanMoney2dp(n, currency, lang)
+        fun money(n: BigDecimal) = if (isRecovering) StitchBidiUtils.reviewMoney(n, currency, lang)
+            else StitchBidiUtils.formatHumanMoney2dp(n, currency, lang)
         fun update(next: PaymentEntry) {
             if (editable) {
                 if (next.amountEdited || next.links != edit.links) suggestBalance = false
@@ -205,7 +204,8 @@ private fun PaymentDialog(
                             val badAmount = entry.amount.isNotBlank() && review.total == null
                             val amountLabel = if (collecting) lang.tr("المقبوض نقدًا", "Cash received") else lang.tr("المدفوع نقدًا", "Cash paid")
                             PaymentField(
-                                entry.amount, "$amountLabel $currency",
+                                if (isRecovering && review.total != null) money(review.total) else entry.amount,
+                                if (isRecovering) amountLabel else "$amountLabel $currency",
                                 if (collecting) "payment_amount_input" else "supplier_pay_amount_input", editable, badAmount
                             ) { update(entry.copy(amount = it, amountEdited = true)) }
                             if (badAmount) PaymentNotice(

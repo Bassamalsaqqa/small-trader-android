@@ -7,6 +7,8 @@ import com.example.data.mobile.contract.ClientUuid
 import com.example.data.mobile.contract.ServerUlid
 import com.example.data.mobile.contract.StrictJsonObject
 import com.example.data.mobile.contract.StrictJsonParser
+import com.example.data.mobile.contract.StrictJsonNull
+import com.example.data.mobile.outbox.CommandStatus
 import com.example.data.mobile.contract.toNullableString
 import com.example.data.mobile.outbox.InMemoryMerchantCommandStore
 import com.example.data.mobile.merchantread.MerchantReadClient
@@ -65,11 +67,13 @@ class CustomerSupplierDirectoryWireTest {
     class RecordingTransport : ReadClientTransport {
         val requests = mutableListOf<TransportRequest>()
         val responseQueue = mutableListOf<TransportResponse>()
+        var receiptFailure: TransportResponse? = null
         var defaultResponse = TransportResponse(200, emptyMap(), "{}")
 
         override fun execute(request: TransportRequest): TransportResponse {
             requests.add(request)
             if (request.path.contains("/receipts/") && request.path.endsWith("/status")) {
+                receiptFailure?.let { return it }
                 val receiptIdx = responseQueue.indexOfFirst {
                     it.body?.contains("response_snapshot") == true || it.body?.contains("\"outcome\":") == true
                 }
@@ -91,6 +95,8 @@ class CustomerSupplierDirectoryWireTest {
 
     private fun createRepository(
         transport: ReadClientTransport,
+        customerView: Boolean = true,
+        store: InMemoryMerchantCommandStore = InMemoryMerchantCommandStore(),
         generationProvider: () -> Long = { 1L }
     ): ProductionTraderRepository {
         val tokenProvider = MerchantReadTokenProvider { reqComp, reqGen ->
@@ -108,6 +114,7 @@ class CustomerSupplierDirectoryWireTest {
         )
         return ProductionTraderRepository.forTesting(
             apiClient = apiClient,
+            commandStore = store,
             companyId = companyId,
             actorId = actorId,
             deviceId = deviceId,
@@ -120,6 +127,8 @@ class CustomerSupplierDirectoryWireTest {
                     generation = generationProvider()
                 )
             },
+            permissions = if (customerView) setOf("customers.view", "customers.manage", "vendors.view")
+                else setOf("customers.manage"),
             merchantReadClient = readClient
         )
     }
@@ -916,6 +925,15 @@ class CustomerSupplierDirectoryWireTest {
         assertNotNull("Restored draft payload must be available", restoredPayload)
         assertEquals("عميل تجربة", restoredPayload?.properties?.get("name_ar").toNullableString())
 
+        // Reject changed contact or credit terms before even checking the prior receipt.
+        val before = transport.requests.size
+        assertTrue(restoredRepo.createCustomer("Changed", "0599-111111", "نابلس", originalDraftId).isFailure)
+        assertTrue(restoredRepo.createCustomer("عميل تجربة", "", "نابلس", originalDraftId).isFailure)
+        assertTrue(restoredRepo.createCustomer("عميل تجربة", "0599-111111", "", originalDraftId).isFailure)
+        assertTrue(restoredRepo.createCustomer("عميل تجربة", "0599-111111", "نابلس", 1.0, originalDraftId).isFailure)
+        assertEquals(before, transport.requests.size)
+        assertEquals(originalDraftId, restoredRepo.getDraftOperationId("customer_create"))
+
         // 4. Same payload retry succeeds with valid ULID
         val validUlid = "01JCV8X9M2NQW3TYZ4R5S6789Z"
         transport.responseQueue.add(
@@ -1082,7 +1100,7 @@ class CustomerSupplierDirectoryWireTest {
     @Test
     fun testCustomerCreate_ExplicitJsonNullBalanceAndLimit_ParsesWithoutCrash() = runBlocking {
         val transport = RecordingTransport()
-        val repo = createRepository(transport)
+        val repo = createRepository(transport, customerView = false)
 
         val customerId = "01JCV8X9M2NQW3TYZ4R5S6789K"
         transport.responseQueue.add(
@@ -1105,6 +1123,8 @@ class CustomerSupplierDirectoryWireTest {
         val createRes = repo.createCustomer("أبو كمال الزبون", "0599-123456", "", "test-op-create-1")
         assertTrue("Customer creation with null balance must succeed", createRes.isSuccess)
 
+        assertTrue(repo.getCustomers().isEmpty())
+        assertEquals(listOf(HttpMethod.POST), transport.requests.map { it.method })
         val customer = createRes.getOrNull()
         assertNotNull(customer)
         assertEquals(customerId, customer!!.id)
@@ -1197,6 +1217,193 @@ class CustomerSupplierDirectoryWireTest {
         val s3 = suppliers.first { it.id == "01JCV8X9M2NQW3TYZ4R5S67893" }
         assertNull("s3 balanceOwedExact must be null", s3.balanceOwedExact)
         assertNull("s3 advancesExact must be null", s3.advancesExact)
+    }
+
+    private val customerCreated = TransportResponse(201, body = """{"id":"01JCV8X9M2NQW3TYZ4R5S6789Z"}""")
+
+    @Test
+    fun contactOnlyOmitsLimitAndExplicitNullAndZeroStayDistinct() = runBlocking {
+        val transport = RecordingTransport()
+        val repo = createRepository(transport)
+        transport.defaultResponse = customerCreated
+        assertNull(repo.createCustomer("Contact", "", "").getOrThrow().creditLimitExact)
+        assertNull(repo.createCustomer("Quick", "", "", "quick-add").getOrThrow().creditLimitExact)
+        assertNull(repo.createCustomer("Clear", "", "", creditLimit = null).getOrThrow().creditLimitExact)
+        assertEquals(BigDecimal.ZERO, repo.createCustomer("Zero", "", "", BigDecimal.ZERO).getOrThrow().creditLimitExact)
+        val requests = transport.requests.map { StrictJsonParser.parseObject(it.body.orEmpty()).properties }
+        assertEquals(4, requests.size)
+        assertTrue(requests.take(2).all { "credit_limit" !in it })
+        assertEquals(StrictJsonNull, requests[2]["credit_limit"])
+        assertEquals("0", requests[3]["credit_limit"]?.asString())
+        assertNull(OfflineDemoTraderRepository().createCustomer("Demo", "", "").getOrThrow().creditLimitExact)
+    }
+
+    @Test
+    fun exactLimitSurvivesRestartAndTakesPriorityOverDisplayAmount() = runBlocking {
+        val transport = RecordingTransport()
+        val store = InMemoryMerchantCommandStore()
+        val repo = createRepository(transport, store = store)
+        val limit = BigDecimal("123456789.123456")
+        val id = repo.getDraftOperationId("customer_create")
+        assertTrue(repo.createCustomer("Exact", "", "", BigDecimal("1.0000001"), id).isFailure)
+        assertTrue(transport.requests.isEmpty())
+        transport.responseQueue.add(TransportResponse(201, body = "{}"))
+        assertTrue(repo.createCustomer("Exact", "", "", limit, id).isFailure)
+        val payload = checkNotNull(repo.getActiveDraftPayload("customer_create"))
+        assertEquals(limit.toPlainString(), payload["credit_limit"]?.asString())
+        assertEquals(payload, StrictJsonParser.parseObject(transport.requests.single().body.orEmpty()))
+        val restored = createRepository(transport, store = store)
+        transport.responseQueue.add(TransportResponse(201, body =
+            """{"id":"01JCV8X9M2NQW3TYZ4R5S6789Z","credit_limit":"123456789.12","credit_limit_exact":"123456789.123456"}"""))
+        assertEquals(limit, restored.createCustomer("Exact", "", "", id).getOrThrow().creditLimitExact)
+        val posts = transport.requests.filter { it.method == HttpMethod.POST }
+        assertEquals(2, posts.size)
+        assertEquals(posts.first().body, posts.last().body)
+        assertEquals(posts.first().headers["Idempotency-Key"], posts.last().headers["Idempotency-Key"])
+    }
+
+    @Test
+    fun legacyUncertainLimitKeepsOriginalDigestAndHistoricalWireRounding() = runBlocking {
+        val transport = RecordingTransport()
+        val store = InMemoryMerchantCommandStore()
+        val repo = createRepository(transport, store = store)
+        val id = repo.getDraftOperationId("customer_create")
+        val key = "custcreate-$id"
+        val bytes = """{"credit_limit":"1.235","name_ar":"Legacy"}""".toByteArray()
+        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+        store.recordPendingCommand(companyId.value, id, actorId.value, deviceId.value, "customer_create",
+            key, "sha256:$digest", bytes)
+        assertTrue(store.transitionStatus(companyId.value, id, CommandStatus.PENDING, CommandStatus.SUBMITTED))
+        transport.responseQueue.add(customerCreated)
+        assertEquals(BigDecimal("1.24"), repo.createCustomer("Legacy", "", "", id).getOrThrow().creditLimitExact)
+        val post = transport.requests.single { it.method == HttpMethod.POST }
+        assertEquals(key, post.headers["Idempotency-Key"])
+        assertEquals("1.24", StrictJsonParser.parseObject(post.body.orEmpty())["credit_limit"]?.asString())
+        assertEquals("sha256:$digest", store.findCommand(companyId.value, actorId.value, deviceId.value, key)?.payloadDigest)
+    }
+
+    private val forbiddenReceipt = TransportResponse(403, body = """{"error":{"code":"FORBIDDEN","message":"Denied"}}""")
+
+    @Test
+    fun createOnlyAndStaleViewGrantReplayLostCommitOnlyOnExplicitRetry() = runBlocking {
+        for (view in listOf(false, true)) {
+            val requests = mutableListOf<TransportRequest>()
+            val committed = mutableMapOf<String, String>()
+            val transport = object : ReadClientTransport {
+                override fun execute(request: TransportRequest): TransportResponse {
+                    requests.add(request)
+                    if (request.method == HttpMethod.GET) {
+                        assertTrue(request.path.endsWith("/receipts/status"))
+                        return forbiddenReceipt
+                    }
+                    assertEquals(HttpMethod.POST, request.method)
+                    val key = checkNotNull(request.headers["Idempotency-Key"])
+                    val body = checkNotNull(request.body)
+                    val previous = committed.putIfAbsent(key, body)
+                    if (previous == null) throw java.io.IOException("Reply lost after commit")
+                    assertEquals(previous, body)
+                    return customerCreated
+                }
+            }
+            val store = InMemoryMerchantCommandStore()
+            val repo = createRepository(transport, view, store)
+            val id = repo.getDraftOperationId("customer_create")
+            assertTrue(repo.createCustomer("Pending", "123", "Shop", BigDecimal("1.123456"), id).isFailure)
+            assertTrue(repo.isDraftRecovering("customer_create"))
+            val restored = createRepository(transport, view, store)
+            assertEquals(id, restored.getDraftOperationId("customer_create"))
+            assertTrue(restored.createCustomer("Changed", "123", "Shop", id).isFailure)
+            val first = if (view) listOf(HttpMethod.POST, HttpMethod.GET) else listOf(HttpMethod.POST)
+            assertEquals(first, requests.map { it.method })
+            assertTrue(restored.createCustomer("Pending", "123", "Shop", id).isSuccess)
+            val retry = if (view) listOf(HttpMethod.GET, HttpMethod.POST) else listOf(HttpMethod.POST)
+            assertEquals(first + retry, requests.map { it.method })
+            assertEquals(setOf("custcreate-$id"), committed.keys)
+            assertEquals(requests.first().body, requests.last().body)
+            assertFalse(restored.isDraftRecovering("customer_create"))
+        }
+    }
+
+    @Test
+    fun scopeChangeDuringForbiddenLookupStopsCustomerReplay() = runBlocking {
+        var generation = 1L
+        var posts = 0
+        val transport = object : ReadClientTransport {
+            override fun execute(request: TransportRequest): TransportResponse {
+                if (request.method == HttpMethod.GET) {
+                    generation++
+                    return forbiddenReceipt
+                }
+                posts++
+                return TransportResponse(201, body = "{}")
+            }
+        }
+        val repo = createRepository(transport, generationProvider = { generation })
+        val id = repo.getDraftOperationId("customer_create")
+        repeat(2) { assertTrue(repo.createCustomer("Pending", "", "", id).isFailure) }
+        assertEquals(2L, generation)
+        assertEquals(1, posts)
+    }
+
+    @Test
+    fun conflictingOrUnverifiedLookupDenialCannotTriggerReplay() = runBlocking {
+        val transport = RecordingTransport()
+        val repo = createRepository(transport)
+        val id = repo.getDraftOperationId("customer_create")
+        transport.responseQueue.add(TransportResponse(201, body = "{}"))
+        assertTrue(repo.createCustomer("Pending", "", "", id).isFailure)
+        for (failure in listOf(
+            forbiddenReceipt.copy(headers = mapOf("X-Idempotency-Key" to "other")),
+            TransportResponse(403, body = "Forbidden"),
+            TransportResponse(403, body = """{"error":{"code":"FORBIDDEN_TENANT_MISMATCH","message":"Denied"}}""")
+        )) {
+            transport.receiptFailure = failure
+            assertTrue(repo.createCustomer("Pending", "", "", id).isFailure)
+            assertTrue(repo.isDraftRecovering("customer_create"))
+            assertEquals(1, transport.requests.count { it.method == HttpMethod.POST })
+        }
+    }
+
+    @Test
+    fun authorizationLossOnRetryKeepsUnknownCommandForFreshWorkspace() = runBlocking {
+        val transport = RecordingTransport()
+        val store = InMemoryMerchantCommandStore()
+        val repo = createRepository(transport, store = store)
+        val id = repo.getDraftOperationId("customer_create")
+        transport.responseQueue.add(TransportResponse(201, body = "{}"))
+        assertTrue(repo.createCustomer("Pending", "", "", id).isFailure)
+        transport.receiptFailure = forbiddenReceipt
+        transport.responseQueue.add(TransportResponse(403, body = """{"error":{"code":"FORBIDDEN","message":"Denied"}}"""))
+        assertTrue(repo.createCustomer("Pending", "", "", id).isFailure)
+        assertEquals(listOf(HttpMethod.POST, HttpMethod.GET, HttpMethod.POST), transport.requests.map { it.method })
+        assertEquals(transport.requests.first().body, transport.requests.last().body)
+        assertTrue(repo.customerCreationDenied)
+        assertEquals(id, repo.getDraftOperationId("customer_create"))
+        assertTrue(repo.isDraftRecovering("customer_create"))
+        val before = transport.requests.size
+        assertTrue(repo.createCustomer("Pending", "", "", id).isFailure)
+        assertEquals(before, transport.requests.size)
+        val restored = createRepository(transport, store = store)
+        transport.responseQueue.add(customerCreated)
+        assertTrue(restored.createCustomer("Pending", "", "", id).isSuccess)
+        assertEquals("custcreate-$id", transport.requests.last().headers["Idempotency-Key"])
+    }
+
+    @Test
+    fun conflictingRejectionCannotRetireCustomerCreation() = runBlocking {
+        val transport = RecordingTransport()
+        val repo = createRepository(transport, customerView = false)
+        val id = repo.getDraftOperationId("customer_create")
+        transport.responseQueue.add(TransportResponse(
+            422, mapOf("Idempotency-Key" to "custcreate-$id", "X-Idempotency-Key" to "different"),
+            """{"error":{"code":"VALIDATION_FAILED","message":"Invalid"}}"""
+        ))
+        assertTrue(repo.createCustomer("Original", "", "", id).isFailure)
+        assertTrue(repo.isDraftRecovering("customer_create"))
+        assertEquals(id, repo.getDraftOperationId("customer_create"))
+        val count = transport.requests.size
+        assertTrue(repo.createCustomer("Changed", "", "", id).isFailure)
+        assertEquals(count, transport.requests.size)
     }
 
     @Test

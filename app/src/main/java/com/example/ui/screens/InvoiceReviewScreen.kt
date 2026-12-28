@@ -112,7 +112,6 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.example.model.AppLanguage
 import com.example.model.BasketItem
 import com.example.model.Customer
@@ -125,8 +124,6 @@ import com.example.ui.components.StitchBadge
 import com.example.ui.components.StitchBadgeTone
 import com.example.ui.components.StitchBidiUtils
 import com.example.ui.components.StitchCard
-import com.example.ui.components.StitchPrimaryButton
-import com.example.ui.components.StitchTonalButton
 import com.example.ui.components.basketSummary
 import com.example.ui.components.stockDeductionSummary
 import com.example.ui.theme.MonoFontFamily
@@ -139,6 +136,15 @@ import com.example.viewmodel.isValidPositiveQuantityScaleAndMagnitude
 import com.example.viewmodel.maxUnitQuantityForBaseStock
 import com.example.viewmodel.normalizedConversionToBase
 import java.math.BigDecimal
+
+internal fun SaleDraft.displayTotal(currency: String, lang: AppLanguage): String {
+    netTotalExact?.let { return StitchBidiUtils.formatHumanMoney2dp(it, currency, lang) }
+    // Legacy values may already be rounded. Never derive a discount or a precise zero from them.
+    val saved = netTotalIls.takeIf { it.isFinite() }?.let { BigDecimal.valueOf(it) }
+    val display = StitchBidiUtils.formatHumanMoney2dp(saved, currency, lang)
+    return if (saved?.signum() == 0) lang.tr("المحفوظ بعد التقريب $display", "Saved rounded total $display")
+        else display
+}
 
 // Display copies only. Resume, recovery and deletion still address the original draft by ID.
 private fun TraderUiState.draftsForReview(): List<SaleDraft> {
@@ -751,7 +757,6 @@ private fun CustomerAndAccountImpactCard(
                         Surface(
                             shape = RoundedCornerShape(10.dp),
                             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Column(
@@ -1260,7 +1265,6 @@ private fun LazyListScope.editableInvoiceLinesItems(
                                     Surface(
                                         shape = RoundedCornerShape(10.dp),
                                         color = MaterialTheme.colorScheme.surfaceVariant,
-                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                                     ) {
                                         Row(verticalAlignment = Alignment.CenterVertically) {
                                             IconButton(
@@ -1432,7 +1436,7 @@ private fun EditLineQuantityDialog(
             )
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 SelectAllNumericOutlinedTextField(
                     value = editingQuantityText,
                     onValueChange = onTextChange,
@@ -1653,7 +1657,6 @@ private fun DiscountAndRoundingCard(
     Surface(
         shape = RoundedCornerShape(12.dp),
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(
@@ -1901,7 +1904,6 @@ private fun DraftsAndQuotationBar(
                     onClick = onSaveDraft,
                     enabled = !isResumingDraft,
                     shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     colors = ButtonDefaults.outlinedButtonColors(
                         contentColor = MaterialTheme.colorScheme.onSurface
                     ),
@@ -1931,7 +1933,6 @@ private fun DraftsAndQuotationBar(
                 onClick = onOpenQuotation,
                 enabled = canOpenQuotation,
                 shape = RoundedCornerShape(10.dp),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 colors = ButtonDefaults.outlinedButtonColors(
                     contentColor = MaterialTheme.colorScheme.onSurface
                 ),
@@ -1958,7 +1959,6 @@ private fun DraftsAndQuotationBar(
             Surface(
                 shape = RoundedCornerShape(10.dp),
                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 modifier = Modifier
                     .fillMaxWidth()
                     .clickable { isDraftsExpanded = !isDraftsExpanded }
@@ -2036,7 +2036,6 @@ private fun SavedSaleDraftsCard(
     Surface(
         shape = RoundedCornerShape(12.dp),
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier
             .fillMaxWidth()
             .testTag("saved_sale_drafts_card")
@@ -2057,7 +2056,6 @@ private fun SavedSaleDraftsCard(
                 Surface(
                     shape = RoundedCornerShape(10.dp),
                     color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -2074,12 +2072,7 @@ private fun SavedSaleDraftsCard(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            val draftTotalDisplay = currency.trim().takeIf { it.isNotEmpty() }?.let { cleanCurrency ->
-                                StitchBidiUtils.formatCurrency(draft.netTotalIls, cleanCurrency)
-                            } ?: StitchBidiUtils.formatCurrency(
-                                draft.netTotalIls,
-                                "(${lang.tr("العملة غير متاحة", "Currency unavailable")})"
-                            )
+                            val draftTotalDisplay = draft.displayTotal(currency, lang)
                             val editingSuffix = if (draft.id == activeRecoveryDraftId) {
                                 lang.tr(" • قيد التعديل", " • Editing")
                             } else {
@@ -2264,7 +2257,6 @@ private fun QuotationPreviewDialog(
                 Surface(
                     shape = RoundedCornerShape(10.dp),
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
@@ -2337,10 +2329,8 @@ private fun ReviewCheckoutDock(
 
     Surface(
         color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 4.dp,
-        shadowElevation = 8.dp,
+        shadowElevation = 2.dp,
         shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(
@@ -2617,7 +2607,7 @@ private fun ReviewCheckoutDock(
                         contentColor = MaterialTheme.colorScheme.onPrimary
                     ),
                     modifier = Modifier
-                        .height(52.dp)
+                        .heightIn(min = 52.dp)
                         .testTag("proceed_to_cash_payment_button")
                 ) {
                     Text(

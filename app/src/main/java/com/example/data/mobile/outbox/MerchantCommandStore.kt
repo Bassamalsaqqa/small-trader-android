@@ -372,6 +372,9 @@ private fun MerchantCommandRecord.productRecoveryTransition(next: CommandStatus)
         errorMessage = if (next == CommandStatus.FAILED) "PRODUCT_CREATE_REJECTED" else null)
 }
 
+// Older customer commands persisted currency-scale limits but sent two decimal places.
+internal const val EXACT_CUSTOMER_CREATE = "customer.create.exact"
+
 internal fun singleDraftFormGroup(commandType: String): String? {
     if (commandType == "product_create" || commandType.startsWith("product.edit.")) return commandType
     return when (commandType) {
@@ -380,7 +383,7 @@ internal fun singleDraftFormGroup(commandType: String): String? {
         "customer_payment", "customer.payment" -> "customer_payment"
         "supplier_payment", "supplier.payment" -> "supplier_payment"
         "shift_close", "shift.close" -> "shift_close"
-        "customer_create", "customer.create" -> "customer_create"
+        "customer_create", "customer.create", EXACT_CUSTOMER_CREATE -> "customer_create"
         "supplier_create", "supplier.create" -> "supplier_create"
         else -> null
     }
@@ -394,7 +397,7 @@ internal fun candidateCommandTypes(formType: String): List<String> {
         "customer_payment", "customer.payment" -> listOf("customer.payment", "customer_payment")
         "purchase", "purchase.bill" -> listOf("purchase.bill", "purchase")
         "goods_receipt_note", "purchase.grn" -> listOf("purchase.grn", "goods_receipt_note")
-        "customer_create", "customer.create" -> listOf("customer_create", "customer.create")
+        "customer_create", "customer.create", EXACT_CUSTOMER_CREATE -> listOf("customer_create", "customer.create", EXACT_CUSTOMER_CREATE)
         "supplier_create", "supplier.create" -> listOf("supplier_create", "supplier.create")
         "inventory.adjustment" -> listOf("inventory.adjustment")
         else -> listOf(formType)

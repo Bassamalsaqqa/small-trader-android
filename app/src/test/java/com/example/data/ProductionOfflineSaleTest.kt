@@ -958,8 +958,10 @@ class ProductionOfflineSaleTest {
         assertNull(com.example.ui.offlineDecimal("0.145", cash = true))
         for (lang in com.example.model.AppLanguage.entries) {
             val summary = com.example.ui.offlineCashAmount(total, "JOD", lang)
-            assertTrue(summary.contains("\u20660.145 JOD\u2069"))
-            assertTrue(com.example.ui.offlineCashAmount(change, "JOD", lang).contains("\u20660.005 JOD\u2069"))
+            val exact = lang.tr("بالضبط", "exactly")
+            assertEquals("\u20660.15 JOD\u2069 ($exact \u20660.145 JOD\u2069)", summary)
+            assertEquals("\u2066< 0.01 JOD\u2069 ($exact \u20660.005 JOD\u2069)", com.example.ui.offlineCashAmount(change, "JOD", lang))
+            assertEquals(BigDecimal("0.005000"), change)
             assertEquals("\u20660.15 JOD\u2069", com.example.ui.offlineCashAmount(cash, "JOD", lang))
         }
     }
@@ -1942,10 +1944,10 @@ class ProductionOfflineSaleTest {
                 assertEquals("JOD", main.currency)
                 assertEquals(2, main.currencyMinorUnits)
 
-                // Positive 0.001 item remains > 0 in domain storage and displays as 0.00 under 2dp presentation policy
+                // A positive sub-cent line must remain visibly different from true zero.
                 assertTrue(tiny.netTotalExact > BigDecimal.ZERO)
                 assertEquals(0, BigDecimal("0.001").compareTo(tiny.items.single().lineTotalExact))
-                assertEquals("0.00 JOD", com.example.model.WesternFormatters.formatReceiptMoney(tiny.netTotalExact, tiny.currency))
+                assertEquals("< 0.01 JOD", com.example.model.WesternFormatters.formatReceiptMoney(tiny.netTotalExact, tiny.currency))
             } finally {
                 repo2.close()
             }
@@ -1986,9 +1988,9 @@ class ProductionOfflineSaleTest {
                 val shareMain = shareVm.formatReceiptShareText(main)
                 val shareTiny = shareVm.formatReceiptShareText(tiny)
                 assertTrue(shareMain.contains("9.83 JOD"))
-                assertTrue(shareTiny.contains("0.00 JOD"))
+                assertTrue(shareTiny.contains("< 0.01 JOD"))
                 assertEquals("9.83 JOD", com.example.model.WesternFormatters.formatReceiptMoney(main.netTotalExact, main.currency))
-                assertEquals("0.00 JOD", com.example.model.WesternFormatters.formatReceiptMoney(tiny.netTotalExact, tiny.currency))
+                assertEquals("< 0.01 JOD", com.example.model.WesternFormatters.formatReceiptMoney(tiny.netTotalExact, tiny.currency))
 
                 // Canonical bytes and payloadDigest remain bitwise unchanged across metadata tamper
                 val rawMain = checkNotNull(outbox3.getRecord(companyA, actor, device, ClientUuid.parse(saleEventId)))

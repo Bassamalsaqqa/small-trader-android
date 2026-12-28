@@ -14,9 +14,11 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -58,7 +60,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.mobile.readclient.CustomerDirectoryItem
@@ -73,14 +74,14 @@ import com.example.ui.components.SearchableCustomerSelector
 import com.example.ui.components.SearchableProductSelector
 import com.example.ui.components.SearchableSelectorState
 import com.example.ui.components.SelectorFetchResult
+import com.example.ui.components.StitchBidiUtils
 import com.example.ui.theme.MonoFontFamily
-import com.example.ui.theme.PrimaryBlueLight
 
 /**
  * Main ReadReady Workspace Screen for authenticated staff.
  *
  * Hosts dedicated tabs for scoped Product Catalog and Customer Directory reads.
- * Displays truthful exact wire strings without Double conversion or fake financial metrics.
+ * Keeps quantities and rates exact while formatting prices for display.
  */
 @Composable
 fun StaffWorkspaceScreen(
@@ -131,6 +132,7 @@ fun StaffWorkspaceScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
+            .windowInsetsPadding(WindowInsets.safeDrawing)
             .background(MaterialTheme.colorScheme.background)
             .testTag("staff_workspace_screen")
     ) {
@@ -225,7 +227,7 @@ fun StaffWorkspaceScreen(
                         hasMore = uiState.productsHasMore,
                         searchQuery = uiState.productSearchQuery,
                         errorMessage = uiState.productsError,
-                        currencyCode = uiState.activeCompany?.currency ?: "USD",
+                        currencyCode = uiState.activeCompany?.currency.orEmpty(),
                         lang = lang,
                         onSearchChange = onSearchProducts,
                         onRefresh = onRefreshProducts,
@@ -279,8 +281,7 @@ private fun StaffWorkspaceHeader(
             .fillMaxWidth()
             .testTag("staff_workspace_header"),
         shape = RoundedCornerShape(bottomStart = 16.dp, bottomEnd = 16.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
     ) {
         Column(
             modifier = Modifier
@@ -312,7 +313,7 @@ private fun StaffWorkspaceHeader(
                     if (activeCompany != null) {
                         Text(
                             text = activeCompany.companyId,
-                            fontSize = 11.sp,
+                            style = MaterialTheme.typography.bodySmall,
                             fontFamily = FontFamily.Monospace,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -383,25 +384,17 @@ private fun StaffWorkspaceHeader(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
+                    modifier = Modifier.weight(1f),
                     text = lang.tr("الموظف: ", "Staff: ") + (staffActor?.actorName ?: "—"),
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Medium,
                     color = MaterialTheme.colorScheme.onSurface
                 )
-                Card(
-                    shape = RoundedCornerShape(6.dp),
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.secondaryContainer
-                    )
-                ) {
-                    Text(
-                        text = staffActor?.roleLabel ?: "Staff",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer,
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                    )
-                }
+                Text(
+                    text = staffActor?.roleLabel ?: lang.tr("موظف", "Staff"),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
 
             Spacer(modifier = Modifier.height(4.dp))
@@ -412,19 +405,11 @@ private fun StaffWorkspaceHeader(
                     "عرض فقط",
                     "View only"
                 ),
-                fontSize = 10.sp,
+                style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }
     }
-}
-
-/**
- * Product catalog view with search, exact wire prices, packaging units, and bounded pagination.
- */
-private fun formatCurrencyAmount(amount: String, currencyCode: String): String {
-    val code = currencyCode.trim()
-    return if (code.isNotEmpty()) "$amount $code" else amount
 }
 
 @Composable
@@ -435,7 +420,7 @@ private fun StaffProductCatalogView(
     hasMore: Boolean,
     searchQuery: String,
     errorMessage: String?,
-    currencyCode: String = "USD",
+    currencyCode: String,
     lang: AppLanguage,
     onSearchChange: (String) -> Unit,
     onRefresh: () -> Unit,
@@ -530,11 +515,7 @@ private fun StaffProductCatalogView(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        val selectedUnitPriceText = if (selectedProduct.unitPrice != null) {
-                            "${selectedProduct.unitPrice.toPlainString()} $currencyCode"
-                        } else {
-                            lang.tr("غير محدد", "Unavailable")
-                        }
+                        val selectedUnitPriceText = StitchBidiUtils.formatHumanMoney2dp(selectedProduct.unitPrice?.value, currencyCode, lang)
                         Text(
                             text = selectedUnitPriceText,
                             style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
@@ -726,7 +707,7 @@ private fun StaffProductCatalogView(
 @Composable
 private fun ProductCatalogItemCard(
     product: ProductCatalogItem,
-    currencyCode: String = "USD",
+    currencyCode: String,
     lang: AppLanguage,
     onClick: (() -> Unit)? = null
 ) {
@@ -736,8 +717,7 @@ private fun ProductCatalogItemCard(
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
             .testTag("staff_product_card_${product.id.value}"),
         shape = RoundedCornerShape(10.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
     ) {
         Column(
             modifier = Modifier
@@ -765,7 +745,7 @@ private fun ProductCatalogItemCard(
                 ) {
                     Text(
                         text = product.sku,
-                        fontSize = 11.sp,
+                        style = MaterialTheme.typography.bodySmall,
                         fontFamily = FontFamily.Monospace,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
@@ -777,7 +757,7 @@ private fun ProductCatalogItemCard(
             Text(
                 text = "\u2066ID: ${product.id.value.take(8)}\u2069" +
                     (product.barcode?.let { " • " + lang.tr("باركود: ", "Barcode: ") + "\u2066$it\u2069" } ?: ""),
-                fontSize = 11.sp,
+                style = MaterialTheme.typography.bodySmall,
                 fontFamily = FontFamily.Monospace,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -791,17 +771,13 @@ private fun ProductCatalogItemCard(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Column {
+                Column(Modifier.weight(1f)) {
                     Text(
                         text = lang.tr("سعر الوحدة (أساسي)", "Unit Price (Base)"),
-                        fontSize = 11.sp,
+                        style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    val basePriceDisplay = if (product.unitPrice != null) {
-                        formatCurrencyAmount(product.unitPrice.toPlainString(), currencyCode)
-                    } else {
-                        lang.tr("غير محدد", "Unavailable")
-                    }
+                    val basePriceDisplay = StitchBidiUtils.formatHumanMoney2dp(product.unitPrice?.value, currencyCode, lang)
                     Text(
                         text = basePriceDisplay,
                         fontSize = 14.sp,
@@ -810,10 +786,10 @@ private fun ProductCatalogItemCard(
                     )
                 }
 
-                Column(horizontalAlignment = Alignment.End) {
+                Column(Modifier.weight(1f), horizontalAlignment = Alignment.End) {
                     Text(
                         text = lang.tr("الكمية المتوفرة", "Available Qty"),
-                        fontSize = 11.sp,
+                        style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Text(
@@ -827,11 +803,7 @@ private fun ProductCatalogItemCard(
 
             // Default sales unit price
             Spacer(modifier = Modifier.height(6.dp))
-            val salePriceText = if (product.defaultUnit.salePrice != null) {
-                formatCurrencyAmount(product.defaultUnit.salePrice.toPlainString(), currencyCode)
-            } else {
-                lang.tr("غير محدد", "Unavailable")
-            }
+            val salePriceText = StitchBidiUtils.formatHumanMoney2dp(product.defaultUnit.salePrice?.value, currencyCode, lang)
             Text(
                 text = lang.tr("سعر البيع الافتراضي: ", "Default Sale Price: ") + salePriceText,
                 fontSize = 12.sp,
@@ -847,7 +819,7 @@ private fun ProductCatalogItemCard(
             }
             Text(
                 text = lang.tr("الضريبة: ", "Tax: ") + taxText,
-                fontSize = 11.sp,
+                style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
 
@@ -856,19 +828,15 @@ private fun ProductCatalogItemCard(
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
                     text = lang.tr("الوحدات المتاحة:", "Packaging Units:"),
-                    fontSize = 11.sp,
+                    style = MaterialTheme.typography.bodySmall,
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 product.units.forEach { unit ->
-                    val unitPriceLabel = if (unit.salePrice != null) {
-                        formatCurrencyAmount(unit.salePrice.toPlainString(), currencyCode)
-                    } else {
-                        lang.tr("غير محدد", "Unavailable")
-                    }
+                    val unitPriceLabel = StitchBidiUtils.formatHumanMoney2dp(unit.salePrice?.value, currencyCode, lang)
                     Text(
                         text = "• ${unit.name} (${unit.code}): 1 = ${unit.conversionToBase.value.toPlainString()} ${product.baseUnit.name} | $unitPriceLabel",
-                        fontSize = 11.sp,
+                        style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(start = 6.dp)
                     )
@@ -1191,8 +1159,7 @@ private fun CustomerDirectoryItemCard(
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
             .testTag("staff_customer_card_${customer.id.value}"),
         shape = RoundedCornerShape(10.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
     ) {
         Row(
             modifier = Modifier
@@ -1219,7 +1186,7 @@ private fun CustomerDirectoryItemCard(
                         ) {
                             Text(
                                 text = lang.tr("زبون نقدي", "Walk-in"),
-                                fontSize = 10.sp,
+                                style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer,
                                 modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
                             )
@@ -1235,7 +1202,7 @@ private fun CustomerDirectoryItemCard(
                 }
                 Text(
                     text = customerCodePrefix + "\u2066ID: ${customer.id.value.take(8)}\u2069",
-                    fontSize = 11.sp,
+                    style = MaterialTheme.typography.bodySmall,
                     fontFamily = FontFamily.Monospace,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

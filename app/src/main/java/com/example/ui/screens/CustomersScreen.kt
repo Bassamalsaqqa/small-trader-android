@@ -135,7 +135,7 @@ fun CustomersScreen(
         ).joinToString("\n"),
         onMore = onLoadMoreCustomers,
         onOpen = onCustomerClick, onSearch = onSearchCustomers, onRetry = onRetryRefresh, onDismiss = onDismissFeedback,
-        onCreate = onOpenAddCustomerDialog.takeIf { MerchantAction.CUSTOMER.allowed(session) },
+        onCreate = onOpenAddCustomerDialog.takeIf { !state.customerCreationDenied && MerchantAction.CUSTOMER.allowed(session) },
         onCollect = onQuickCollectPayment.takeIf { collect },
         onVerify = onVerifyPayment.takeIf { state.isCustomerPaymentRecovering && session.canVerifyPayment(supplier = false) }
     )
@@ -222,7 +222,6 @@ fun CustomerDetailScreen(
         // Sticky Header with Back Button & Customer Context
         Surface(
             color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
             modifier = Modifier.fillMaxWidth()
         ) {
             Row(
@@ -344,7 +343,6 @@ fun CustomerDetailScreen(
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("customer_statement_loading")
@@ -428,7 +426,6 @@ fun CustomerDetailScreen(
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
                                 color = MaterialTheme.colorScheme.surface,
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .testTag("customer_currency_statement_$currCode")
@@ -504,7 +501,6 @@ fun CustomerDetailScreen(
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(
@@ -528,41 +524,33 @@ fun CustomerDetailScreen(
                                 )
                             }
 
-                            // Advance Highlight Box (#EEF4FF Container)
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.15f),
-                                border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary),
-                                modifier = Modifier.fillMaxWidth()
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Column(
-                                    modifier = Modifier.padding(16.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Text(
-                                        text = lang.tr("له رصيد مقدم (دائن لصالح الزبون)", "Advance Credit Balance (Customer Credit)"),
-                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
-                                    val advanceStr = StitchBidiUtils.formatHumanMoney2dp(balExact!!.abs(), currency, lang)
-                                    Text(
-                                        text = advanceStr,
-                                        style = MaterialTheme.typography.displayLarge.copy(
-                                            fontWeight = FontWeight.ExtraBold
-                                        ),
-                                        color = financial.income,
-                                        modifier = Modifier.testTag("customer_detail_balance_value")
-                                    )
-                                    Text(
-                                        text = lang.tr(
-                                            "له بذمتنا $advanceStr",
-                                            "Store holds $advanceStr (prepaid credit balance)"
-                                        ),
-                                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                }
+                                Text(
+                                    text = lang.tr("له رصيد مقدم (دائن لصالح الزبون)", "Advance Credit Balance (Customer Credit)"),
+                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                val advanceStr = StitchBidiUtils.formatHumanMoney2dp(balExact!!.abs(), currency, lang)
+                                Text(
+                                    text = advanceStr,
+                                    style = MaterialTheme.typography.displayLarge.copy(
+                                        fontWeight = FontWeight.ExtraBold
+                                    ),
+                                    color = financial.income,
+                                    modifier = Modifier.testTag("customer_detail_balance_value")
+                                )
+                                Text(
+                                    text = lang.tr(
+                                        "له بذمتنا $advanceStr",
+                                        "Store holds $advanceStr (prepaid credit balance)"
+                                    ),
+                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
                             }
                         }
                     }
@@ -571,7 +559,6 @@ fun CustomerDetailScreen(
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(
@@ -695,7 +682,6 @@ fun CustomerDetailScreen(
                     if (MerchantAction.SALE.allowed(state.currentSession)) OutlinedButton(
                         onClick = { onStartSaleForCustomer(customer) },
                         shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 48.dp)
@@ -722,7 +708,6 @@ fun CustomerDetailScreen(
                         OutlinedButton(
                             onClick = { isEditCustomerOpen = true },
                             shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                             modifier = Modifier
                                 .weight(1f)
                                 .heightIn(min = 48.dp)
@@ -740,7 +725,6 @@ fun CustomerDetailScreen(
                         onClick = { isStatementPreviewOpen = exportAllowed() },
                         enabled = canPreviewStatement,
                         shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 48.dp)
@@ -858,7 +842,6 @@ fun CustomerDetailScreen(
                         Surface(
                             shape = RoundedCornerShape(12.dp),
                             color = MaterialTheme.colorScheme.surface,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
@@ -877,7 +860,6 @@ fun CustomerDetailScreen(
                         Surface(
                             shape = RoundedCornerShape(10.dp),
                             color = MaterialTheme.colorScheme.surface,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Row(
@@ -937,7 +919,6 @@ fun CustomerDetailScreen(
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
@@ -1322,7 +1303,6 @@ private fun CustomerStatementRow(
     Surface(
         shape = RoundedCornerShape(12.dp),
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier
             .fillMaxWidth()
             .testTag("customer_tx_${tx.id}")
@@ -1479,18 +1459,43 @@ fun AddCustomerDialog(
     onConfirm: (name: String, phone: String, address: String) -> Unit,
     onConfirmWithResult: ((name: String, phone: String, address: String, onComplete: (Boolean) -> Unit) -> Unit)? = null,
     initialDraft: com.example.data.mobile.contract.StrictJsonObject? = null,
-    isRecovering: Boolean = false
+    isRecovering: Boolean = false,
+    busy: Boolean = false,
+    permissionDenied: Boolean = false
 ) {
-    var newCustName by rememberSaveable {
-        mutableStateOf(initialDraft?.properties?.get("name_ar").toNullableString() ?: "")
+    if (permissionDenied) {
+        AlertDialog(
+            onDismissRequest = onDismiss,
+            title = { Text(lang.tr("تحتاج إلى صلاحية إضافة الزبائن", "Customer creation permission required")) },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    if (isRecovering) Text(lang.tr(
+                        "الطلب السابق محفوظ ولم نتأكد من نتيجته. لا تُدخل الزبون مرة ثانية.",
+                        "The previous request is saved but unconfirmed. Do not enter the customer again."
+                    ))
+                    Text(lang.tr("اطلب من المسؤول استعادة الصلاحية، ثم سجّل الدخول مجددًا.",
+                        "Ask an administrator to restore access, then sign in again."))
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text(lang.tr("إغلاق", "Close"))
+                }
+            }
+        )
+        return
     }
-    var newCustPhone by rememberSaveable {
-        mutableStateOf(initialDraft?.properties?.get("phone").toNullableString() ?: "")
-    }
-    var newCustAddr by rememberSaveable {
-        mutableStateOf(initialDraft?.properties?.get("address_ar").toNullableString() ?: "")
-    }
-    var isSubmitting by rememberSaveable { mutableStateOf(false) }
+    var name by rememberSaveable { mutableStateOf("") }
+    var phone by rememberSaveable { mutableStateOf("") }
+    var address by rememberSaveable { mutableStateOf("") }
+    // A restored editor must never override a durable request, even after rotation.
+    fun saved(field: String) = initialDraft?.properties?.get(field).toNullableString().orEmpty()
+    val newCustName = if (isRecovering) saved("name_ar") else name
+    val newCustPhone = if (isRecovering) saved("phone") else phone
+    val newCustAddr = if (isRecovering) saved("address_ar") else address
+    var submitting by remember { mutableStateOf(false) }
+    val isSubmitting = busy || submitting
+    val canSubmit = !isSubmitting && newCustName.isNotBlank()
 
     AlertDialog(
         onDismissRequest = { if (!isSubmitting) onDismiss() },
@@ -1513,7 +1518,9 @@ fun AddCustomerDialog(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = lang.tr("جاري استعادة العملية السابقة والتحقق من حالتها...", "Recovering in-flight operation from local store..."),
+                            text = if (newCustName.isBlank()) lang.tr("تعذّرت قراءة الطلب المحفوظ.", "Couldn’t read the saved request.")
+                            else lang.tr("لم نتأكد من الحفظ. راجع الطلب الأصلي قبل إعادة المحاولة.",
+                                "Save unconfirmed. Review the original request before retrying."),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onTertiaryContainer,
                             modifier = Modifier.padding(8.dp)
@@ -1522,7 +1529,7 @@ fun AddCustomerDialog(
                 }
                 OutlinedTextField(
                     value = newCustName,
-                    onValueChange = { newCustName = it },
+                    onValueChange = { name = it },
                     enabled = !isSubmitting && !isRecovering,
                     label = { Text(lang.tr("اسم الزبون أو المنشأة *", "Customer Name *")) },
                     placeholder = { Text(lang.tr("مثال: خليل شاهين", "e.g. Khalil Shaheen")) },
@@ -1535,9 +1542,9 @@ fun AddCustomerDialog(
                 )
                 OutlinedTextField(
                     value = newCustPhone,
-                    onValueChange = { newCustPhone = WesternFormatters.sanitizeWesternDigits(it) },
+                    onValueChange = { phone = WesternFormatters.sanitizeWesternDigits(it) },
                     enabled = !isSubmitting && !isRecovering,
-                    label = { Text(lang.tr("رقم الجوال (05X...) *", "Phone Number (05X...) *")) },
+                    label = { Text(lang.tr("رقم الجوال (اختياري)", "Phone number (optional)")) },
                     placeholder = { Text("059X-XXXXXX") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
                     singleLine = true,
@@ -1552,7 +1559,7 @@ fun AddCustomerDialog(
                 )
                 OutlinedTextField(
                     value = newCustAddr,
-                    onValueChange = { newCustAddr = it },
+                    onValueChange = { address = it },
                     enabled = !isSubmitting && !isRecovering,
                     label = { Text(lang.tr("العنوان أو الحي (اختياري)", "Address / Area (Optional)")) },
                     placeholder = { Text(lang.tr("نابلس — رفيديا", "Nablus - Rafidia")) },
@@ -1567,16 +1574,22 @@ fun AddCustomerDialog(
         },
         confirmButton = {
             Button(
-                enabled = !isSubmitting && (isRecovering || newCustName.isNotBlank()),
+                enabled = canSubmit,
                 onClick = {
-                    if (!isSubmitting && (isRecovering || newCustName.isNotBlank())) {
+                    if (canSubmit && !submitting) {
+                        // Seed corrections from the locked request, even after process restoration.
+                        if (isRecovering) {
+                            name = newCustName
+                            phone = newCustPhone
+                            address = newCustAddr
+                        }
                         val trimmedName = newCustName.trim()
                         val trimmedPhone = newCustPhone.trim()
                         val trimmedAddr = newCustAddr.trim()
                         if (onConfirmWithResult != null) {
-                            isSubmitting = true
+                            submitting = true
                             onConfirmWithResult(trimmedName, trimmedPhone, trimmedAddr) { success ->
-                                isSubmitting = false
+                                submitting = false
                                 if (success) {
                                     onDismiss()
                                 }
@@ -1596,7 +1609,8 @@ fun AddCustomerDialog(
                     .testTag("confirm_add_customer_button")
             ) {
                 Text(
-                    text = lang.tr("حفظ الزبون", "Save Customer"),
+                    text = if (isRecovering) lang.tr("إعادة محاولة الطلب نفسه", "Retry same request")
+                        else lang.tr("حفظ الزبون", "Save Customer"),
                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
                 )
             }

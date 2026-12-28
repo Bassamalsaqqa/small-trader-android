@@ -6,6 +6,7 @@ import com.example.ui.navigation.TraderNavigationPolicy
 import com.example.ui.navigation.MerchantAction
 import com.example.ui.navigation.allowed
 import com.example.ui.navigation.canVerifyPayment
+import com.example.ui.navigation.canOpen
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.CurrentAuthScope
@@ -138,6 +139,7 @@ class TraderViewModel(
             activeSupplierPaymentDraft = repository.getActiveDraftPayload("supplier_payment"),
             isSupplierPaymentRecovering = repository.isDraftRecovering("supplier_payment"),
             draftCustomerCreateOperationId = repository.getDraftOperationId("customer_create"),
+            customerCreationDenied = productionRepository?.customerCreationDenied == true,
             draftSupplierCreateOperationId = repository.getDraftOperationId("supplier_create"),
             draftGrnOperationId = if (productionRepository == null) repository.getDraftOperationId("goods_receipt_note")
                 else java.util.UUID.randomUUID().toString(),
@@ -505,6 +507,9 @@ class TraderViewModel(
                 supplierPaymentError = null,
                 supplierFeedback = null,
                 isAddCustomerDialogOpen = false,
+                customerCreateFormId = UUID.randomUUID().toString(),
+                activeCustomerCreateDraft = null,
+                isCustomerCreateRecovering = false,
                 isAddExpenseDialogOpen = false,
                 purchaseFormId = UUID.randomUUID().toString(),
                 purchaseFormSupplierId = null,
@@ -862,6 +867,10 @@ class TraderViewModel(
             }
             baseState.copy(
                 currentSession = user,
+                customerCreateFormId = if (state.currentSession == user) state.customerCreateFormId else UUID.randomUUID().toString(),
+                isAddCustomerDialogOpen = false,
+                activeCustomerCreateDraft = null,
+                isCustomerCreateRecovering = false,
                 isCustomItemDialogOpen = false,
                 liveHomeMetrics = state.liveHomeMetrics.takeIf { state.currentSession == user },
                 isShiftCloseDialogOpen = state.isShiftCloseDialogOpen && state.currentSession == user,
@@ -1030,12 +1039,18 @@ class TraderViewModel(
 
     fun openMerchantAction(action: MerchantAction) {
         if (!ensureActiveScope()) return
-        if (!action.allowed(_uiState.value.currentSession)) return
+        if (!action.canOpen(_uiState.value.currentSession)) return
+        if (action == MerchantAction.CUSTOMER && _uiState.value.customerCreationDenied) return
         _uiState.update { it.copy(pendingAction = null, isQuickActionOpen = false) }
         when (action) {
             MerchantAction.SALE -> navigateTo(TraderScreen.NEW_SALE)
             MerchantAction.PURCHASE -> { navigateTo(TraderScreen.PURCHASES); openReceivePurchaseDialog(true) }
-            MerchantAction.CUSTOMER -> { navigateTo(TraderScreen.CUSTOMERS); openAddCustomerDialog(true) }
+            MerchantAction.CUSTOMER -> {
+                if (_uiState.value.currentSession.canReadCustomers() && !customersDenied) {
+                    navigateTo(TraderScreen.CUSTOMERS)
+                }
+                openAddCustomerDialog(true)
+            }
             MerchantAction.EXPENSE -> { navigateTo(TraderScreen.EXPENSES); openAddExpenseDialog(true) }
             MerchantAction.COLLECT -> {
                 customerSearchJob?.cancel()
@@ -3885,8 +3900,15 @@ class TraderViewModel(
         return true
     }
 
+    private fun canManageCustomers(): Boolean {
+        val state = _uiState.value
+        return !state.isScopeInvalidated && ensureActiveScope() && MerchantAction.CUSTOMER.canOpen(state.currentSession)
+    }
+
+    private fun canCreateCustomer() = !_uiState.value.customerCreationDenied && canManageCustomers()
+
     fun createCustomer(name: String, phone: String, address: String, onComplete: (Boolean) -> Unit = {}) {
-        if (!acquireActionLock()) {
+        if (!canCreateCustomer() || !acquireActionLock()) {
             onComplete(false)
             return
         }
@@ -3903,6 +3925,7 @@ class TraderViewModel(
                     _uiState.update {
                         it.copy(
                             draftCustomerCreateOperationId = nextOpId,
+                            customerCreateFormId = UUID.randomUUID().toString(),
                             isAddCustomerDialogOpen = false,
                             activeCustomerCreateDraft = null,
                             isCustomerCreateRecovering = false,
@@ -3926,10 +3949,8 @@ class TraderViewModel(
         }
 
         val editingSession = _uiState.value.currentSession
-        val access = productionRepository?.customerDirectoryAccess?.value
         viewModelScope.launch {
-            fun stillEditing() = ensureActiveScope() && _uiState.value.currentSession == editingSession &&
-                !customersDenied && productionRepository?.customerDirectoryAccess?.value == access
+            fun stillEditing() = canCreateCustomer() && _uiState.value.currentSession == editingSession
             try {
                 val result = kotlinx.coroutines.withContext(Dispatchers.IO) {
                     repository.createCustomer(name, phone, address, opId)
@@ -3938,10 +3959,12 @@ class TraderViewModel(
                 val success = if (result.isSuccess) {
                     val created = result.getOrNull()
                     syncCustomers()
-                    val nextOpId = repository.rotateDraftOperationId("customer_create")
+                    val nextOpId = if (productionRepository != null) repository.getDraftOperationId("customer_create")
+                        else repository.rotateDraftOperationId("customer_create")
                     _uiState.update {
                         it.copy(
                             draftCustomerCreateOperationId = nextOpId,
+                            customerCreateFormId = UUID.randomUUID().toString(),
                             isAddCustomerDialogOpen = false,
                             activeCustomerCreateDraft = null,
                             isCustomerCreateRecovering = false,
@@ -3953,13 +3976,18 @@ class TraderViewModel(
                     _uiState.value.customerSearchQuery.takeIf { it.isNotBlank() }?.let(::searchCustomers)
                     true
                 } else {
-                    val err = result.exceptionOrNull()?.message ?: "Customer creation failed"
-                    showBanner(err, err, isError = true)
+                    val rejection = result.exceptionOrNull() as? ProductionTraderRepository.CustomerCreationRejected
+                    refreshCustomerForm(rejected = rejection?.operationId == opId)
+                    if (!_uiState.value.customerCreationDenied) {
+                        val err = result.exceptionOrNull()?.message ?: "Customer creation failed"
+                        showBanner(err, err, isError = true)
+                    }
                     false
                 }
                 onComplete(success)
             } catch (e: Exception) {
                 if (!stillEditing()) return@launch
+                refreshCustomerForm()
                 val err = e.message ?: "Customer creation failed"
                 showBanner(err, err, isError = true)
                 onComplete(false)
@@ -3969,17 +3997,38 @@ class TraderViewModel(
         }
     }
 
+    private fun refreshCustomerForm(open: Boolean = false, rejected: Boolean = false) {
+        val form = "customer_create"
+        val restored = try {
+            val pending = repository.getActiveDraftRecord(form)
+            val recovering = pending != null || repository.isDraftRecovering(form)
+            // The store returns the pending ID or replaces a terminal intent atomically.
+            val operation = pending?.commandId ?: if (rejected || (open && productionRepository != null)) {
+                repository.getDraftOperationId(form)
+            } else null
+            val payload = if (recovering) repository.getActiveDraftPayload(form) else null
+            Triple(operation, recovering, payload)
+        } catch (_: Exception) {
+            // If storage cannot establish what was sent, leave the editor locked.
+            Triple(null, true, null)
+        }
+        if (!canCreateCustomer()) return
+        val (operation, recovering, payload) = restored
+        _uiState.update {
+            it.copy(
+                isAddCustomerDialogOpen = open || it.isAddCustomerDialogOpen,
+                draftCustomerCreateOperationId = operation ?: it.draftCustomerCreateOperationId,
+                activeCustomerCreateDraft = payload,
+                customerCreationDenied = productionRepository?.customerCreationDenied == true,
+                isCustomerCreateRecovering = recovering
+            )
+        }
+    }
+
     fun openAddCustomerDialog(open: Boolean) {
         if (open) {
-            val payload = repository.getActiveDraftPayload("customer_create")
-            val isRecovering = repository.isDraftRecovering("customer_create")
-            _uiState.update {
-                it.copy(
-                    isAddCustomerDialogOpen = true,
-                    activeCustomerCreateDraft = payload,
-                    isCustomerCreateRecovering = isRecovering
-                )
-            }
+            if (!canCreateCustomer()) return
+            refreshCustomerForm(open = true)
         } else {
             _uiState.update {
                 it.copy(
@@ -5417,6 +5466,7 @@ class TraderViewModel(
             customDiscountText = state.customDiscountText,
             subtotalIls = state.basketSubtotalIls,
             netTotalIls = state.basketNetTotalIls,
+            netTotalExact = state.basketNetTotalExact,
             hasExplicitDiscountIntent = true,
             warehouseId = authoritativeWarehouseId
         )
@@ -6132,7 +6182,8 @@ class TraderViewModel(
         creditLimit: BigDecimal?,
         onComplete: (Boolean) -> Unit = {}
     ): Boolean {
-        if (!acquireActionLock()) {
+        if (customersDenied || !_uiState.value.currentSession.canReadCustomers() ||
+            !canManageCustomers() || !acquireActionLock()) {
             onComplete(false)
             return false
         }
@@ -7017,7 +7068,8 @@ class TraderViewModel(
     private var customerSettlementOwner: String? = null
 
     fun loadCustomerSettlementTargets(customerId: String, resetPagination: Boolean = false): Job {
-        if (customerId.isBlank()) return Job().apply { complete() }
+        if (customerId.isBlank() || customersDenied || !_uiState.value.currentSession.canReadCustomers() ||
+            !ensureActiveScope()) return Job().apply { complete() }
         val restart = resetPagination || customerSettlementOwner != customerId
         if (!restart && _uiState.value.isLoadingCustomerSettlementTargets) {
             customerSettlementJob?.let { return it }

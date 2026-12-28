@@ -24,6 +24,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.text.TextLayoutResult
 import com.example.data.OfflineDemoTraderRepository
 import com.example.data.ProductionTraderRepository
@@ -346,8 +347,22 @@ class MerchantCheckoutPrecisionAndSafetyRegressionTest {
 
         val initialInvoices = viewModel.uiState.value.invoices.size
 
-        // Complete credit sale
-        viewModel.completeCashSale(asCreditDebt = true)
+        val language = mutableStateOf(AppLanguage.EN)
+        composeTestRule.setContent {
+            SmallTraderTheme(isRtl = language.value.isRtl) {
+                CashPaymentScreen(
+                    viewModel.uiState.value.copy(language = language.value),
+                    onSetExactAmount = {}, onSelectDenomination = {}, onCompleteSale = { fail("Unexpected cash sale") },
+                    onCompleteCreditSale = { viewModel.completeCashSale(asCreditDebt = true) }
+                )
+            }
+        }
+        composeTestRule.onNodeWithTag("payment_mode_credit_tab").performScrollTo().performClick()
+        val confirm = composeTestRule.onNodeWithTag("complete_credit_sale_button")
+        confirm.assertIsEnabled().assertTextContains("\u20669.83 JOD\u2069 (exactly \u20669.833 JOD\u2069)", substring = true)
+        composeTestRule.runOnIdle { language.value = AppLanguage.AR }
+        confirm.assertIsEnabled().assertTextContains("\u20669.83 JOD\u2069 (بالضبط \u20669.833 JOD\u2069)", substring = true)
+            .performClick()
 
         assertEquals("Sale must be posted", initialInvoices + 1, viewModel.uiState.value.invoices.size)
         val receipt = checkNotNull(viewModel.uiState.value.activeReceipt)

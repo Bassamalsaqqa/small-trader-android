@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import com.example.ui.components.AmountLine
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -172,11 +173,7 @@ private fun ReportValue(amount: String, tag: String) {
 
 @Composable
 internal fun ReportLine(label: String, amount: String, tag: String? = null) {
-    Column(Modifier.fillMaxWidth()) {
-        Text(label, style = MaterialTheme.typography.bodyMedium)
-        Text(amount, if (tag == null) Modifier else Modifier.testTag(tag),
-            style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-    }
+    AmountLine(label, amount, if (tag == null) Modifier else Modifier.testTag(tag))
 }
 
 @Composable
@@ -234,13 +231,18 @@ private fun CashCount(
             if (feedback != null && feedback.recordedDate == null) {
                 Text(lang.tr("آخر عدّ مؤكّد لهذه الوردية", "Last confirmed count for this shift"))
             }
-            val label = when (last.variance.signum()) {
-                0 -> lang.tr("مطابق للرصيد الدفتري", "Matches the book balance")
-                1 -> lang.tr("زيادة", "Over")
-                else -> lang.tr("نقص", "Short")
+            val variance = last.variance
+            val small = WesternFormatters.isSubCent(variance)
+            val magnitude = if (small) WesternFormatters.humanSubCentThreshold else variance.abs()
+            val amount = WesternFormatters.formatReceiptMoneyBidi(magnitude, last.currency, lang)
+            val varianceText = when {
+                variance.signum() == 0 -> lang.tr("مطابق للرصيد الدفتري", "Matches the book balance") + " · " + amount
+                variance.signum() > 0 && small -> lang.tr("زيادة أقل من $amount", "Over by less than $amount")
+                variance.signum() < 0 && small -> lang.tr("نقص أقل من $amount", "Short by less than $amount")
+                variance.signum() > 0 -> lang.tr("زيادة $amount", "Over by $amount")
+                else -> lang.tr("نقص $amount", "Short by $amount")
             }
-            Text(label + " · " + WesternFormatters.formatReceiptMoneyBidi(last.variance, last.currency, lang),
-                Modifier.testTag("shift_cash_variance_text"))
+            Text(varianceText, Modifier.testTag("shift_cash_variance_text"))
             Text(lang.tr("النقد المعدود", "Counted cash") + " " +
                 WesternFormatters.formatReceiptMoneyBidi(last.countedCash, last.currency, lang))
             if (context == null || feedback?.recordedDate == null) Text("\u2066${last.shiftDate}\u2069", style = MaterialTheme.typography.bodyMedium)

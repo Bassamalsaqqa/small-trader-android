@@ -1924,7 +1924,7 @@ class LiveSurfacesIntegrationUiTest {
             }
         }
 
-        assertTrue(composeTestRule.onAllNodesWithText("75.00 (Currency unavailable)", substring = true).fetchSemanticsNodes().isNotEmpty())
+        assertTrue(composeTestRule.onAllNodesWithText("\u206675.00\u2069 (Currency unavailable)", substring = true).fetchSemanticsNodes().isNotEmpty())
         assertTrue(composeTestRule.onAllNodesWithText("₪", substring = true).fetchSemanticsNodes().isEmpty())
         assertTrue(composeTestRule.onAllNodesWithText("ILS", substring = true).fetchSemanticsNodes().isEmpty())
 
@@ -2383,7 +2383,7 @@ class LiveSurfacesIntegrationUiTest {
         composeTestRule.waitForIdle()
         assertTrue(composeTestRule.onAllNodesWithText("Credit Sales Invoice (On Account)", substring = true).fetchSemanticsNodes().isNotEmpty())
         assertTrue(composeTestRule.onAllNodesWithText("9.83 JOD", substring = true).fetchSemanticsNodes().isNotEmpty())
-        assertTrue(composeTestRule.onAllNodesWithText("0.00 JOD", substring = true).fetchSemanticsNodes().isNotEmpty())
+        assertTrue(composeTestRule.onAllNodesWithText("< 0.01 JOD", substring = true).fetchSemanticsNodes().isNotEmpty())
     }
 
     @Test
@@ -2495,9 +2495,9 @@ class LiveSurfacesIntegrationUiTest {
 
         vm.toggleLanguage() // AR
         val shareAr = vm.formatReceiptShareText(partialReturned)
-        assertTrue(shareAr.contains("المدفوع: 40.00 JOD"))
-        assertTrue(shareAr.contains("المرتجع: 10.00 JOD"))
-        assertTrue(shareAr.contains("المتبقي بالذمة: 50.00 JOD"))
+        assertTrue(shareAr.contains("المدفوع: \u206640.00 JOD\u2069"))
+        assertTrue(shareAr.contains("المرتجع: \u206610.00 JOD\u2069"))
+        assertTrue(shareAr.contains("المتبقي بالذمة: \u206650.00 JOD\u2069"))
     }
 
     @Test
@@ -2614,8 +2614,8 @@ class LiveSurfacesIntegrationUiTest {
         vm.toggleLanguage() // AR
         val shareAr = vm.formatReceiptShareText(fullyReturnedUnpaid)
         assertTrue(shareAr.contains("مرتجع بالكامل"))
-        assertTrue(shareAr.contains("المدفوع: 0.00 JOD"))
-        assertTrue(shareAr.contains("المرتجع: 100.00 JOD"))
+        assertTrue(shareAr.contains("المدفوع: \u20660.00 JOD\u2069"))
+        assertTrue(shareAr.contains("المرتجع: \u2066100.00 JOD\u2069"))
     }
 
     @Test

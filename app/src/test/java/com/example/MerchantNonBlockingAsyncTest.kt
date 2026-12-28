@@ -11,13 +11,18 @@ import com.example.model.Supplier
 import com.example.model.SupplierPayment
 import com.example.model.UserSession
 import com.example.viewmodel.TraderViewModel
+import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.job
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
+import org.junit.After
 import org.junit.Test
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -29,7 +34,7 @@ import java.util.concurrent.atomic.AtomicReference
  * Non-Blocking Asynchronous Production Architecture Unit Tests.
  *
  * Verifies:
- * 1. [UI Liveness] UI thread returns synchronously (<50ms) without blocking on suspend IO.
+ * 1. [UI Liveness] UI thread returns synchronously (<100ms) without blocking on suspend IO.
  * 2. [No Premature Completion] Callback and draft operation ID rotation do not fire while in-flight.
  * 3. [CAS Concurrency Guard] Rapid concurrent user taps launch exactly one operation intent.
  * 4. [Fault Tolerance & Idempotency] Server failures keep draft operation ID intact for retry and surface truthful error.
@@ -39,6 +44,40 @@ import java.util.concurrent.atomic.AtomicReference
  * and structured for regression suites.
  */
 class MerchantNonBlockingAsyncTest {
+    // JUnit creates a fresh fixture for each test.
+    private val fakeRepo = DelayedFakeProductionRepository()
+    private val viewModel = TraderViewModel(fakeRepo)
+    private val completionLatch = CountDownLatch(1)
+    private var completionWaitStarted = false
+
+    private fun awaitEntry() {
+        if (!fakeRepo.enterLatch.await(2, TimeUnit.SECONDS)) {
+            throw AssertionError("No repository entry in 2s: calls=${fakeRepo.executedCount.get()}, " +
+                "busy=${viewModel.uiState.value.isActionBusy}, callbackPending=${completionLatch.count}")
+        }
+    }
+
+    private fun releaseAndAwaitCompletion() {
+        fakeRepo.proceedLatch.countDown()
+        completionWaitStarted = true
+        if (!completionLatch.await(3, TimeUnit.SECONDS)) {
+            throw AssertionError("No callback in 3s: calls=${fakeRepo.executedCount.get()}, " +
+                "busy=${viewModel.uiState.value.isActionBusy}")
+        }
+    }
+
+    @After
+    fun finishWork() {
+        try {
+            if (!completionWaitStarted) releaseAndAwaitCompletion()
+        } finally {
+            // Price callbacks precede the action lock's finally block. Join the scope too.
+            runBlocking {
+                withTimeout(3_000) { viewModel.viewModelScope.coroutineContext.job.cancelAndJoin() }
+            }
+        }
+    }
+
 
     /**
      * Fake production repository that simulates asynchronous background IO with latches.
@@ -62,7 +101,7 @@ class MerchantNonBlockingAsyncTest {
         ): Result<Unit> {
             executedCount.incrementAndGet()
             enterLatch.countDown()
-            proceedLatch.await(5, TimeUnit.SECONDS)
+            check(proceedLatch.await(5, TimeUnit.SECONDS)) { "Repository gate not released within 5s" }
             if (simulateFailure) {
                 return Result.failure(IllegalStateException(failureMessage))
             }
@@ -81,7 +120,7 @@ class MerchantNonBlockingAsyncTest {
         ): Result<SupplierPayment> {
             executedCount.incrementAndGet()
             enterLatch.countDown()
-            proceedLatch.await(5, TimeUnit.SECONDS)
+            check(proceedLatch.await(5, TimeUnit.SECONDS)) { "Repository gate not released within 5s" }
             if (simulateFailure) {
                 return Result.failure(IllegalStateException(failureMessage))
             }
@@ -125,7 +164,7 @@ class MerchantNonBlockingAsyncTest {
         ): Result<StockMovement> {
             executedCount.incrementAndGet()
             enterLatch.countDown()
-            proceedLatch.await(5, TimeUnit.SECONDS)
+            check(proceedLatch.await(5, TimeUnit.SECONDS)) { "Repository gate not released within 5s" }
             if (simulateFailure) {
                 return Result.failure(IllegalStateException(failureMessage))
             }
@@ -139,28 +178,24 @@ class MerchantNonBlockingAsyncTest {
 
     @Test
     fun uiThreadReturnsImmediately_whenProductionSuspendIOIsDelayed() {
-        val fakeRepo = DelayedFakeProductionRepository()
-        val viewModel = TraderViewModel(fakeRepo)
         val targetProduct = viewModel.uiState.value.products.first()
 
-        val startTime = System.currentTimeMillis()
+        val startTime = System.nanoTime()
         val syncResult = viewModel.updateProductPrice(
             expected = targetProduct,
-            newPriceIls = java.math.BigDecimal("99.99")
+            newPriceIls = java.math.BigDecimal("99.99"),
+            onComplete = { completionLatch.countDown() }
         )
-        val elapsed = System.currentTimeMillis() - startTime
+        val elapsed = System.nanoTime() - startTime
 
         // UI caller must not be blocked: returns synchronously in under 100ms
-        assertTrue("UI thread took $elapsed ms, expected < 100ms", elapsed < 100)
+        assertTrue("UI thread took $elapsed ns, expected < 100ms", elapsed < TimeUnit.MILLISECONDS.toNanos(100))
         // In production mode, synchronous return cannot claim premature success
         assertFalse("Production call must not return true before authoritative completion", syncResult)
 
         // Verify the background IO task actually arrived at the latch
-        assertTrue("Background IO operation did not reach enter latch", fakeRepo.enterLatch.await(2, TimeUnit.SECONDS))
+        awaitEntry()
         assertEquals(1, fakeRepo.executedCount.get())
-
-        // Cleanup
-        fakeRepo.proceedLatch.countDown()
     }
 
     // =========================================================================
@@ -169,8 +204,6 @@ class MerchantNonBlockingAsyncTest {
 
     @Test
     fun inFlightOperation_maintainsBusyGuard_doesNotPrematurelyRotateOrComplete() {
-        val fakeRepo = DelayedFakeProductionRepository()
-        val viewModel = TraderViewModel(fakeRepo)
         val targetSupplier = viewModel.uiState.value.suppliers.first()
         val originalKey = viewModel.uiState.value.draftSupplierPaymentOperationId
         val callbackInvoked = AtomicBoolean(false)
@@ -179,19 +212,19 @@ class MerchantNonBlockingAsyncTest {
             supplierId = targetSupplier.id,
             amountIls = 50.0,
             paymentId = originalKey,
-            onComplete = { callbackInvoked.set(true) }
+            onComplete = {
+                callbackInvoked.set(true)
+                completionLatch.countDown()
+            }
         )
 
         // Wait until coroutine reaches the suspend IO gate
-        assertTrue("IO suspend did not start", fakeRepo.enterLatch.await(2, TimeUnit.SECONDS))
+        awaitEntry()
 
         // While in-flight:
         assertTrue("isActionBusy must be true while in-flight", viewModel.uiState.value.isActionBusy)
         assertFalse("onComplete must NOT be called before completion", callbackInvoked.get())
         assertEquals("Draft key must NOT rotate before completion", originalKey, viewModel.uiState.value.draftSupplierPaymentOperationId)
-
-        // Release latch to let it succeed
-        fakeRepo.proceedLatch.countDown()
     }
 
     // =========================================================================
@@ -200,20 +233,19 @@ class MerchantNonBlockingAsyncTest {
 
     @Test
     fun concurrentTap_rejectedByCASGuard_onlyOneIntentReachesRepository() {
-        val fakeRepo = DelayedFakeProductionRepository()
-        val viewModel = TraderViewModel(fakeRepo)
         val targetSupplier = viewModel.uiState.value.suppliers.first()
         val secondCallbackResult = AtomicReference<Boolean?>(null)
 
         // Tap 1: Launches async operation
         val firstLaunch = viewModel.paySupplierAmount(
             supplierId = targetSupplier.id,
-            amountIls = 25.0
+            amountIls = 25.0,
+            onComplete = { completionLatch.countDown() }
         )
         assertFalse(firstLaunch)
 
         // Wait for first tap to enter IO gate
-        assertTrue(fakeRepo.enterLatch.await(2, TimeUnit.SECONDS))
+        awaitEntry()
         assertTrue("isActionBusy must be active", viewModel.uiState.value.isActionBusy)
 
         // Tap 2: Rapid secondary tap while first is in-flight
@@ -227,9 +259,6 @@ class MerchantNonBlockingAsyncTest {
         assertFalse(secondLaunch)
         assertEquals(false, secondCallbackResult.get())
         assertEquals("Repository must only receive 1 execution intent", 1, fakeRepo.executedCount.get())
-
-        // Cleanup
-        fakeRepo.proceedLatch.countDown()
     }
 
     // =========================================================================
@@ -238,14 +267,11 @@ class MerchantNonBlockingAsyncTest {
 
     @Test
     fun serverFailure_preservesDraftOperationId_resetsBusy_surfacesError() {
-        val fakeRepo = DelayedFakeProductionRepository()
         fakeRepo.simulateFailure = true
         fakeRepo.failureMessage = "Server 500: Database Connection Failed"
 
-        val viewModel = TraderViewModel(fakeRepo)
         val targetSupplier = viewModel.uiState.value.suppliers.first()
         val originalKey = viewModel.uiState.value.draftSupplierPaymentOperationId
-        val completionLatch = CountDownLatch(1)
         val callbackResult = AtomicBoolean(true)
 
         viewModel.paySupplierAmount(
@@ -259,11 +285,8 @@ class MerchantNonBlockingAsyncTest {
         )
 
         // Unblock backend failure
-        assertTrue(fakeRepo.enterLatch.await(2, TimeUnit.SECONDS))
-        fakeRepo.proceedLatch.countDown()
-
-        // Wait for completion
-        assertTrue(completionLatch.await(3, TimeUnit.SECONDS))
+        awaitEntry()
+        releaseAndAwaitCompletion()
 
         // Assert failure contract:
         assertFalse("Callback must receive false on failure", callbackResult.get())
@@ -278,13 +301,10 @@ class MerchantNonBlockingAsyncTest {
 
     @Test
     fun serverSuccess_rotatesDraftOperationId_clearsBusyState() {
-        val fakeRepo = DelayedFakeProductionRepository()
         fakeRepo.simulateFailure = false
 
-        val viewModel = TraderViewModel(fakeRepo)
         val targetSupplier = viewModel.uiState.value.suppliers.first()
         val originalKey = viewModel.uiState.value.draftSupplierPaymentOperationId
-        val completionLatch = CountDownLatch(1)
         val callbackResult = AtomicBoolean(false)
 
         viewModel.paySupplierAmount(
@@ -298,11 +318,8 @@ class MerchantNonBlockingAsyncTest {
         )
 
         // Unblock backend success
-        assertTrue(fakeRepo.enterLatch.await(2, TimeUnit.SECONDS))
-        fakeRepo.proceedLatch.countDown()
-
-        // Wait for completion
-        assertTrue(completionLatch.await(3, TimeUnit.SECONDS))
+        awaitEntry()
+        releaseAndAwaitCompletion()
 
         // Assert success contract:
         assertTrue("Callback must receive true on success", callbackResult.get())

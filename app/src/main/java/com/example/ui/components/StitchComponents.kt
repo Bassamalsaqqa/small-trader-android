@@ -13,7 +13,10 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonColors
 import androidx.compose.material3.ButtonDefaults
@@ -31,10 +34,12 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.LocalDensity
 import com.example.model.AppLanguage
 import com.example.model.WesternFormatters
 import com.example.ui.theme.TraderTheme
 import java.util.Locale
+import java.math.BigDecimal
 
 /**
  * Stitch Design System UI Components & BiDi Helpers for Small Trader (التاجر الصغير).
@@ -43,7 +48,7 @@ import java.util.Locale
  * 1. Bidi-Safe Formatting: Isolates Western European numerals and alphanumeric codes (INV-1042)
  *    so punctuation and currency symbols (₪) do not hop or flip in RTL Android renderers.
  * 2. 48dp Touch Targets: All interactive components enforce minimum 48x48dp bounds.
- * 3. Consistent Geometry: Cards have 12dp corner radii with subtle 1dp borders (#E4E9F1);
+ * 3. Consistent Geometry: Cards use neutral surfaces with 12dp corners;
  *    Buttons have 10dp corner radii; Status badges have 6-8dp corner radii.
  * 4. Microtype Safety: Arabic microtype is never rendered below 12sp.
  * 5. Expandable Containers: No fixed-height clipping on text containers.
@@ -98,7 +103,58 @@ object StitchBidiUtils {
         lang: AppLanguage
     ): String {
         if (amount == null) return lang.tr("غير متاح", "Unavailable")
-        return "\u2066${WesternFormatters.formatHumanMoney2dp(amount, currency, lang)}\u2069"
+        return WesternFormatters.formatReceiptMoneyBidi(amount, currency, lang)
+    }
+    /** Give the original decimal alongside the usual display when a decision depends on it. */
+    fun reviewMoney(amount: BigDecimal?, currency: String?, lang: AppLanguage): String {
+        val display = formatHumanMoney2dp(amount, currency, lang)
+        val exact = amount?.stripTrailingZeros() ?: return display
+        if (exact.scale() <= 2) return display
+        val tag = if (currency.isNullOrBlank()) "" else " " + WesternFormatters.formatReceiptCurrencyTag(currency, lang)
+        val original = "\u2066${exact.toPlainString()}$tag\u2069"
+        return display + lang.tr(" (بالضبط $original)", " (exactly $original)")
+    }
+}
+
+/** Leave room for results when the keyboard is open or text is enlarged. */
+@Composable
+internal fun ListControls(content: @Composable () -> Unit) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        Surface(Modifier.fillMaxWidth().heightIn(max = maxHeight * 0.6f)) {
+            Column(
+                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) { content() }
+        }
+    }
+}
+
+/** Keep the numeric column at the reading end. Long amounts get the full width. */
+@Composable
+internal fun AmountLine(
+    label: String,
+    amount: String,
+    valueModifier: Modifier = Modifier,
+    prominent: Boolean = false,
+    valueColor: Color = MaterialTheme.colorScheme.onSurface
+) {
+    val stacked = prominent || LocalDensity.current.fontScale >= 1.25f || amount.length > 16
+    val value: @Composable () -> Unit = {
+        Text(amount, valueModifier, color = valueColor,
+            style = if (prominent) MaterialTheme.typography.headlineLarge else MaterialTheme.typography.titleMedium,
+            fontWeight = if (prominent) FontWeight.Bold else FontWeight.SemiBold)
+    }
+    if (stacked) {
+        Column(Modifier.fillMaxWidth()) {
+            Text(label, style = MaterialTheme.typography.bodyMedium)
+            value()
+        }
+    } else {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+            value()
+        }
     }
 }
 
@@ -147,14 +203,14 @@ fun StitchBadge(
 }
 
 /**
- * Standard Stitch elevated/bordered card container (12dp radius, 1dp subtle border).
+ * Use an explicit border only when it communicates state.
  */
 @Composable
 fun StitchCard(
     modifier: Modifier = Modifier,
     onClick: (() -> Unit)? = null,
     shape: Shape = RoundedCornerShape(12.dp),
-    border: BorderStroke? = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    border: BorderStroke? = null,
     containerColor: Color = MaterialTheme.colorScheme.surface,
     contentColor: Color = MaterialTheme.colorScheme.onSurface,
     contentPadding: PaddingValues = PaddingValues(16.dp),
@@ -222,7 +278,7 @@ fun StitchPrimaryButton(
 }
 
 /**
- * Secondary tactile tonal button with border (10dp radius, min 48dp height).
+ * Secondary tactile tonal button (10dp radius, min 48dp height).
  */
 @Composable
 fun StitchTonalButton(
@@ -241,8 +297,7 @@ fun StitchTonalButton(
         enabled = enabled,
         shape = shape,
         color = MaterialTheme.colorScheme.surfaceVariant,
-        contentColor = MaterialTheme.colorScheme.onSurface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        contentColor = MaterialTheme.colorScheme.onSurface
     ) {
         Row(
             modifier = Modifier.padding(contentPadding),

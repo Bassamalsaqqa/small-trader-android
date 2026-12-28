@@ -24,6 +24,7 @@ import com.example.model.BasketItem
 import com.example.model.InvoiceRecord
 import com.example.model.WesternFormatters
 import com.example.ui.components.SelectAllNumericOutlinedTextField
+import com.example.ui.components.StitchBidiUtils
 import java.math.BigDecimal
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -32,13 +33,9 @@ import kotlinx.coroutines.launch
 internal fun offlineSettlementFits(amount: BigDecimal, precision: Int): Boolean =
     PaymentDecimalConsistency.fitsSaleTotal(amount, precision)
 
-/** Cash input stays at two places. A computed fraction must remain visible exactly. */
-internal fun offlineCashAmount(amount: BigDecimal, currency: String, lang: AppLanguage): String {
-    val exact = amount.stripTrailingZeros()
-    if (exact.scale() <= 2) return WesternFormatters.formatReceiptMoneyBidi(amount, currency, lang)
-    val value = "\u2066${exact.toPlainString()} ${WesternFormatters.formatReceiptCurrencyTag(currency, lang)}\u2069"
-    return value + lang.tr(" بالضبط", " exact")
-}
+/** Keep change smaller than a cent visible while the cash entry remains independent. */
+internal fun offlineCashAmount(amount: BigDecimal, currency: String, lang: AppLanguage): String =
+    StitchBidiUtils.reviewMoney(amount, currency, lang)
 
 private val quantityPattern = Regex("[0-9]{1,14}(\\.[0-9]{1,6})?")
 private val cashPattern = Regex("[0-9]{1,14}(\\.[0-9]{1,2})?")

@@ -98,7 +98,8 @@ class MobileMerchantApiClient(
         return try {
             val response = transport.execute(request)
             val shiftCount = path.endsWith("/reports/shift-close")
-            val conflictingReceipt = idempotencyKey != null && (shiftCount || path.endsWith("/payments") || path.endsWith("/expenses")) &&
+            val conflictingReceipt = idempotencyKey != null &&
+                (shiftCount || path.endsWith("/payments") || path.endsWith("/expenses") || path.endsWith("/customers")) &&
                 response.hasReceiptConflict(idempotencyKey, extractCompanyIdFromPath(path))
             if (response.statusCode in 200..299) {
                 if (shiftCount && (response.statusCode != 200 || !isJsonMediaType(headerIgnoreCase(response.headers, "Content-Type")))) {
@@ -478,7 +479,8 @@ class MobileMerchantApiClient(
         phone: String?,
         creditLimit: BigDecimal?,
         address: String? = null,
-        idempotencyKey: String? = null
+        idempotencyKey: String? = null,
+        includeCreditLimit: Boolean = creditLimit != null
     ): Result<StrictJsonObject> {
         val path = "/api/mobile/v1/companies/${companyId.value}/customers"
         val payload = buildString {
@@ -491,8 +493,8 @@ class MobileMerchantApiClient(
                 append(",\"address_ar\":\"").append(escapeJson(address)).append("\"")
             }
             if (creditLimit != null) {
-                append(",\"credit_limit\":\"").append(creditLimit.setScale(2, RoundingMode.HALF_UP).toPlainString()).append("\"")
-            }
+                append(",\"credit_limit\":\"").append(creditLimit.toPlainString()).append("\"")
+            } else if (includeCreditLimit) append(",\"credit_limit\":null")
             append("}")
         }
         val key = idempotencyKey ?: UUID.randomUUID().toString()
@@ -949,12 +951,18 @@ class MobileMerchantApiClient(
                     }
                 }
                 else -> {
+                    val denial = if (response.statusCode == 403 && !response.hasReceiptConflict(idempotencyKey, companyId.value)) {
+                        parseAuthoritativeRejection(response, companyId.value, idempotencyKey)
+                    } else null
                     val errorMsg = parseErrorMessage(response.body, response.statusCode)
                     ReceiptStatusResult.Error(
                         HttpTransportException(
                             category = HttpTransportException.CATEGORY_SERVER_ERROR,
                             message = errorMsg,
-                            httpStatusCode = response.statusCode
+                            httpStatusCode = response.statusCode,
+                            authoritativeErrorCode = denial?.code,
+                            companyId = denial?.companyId,
+                            idempotencyKey = denial?.idempotencyKey
                         )
                     )
                 }

@@ -14,7 +14,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.heading
@@ -28,6 +27,7 @@ import com.example.model.*
 import com.example.ui.navigation.MerchantAction
 import com.example.ui.navigation.allowed
 import com.example.ui.theme.TraderTheme
+import com.example.ui.components.AmountLine
 import com.example.viewmodel.TraderUiState
 import com.example.viewmodel.needsPostedLines
 import java.math.BigDecimal
@@ -242,20 +242,7 @@ private fun ReceiptSummary(state: TraderUiState, doc: ReviewedReceipt, receipt: 
 @Composable
 private fun ReceiptAmount(label: String, value: String, key: Boolean, total: Boolean) {
     val tag = if (total) Modifier.testTag("receipt_net_total_value") else Modifier
-    val largeText = LocalDensity.current.fontScale >= 1.25f
-    if (key || largeText || value.length > 17) {
-        Column(Modifier.fillMaxWidth()) {
-            Text(label, style = MaterialTheme.typography.bodyLarge)
-            Text(value, tag, style = if (key) MaterialTheme.typography.headlineLarge else MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold)
-        }
-    } else {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
-            Text(value, tag, style = MaterialTheme.typography.titleMedium)
-        }
-    }
+    AmountLine(label, value, tag, prominent = key)
 }
 
 @Composable
@@ -287,7 +274,7 @@ private fun ReceiptPaper(doc: ReviewedReceipt, lang: AppLanguage, widthMm: Int) 
             doc.footer.lineSequence().filter { it.isNotBlank() }.forEach { line ->
                 val label = line.substringBefore(": ")
                 val value = line.substringAfter(": ")
-                Text("$label: \u2068$value\u2069")
+                Text(if (value.startsWith('\u2066')) line else "$label: \u2068$value\u2069")
             }
         }
     }
@@ -440,8 +427,8 @@ private fun SalesReturnPreviewDialog(
                 ) {
                     Text(
                         text = lang.tr(
-                            "معاينة تفاعلية: توضح أثر إرجاع صنف من الفاتورة على المخزون وحساب الزبون أو الصندوق.",
-                            "Interactive Preview: Illustrates stock and customer/cash credit-note impact when returning an invoice item."
+                            "للمعاينة فقط. لا تُعاد البضاعة أو النقود من هنا.",
+                            "Preview only. This screen cannot return stock or refund money."
                         ),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurface,

@@ -111,11 +111,11 @@ data class BusinessInfo(
     fun name(lang: AppLanguage): String = lang.tr(nameAr, nameEn)
     fun city(lang: AppLanguage): String = lang.tr(cityAr, cityEn)
 
-    /** Never hide a meaningful fractional amount on a voucher or a retry. */
-    fun expenseMoney(amount: BigDecimal, currency: String = defaultCurrency): String {
+    /** Ordinary lists and feedback. Confirmation and recovery show exact detail when needed. */
+    fun expenseMoney(amount: BigDecimal, currency: String = defaultCurrency, lang: AppLanguage = AppLanguage.EN): String {
         val units = if (currency == defaultCurrency) defaultCurrencyMinorUnits else 2
         val places = maxOf(units, amount.stripTrailingZeros().scale())
-        return if (places in 0..6) WesternFormatters.formatCurrency(amount, currency, places) else "—"
+        return if (places in 0..6) WesternFormatters.formatReceiptMoneyBidi(amount, currency, lang) else "—"
     }
 }
 
@@ -391,7 +391,9 @@ data class SaleDraft(
     val netTotalIls: Double = items.sumOf { it.lineTotal },
     // In-memory drafts created by the current save path carry explicit discount intent.
     val hasExplicitDiscountIntent: Boolean = false,
-    val warehouseId: String? = null
+    val warehouseId: String? = null,
+    // Only newly saved drafts have an exact, post-discount snapshot.
+    val netTotalExact: BigDecimal? = null
 ) {
     fun title(lang: AppLanguage): String = lang.tr(titleAr, titleEn)
     val totalQuantityDecimal: BigDecimal
@@ -1354,31 +1356,48 @@ object WesternFormatters {
         return DecimalFormat("#,##0.00", usSymbols).format(safe)
     }
 
-    private val humanSubCentThreshold = BigDecimal("0.01")
+    internal val humanSubCentThreshold = BigDecimal("0.01")
+
+    internal fun isSubCent(amount: BigDecimal): Boolean =
+        amount.signum() != 0 && amount.abs() < humanSubCentThreshold
 
     /**
-     * Authoritative human 2dp money formatter preserving exact sign awareness for sub-cent
-     * nonzero balances (`0 < abs(amount) < 0.01` renders `< 0.01 CCY` without 3dp or Settled lie).
+     * At two decimals, distinguish nonzero magnitudes below 0.01 from true zero.
+     * Name the sign of a negative amount so it cannot be mistaken for a reversed inequality.
      */
     fun formatHumanMoney2dp(
         amount: BigDecimal?,
         currency: String?,
         unavailableLabel: String = "--",
-        unavailableCurrencyLabel: String = "Currency unavailable"
+        unavailableCurrencyLabel: String = "Currency unavailable",
+        language: AppLanguage = AppLanguage.EN
     ): String {
         if (amount == null) return unavailableLabel
-        val cleanCurrency = currency?.trim()?.takeIf { it.isNotEmpty() }?.uppercase(Locale.US)
-        val tag = when (cleanCurrency) {
-            null -> "($unavailableCurrencyLabel)"
-            "ILS" -> "₪"
-            else -> cleanCurrency
+        return moneyDisplay(amount, currency, unavailableCurrencyLabel, language, isolate = false)
+    }
+
+    private fun moneyDisplay(
+        amount: BigDecimal?,
+        currency: String?,
+        unavailableCurrencyLabel: String,
+        language: AppLanguage,
+        isolate: Boolean
+    ): String {
+        val tag = currency?.trim()?.takeIf { it.isNotEmpty() }?.uppercase(Locale.US)
+            ?.let { if (it == "ILS") "₪" else it }
+        // Keep the sign or comparison with the digits. Localized prose follows the paragraph.
+        fun number(value: String, bidi: Boolean = isolate): String {
+            val token = if (tag == null) value else "$value $tag"
+            val display = if (bidi) "\u2066$token\u2069" else token
+            return if (tag == null) "$display ($unavailableCurrencyLabel)" else display
         }
-        val absVal = amount.abs()
-        if (absVal.signum() > 0 && absVal < humanSubCentThreshold) {
-            val sign = if (amount.signum() < 0) "-" else ""
-            return "$sign< 0.01 $tag"
+        if (amount == null) return number("--")
+        if (isSubCent(amount)) {
+            if (amount.signum() > 0) return number("< 0.01")
+            val limit = number("0.01", isolate || language.isRtl)
+            return language.tr("سالب (أقل من $limit)", "Negative (less than $limit)")
         }
-        return "${formatHumanDecimal2dp(amount)} $tag"
+        return number(formatHumanDecimal2dp(amount))
     }
 
     fun formatHumanMoney2dp(
@@ -1389,7 +1408,8 @@ object WesternFormatters {
         amount = amount,
         currency = currency,
         unavailableLabel = lang.tr("غير متاح", "Unavailable"),
-        unavailableCurrencyLabel = lang.tr("العملة غير متاحة", "Currency unavailable")
+        unavailableCurrencyLabel = lang.tr("العملة غير متاحة", "Currency unavailable"),
+        language = lang
     )
 
     /**
@@ -1399,36 +1419,17 @@ object WesternFormatters {
     fun formatReceiptMoney(
         amount: BigDecimal?,
         currency: String?,
-        unavailableCurrencyLabel: String = "Currency unavailable"
-    ): String {
-        val cleanCurrency = currency?.trim()?.takeIf { it.isNotEmpty() }?.uppercase(Locale.US)
-        if (amount == null) {
-            return when (cleanCurrency) {
-                null -> "-- ($unavailableCurrencyLabel)"
-                "ILS" -> "-- ₪"
-                else -> "-- $cleanCurrency"
-            }
-        }
-        val num = formatHumanDecimal2dp(amount)
-        return when (cleanCurrency) {
-            null -> "$num ($unavailableCurrencyLabel)"
-            "ILS" -> "$num ₪"
-            else -> "$num $cleanCurrency"
-        }
-    }
+        unavailableCurrencyLabel: String = "Currency unavailable",
+        language: AppLanguage = AppLanguage.EN
+    ): String = moneyDisplay(amount, currency, unavailableCurrencyLabel, language, isolate = false)
 
     fun formatReceiptMoneyBidi(
         amount: BigDecimal?,
         currency: String?,
         lang: AppLanguage
-    ): String {
-        val formatted = formatReceiptMoney(
-            amount = amount,
-            currency = currency,
-            unavailableCurrencyLabel = lang.tr("العملة غير متاحة", "Currency unavailable")
-        )
-        return "\u2066$formatted\u2069"
-    }
+    ): String = moneyDisplay(
+        amount, currency, lang.tr("العملة غير متاحة", "Currency unavailable"), lang, isolate = true
+    )
 
     fun formatReceiptCurrencyTag(currency: String?, lang: AppLanguage): String {
         val cleanCurrency = currency?.trim()?.takeIf { it.isNotEmpty() }?.uppercase(Locale.US)
