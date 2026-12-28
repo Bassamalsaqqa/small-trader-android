@@ -135,7 +135,7 @@ fun CustomersScreen(
         ).joinToString("\n"),
         onMore = onLoadMoreCustomers,
         onOpen = onCustomerClick, onSearch = onSearchCustomers, onRetry = onRetryRefresh, onDismiss = onDismissFeedback,
-        onCreate = onOpenAddCustomerDialog.takeIf { MerchantAction.CUSTOMER.allowed(session) },
+        onCreate = onOpenAddCustomerDialog.takeIf { !state.customerCreationDenied && MerchantAction.CUSTOMER.allowed(session) },
         onCollect = onQuickCollectPayment.takeIf { collect },
         onVerify = onVerifyPayment.takeIf { state.isCustomerPaymentRecovering && session.canVerifyPayment(supplier = false) }
     )
@@ -1460,8 +1460,31 @@ fun AddCustomerDialog(
     onConfirmWithResult: ((name: String, phone: String, address: String, onComplete: (Boolean) -> Unit) -> Unit)? = null,
     initialDraft: com.example.data.mobile.contract.StrictJsonObject? = null,
     isRecovering: Boolean = false,
-    busy: Boolean = false
+    busy: Boolean = false,
+    permissionDenied: Boolean = false
 ) {
+    if (permissionDenied) {
+        AlertDialog(
+            onDismissRequest = onDismiss,
+            title = { Text(lang.tr("تحتاج إلى صلاحية إضافة الزبائن", "Customer creation permission required")) },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    if (isRecovering) Text(lang.tr(
+                        "الطلب السابق محفوظ ولم نتأكد من نتيجته. لا تُدخل الزبون مرة ثانية.",
+                        "The previous request is saved but unconfirmed. Do not enter the customer again."
+                    ))
+                    Text(lang.tr("اطلب من المسؤول استعادة الصلاحية، ثم سجّل الدخول مجددًا.",
+                        "Ask an administrator to restore access, then sign in again."))
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = onDismiss, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text(lang.tr("إغلاق", "Close"))
+                }
+            }
+        )
+        return
+    }
     var name by rememberSaveable { mutableStateOf("") }
     var phone by rememberSaveable { mutableStateOf("") }
     var address by rememberSaveable { mutableStateOf("") }

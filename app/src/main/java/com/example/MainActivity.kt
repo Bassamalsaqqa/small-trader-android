@@ -661,7 +661,7 @@ private fun TraderContent(traderViewModel: TraderViewModel, onSignOut: (() -> Un
                         onSelectSupplier = { supplier ->
                             traderViewModel.openSupplierPayment(supplier)
                         },
-                        onCreateCustomer = if (MerchantAction.CUSTOMER.canOpen(state.currentSession)) {
+                        onCreateCustomer = if (!state.customerCreationDenied && MerchantAction.CUSTOMER.canOpen(state.currentSession)) {
                             {
                                 traderViewModel.consumeAction()
                                 traderViewModel.openMerchantAction(MerchantAction.CUSTOMER)
@@ -784,6 +784,7 @@ private fun TraderContent(traderViewModel: TraderViewModel, onSignOut: (() -> Un
                         onDismiss = { traderViewModel.openAddCustomerDialog(false) },
                         initialDraft = state.activeCustomerCreateDraft,
                         isRecovering = state.isCustomerCreateRecovering,
+                        permissionDenied = state.customerCreationDenied,
                         busy = state.isActionBusy,
                         onConfirm = { name, phone, address ->
                             traderViewModel.createCustomer(name, phone, address)
@@ -794,7 +795,7 @@ private fun TraderContent(traderViewModel: TraderViewModel, onSignOut: (() -> Un
                                 val message = when {
                                     saved && !current.currentSession.canReadCustomers() ->
                                         current.language.tr("تم حفظ الزبون", "Customer saved")
-                                    !saved && !current.isCustomerCreateRecovering ->
+                                    !saved && !current.isCustomerCreateRecovering && !current.customerCreationDenied ->
                                         current.language.tr("تعذّر الحفظ. راجع البيانات وحاول مجددًا.", "Couldn’t save. Check the details and try again.")
                                     else -> null
                                 }

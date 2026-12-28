@@ -139,6 +139,7 @@ class TraderViewModel(
             activeSupplierPaymentDraft = repository.getActiveDraftPayload("supplier_payment"),
             isSupplierPaymentRecovering = repository.isDraftRecovering("supplier_payment"),
             draftCustomerCreateOperationId = repository.getDraftOperationId("customer_create"),
+            customerCreationDenied = productionRepository?.customerCreationDenied == true,
             draftSupplierCreateOperationId = repository.getDraftOperationId("supplier_create"),
             draftGrnOperationId = if (productionRepository == null) repository.getDraftOperationId("goods_receipt_note")
                 else java.util.UUID.randomUUID().toString(),
@@ -1039,6 +1040,7 @@ class TraderViewModel(
     fun openMerchantAction(action: MerchantAction) {
         if (!ensureActiveScope()) return
         if (!action.canOpen(_uiState.value.currentSession)) return
+        if (action == MerchantAction.CUSTOMER && _uiState.value.customerCreationDenied) return
         _uiState.update { it.copy(pendingAction = null, isQuickActionOpen = false) }
         when (action) {
             MerchantAction.SALE -> navigateTo(TraderScreen.NEW_SALE)
@@ -3898,10 +3900,12 @@ class TraderViewModel(
         return true
     }
 
-    private fun canCreateCustomer(): Boolean {
+    private fun canManageCustomers(): Boolean {
         val state = _uiState.value
         return !state.isScopeInvalidated && ensureActiveScope() && MerchantAction.CUSTOMER.canOpen(state.currentSession)
     }
+
+    private fun canCreateCustomer() = !_uiState.value.customerCreationDenied && canManageCustomers()
 
     fun createCustomer(name: String, phone: String, address: String, onComplete: (Boolean) -> Unit = {}) {
         if (!canCreateCustomer() || !acquireActionLock()) {
@@ -3974,8 +3978,10 @@ class TraderViewModel(
                 } else {
                     val rejection = result.exceptionOrNull() as? ProductionTraderRepository.CustomerCreationRejected
                     refreshCustomerForm(rejected = rejection?.operationId == opId)
-                    val err = result.exceptionOrNull()?.message ?: "Customer creation failed"
-                    showBanner(err, err, isError = true)
+                    if (!_uiState.value.customerCreationDenied) {
+                        val err = result.exceptionOrNull()?.message ?: "Customer creation failed"
+                        showBanner(err, err, isError = true)
+                    }
                     false
                 }
                 onComplete(success)
@@ -4013,6 +4019,7 @@ class TraderViewModel(
                 isAddCustomerDialogOpen = open || it.isAddCustomerDialogOpen,
                 draftCustomerCreateOperationId = operation ?: it.draftCustomerCreateOperationId,
                 activeCustomerCreateDraft = payload,
+                customerCreationDenied = productionRepository?.customerCreationDenied == true,
                 isCustomerCreateRecovering = recovering
             )
         }
@@ -6176,7 +6183,7 @@ class TraderViewModel(
         onComplete: (Boolean) -> Unit = {}
     ): Boolean {
         if (customersDenied || !_uiState.value.currentSession.canReadCustomers() ||
-            !canCreateCustomer() || !acquireActionLock()) {
+            !canManageCustomers() || !acquireActionLock()) {
             onComplete(false)
             return false
         }

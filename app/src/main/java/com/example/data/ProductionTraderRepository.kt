@@ -39,6 +39,7 @@ import com.example.data.mobile.outbox.CommandStatus
 import com.example.data.mobile.outbox.InMemoryMerchantCommandStore
 import com.example.data.mobile.outbox.MerchantCommandRecord
 import com.example.data.mobile.outbox.MerchantCommandStore
+import com.example.data.mobile.outbox.EXACT_CUSTOMER_CREATE
 import com.example.data.mobile.outbox.OutboxRepository
 import com.example.data.mobile.merchantread.CustomerStatementResponse
 import com.example.data.mobile.merchantread.HomeResponse
@@ -318,6 +319,10 @@ class ProductionTraderRepository(
     internal class ExpenseRejected(val operationId: String, cause: Throwable) :
         RuntimeException(cause.message, cause)
 
+    @Volatile
+    internal var customerCreationDenied = false
+        private set
+
     internal class CustomerCreationRejected(val operationId: String, cause: Throwable) :
         RuntimeException(cause.message, cause)
 
@@ -406,11 +411,20 @@ class ProductionTraderRepository(
             if (isReceiptStatusChecked && (record.status == CommandStatus.UNKNOWN_ACK || record.status == CommandStatus.SUBMITTED)) {
                 val statusCheck = checkReceiptStatusOnServer(scopeBefore.companyId, idempotencyKey, commandId, receiptForm, validateResponse = validateResponse)
                 if (statusCheck != null) {
-                    return statusCheck
+                    // Only an explicit customer retry may replay after loss of directory access.
+                    val denial = statusCheck.exceptionOrNull() as? HttpTransportException
+                    val canReplay = singleGroup == "customer_create" && "customers.manage" in permissions &&
+                        denial?.httpStatusCode == 403 && denial.authoritativeErrorCode == "FORBIDDEN" &&
+                        isValidatedAuthoritativeRejection(denial, scopeBefore.companyId.value, idempotencyKey, commandType)
+                    if (!canReplay) return statusCheck
                 }
             }
 
             val previouslySubmitted = record.status == CommandStatus.UNKNOWN_ACK || record.status == CommandStatus.SUBMITTED
+            if (previouslySubmitted && singleGroup == "customer_create") {
+                check(!customerCreationDenied && requireActiveScope() == scopeBefore)
+                check(record.idempotencyKey == idempotencyKey && record.payloadDigest == payloadDigest.value)
+            }
             val productClaim = if (commandType == CatalogCreation.TYPE && previouslySubmitted) {
                 checkNotNull(commandStore.transitionProductRecovery(record, CommandStatus.SUBMITTED))
             } else {
@@ -473,13 +487,21 @@ class ProductionTraderRepository(
                 return Result.failure(err)
             }
             // An ordinary rejection of this retry cannot disprove an earlier committed attempt.
-            val isDefinitiveFailure = singleGroup != "shift_close" && !previouslySubmitted && isValidatedAuthoritativeRejection(
+            val authoritativeRejection = singleGroup != "shift_close" && isValidatedAuthoritativeRejection(
                 err = httpErr,
                 expectedCompanyId = scopeAfter.companyId.value,
                 expectedIdempotencyKey = idempotencyKey,
                 commandType = commandType
             )
 
+            if (singleGroup == "customer_create" && authoritativeRejection && httpErr?.httpStatusCode == 403) {
+                customerCreationDenied = true
+                if (previouslySubmitted) {
+                    commandStore.markUnknownAck(scopeAfter.companyId.value, commandId, errMsg)
+                    return Result.failure(httpErr)
+                }
+            }
+            val isDefinitiveFailure = !previouslySubmitted && authoritativeRejection
             if (!isDefinitiveFailure && isReceiptStatusChecked) {
                 val statusAfterError = checkReceiptStatusOnServer(scopeAfter.companyId, idempotencyKey, commandId, receiptForm, validateResponse = validateResponse)
                 if (statusAfterError != null) {
@@ -495,7 +517,7 @@ class ProductionTraderRepository(
             val expenseDenied = commandType == "expense.create" && httpErr?.httpStatusCode == 403
             if (isDefinitiveFailure && !expenseDenied) {
                 val failed = commandStore.markFailed(scopeAfter.companyId.value, commandId, errMsg)
-                if (failed && commandType == "customer_create") {
+                if (failed && singleGroup == "customer_create") {
                     return Result.failure(CustomerCreationRejected(commandId, checkNotNull(err)))
                 }
                 if (failed && paymentFormType(commandType) != null) {
@@ -3853,11 +3875,22 @@ class ProductionTraderRepository(
         address: String,
         creditLimitIls: Double,
         operationId: String
-    ): Result<Customer> = submitCustomer(name, phone, address, creditLimitIls, operationId)
+    ): Result<Customer> {
+        if (!creditLimitIls.isFinite()) return Result.failure(IllegalArgumentException("Invalid customer limit"))
+        val limit = BigDecimal.valueOf(creditLimitIls).takeIf { it.signum() >= 0 }
+        return submitCustomer(name, phone, address, limit?.let { StrictJsonString(it.toPlainString()) }, operationId)
+    }
+
+    suspend fun createCustomer(
+        name: String, phone: String, address: String, creditLimit: BigDecimal?, operationId: String = ""
+    ): Result<Customer> = submitCustomer(name, phone, address,
+        creditLimit?.let { StrictJsonString(it.toPlainString()) } ?: StrictJsonNull, operationId)
 
     private suspend fun submitCustomer(
-        name: String, phone: String, address: String, requestedLimit: Double?, operationId: String
+        name: String, phone: String, address: String, requestedLimit: StrictJsonElement?, operationId: String,
+        contactOnly: Boolean = false
     ): Result<Customer> = withContext(ioDispatcher) {
+        if (customerCreationDenied) return@withContext Result.failure(SecurityException("Customer creation denied"))
         val currentScope = authScopeProvider?.invoke()
         if (authScopeProvider != null && (currentScope == null || currentScope.companyId != companyId || currentScope.actorId != actorId || currentScope.deviceId != deviceId)) {
             return@withContext Result.failure(SecurityException("Scope validation failed: current session is superseded or revoked."))
@@ -3878,22 +3911,31 @@ class ProductionTraderRepository(
                 scope.companyId.value, scope.actorId.value, scope.deviceId.value, "customer_create"
             )
             check(active == null || active.commandId == commandId)
-            val original = active?.let { commandStore.decryptPayload(it) }
-            val saved = original?.let { StrictJsonParser.parseObject(String(it, StandardCharsets.UTF_8)).properties }
-            // The contact-only form never edits credit. Preserve even an omitted legacy limit.
-            val creditLimitExact = when {
-                requestedLimit != null -> requestedLimit.takeIf { it >= 0.0 }?.let {
-                    BigDecimal.valueOf(it).setScale(currencyMinorUnits, RoundingMode.HALF_UP)
-                }
-                saved != null -> saved["credit_limit"]?.asString()?.let { BigDecimal(it) }
-                else -> BigDecimal("1000").setScale(currencyMinorUnits)
+            val prior = active ?: commandStore.findCommand(companyId.value, actorId.value, deviceId.value, idempotencyKey)
+            if (prior?.status == CommandStatus.FAILED) {
+                return@withContext Result.failure(CustomerCreationRejected(commandId, IllegalStateException("Request closed")))
             }
-            val fields = mutableMapOf("name_ar" to StrictJsonString(cleanName))
+            val type = prior?.commandType ?: if (requestedLimit == null) "customer_create" else EXACT_CUSTOMER_CREATE
+            check(com.example.data.mobile.outbox.singleDraftFormGroup(type) == "customer_create")
+            val original = prior?.let { commandStore.decryptPayload(it) }
+            val saved = original?.let { StrictJsonParser.parseObject(String(it, StandardCharsets.UTF_8)).properties }
+            val legacy = type != EXACT_CUSTOMER_CREATE
+            // Contact-only retries must retain the saved limit, including explicit null or omission.
+            val limit = if (contactOnly) saved?.get("credit_limit") else requestedLimit
+            val decimal = limit?.takeUnless { it is StrictJsonNull }?.asString()?.let { BigDecimal(it) }
+            require(decimal == null || (decimal.signum() >= 0 && decimal.scale() in 0..6))
+            val fields = mutableMapOf<String, StrictJsonElement>("name_ar" to StrictJsonString(cleanName))
             if (cleanPhone != null) fields["phone"] = StrictJsonString(cleanPhone)
             if (cleanAddress != null) fields["address_ar"] = StrictJsonString(cleanAddress)
-            if (creditLimitExact != null) fields["credit_limit"] = StrictJsonString(creditLimitExact.toPlainString())
+            if (limit != null) {
+                val stored = saved?.get("credit_limit") as? StrictJsonString
+                // A scale-only difference must not change the original command bytes.
+                fields["credit_limit"] = stored?.takeIf { decimal != null && decimal.compareTo(BigDecimal(it.value)) == 0 } ?: limit
+            }
             check(saved == null || saved == fields) { "Review the original customer request before retrying" }
             val payloadBytes = original ?: CanonicalJsonSerializer.serializeToUtf8Bytes(StrictJsonObject(fields))
+            val durableLimit = fields["credit_limit"].toNullableBigDecimal()
+            val wireLimit = if (legacy) durableLimit?.setScale(2, RoundingMode.HALF_UP) else durableLimit
 
             val validateCustomer: (StrictJsonObject) -> Result<StrictJsonObject> = { obj ->
                 val rawId = obj.properties["id"].toNullableString()
@@ -3907,14 +3949,16 @@ class ProductionTraderRepository(
             }
 
             val durableRes = executeDurableCommand(
-                commandType = "customer_create",
+                commandType = type,
                 commandId = commandId,
                 idempotencyKey = idempotencyKey,
                 canonicalPayloadBytes = payloadBytes,
-                isReceiptStatusChecked = true,
+                // Receipt GET requires customers.view. POST replay requires customers.manage.
+                isReceiptStatusChecked = "customers.view" in permissions || "customers.manage" !in permissions,
                 validateResponse = validateCustomer,
                 postAction = { key ->
-                    apiClient.createCustomer(companyId, cleanName, cleanPhone, creditLimitExact, cleanAddress, key)
+                    apiClient.createCustomer(companyId, cleanName, cleanPhone, wireLimit, cleanAddress, key,
+                        includeCreditLimit = limit != null)
                 }
             )
 
@@ -3922,7 +3966,7 @@ class ProductionTraderRepository(
                 return@withContext Result.failure(durableRes.exceptionOrNull() ?: RuntimeException("Customer creation failed"))
             }
 
-            rotateDraftOperationId("customer_create")
+            getDraftOperationId("customer_create")
 
             val responseObj = durableRes.getOrThrow()
             val rawId = responseObj.properties["id"].toNullableString()
@@ -3938,15 +3982,7 @@ class ProductionTraderRepository(
             val authPhone = responseObj.properties["phone"].toNullableString()
             val authAddress = responseObj.properties["address"].toNullableString()
                 ?: responseObj.properties["address_ar"].toNullableString()
-            val authCreditLimit = if (responseObj.properties.containsKey("credit_limit")) {
-                responseObj.properties["credit_limit"].toNullableBigDecimal()
-            } else if (responseObj.properties.containsKey("credit_limit_exact")) {
-                responseObj.properties["credit_limit_exact"].toNullableBigDecimal()
-            } else if (responseObj.properties.containsKey("credit_limit_ils")) {
-                responseObj.properties["credit_limit_ils"].toNullableBigDecimal()
-            } else {
-                creditLimitExact
-            }
+            val authCreditLimit = responseObj.customerCreditLimit(wireLimit)
             val authBalance = responseObj.properties["balance"].toNullableBigDecimal()
 
             val created = Customer(
@@ -3976,7 +4012,13 @@ class ProductionTraderRepository(
         createCustomer(name, phone, address, creditLimitIls, "")
 
     override suspend fun createCustomer(name: String, phone: String, address: String, operationId: String): Result<Customer> =
-        submitCustomer(name, phone, address, null, operationId)
+        submitCustomer(name, phone, address, null, operationId, contactOnly = true)
+
+    private fun StrictJsonObject.customerCreditLimit(fallback: BigDecimal?): BigDecimal? {
+        val key = listOf("credit_limit_exact", "credit_limit_exact6", "credit_limit", "credit_limit_ils")
+            .firstOrNull { it in properties } ?: return fallback
+        return properties[key].toNullableBigDecimal()
+    }
 
     override suspend fun updateCustomer(
         customerId: String,
@@ -4036,26 +4078,8 @@ class ProductionTraderRepository(
                 existing.addressAr
             }
 
-            val authoritativeCreditLimit = if (updateCreditLimit) {
-                if (response.properties.containsKey("credit_limit")) {
-                    val prop = response.properties["credit_limit"]
-                    if (prop == null || prop is StrictJsonNull) {
-                        null
-                    } else {
-                        prop.toNullableBigDecimal()
-                    }
-                } else if (response.properties.containsKey("credit_limit_exact")) {
-                    val prop = response.properties["credit_limit_exact"]
-                    if (prop == null || prop is StrictJsonNull) null else prop.toNullableBigDecimal()
-                } else if (response.properties.containsKey("credit_limit_ils")) {
-                    val prop = response.properties["credit_limit_ils"]
-                    if (prop == null || prop is StrictJsonNull) null else prop.toNullableBigDecimal()
-                } else {
-                    creditLimit
-                }
-            } else {
-                existing.creditLimitExact
-            }
+            val authoritativeCreditLimit = if (updateCreditLimit) response.customerCreditLimit(creditLimit)
+                else existing.creditLimitExact
 
             val updated = synchronized(getCustomerLock(customerId)) {
                 val current = _customersFlow.value.firstOrNull { it.id == customerId }

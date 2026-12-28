@@ -302,6 +302,7 @@ data class TraderUiState(
     val lastCustomerPaymentMessageEn: String? = null,
     val activeCustomerCreateDraft: com.example.data.mobile.contract.StrictJsonObject? = null,
     val isCustomerCreateRecovering: Boolean = false,
+    val customerCreationDenied: Boolean = false,
     val activeCustomerPaymentDraft: com.example.data.mobile.contract.StrictJsonObject? = null,
     val isCustomerPaymentRecovering: Boolean = false,
     val isCustomerPaymentSubmitting: Boolean = false,

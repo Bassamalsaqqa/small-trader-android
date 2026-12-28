@@ -81,7 +81,9 @@ internal class ReviewedReceipt(
     // Plain text leaves the app. Keep signs, comparisons and arithmetic in the same LTR run.
     private fun expression(text: String) = if (lang.isRtl) "\u2066$text\u2069" else text
 
-    private fun fmtMoney(amount: BigDecimal?) = expression(moneyText(amount))
+    private fun fmtMoney(amount: BigDecimal?) = if (lang.isRtl) {
+        WesternFormatters.formatReceiptMoneyBidi(amount, amounts.txCurrency, lang)
+    } else moneyText(amount)
 
     private fun buildText(): String {
         if (!amounts.canIssueDocument) return ""
@@ -98,8 +100,14 @@ internal class ReviewedReceipt(
         if (cashier.isNotBlank()) sb.appendLine("${lang.tr("الكاشير", "Cashier")}: $cashier")
         sb.appendLine("--------------------------------")
         lines.forEachIndexed { index, line ->
-            val calculation = "(${WesternFormatters.formatQuantity(line.quantity)} × ${moneyText(line.unitPrice)}) = ${moneyText(line.lineTotal)}"
-            sb.appendLine("${index + 1}. ${line.productName} ${expression(calculation)}${line.unitSuffix}")
+            val quantity = WesternFormatters.formatQuantity(line.quantity)
+            val hasProse = amounts.txCurrency.isNullOrBlank() || listOf(line.unitPrice, line.lineTotal).any {
+                it.signum() < 0 && WesternFormatters.isSubCent(it)
+            }
+            val calculation = if (lang.isRtl && hasProse) {
+                "(${expression(quantity)} × ${fmtMoney(line.unitPrice)}) = ${fmtMoney(line.lineTotal)}"
+            } else expression("($quantity × ${moneyText(line.unitPrice)}) = ${moneyText(line.lineTotal)}")
+            sb.appendLine("${index + 1}. ${line.productName} $calculation${line.unitSuffix}")
         }
         if (lines.isNotEmpty()) sb.appendLine("--------------------------------")
         sb.append(footer)

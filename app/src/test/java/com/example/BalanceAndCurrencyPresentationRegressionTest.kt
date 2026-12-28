@@ -328,7 +328,7 @@ class BalanceAndCurrencyPresentationRegressionTest {
         val original = BigDecimal("0.234567")
         assertEquals("\u20660.23 JOD\u2069 (exactly \u20660.234567 JOD\u2069)",
             StitchBidiUtils.reviewMoney(original, "JOD", AppLanguage.EN))
-        assertEquals("\u20660.23 (العملة غير متاحة)\u2069 (بالضبط \u20660.234567\u2069)",
+        assertEquals("\u20660.23\u2069 (العملة غير متاحة) (بالضبط \u20660.234567\u2069)",
             StitchBidiUtils.reviewMoney(original, "", AppLanguage.AR))
         assertEquals("\u206610.00 ₪\u2069", StitchBidiUtils.reviewMoney(BigDecimal("10.000000"), "ILS", AppLanguage.AR))
         assertEquals("\u206612.35 JOD\u2069",
@@ -374,8 +374,8 @@ class BalanceAndCurrencyPresentationRegressionTest {
             composeTestRule.runOnIdle {
                 state = state.copy(expenses = listOf(entry.copy(amountExact = BigDecimal("-0.004"))))
             }
-            val signed = lang.tr("سالب (أقل من \u20660.01 JOD\u2069)", "Negative (less than 0.01 JOD)")
-            rowText("\u2066$signed\u2069").assertExists()
+            val signed = lang.tr("سالب (أقل من \u20660.01 JOD\u2069)", "Negative (less than \u20660.01 JOD\u2069)")
+            rowText(signed).assertExists()
             rowText(deduction).assertDoesNotExist()
         }
     }
@@ -419,8 +419,12 @@ class BalanceAndCurrencyPresentationRegressionTest {
         for (lang in AppLanguage.entries) {
             fun money(raw: String) = WesternFormatters.formatReceiptMoneyBidi(BigDecimal(raw), "jod", lang)
             assertEquals("\u2066< 0.01 JOD\u2069", money("0.001"))
-            val negative = lang.tr("سالب (أقل من \u20660.01 JOD\u2069)", "Negative (less than 0.01 JOD)")
-            assertEquals("\u2066$negative\u2069", money("-0.004"))
+            val negative = lang.tr("سالب (أقل من \u20660.01 JOD\u2069)", "Negative (less than \u20660.01 JOD\u2069)")
+            assertEquals(negative, money("-0.004"))
+            assertEquals(negative, StitchBidiUtils.formatHumanMoney2dp(BigDecimal("-0.004"), "JOD", lang))
+            assertEquals(lang.tr("سالب (أقل من \u20660.01\u2069 (العملة غير متاحة))",
+                "Negative (less than \u20660.01\u2069 (Currency unavailable))"),
+                WesternFormatters.formatReceiptMoneyBidi(BigDecimal("-0.004"), null, lang))
             assertEquals("\u20660.00 JOD\u2069", money("0.000"))
             assertEquals("\u2066-0.01 JOD\u2069", money("-0.01"))
             assertEquals("\u20669.83 JOD\u2069", money("9.833"))

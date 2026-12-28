@@ -45,7 +45,9 @@ fun QuickActionSheet(
 ) {
     val lang = state.language
     val session = state.currentSession
-    val actions = MerchantAction.entries.filter { !state.isScopeInvalidated && it.canOpen(session) }
+    val actions = MerchantAction.entries.filter {
+        !state.isScopeInvalidated && it.canOpen(session) && !(it == MerchantAction.CUSTOMER && state.customerCreationDenied)
+    }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         containerColor = MaterialTheme.colorScheme.surface,

@@ -867,7 +867,12 @@ class EverydayUsabilityFixesRegressionTest {
         verifyCustomerRetry(uncertain = false, restored = true)
     }
 
-    private fun verifyCustomerRetry(uncertain: Boolean, restored: Boolean = false) {
+    @Test
+    fun staleEditorRetiresFailedKeyBeforeCorrectedSubmission() {
+        verifyCustomerRetry(uncertain = false, stale = true)
+    }
+
+    private fun verifyCustomerRetry(uncertain: Boolean, restored: Boolean = false, stale: Boolean = false) {
         val transport = RecordingTransport()
         val rejection = TransportResponse(422, body = """{"error":{"code":"VALIDATION_FAILED","message":"Invalid name"}}""")
         transport.responseQueue.add(if (uncertain) TransportResponse(201, body = """{"id":"invalid"}""") else rejection)
@@ -913,7 +918,13 @@ class EverydayUsabilityFixesRegressionTest {
             phone.performScrollTo().performTextInput("0599000111")
             address.performScrollTo().performTextInput("Shop")
         }
+        if (stale) {
+            // The command failed after this editor opened, before it received that result.
+            assertTrue(runBlocking { repo.createCustomer("Earlier", "", "", original) }.isFailure)
+            assertEquals(original, vm.uiState.value.draftCustomerCreateOperationId)
+        }
         submit()
+        if (stale) assertEquals(1, transport.requests.size)
         val after = vm.uiState.value
         assertTrue(after.isAddCustomerDialogOpen)
         assertEquals(uncertain, after.isCustomerCreateRecovering)
@@ -966,6 +977,45 @@ class EverydayUsabilityFixesRegressionTest {
             assertTrue(posts.last().body.orEmpty().contains("Corrected"))
             if (restored) assertFalse("phone" in StrictJsonParser.parseObject(posts.last().body.orEmpty()).properties)
         }
+    }
+
+    @Test
+    fun confirmedCustomerDenialGivesGuidanceAndBlocksOnlyCreation() {
+        val transport = RecordingTransport()
+        val company = ServerUlid.parse("01JCV8X9M2NQW3TYZ4R5S6789A")
+        val repo = ProductionTraderRepository.forTesting(
+            MobileMerchantApiClient(transport, "https://api.example.com") { "sample_test_token_for_customer_creation" },
+            company, ServerUlid.parse("01JCV8X9M2NQW3TYZ4R5S6789B"),
+            ClientUuid.parse("550e8400-e29b-41d4-a716-446655440000"),
+            permissions = setOf("customers.manage", "customers.view")
+        )
+        val vm = TraderViewModel(repo, initialLanguage = AppLanguage.EN)
+        vm.openAddCustomerDialog(true)
+        composeTestRule.setContent { SmallTraderApp(vm) }
+        transport.responseQueue.add(TransportResponse(403, body = """{"error":{"code":"FORBIDDEN","message":"Denied"}}"""))
+        composeTestRule.onNodeWithTag("new_customer_name_input").performScrollTo().performTextInput("Rejected")
+        composeTestRule.onNodeWithTag("confirm_add_customer_button").performClick()
+        composeTestRule.waitUntil(7_000) {
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            vm.uiState.value.customerCreationDenied && !vm.uiState.value.isActionBusy
+        }
+        composeTestRule.onNodeWithText("Customer creation permission required").assertExists()
+        composeTestRule.onNodeWithText("Close").performClick()
+        composeTestRule.runOnIdle {
+            vm.openMerchantAction(MerchantAction.CUSTOMER)
+            vm.openAddCustomerDialog(true)
+            assertFalse(vm.uiState.value.isAddCustomerDialogOpen)
+            assertTrue(vm.uiState.value.currentSession.canReadCustomers())
+            vm.setQuickActionOpen(true)
+        }
+        composeTestRule.onNodeWithTag("quick_customer").assertDoesNotExist()
+        assertTrue(runBlocking { repo.createCustomer("Again", "", "").isFailure })
+        assertEquals(1, transport.requests.size)
+        val row = """{"id":"01JMBCST000000000000000001","code":null,"phone":null,"name":"Authorized","is_walk_in":false}"""
+        transport.responseQueue.add(TransportResponse(200, body =
+            """{"company_id":"${company.value}","generated_at":"2026-11-22T10:00:00Z","customers":[$row],"has_more":false,"next_cursor":null}"""))
+        runBlocking { repo.refreshCustomers().getOrThrow() }
+        assertEquals("Authorized", repo.getCustomers().single().nameEn)
     }
 
     @Test

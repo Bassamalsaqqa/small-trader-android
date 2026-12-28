@@ -166,11 +166,10 @@ interface TraderRepository {
         limit: Int = 50,
         cursor: String? = null
     ): Result<SettlementTargetsResponse> = Result.failure(UnsupportedOperationException("getCustomerSettlementTargets not implemented"))
-    suspend fun createCustomer(name: String, phone: String, address: String, creditLimitIls: Double = 1000.0, operationId: String = ""): Result<Customer>
-    suspend fun createCustomer(name: String, phone: String, address: String, creditLimitIls: Double = 1000.0): Result<Customer> =
+    suspend fun createCustomer(name: String, phone: String, address: String, creditLimitIls: Double, operationId: String): Result<Customer>
+    suspend fun createCustomer(name: String, phone: String, address: String, creditLimitIls: Double): Result<Customer> =
         createCustomer(name, phone, address, creditLimitIls, "")
-    suspend fun createCustomer(name: String, phone: String, address: String, operationId: String): Result<Customer> =
-        createCustomer(name, phone, address, 1000.0, operationId)
+    suspend fun createCustomer(name: String, phone: String, address: String, operationId: String = ""): Result<Customer>
     suspend fun updateCustomer(
         customerId: String,
         name: String,
@@ -999,23 +998,26 @@ class OfflineDemoTraderRepository(
     ): Result<Customer> = createCustomer(name, phone, address, creditLimitIls)
 
     override suspend fun createCustomer(name: String, phone: String, address: String, operationId: String): Result<Customer> =
-        createCustomer(name, phone, address, 1000.0, operationId)
+        addDemoCustomer(name, phone, address, null)
 
     override suspend fun createCustomer(name: String, phone: String, address: String, creditLimitIls: Double): Result<Customer> {
+        if (!creditLimitIls.isFinite()) return Result.failure(IllegalArgumentException("Invalid customer limit"))
+        return addDemoCustomer(name, phone, address, BigDecimal.valueOf(creditLimitIls).takeIf { it.signum() >= 0 })
+    }
+
+    private fun addDemoCustomer(name: String, phone: String, address: String, limit: BigDecimal?): Result<Customer> {
         if (name.isBlank()) return Result.failure(IllegalArgumentException("Customer name cannot be empty."))
-        val safeLimit = if (creditLimitIls > 0.0) {
-            BigDecimal(creditLimitIls.toString()).setScale(2, RoundingMode.HALF_UP).toDouble()
-        } else 1000.0
         val newCust = Customer(
             id = "cust_${System.currentTimeMillis()}",
             nameAr = name.trim(),
             nameEn = name.trim(),
-            phone = phone.trim().ifEmpty { "0599-000000" },
-            addressAr = address.trim().ifEmpty { "نابلس" },
-            addressEn = address.trim().ifEmpty { "Nablus" },
-            balanceIls = 0.0,
-            creditLimitIls = safeLimit,
-            totalPurchasesIls = 0.0
+            phone = phone.trim().ifBlank { null },
+            addressAr = address.trim().ifBlank { null },
+            addressEn = address.trim().ifBlank { null },
+            balanceExact = BigDecimal.ZERO,
+            creditLimitExact = limit,
+            totalPurchasesExact = BigDecimal.ZERO,
+            isDetailLoaded = true
         )
         customers.add(0, newCust)
         _customersFlow.value = customers.toList()

@@ -1520,6 +1520,7 @@ class ShiftCloseRealOkHttpSecurityTest {
                     shiftCloseSuccessSnapshot = snapshot
                 )
                 composeTestRule.onNodeWithTag("shift_cash_variance_text").assertTextEquals(message)
+                assertEquals(variance, testUiState.value.shiftCloseSuccessSnapshot?.variance)
             }
             val cent = "\u20660.01 JOD\u2069"
             checkVariance("-0.004", "SHORTAGE", lang.tr("نقص أقل من $cent", "Short by less than $cent"))
@@ -1527,6 +1528,9 @@ class ShiftCloseRealOkHttpSecurityTest {
             checkVariance("0.000", "EXACT",
                 lang.tr("مطابق للرصيد الدفتري", "Matches the book balance") + " · \u20660.00 JOD\u2069")
             checkVariance("-0.010", "SHORTAGE", lang.tr("نقص $cent", "Short by $cent"))
+            val rounded = "\u20661.24 JOD\u2069"
+            checkVariance("1.235", "OVERAGE", lang.tr("زيادة $rounded", "Over by $rounded"))
+            checkVariance("-1.235", "SHORTAGE", lang.tr("نقص $rounded", "Short by $rounded"))
         }
 
         // Local fake toggle button must NOT exist in live mode

@@ -1924,7 +1924,7 @@ class LiveSurfacesIntegrationUiTest {
             }
         }
 
-        assertTrue(composeTestRule.onAllNodesWithText("75.00 (Currency unavailable)", substring = true).fetchSemanticsNodes().isNotEmpty())
+        assertTrue(composeTestRule.onAllNodesWithText("\u206675.00\u2069 (Currency unavailable)", substring = true).fetchSemanticsNodes().isNotEmpty())
         assertTrue(composeTestRule.onAllNodesWithText("₪", substring = true).fetchSemanticsNodes().isEmpty())
         assertTrue(composeTestRule.onAllNodesWithText("ILS", substring = true).fetchSemanticsNodes().isEmpty())
 

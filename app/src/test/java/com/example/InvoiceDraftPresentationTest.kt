@@ -353,7 +353,7 @@ class InvoiceDraftPresentationTest {
         val tinyDiscount = receipt.copy(discountExact = tiny, netTotalExact = BigDecimal.ONE,
             remainingDebitExact = BigDecimal.ONE)
         val footer = ReviewedReceipt(tinyDiscount, null, state.businessInfo, AppLanguage.AR, true).footer
-        assertTrue(footer.contains("الخصم: \u2066سالب (أقل من \u20660.01 JOD\u2069)\u2069"))
+        assertTrue(footer.contains("الخصم: سالب (أقل من \u20660.01 JOD\u2069)"))
         compose.setContent {
             SmallTraderTheme(isRtl = true) {
                 ReceiptScreen(state, onPrintReceipt = {}, onStartNewSale = {}, onBackToHome = {})

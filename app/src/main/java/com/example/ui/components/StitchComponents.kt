@@ -103,7 +103,7 @@ object StitchBidiUtils {
         lang: AppLanguage
     ): String {
         if (amount == null) return lang.tr("غير متاح", "Unavailable")
-        return "\u2066${WesternFormatters.formatHumanMoney2dp(amount, currency, lang)}\u2069"
+        return WesternFormatters.formatReceiptMoneyBidi(amount, currency, lang)
     }
     /** Give the original decimal alongside the usual display when a decision depends on it. */
     fun reviewMoney(amount: BigDecimal?, currency: String?, lang: AppLanguage): String {

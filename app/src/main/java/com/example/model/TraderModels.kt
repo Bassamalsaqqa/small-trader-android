@@ -115,7 +115,7 @@ data class BusinessInfo(
     fun expenseMoney(amount: BigDecimal, currency: String = defaultCurrency, lang: AppLanguage = AppLanguage.EN): String {
         val units = if (currency == defaultCurrency) defaultCurrencyMinorUnits else 2
         val places = maxOf(units, amount.stripTrailingZeros().scale())
-        return if (places in 0..6) "\u2066${WesternFormatters.formatHumanMoney2dp(amount, currency, lang)}\u2069" else "—"
+        return if (places in 0..6) WesternFormatters.formatReceiptMoneyBidi(amount, currency, lang) else "—"
     }
 }
 
@@ -1373,17 +1373,31 @@ object WesternFormatters {
         language: AppLanguage = AppLanguage.EN
     ): String {
         if (amount == null) return unavailableLabel
-        val cleanCurrency = currency?.trim()?.takeIf { it.isNotEmpty() }?.uppercase(Locale.US)
-        val tag = when (cleanCurrency) {
-            null -> "($unavailableCurrencyLabel)"
-            "ILS" -> "₪"
-            else -> cleanCurrency
+        return moneyDisplay(amount, currency, unavailableCurrencyLabel, language, isolate = false)
+    }
+
+    private fun moneyDisplay(
+        amount: BigDecimal?,
+        currency: String?,
+        unavailableCurrencyLabel: String,
+        language: AppLanguage,
+        isolate: Boolean
+    ): String {
+        val tag = currency?.trim()?.takeIf { it.isNotEmpty() }?.uppercase(Locale.US)
+            ?.let { if (it == "ILS") "₪" else it }
+        // Keep the sign or comparison with the digits. Localized prose follows the paragraph.
+        fun number(value: String, bidi: Boolean = isolate): String {
+            val token = if (tag == null) value else "$value $tag"
+            val display = if (bidi) "\u2066$token\u2069" else token
+            return if (tag == null) "$display ($unavailableCurrencyLabel)" else display
         }
+        if (amount == null) return number("--")
         if (isSubCent(amount)) {
-            if (amount.signum() > 0) return "< 0.01 $tag"
-            return language.tr("سالب (أقل من \u20660.01 $tag\u2069)", "Negative (less than 0.01 $tag)")
+            if (amount.signum() > 0) return number("< 0.01")
+            val limit = number("0.01", isolate || language.isRtl)
+            return language.tr("سالب (أقل من $limit)", "Negative (less than $limit)")
         }
-        return "${formatHumanDecimal2dp(amount)} $tag"
+        return number(formatHumanDecimal2dp(amount))
     }
 
     fun formatHumanMoney2dp(
@@ -1407,31 +1421,15 @@ object WesternFormatters {
         currency: String?,
         unavailableCurrencyLabel: String = "Currency unavailable",
         language: AppLanguage = AppLanguage.EN
-    ): String {
-        if (amount == null) {
-            val cleanCurrency = currency?.trim()?.takeIf { it.isNotEmpty() }?.uppercase(Locale.US)
-            return when (cleanCurrency) {
-                null -> "-- ($unavailableCurrencyLabel)"
-                "ILS" -> "-- ₪"
-                else -> "-- $cleanCurrency"
-            }
-        }
-        return formatHumanMoney2dp(amount, currency, unavailableCurrencyLabel = unavailableCurrencyLabel, language = language)
-    }
+    ): String = moneyDisplay(amount, currency, unavailableCurrencyLabel, language, isolate = false)
 
     fun formatReceiptMoneyBidi(
         amount: BigDecimal?,
         currency: String?,
         lang: AppLanguage
-    ): String {
-        val formatted = formatReceiptMoney(
-            amount = amount,
-            currency = currency,
-            unavailableCurrencyLabel = lang.tr("العملة غير متاحة", "Currency unavailable"),
-            language = lang
-        )
-        return "\u2066$formatted\u2069"
-    }
+    ): String = moneyDisplay(
+        amount, currency, lang.tr("العملة غير متاحة", "Currency unavailable"), lang, isolate = true
+    )
 
     fun formatReceiptCurrencyTag(currency: String?, lang: AppLanguage): String {
         val cleanCurrency = currency?.trim()?.takeIf { it.isNotEmpty() }?.uppercase(Locale.US)
