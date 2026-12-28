@@ -205,7 +205,7 @@ class NativeVisualEvidenceTest {
     @Config(sdk = [35], qualifiers = "en-rUS-w393dp-h852dp-xxhdpi")
     fun capture_03_cashPayment_en_light_393dp() = checkCashPayment(AppLanguage.EN)
 
-    private fun renderCashPayment(lang: AppLanguage, scale: Float = 1f) {
+    private fun renderCashPayment(lang: AppLanguage, scale: Float = 1f): TraderViewModel {
         val repo = OfflineDemoTraderRepository()
         val viewModel = TraderViewModel(repo)
         viewModel.setLanguage(lang)
@@ -238,6 +238,7 @@ class NativeVisualEvidenceTest {
                 }
             }
         }
+        return viewModel
     }
 
     @Test
@@ -272,7 +273,7 @@ class NativeVisualEvidenceTest {
     }
 
     private fun checkCashPayment(lang: AppLanguage) {
-        renderCashPayment(lang)
+        val viewModel = renderCashPayment(lang)
         captureViewToPng("03_cash_payment_${lang.code}_light_393dp.png")
 
         val credit = composeTestRule.onNodeWithTag("convert_to_credit_sale_button").assertIsDisplayed()
