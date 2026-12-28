@@ -270,6 +270,17 @@ class NativeVisualEvidenceTest {
         assertFalse(layout.hasVisualOverflow)
         assertFalse(layout.isLineEllipsized(layout.lineCount - 1))
         assertEquals(label.getUnclippedBoundsInRoot(), label.getBoundsInRoot())
+
+        val exact = composeTestRule.onNode(
+            hasAnyAncestor(hasTestTag("cash_exact_button")) and hasText("\u206676.00 ₪\u2069"),
+            useUnmergedTree = true
+        ).performScrollTo().assertIsDisplayed()
+        val amounts = mutableListOf<TextLayoutResult>()
+        exact.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(amounts) }
+        val total = amounts.single()
+        assertEquals("Keep the exact amount and currency together", 1, total.lineCount)
+        assertFalse(total.isLineEllipsized(0))
+        assertEquals(exact.getUnclippedBoundsInRoot(), exact.getBoundsInRoot())
     }
 
     private fun checkCashPayment(lang: AppLanguage) {

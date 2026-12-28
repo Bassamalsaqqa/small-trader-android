@@ -559,12 +559,12 @@ fun CashPaymentScreen(
                                 .heightIn(min = 48.dp)
                                 .testTag("cash_exact_button")
                         ) {
-                            Row(
+                            FlowRow(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(horizontal = 14.dp, vertical = 8.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
@@ -1402,7 +1402,10 @@ fun CashPaymentScreen(
                         "To sell without taking cash, choose Credit and select the customer’s account."
                     ))
                 } else if (paymentMode == PaymentMode.CASH) {
-                    // Consequence line for cash sale
+                    // Keep each currency tag with its amount when the footer wraps.
+                    fun cashAmount(value: BigDecimal) =
+                        StitchBidiUtils.formatHumanMoney2dp(value, currency, lang).replace(' ', '\u00A0')
+
                     Text(
                         text = when {
                             state.isPaymentUnverifiedHold -> lang.tr(
@@ -1426,14 +1429,14 @@ fun CashPaymentScreen(
                                 "كسور نقدية غير قابلة للتحصيل. ${state.cashFractionAdvice(lang)}",
                                 "Unpayable cash fractions. ${state.cashFractionAdvice(lang)}"
                             )
-                            !sufficient -> "$shortLabel: ${StitchBidiUtils.formatHumanMoney2dp(state.remainingUnpaidExact, currency, lang)}"
+                            !sufficient -> "$shortLabel: ${cashAmount(state.remainingUnpaidExact)}"
                             state.changeDueExact > java.math.BigDecimal.ZERO -> lang.tr(
-                                "المقبوض: ${StitchBidiUtils.formatHumanMoney2dp(state.cashTenderedExact, currency, lang)} • $changeLabel: ${StitchBidiUtils.formatHumanMoney2dp(state.changeDueExact, currency, lang)}",
-                                "Received: ${StitchBidiUtils.formatHumanMoney2dp(state.cashTenderedExact, currency, lang)} • $changeLabel: ${StitchBidiUtils.formatHumanMoney2dp(state.changeDueExact, currency, lang)}"
+                                "المقبوض: ${cashAmount(state.cashTenderedExact)} • $changeLabel: ${cashAmount(state.changeDueExact)}",
+                                "Received: ${cashAmount(state.cashTenderedExact)} • $changeLabel: ${cashAmount(state.changeDueExact)}"
                             )
                             else -> lang.tr(
-                                "المقبوض: ${StitchBidiUtils.formatHumanMoney2dp(state.cashTenderedExact, currency, lang)} • بدون باقي (مطابق)",
-                                "Received: ${StitchBidiUtils.formatHumanMoney2dp(state.cashTenderedExact, currency, lang)} • Exact"
+                                "المقبوض: ${cashAmount(state.cashTenderedExact)} • بدون باقي (مطابق)",
+                                "Received: ${cashAmount(state.cashTenderedExact)} • Exact"
                             )
                         },
                         style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
@@ -1464,8 +1467,8 @@ fun CashPaymentScreen(
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
                             text = lang.tr(
-                                "تأكيد واستلام النقد ($confirmationTotal)",
-                                "Confirm Cash Sale ($confirmationTotal)"
+                                "تأكيد واستلام النقد (${cashAmount(net)})",
+                                "Confirm Cash Sale (${cashAmount(net)})"
                             ),
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
                         )
