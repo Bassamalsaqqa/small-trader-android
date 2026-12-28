@@ -205,7 +205,7 @@ class NativeVisualEvidenceTest {
     @Config(sdk = [35], qualifiers = "en-rUS-w393dp-h852dp-xxhdpi")
     fun capture_03_cashPayment_en_light_393dp() = checkCashPayment(AppLanguage.EN)
 
-    private fun checkCashPayment(lang: AppLanguage) {
+    private fun renderCashPayment(lang: AppLanguage, scale: Float = 1f) {
         val repo = OfflineDemoTraderRepository()
         val viewModel = TraderViewModel(repo)
         viewModel.setLanguage(lang)
@@ -220,23 +220,59 @@ class NativeVisualEvidenceTest {
 
         composeTestRule.setContent {
             val state by viewModel.uiState.collectAsState()
-            SmallTraderTheme(darkTheme = false, isRtl = lang.isRtl) {
-                androidx.compose.material3.Surface(modifier = androidx.compose.ui.Modifier.fillMaxSize()) {
-                CashPaymentScreen(
-                    state = state,
-                    onSetExactAmount = viewModel::setCashExactAmount,
-                    onSelectDenomination = viewModel::setCashQuickDenomination,
-                    onUpdateCashText = viewModel::updateCashInputText,
-                    onKeypadPress = viewModel::onCashKeypadPress,
-                    onAssignCustomer = viewModel::assignCustomerToSale,
-                    onCompleteSale = { viewModel.completeCashSale(asCreditDebt = false) },
-                    onCompleteCreditSale = { viewModel.completeCashSale(asCreditDebt = true) }
-                )
-            
+            val density = LocalDensity.current.density
+            CompositionLocalProvider(LocalDensity provides Density(density, scale)) {
+                SmallTraderTheme(darkTheme = false, isRtl = lang.isRtl) {
+                    androidx.compose.material3.Surface(modifier = androidx.compose.ui.Modifier.fillMaxSize()) {
+                        CashPaymentScreen(
+                            state = state,
+                            onSetExactAmount = viewModel::setCashExactAmount,
+                            onSelectDenomination = viewModel::setCashQuickDenomination,
+                            onUpdateCashText = viewModel::updateCashInputText,
+                            onKeypadPress = viewModel::onCashKeypadPress,
+                            onAssignCustomer = viewModel::assignCustomerToSale,
+                            onCompleteSale = { viewModel.completeCashSale(asCreditDebt = false) },
+                            onCompleteCreditSale = { viewModel.completeCashSale(asCreditDebt = true) }
+                        )
+                    }
                 }
-}
+            }
         }
+    }
 
+    @Test
+    @Config(sdk = [35], qualifiers = "ar-rEG-w360dp-h800dp-xxhdpi")
+    fun creditLabel_ar_scale1_5() = checkCreditLabel(AppLanguage.AR, 1.5f)
+
+    @Test
+    @Config(sdk = [35], qualifiers = "ar-rEG-w360dp-h800dp-xxhdpi")
+    fun creditLabel_ar_scale2_0() = checkCreditLabel(AppLanguage.AR, 2.0f)
+
+    @Test
+    @Config(sdk = [35], qualifiers = "en-rUS-w360dp-h800dp-xxhdpi")
+    fun creditLabel_en_scale1_5() = checkCreditLabel(AppLanguage.EN, 1.5f)
+
+    @Test
+    @Config(sdk = [35], qualifiers = "en-rUS-w360dp-h800dp-xxhdpi")
+    fun creditLabel_en_scale2_0() = checkCreditLabel(AppLanguage.EN, 2.0f)
+
+    private fun checkCreditLabel(lang: AppLanguage, scale: Float) {
+        renderCashPayment(lang, scale)
+        val label = composeTestRule.onNode(
+            hasAnyAncestor(hasTestTag("convert_to_credit_sale_button")) and
+                SemanticsMatcher.keyIsDefined(SemanticsActions.GetTextLayoutResult),
+            useUnmergedTree = true
+        ).performScrollTo().assertIsDisplayed()
+        val results = mutableListOf<TextLayoutResult>()
+        label.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(results) }
+        val layout = results.single()
+        assertFalse(layout.hasVisualOverflow)
+        assertFalse(layout.isLineEllipsized(layout.lineCount - 1))
+        assertEquals(label.getUnclippedBoundsInRoot(), label.getBoundsInRoot())
+    }
+
+    private fun checkCashPayment(lang: AppLanguage) {
+        renderCashPayment(lang)
         captureViewToPng("03_cash_payment_${lang.code}_light_393dp.png")
 
         val credit = composeTestRule.onNodeWithTag("convert_to_credit_sale_button").assertIsDisplayed()
