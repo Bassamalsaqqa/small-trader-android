@@ -857,6 +857,7 @@ fun AddExpenseDialog(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .testTag("expense_category_row")
                             .horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {

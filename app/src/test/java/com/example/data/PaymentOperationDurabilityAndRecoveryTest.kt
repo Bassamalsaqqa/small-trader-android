@@ -218,7 +218,7 @@ class PaymentOperationDurabilityAndRecoveryTest {
         }
         composeTestRule.onNodeWithTag("expense_title_input").performScrollTo().performTextInput("Taxi")
         composeTestRule.onNodeWithTag("expense_amount_input").performScrollTo().performTextInput("12.345")
-        composeTestRule.onNodeWithText("Expense Category *").performScrollTo()
+        composeTestRule.onNodeWithTag("expense_category_row").performScrollTo().assertIsDisplayed()
         composeTestRule.onNodeWithText("Transport").performScrollTo().assertIsDisplayed().performClick().assertIsSelected()
         composeTestRule.onNodeWithTag("confirm_add_expense_button")
             .assertTextContains("Confirm \u206612.35 JOD\u2069 (exactly \u206612.345 JOD\u2069)")
