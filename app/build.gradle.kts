@@ -118,6 +118,7 @@ android {
       all { test ->
         val testForkEvery = project.findProperty("smalltrader.testForkEvery")?.toString()?.toLongOrNull() ?: 20L
         test.forkEvery = testForkEvery
+        test.testLogging.exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
         val ioParallelism = project.findProperty("smalltrader.testIoParallelism")?.toString()?.takeIf { it.isNotBlank() } ?: "8"
         test.systemProperty("kotlinx.coroutines.io.parallelism", ioParallelism)
         if (project.findProperty("smalltrader.lowThreadTests")?.toString()?.toBoolean() == true) {

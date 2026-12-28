@@ -5,6 +5,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -217,7 +218,8 @@ class PaymentOperationDurabilityAndRecoveryTest {
         }
         composeTestRule.onNodeWithTag("expense_title_input").performScrollTo().performTextInput("Taxi")
         composeTestRule.onNodeWithTag("expense_amount_input").performScrollTo().performTextInput("12.345")
-        composeTestRule.onNodeWithText("Transport").performScrollTo().performClick()
+        composeTestRule.onNodeWithText("Expense Category *").performScrollTo()
+        composeTestRule.onNodeWithText("Transport").performScrollTo().assertIsDisplayed().performClick().assertIsSelected()
         composeTestRule.onNodeWithTag("confirm_add_expense_button")
             .assertTextContains("Confirm \u206612.35 JOD\u2069 (exactly \u206612.345 JOD\u2069)")
             .assertIsEnabled().performClick()
@@ -1503,7 +1505,7 @@ class PaymentOperationDurabilityAndRecoveryTest {
             if (verifyWhileOpen) {
                 composeTestRule.runOnIdle { open() }
                 composeTestRule.waitForIdle()
-                amount.performScrollTo().assertTextContains("80.00").assertIsNotEnabled()
+                amount.performScrollTo().assertTextContains("\u206680.00 ₪\u2069").assertIsNotEnabled()
             }
             if (leaveForDetail) {
                 composeTestRule.runOnIdle {
@@ -1560,7 +1562,7 @@ class PaymentOperationDurabilityAndRecoveryTest {
                 try {
                     assertEquals(original, operation())
                     assertTrue(busy())
-                    amount.performScrollTo().assertTextContains("80.00").assertIsNotEnabled()
+                    amount.performScrollTo().assertTextContains("\u206680.00 ₪\u2069").assertIsNotEnabled()
                 } finally {
                     balanceGate.countDown()
                 }

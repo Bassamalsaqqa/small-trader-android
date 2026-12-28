@@ -496,7 +496,7 @@ fun SmallTraderBottomBar(
             // Slot 3: Quick Action [+] Center Elevated Button (Stitch ST-01 / ST-03)
             Box(
                 modifier = Modifier
-                    .width(56.dp)
+                    .width(48.dp)
                     .fillMaxHeight()
                     .testTag("nav_quick_add_container"),
                 contentAlignment = Alignment.Center
