@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -541,13 +542,6 @@ fun CashPaymentScreen(
                                 .testTag("cash_tender_input")
                         )
 
-                        // Quick Denominations Section (ST-10)
-                        Text(
-                            text = lang.tr("فئات نقدية سريعة:", "Quick Cash Presets:"),
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp, fontWeight = FontWeight.Medium),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-
                         // A mistyped tender can still be replaced when the total fits cash entry.
                         if (cashTotalFitsEntry) Surface(
                             onClick = {
@@ -632,11 +626,12 @@ fun CashPaymentScreen(
                                     ),
                                     modifier = Modifier
                                         .heightIn(min = 48.dp)
+                                        .widthIn(min = 48.dp)
                                         .testTag("cash_bill_$bill")
                                 ) {
                                     Column(
                                         modifier = Modifier
-                                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                                            .padding(horizontal = 4.dp, vertical = 4.dp),
                                         horizontalAlignment = Alignment.CenterHorizontally,
                                         verticalArrangement = Arrangement.Center
                                     ) {

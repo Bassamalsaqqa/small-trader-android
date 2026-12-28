@@ -445,7 +445,8 @@ private fun PosSearchAndCategoryHeader(
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     Text(
-                        text = lang.tr("نقطة البيع (بيع جديد)", "New Sale (POS)"),
+                        text = if (LocalDensity.current.fontScale > 1.15f) lang.tr("بيع جديد", "New sale")
+                            else lang.tr("نقطة البيع (بيع جديد)", "New Sale (POS)"),
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
@@ -455,7 +456,7 @@ private fun PosSearchAndCategoryHeader(
                         text = "${state.businessInfo.name(lang)} • ${lang.tr("الكاشير:", "Cashier:")} ${state.currentSession.name}",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
@@ -532,13 +533,11 @@ private fun PosSearchAndCategoryHeader(
                     if (state.searchQuery.isEmpty()) {
                         Text(
                             text = lang.tr(
-                                "ابحث باسم الصنف أو الباركود...",
-                                "Search product or barcode..."
+                                "اسم الصنف أو الباركود",
+                                "Product or barcode"
                             ),
                             style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                     BasicTextField(
@@ -957,8 +956,7 @@ private fun ProductSaleCatalogRow(
                     text = product.name(lang),
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.testTag("catalog_name_${product.id}"),
                     color = if (isOutOfStock) {
                         MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
                     } else {
@@ -1445,8 +1443,6 @@ private fun BasketStickyBottomSheet(
                                         text = item.product.name(lang),
                                         style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.SemiBold,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis,
                                         color = MaterialTheme.colorScheme.onSurface
                                     )
                                     Text(
@@ -1626,9 +1622,10 @@ private fun BasketStickyBottomSheet(
                                     ) {
                                         Text(
                                             text = dockLabel,
+                                            modifier = Modifier.weight(1f, fill = false),
                                             style = MaterialTheme.typography.labelSmall,
                                             color = if (hasDiscount) financial.income else MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
+                                            maxLines = 3,
                                             overflow = TextOverflow.Ellipsis
                                         )
                                         Icon(

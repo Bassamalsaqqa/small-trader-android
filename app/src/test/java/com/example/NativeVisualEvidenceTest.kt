@@ -239,6 +239,8 @@ class NativeVisualEvidenceTest {
 
         captureViewToPng("03_cash_payment_${lang.code}_light_393dp.png")
 
+        val credit = composeTestRule.onNodeWithTag("convert_to_credit_sale_button").assertIsDisplayed()
+        assertEquals(credit.getUnclippedBoundsInRoot(), credit.getBoundsInRoot())
         val received = "\u2066100.00 ₪\u2069"
         val due = "\u206676.00 ₪\u2069"
         val formula = "$received - $due"
@@ -351,6 +353,11 @@ class NativeVisualEvidenceTest {
 
         captureViewToPng("05_compact_catalog_360dp_font1_5_stress.png")
 
+        val names = mutableListOf<TextLayoutResult>()
+        composeTestRule.onNodeWithTag("catalog_name_p_olive_oil", useUnmergedTree = true)
+            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(names) }
+        assertFalse("Show the complete product name", names.single().hasVisualOverflow)
+
         // 1. CTA bounds assertion: CTA button must be strictly within viewport [0, 780dp]
         val ctaBounds = composeTestRule.onNodeWithTag("review_invoice_button").getBoundsInRoot()
         assertTrue("1.5x font: CTA top must be within viewport", ctaBounds.top >= 0.dp)
@@ -412,6 +419,11 @@ class NativeVisualEvidenceTest {
         }
 
         captureViewToPng("07_compact_catalog_360dp_font2_stress.png")
+
+        val names = mutableListOf<TextLayoutResult>()
+        composeTestRule.onNodeWithTag("catalog_name_p_olive_oil", useUnmergedTree = true)
+            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(names) }
+        assertFalse("Show the complete product name", names.single().hasVisualOverflow)
 
         // 1. CTA bounds assertion: CTA button must be strictly within viewport [0, 780dp]
         val ctaBounds = composeTestRule.onNodeWithTag("review_invoice_button").getBoundsInRoot()
