@@ -5,6 +5,11 @@ import androidx.lifecycle.viewModelScope
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.mobile.client.MobileMerchantApiClient
 import com.example.data.mobile.contract.ClientUuid
+import com.example.data.mobile.contract.MoneyAmount
+import com.example.data.mobile.contract.PositiveDecimalQuantity
+import com.example.data.mobile.contract.v2.OnlineSaleIntentLine
+import com.example.data.mobile.contract.v2.OnlineSaleIntentPayment
+import com.example.data.mobile.contract.v2.OnlineSaleIntentProfile
 import com.example.data.mobile.contract.PayloadDigest
 import com.example.data.mobile.contract.ServerUlid
 import com.example.data.mobile.contract.StrictJsonParser
@@ -26,6 +31,7 @@ import com.example.model.TraderScreen
 import com.example.viewmodel.TraderUiState
 import com.example.viewmodel.partialSaleReview
 import com.example.viewmodel.TraderViewModel
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.MockResponse
@@ -63,11 +69,28 @@ class ProductionSaleRecoveryTest {
     private val crypto = JvmAesGcmCryptoEngine()
 
     @Test
+    fun liveCatalogCannotSellAnUnregisteredDemoItem() = withFixture { server, file ->
+        withDatabase(file) { db ->
+            val repo = repository(server, outbox(db))
+            try {
+                val unsupported = com.example.data.OfflineDemoTraderRepository().getProducts().first()
+                    .copy(id = "custom_1", productUnitId = null)
+                assertTrue(runBlocking { repo.addCustomProduct(unsupported) }.isFailure)
+                assertNull(repo.findProductById(unsupported.id))
+                assertEquals(0, db.outboxDao().eventCount())
+                assertEquals(0, server.requestCount)
+            } finally {
+                repo.close()
+            }
+        }
+    }
+
+    @Test
     fun partialRequiresConnectivityAndRefreshesCreditAfterLostReply() = withFixture { server, file ->
         withDatabase(file) { db ->
             val outbox = outbox(db)
             var online = false
-            val repo = repository(server, outbox, online = { online })
+            val repo = repository(server, outbox, online = { online }, grants = saleGrants + "customers.view")
             val vm = TraderViewModel(repo)
             val customerId = id('C').value
             fun detail(balance: String, exactLimit: String) = json("""
@@ -127,10 +150,20 @@ class ProductionSaleRecoveryTest {
     }
 
     @Test
-    fun terminalRejectionReopensWithCashHoldAndRequiresDurableAcknowledgementBeforeNewEvent() = withFixture { server, file ->
+    fun terminalRejectionReopensWithCashHoldAndRequiresDurableAcknowledgementBeforeNewEvent() =
+        checkRejectionRecovery(interruptedClaim = false)
+
+    @Test
+    fun verifiedRejectionAfterRestartWaitsForTheInterruptedClaimToExpireWithoutPostingAgain() =
+        checkRejectionRecovery(interruptedClaim = true)
+
+    private fun checkRejectionRecovery(interruptedClaim: Boolean) = withFixture { server, file ->
+        var now = System.currentTimeMillis()
+        fun timedOutbox(db: OutboxDatabase) =
+            OutboxRepositoryImpl(db, clock = { now }, payloadCipher = OutboxPayloadCipher(crypto))
         val eventId = ClientUuid.random()
         val digest = withDatabase(file) { db ->
-            val repo = repository(server, outbox(db))
+            val repo = repository(server, timedOutbox(db), grants = saleGrants)
             try {
                 server.enqueue(json(catalog(null, "10.00")))
                 runBlocking { repo.refreshProducts().getOrThrow() }
@@ -145,18 +178,39 @@ class ProductionSaleRecoveryTest {
                 server.enqueue(MockResponse().setResponseCode(500))
                 val held = runBlocking { repo.recordSale(sale).getOrThrow() }
                 take(server); take(server)
+                if (interruptedClaim) {
+                    val batch = timedOutbox(db).claimNextBatch(company, actor, device,
+                        leaseDurationMillis = 30_000L, onlyEventId = eventId)
+                    assertEquals(OutboxStatus.IN_FLIGHT, batch.records.single().status)
+                }
                 held.salePayloadDigest!!
             } finally { repo.close() }
         }
         withDatabase(file) { db ->
-            val outbox = outbox(db)
+            val outbox = timedOutbox(db)
             val repo = repository(server, outbox)
             try {
                 val rejection = """{"company_id":"${company.value}","client_event_id":"${eventId.value}","payload_digest":"$digest","status":"parked_conflict","official_invoice":null,"conflict":{"resolution_status":"rejected"}}"""
+                if (interruptedClaim) {
+                    val requests = server.requestCount
+                    server.enqueue(json(rejection))
+                    runBlocking { repo.checkHeldSaleStatus(eventId.value) }
+                    assertEquals("GET", take(server).method)
+                    val active = requireNotNull(outbox.getRecord(company, actor, device, eventId))
+                    assertEquals(OutboxStatus.IN_FLIGHT, active.status)
+                    assertEquals(now + 30_000L, active.deliveryState.claimExpiresAt)
+                    assertEquals(requests + 1, server.requestCount)
+                    now += 30_000L
+                }
+                val requests = server.requestCount
                 server.enqueue(json(rejection))
                 val rejected = runBlocking { repo.checkHeldSaleStatus(eventId.value).getOrThrow() }
                 assertEquals("GET", take(server).method)
+                assertEquals(requests + 1, server.requestCount)
                 assertEquals("rejected", rejected.outboxStatus)
+                val finalState = requireNotNull(outbox.getRecord(company, actor, device, eventId)).deliveryState
+                assertNull(finalState.claimToken)
+                assertNull(finalState.claimExpiresAt)
                 assertEquals("rejected", repo.invoicesFlow.value.firstOrNull { it.clientEventId == eventId.value }?.outboxStatus)
                 assertNull(rejected.serverInvoiceUlid)
                 assertNull(rejected.serverPaymentUlid)
@@ -238,7 +292,7 @@ class ProductionSaleRecoveryTest {
     @Test
     fun mixedBasketRejectsAnUnavailablePriceBeforeCaptureButAllowsConfiguredZero() = withFixture { server, file ->
         withDatabase(file) { db ->
-            val repo = repository(server, outbox(db))
+            val repo = repository(server, outbox(db), grants = saleGrants + "customers.view")
             try {
                 server.enqueue(json(catalog(null, "10.00")))
                 runBlocking { repo.refreshProducts().getOrThrow() }
@@ -261,12 +315,48 @@ class ProductionSaleRecoveryTest {
                 assertEquals(0, db.outboxDao().eventCount())
                 assertEquals(1, server.requestCount)
 
+                val explicitZero = sale.copy(items = listOf(BasketItem(priced, 1), BasketItem(priced.copy(priceExact = BigDecimal.ZERO), 1)))
+                // An explicit invalid party must never post to the walk-in account.
+                val invalidParty = explicitZero.copy(customerId = "unavailable", clientEventId = ClientUuid.random().value)
+                assertTrue(runBlocking { repo.recordSale(invalidParty) }.isFailure)
+                assertEquals(0, db.outboxDao().eventCount())
+                assertEquals(1, server.requestCount)
+                for (customer in listOf(null, "01JMB000000000000000000005")) {
+                    val unpaid = explicitZero.copy(
+                        customerId = customer, clientEventId = ClientUuid.random().value,
+                        isPaidInFull = false, cashReceivedExact = BigDecimal.ZERO,
+                        remainingDebitExact = explicitZero.netTotalExact
+                    )
+                    assertTrue(runBlocking { repo.recordSale(unpaid) }.isFailure)
+                    assertEquals(0, db.outboxDao().eventCount())
+                    assertEquals(1, server.requestCount)
+                }
+                // A page with a different walk-in must not erase a designation learned from detail.
+                val walkIn = id('K').value
+                server.enqueue(json("""{"id":"$walkIn","name":"Cash","is_walk_in":true,"balance":null}"""))
+                assertTrue(runBlocking { repo.getCustomerDetail(walkIn).getOrThrow() }.isWalkIn)
+                server.enqueue(json("""
+                    {"company_id":"${company.value}","generated_at":"2026-12-01T10:00:00Z","has_more":false,
+                     "next_cursor":null,"customers":[{"id":"${id('M').value}","name":"Other","code":null,"is_walk_in":true}]}
+                """.trimIndent()))
+                runBlocking { repo.refreshCustomers().getOrThrow() }
+                assertTrue(repo.getCustomers().none { it.id == walkIn })
                 server.enqueue(json(status(eventId.value)))
                 server.enqueue(MockResponse().setResponseCode(500))
-                val explicitZero = sale.copy(items = listOf(BasketItem(priced, 1), BasketItem(priced.copy(priceExact = BigDecimal.ZERO), 1)))
+                for (cash in listOf(BigDecimal.ZERO, BigDecimal("4.00"))) {
+                    val debt = explicitZero.copy(
+                        customerId = walkIn, clientEventId = ClientUuid.random().value, isPaidInFull = false,
+                        cashReceivedExact = cash, remainingDebitExact = explicitZero.netTotalExact - cash
+                    )
+                    val error = runBlocking { repo.recordSale(debt) }.exceptionOrNull()
+                    assertTrue(error?.message.orEmpty().contains("اختر حساب الزبون"))
+                    assertTrue(error?.message.orEmpty().contains("Choose the customer's own account"))
+                    assertEquals(0, db.outboxDao().eventCount())
+                    assertEquals(3, server.requestCount)
+                }
                 assertTrue(runBlocking { repo.recordSale(explicitZero) }.isSuccess)
                 assertEquals(1, db.outboxDao().eventCount())
-                assertEquals(3, server.requestCount)
+                assertEquals(5, server.requestCount)
             } finally {
                 repo.close()
             }
@@ -278,7 +368,7 @@ class ProductionSaleRecoveryTest {
         for (postedBeforeSubmit in listOf(false, true)) withFixture { server, file ->
             withDatabase(file) { db ->
                 val outbox = outbox(db)
-                val repo = repository(server, outbox)
+                val repo = repository(server, outbox, grants = saleGrants)
                 val vm = TraderViewModel(repo)
                 try {
                     await(vm) { !it.isPaymentUnverifiedHold }
@@ -321,10 +411,88 @@ class ProductionSaleRecoveryTest {
     }
 
     @Test
+    fun confirmedHistoryKeepsTenderButNeverInheritsTheCheckoutNoteAcrossRestart() = withFixture { server, file ->
+        val event = ClientUuid.random().value
+        val party = id('K').value
+        val note = "Tariq • pickup"
+        val unnamed = """
+            {"company_id":"${company.value}","count":1,"has_more":false,"next_cursor":null,"invoices":[{
+              "id":"${invoice.value}","invoice_number":"INV-100","status":"posted","customer_id":"$party",
+              "customer_name":null,"date":"2026-11-25","created_at":"2026-11-25T08:00:00Z",
+              "subtotal":"10.00","discount":"0.00","tax":"0.00","total":"10.00","paid":"10.00",
+              "returned":"0.00","remaining":"0.00","total_exact":"10.000000","paid_exact":"10.000000",
+              "returned_exact":"0.000000","remaining_exact":"0.000000","currency":"JOD",
+              "currency_minor_units":2,"payment_status":"PAID_CASH"
+            }]}
+        """.trimIndent()
+        fun read(repo: ProductionTraderRepository): List<InvoiceRecord> {
+            server.enqueue(json(unnamed))
+            val rows = runBlocking { repo.refreshInvoices().getOrThrow() }
+            assertEquals("GET", take(server).method)
+            return rows
+        }
+
+        val digest = withDatabase(file) { db ->
+            val repo = repository(server, outbox(db), grants = saleGrants + setOf("sales.invoice.view", "customers.view"))
+            try {
+                server.enqueue(json(catalog(null, "10.00")))
+                runBlocking { repo.refreshProducts().getOrThrow() }
+                take(server)
+                val item = repo.getProducts().single().copy(taxRateExact = BigDecimal.ZERO, taxRateId = null)
+                val sale = InvoiceRecord(
+                    id = event, invoiceNumber = 1, timestamp = "2026-11-25T08:00:00Z", clientEventId = event,
+                    customerId = party, customerNote = note, cashierNameAr = "Owner", cashierNameEn = "Owner",
+                    items = listOf(BasketItem(item, 1)), subtotalExact = BigDecimal.TEN, discountExact = BigDecimal.ZERO,
+                    netTotalExact = BigDecimal.TEN, cashReceivedExact = BigDecimal("20.00"), changeReturnedExact = BigDecimal("10.00")
+                )
+                server.enqueue(json(status(event)))
+                server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST))
+                val held = runBlocking { repo.recordSale(sale).getOrThrow() }
+                assertEquals("GET", take(server).method)
+                assertEquals("POST", take(server).method)
+                assertEquals("unknown_ack", held.outboxStatus)
+                // An unlinked server row must not consume the pending cashier evidence.
+                assertEquals(held, read(repo).single { it.clientEventId == event })
+                val retained = requireNotNull(held.salePayloadDigest)
+                server.enqueue(json(status(event, retained)))
+                val checkout = runBlocking { repo.checkHeldSaleStatus(event).getOrThrow() }
+                assertEquals("GET", take(server).method)
+                assertEquals("CONFIRMED", checkout.outboxStatus)
+                assertEquals(note, checkout.customerNote)
+
+                val posted = read(repo).single()
+                assertEquals(invoice.value, posted.serverInvoiceUlid)
+                assertEquals(event, posted.clientEventId)
+                assertEquals(retained, posted.salePayloadDigest)
+                assertEquals(payment.value, posted.serverPaymentUlid)
+                assertEquals(party, posted.customerId)
+                assertEquals(BigDecimal("10.000000"), posted.serverPaidExact)
+                assertEquals(sale.items, posted.items)
+                assertTrue(posted.hasLocalTenderDetails)
+                assertEquals(sale.cashReceivedExact, posted.cashReceivedExact)
+                assertEquals(sale.changeReturnedExact, posted.changeReturnedExact)
+                assertEquals("", posted.customerNote)
+                retained
+            } finally { repo.close() }
+        }
+
+        withDatabase(file) { db ->
+            val repo = repository(server, outbox(db), grants = setOf("sales.invoice.view"))
+            try {
+                val reopened = read(repo).single()
+                assertEquals(event, reopened.clientEventId)
+                assertEquals(digest, reopened.salePayloadDigest)
+                assertEquals("", reopened.customerNote)
+                assertFalse(reopened.hasLocalTenderDetails)
+            } finally { repo.close() }
+        }
+    }
+
+    @Test
     fun lostAcknowledgementRestoresSameSaleAndRequiresVerifiedGet() = withFixture { server, file ->
         val (eventId, digest, statusPath) = withDatabase(file) { db ->
             val outbox = outbox(db)
-            val repo = repository(server, outbox)
+            val repo = repository(server, outbox, grants = saleGrants)
             val vm = TraderViewModel(repo)
             try {
                 await(vm) { !it.isPaymentUnverifiedHold }
@@ -373,6 +541,24 @@ class ProductionSaleRecoveryTest {
                     repo.close()
                 }
             }
+            // A manual offline sync must not acquire or submit this online hold, even if
+            // the status endpoint would report that it has never received the event.
+            MockWebServer().use { pilot ->
+                pilot.start()
+                pilot.enqueue(json(status(eventId)))
+                pilot.enqueue(MockResponse().setResponseCode(503))
+                val sync = repository(pilot, outbox)
+                try {
+                    val result = runBlocking { sync.syncOfflineSales().getOrThrow() }
+                    assertEquals("Offline sync must leave online sales for the status check", 0, pilot.requestCount)
+                    assertEquals(0, result.recordsClaimed)
+                    val unchanged = requireNotNull(outbox.getRecord(company, actor, device, ClientUuid.parse(eventId)))
+                    assertEquals(OutboxStatus.UNKNOWN_ACK, unchanged.status)
+                    assertEquals(digest, unchanged.payloadDigest)
+                } finally {
+                    sync.close()
+                }
+            }
             val repo = repository(server, outbox)
             val vm = TraderViewModel(repo)
             try {
@@ -382,6 +568,12 @@ class ProductionSaleRecoveryTest {
                 assertEquals(digest, restored.activeReceipt?.salePayloadDigest)
                 assertEquals(0, BigDecimal("10.00").compareTo(restored.basketNetTotalExact))
                 val heldReceipt = requireNotNull(restored.activeReceipt)
+                vm.setNetworkOffline(true)
+                assertTrue(vm.uiState.value.isPaymentUnverifiedHold)
+                assertNull(vm.uiState.value.checkoutBlock)
+                assertEquals(heldReceipt, vm.uiState.value.activeReceipt)
+                vm.setNetworkOffline(false)
+                assertEquals(eventId, vm.uiState.value.currentSaleClientEventId)
                 assertTrue(heldReceipt.hasLocalTenderDetails)
                 assertEquals(0, BigDecimal("20.00").compareTo(heldReceipt.cashReceivedExact))
                 assertEquals(0, BigDecimal("10.00").compareTo(heldReceipt.changeReturnedExact))
@@ -470,7 +662,7 @@ class ProductionSaleRecoveryTest {
         for ((precision, subtotal) in subtotals) withFixture { server, file ->
             withDatabase(file) { db ->
                 val outbox = outbox(db)
-                val repo = repository(server, outbox, precision)
+                val repo = repository(server, outbox, precision, grants = setOf("sales.invoice.create", "sales.invoice.post", "customers.view"))
                 try {
                     fun load(tax: BootstrapTax?): BasketItem {
                         server.enqueue(json(catalog(tax)))
@@ -497,6 +689,7 @@ class ProductionSaleRecoveryTest {
                         id = eventId.value, invoiceNumber = 1, timestamp = "2026-11-25T08:00:00Z",
                         items = listOf(unassigned), subtotalExact = total, discountExact = BigDecimal.ZERO, netTotalExact = total,
                         cashReceivedExact = BigDecimal.ZERO, changeReturnedExact = BigDecimal.ZERO, customerNote = "",
+                        customerId = id('K').value,
                         cashierNameAr = "", cashierNameEn = "", isPaidInFull = false, remainingDebitExact = total,
                         clientEventId = eventId.value
                     )
@@ -521,11 +714,10 @@ class ProductionSaleRecoveryTest {
                     server.enqueue(json(status(eventId.value)))
                     server.enqueue(MockResponse().setResponseCode(409))
                     server.enqueue(json(status(eventId.value)))
-                    val held = runBlocking {
-                        repo.recordSale(sale.copy(
-                            items = selectedLines, subtotalExact = grandTotal, netTotalExact = grandTotal, remainingDebitExact = grandTotal
-                        )).getOrThrow()
-                    }
+                    val reviewed = sale.copy(
+                        items = selectedLines, subtotalExact = grandTotal, netTotalExact = grandTotal, remainingDebitExact = grandTotal
+                    )
+                    val held = runBlocking { repo.recordSale(reviewed).getOrThrow() }
                     assertEquals("unknown_ack", held.outboxStatus)
                     assertEquals("GET", take(server).method)
                     val post = take(server)
@@ -539,6 +731,18 @@ class ProductionSaleRecoveryTest {
                     assertEquals("0.000000", lines[2].asObject().require("tax_rate").asString())
                     assertEquals(precision, json.require("currency_minor_units").asInt())
                     assertEquals(held.salePayloadDigest, runBlocking { repo.restoreHeldSale().getOrThrow()?.salePayloadDigest })
+
+                    // Reclassification after a lost acknowledgement must not strand or repost this event.
+                    assertEquals(sale.customerId, json.require("customer_id").asString())
+                    server.enqueue(json("""{"id":"${sale.customerId}","name":"Cash","is_walk_in":true,"balance":null}"""))
+                    val current = runBlocking { repo.getCustomerDetail(requireNotNull(sale.customerId)).getOrThrow() }
+                    assertTrue(current.isWalkIn)
+                    assertEquals("GET", take(server).method)
+                    val requests = server.requestCount
+                    val restored = runBlocking { repo.recordSale(reviewed).getOrThrow() }
+                    assertEquals(held.salePayloadDigest, restored.salePayloadDigest)
+                    assertEquals(requests, server.requestCount)
+                    assertEquals(1, db.outboxDao().eventCount())
                 } finally {
                     repo.close()
                 }
@@ -552,7 +756,7 @@ class ProductionSaleRecoveryTest {
             val eventId = ClientUuid.random()
             withDatabase(file) { db1 ->
                 val outbox1 = outbox(db1)
-                val repo1 = repository(server, outbox1, precision = 3, baseCurrency = "JOD")
+                val repo1 = repository(server, outbox1, precision = 3, baseCurrency = "JOD", grants = saleGrants)
                 try {
                     server.enqueue(json(catalog(inclusive, "9.830")))
                     runBlocking { repo1.refreshProducts() }.getOrThrow()
@@ -619,7 +823,7 @@ class ProductionSaleRecoveryTest {
             val eventId = ClientUuid.random()
             val (origBytes, origDigest) = withDatabase(file) { db1 ->
                 val outbox1 = outbox(db1)
-                val repo1 = repository(server, outbox1, precision = 3, baseCurrency = "JOD")
+                val repo1 = repository(server, outbox1, precision = 3, baseCurrency = "JOD", grants = saleGrants)
                 try {
                     server.enqueue(json(catalog(inclusive, "9.833")))
                     runBlocking { repo1.refreshProducts() }.getOrThrow()
@@ -642,6 +846,7 @@ class ProductionSaleRecoveryTest {
                         customerNote = "",
                         cashierNameAr = "Owner",
                         cashierNameEn = "Owner",
+                        customerId = id('K').value,
                         isPaidInFull = false,
                         remainingDebitExact = total,
                         clientEventId = eventId.value,
@@ -683,6 +888,792 @@ class ProductionSaleRecoveryTest {
         }
     }
 
+    @Test
+    fun newSaleChecksModeGrantsAndExactGrandTotalBeforeCaptureWithoutBlockingRetainedIntent() =
+        withFixture { server, file ->
+            withDatabase(file) { db ->
+                val storage = outbox(db)
+                val invoiceOnly = setOf("sales.invoice.create", "sales.invoice.post")
+                val loader = repository(server, storage, grants = setOf("inventory.stock.view"))
+                val item = try {
+                    server.enqueue(json(catalog(null, "10.00")))
+                    runBlocking { loader.refreshProducts().getOrThrow() }
+                    take(server)
+                    loader.getProducts().single().copy(taxRateExact = BigDecimal.ZERO, taxRateId = null)
+                } finally { loader.close() }
+
+                fun sale(amounts: List<String>, cash: String): InvoiceRecord {
+                    val total = amounts.sumOf { BigDecimal(it) }
+                    val tender = BigDecimal(cash)
+                    val event = ClientUuid.random().value
+                    return InvoiceRecord(
+                        id = event, invoiceNumber = 1, timestamp = "2026-12-02T08:00:00Z",
+                        items = amounts.map { BasketItem(item.copy(priceExact = BigDecimal(it)), 1) },
+                        subtotalExact = total, discountExact = BigDecimal.ZERO, netTotalExact = total,
+                        cashReceivedExact = tender, changeReturnedExact = BigDecimal.ZERO,
+                        remainingDebitExact = total - tender, customerNote = "", customerId = id('K').value,
+                        cashierNameAr = "", cashierNameEn = "", isPaidInFull = tender.compareTo(total) == 0,
+                        clientEventId = event
+                    )
+                }
+
+                fun submit(grants: Set<String>, record: InvoiceRecord, precision: Int = 2): Result<InvoiceRecord> {
+                    val repo = repository(server, storage, precision = precision, grants = grants)
+                    return try { runBlocking { repo.recordSale(record) } } finally { repo.close() }
+                }
+
+                for (missing in saleGrants) {
+                    val grants = saleGrants - missing + setOf("sales.invoice.view", "money.receipt.view")
+                    for (cash in listOf("4", "10")) {
+                        assertTrue(submit(grants, sale(listOf("10"), cash)).exceptionOrNull() is SecurityException)
+                    }
+                    if (missing in invoiceOnly) {
+                        assertTrue(submit(grants, sale(listOf("10"), "0")).exceptionOrNull() is SecurityException)
+                    }
+                }
+                val costly = sale(listOf("50000000000000.00"), "0")
+                val line = costly.items.single()
+                for ((overflow, total) in listOf(
+                    line.copy(quantity = BigDecimal("2")) to BigDecimal("100000000000000"),
+                    line.copy(unitPriceExact = BigDecimal("90000000000000"), taxRateId = exclusive.id.value,
+                        taxRateExact = exclusive.rate.value, isTaxInclusive = false) to BigDecimal("105750000000000")
+                )) {
+                    assertEquals(0, total.compareTo(overflow.lineTotalExact))
+                    val record = costly.copy(items = listOf(overflow), subtotalExact = total,
+                        netTotalExact = total, remainingDebitExact = total)
+                    val error = submit(invoiceOnly, record).exceptionOrNull()
+                    assertTrue(error is IllegalArgumentException)
+                    assertTrue(error?.message.orEmpty().contains("total"))
+                }
+                for (cash in listOf("0", "1", "100000000000000.00")) {
+                    val oversized = sale(listOf("99999999999999.99", "0.01"), cash)
+                    val error = submit(saleGrants, oversized).exceptionOrNull()
+                    assertTrue(error is IllegalArgumentException)
+                    assertTrue(error?.message.orEmpty().contains("total"))
+                }
+                assertEquals(0, db.outboxDao().eventCount())
+                assertEquals(1, server.requestCount)
+
+                // Unpaid execution needs neither receipt nor general invoice read grants.
+                val max = sale(listOf("99999999999999.999999"), "0")
+                server.enqueue(json(status(requireNotNull(max.clientEventId))))
+                server.enqueue(MockResponse().setResponseCode(500))
+                val held = submit(invoiceOnly, max, 6).getOrThrow()
+                assertEquals("unknown_ack", held.outboxStatus)
+                val retained = submit(emptySet(), max, 6).getOrThrow()
+                assertEquals(held.salePayloadDigest, retained.salePayloadDigest)
+                assertEquals(held.clientEventId, retained.clientEventId)
+                assertEquals(1, db.outboxDao().eventCount())
+                assertEquals(3, server.requestCount)
+            }
+        }
+
+    @Test fun receiptExportForConfirmedCashChecksRetainedLinesAndSettlement() =
+        verifyCheckoutExport(partial = false)
+
+    @Test fun receiptExportForConfirmedPartialChecksRetainedLinesAndSettlement() =
+        verifyCheckoutExport(partial = true)
+
+    @Test fun receiptExportForConfirmedCashRejectsReallocatedPayment() =
+        verifyCheckoutExport(partial = false, mixed = false)
+
+    private fun verifyCheckoutExport(partial: Boolean, mixed: Boolean = true) = withFixture { server, file ->
+        withDatabase(file) { db ->
+            val storage = outbox(db)
+            val repo = repository(server, storage, scope = auth.copy(expiresAtEpochMs = Long.MAX_VALUE),
+                grants = saleGrants + setOf("sales.invoice.view", "customers.view"))
+            val vm = TraderViewModel(repo)
+            try {
+                await(vm) { !it.isPaymentUnverifiedHold }
+                val firstPrice = if (mixed) "117.495" else "99.995"
+                server.enqueue(json(catalog(if (mixed) inclusive else exclusive, firstPrice)))
+                runBlocking { repo.refreshProducts().getOrThrow() }
+                take(server)
+                val item = repo.getProducts().single()
+                vm.addProductToBasket(item, 1)
+                val second = item.copy(
+                    id = id('P').value, productUnitId = id('Q').value, priceExact = BigDecimal("99.995"),
+                    taxRateId = exclusive.id.value, taxRateExact = exclusive.rate.value, isTaxInclusive = false
+                )
+                vm.addProductToBasket(second, 1)
+                // Each line rounds separately. The first may include 17.50 tax, the second adds 17.50.
+                assertEquals(0, BigDecimal("235.00").compareTo(vm.uiState.value.basketNetTotalExact))
+                val party = if (partial) id('K').value else repo.walkInCustomerId.value
+                if (partial) {
+                    server.enqueue(json("""{"id":"${party}","name":"Layla","balance":"0.00","credit_limit":"700.00","status":"active"}"""))
+                    vm.assignCustomerToSale(runBlocking { repo.getCustomerDetail(party).getOrThrow() })
+                    take(server)
+                }
+                vm.updateCashInputText(if (partial) "4.00" else "250.00")
+                val event = vm.uiState.value.currentSaleClientEventId
+                server.enqueue(json(status(event)))
+                server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST))
+                if (partial) vm.completePartialSale(requireNotNull(await(vm) { it.partialSaleReview() != null }.partialSaleReview()))
+                else vm.completeCashSale()
+                val held = await(vm) { it.activeReceipt?.outboxStatus == "unknown_ack" && !it.isSubmittingSale }
+                assertEquals("GET", take(server).method)
+                assertEquals("POST", take(server).method)
+                val digest = requireNotNull(held.activeReceipt?.salePayloadDigest)
+                server.enqueue(json(status(event, digest, grandTotal = "235.000000")))
+                vm.checkHeldSaleStatus()
+                val shown = await(vm) { it.currentScreen == TraderScreen.RECEIPT }
+                assertEquals("GET", take(server).method)
+                assertTrue(shown.isNewlyCompletedSale)
+                assertNull(shown.selectedInvoiceDetail)
+                val receipt = requireNotNull(shown.activeReceipt)
+                assertEquals("CONFIRMED", receipt.outboxStatus)
+                val paymentStatus = if (partial) "PARTIAL" else "PAID_CASH"
+                val paid = if (partial) "4.00" else "235.00"
+                val due = if (partial) "231.00" else "0.00"
+                val subtotal = if (mixed) "217.50" else "200.00"
+                val paper = com.example.ui.screens.resolveReceiptAmounts(receipt, null)
+                assertEquals(0, BigDecimal("200.00").compareTo(paper.subtotalExact))
+                assertEquals(0, BigDecimal("35.00").compareTo(paper.taxExact))
+                val original = """
+                    {"id":"${invoice.value}","company_id":"${company.value}","invoice_number":"INV-100",
+                     "status":"posted","payment_status":"$paymentStatus","customer_id":"$party","customer_name":"Buyer",
+                     "date":"2026-11-25","currency":"JOD","currency_minor_units":2,"subtotal":"$subtotal",
+                     "discount":"0","tax":"35.00","total":"235.00","paid":"$paid","remaining":"$due",
+                     "lines":[{"id":"${id('N').value}","product_id":"${product.value}","product_name":"Coffee",
+                       "unit":"kg","quantity":"1","unit_price":"$firstPrice","line_total":"117.50","tax_rate":"17.5","discount":"0"},
+                      {"id":"${id('R').value}","product_id":"${second.id}","product_name":"Beans","unit":"posted unit",
+                       "quantity":"1","unit_price":"99.995","line_total":"117.50","tax_rate":"17.5","discount":"0"}]}
+                """.trimIndent()
+                assertFalse(vm.canExportDocument(shown, TraderScreen.RECEIPT))
+                val initialRequests = server.requestCount
+                repo.isNetworkOffline = true
+                vm.retryReceiptDetail(shown)
+                ShadowLooper.idleMainLooper()
+                assertEquals(initialRequests, server.requestCount)
+                repo.isNetworkOffline = false
+                fun review(response: MockResponse): TraderUiState {
+                    server.enqueue(response)
+                    vm.retryReceiptDetail(vm.uiState.value)
+                    val state = await(vm) { !it.isLoadingInvoiceDetail }
+                    assertLookup(server, "/api/mobile/v1/companies/${company.value}/sales/invoices/${invoice.value}")
+                    return state
+                }
+                assertNull(review(json(original.replace(product.value, id('M').value))).selectedInvoiceDetail)
+                assertFalse(vm.canExportDocument(vm.uiState.value, TraderScreen.RECEIPT))
+                val refreshed = review(json(original))
+                val posted = requireNotNull(refreshed.selectedInvoiceDetail)
+                val document = com.example.ui.screens.ReviewedReceipt(
+                    receipt, posted, refreshed.businessInfo, refreshed.language, false
+                )
+                assertEquals("Buyer", document.customer)
+                assertFalse(document.text.contains("Layla"))
+                assertTrue(document.text.contains("Beans"))
+                assertTrue(document.text.contains("posted unit"))
+                assertEquals(0, BigDecimal("200.00").compareTo(document.amounts.subtotalExact))
+                assertEquals(0, BigDecimal("35.00").compareTo(document.amounts.taxExact))
+                assertTrue(vm.canExportDocument(refreshed, TraderScreen.RECEIPT))
+                fun verified(body: String): Boolean {
+                    server.enqueue(json(body))
+                    val check = vm.viewModelScope.async { vm.verifyReceiptExport(vm.uiState.value) }
+                    await(vm) { check.isCompleted }
+                    assertLookup(server, "/api/mobile/v1/companies/${company.value}/sales/invoices/${invoice.value}")
+                    return runBlocking { check.await() }
+                }
+                assertTrue(verified(original))
+                assertFalse(verified(original.replace("Buyer", "Different buyer")))
+                assertFalse(verified(original.replace("Beans", "Different product")))
+                assertFalse(verified(original.replace("posted unit", "Different unit")))
+                if (!partial) assertFalse(verified(original.replace("PAID_CASH", "PAID")))
+                assertFalse(verified(original.replace(subtotal, if (mixed) "200.00" else "217.50")))
+                assertFalse(verified(original.replace(party, id('T').value)))
+                assertFalse(verified(original.replace("INV-100", "INV-101")))
+                assertFalse(verified(original.replace("\"currency_minor_units\":2", "\"currency_minor_units\":3")))
+                assertFalse(verified(original.replace("\"tax_rate\":\"17.5\"", "\"tax_rate\":\"0\"")))
+                assertFalse(verified(original.replace(product.value, id('M').value)))
+                assertFalse(verified(original.replace("\"quantity\":\"1\"", "\"quantity\":\"2\"")))
+                assertFalse(verified(original.replace("\"unit_price\":\"$firstPrice\"", "\"unit_price\":\"9.99\"")))
+                assertFalse(verified(original.replace("\"line_total\":\"117.50\"", "\"line_total\":\"9.99\"")))
+                assertFalse(verified(original.replace("\"paid\":\"$paid\",\"remaining\":\"$due\"",
+                    "\"paid\":\"3.00\",\"remaining\":\"232.00\"").replace(paymentStatus, "PARTIAL")))
+                assertTrue(verified(original))
+                val denied = review(json("{}").setResponseCode(403))
+                assertTrue(denied.invoiceAccessDenied)
+                assertNull(denied.selectedInvoiceDetail)
+                assertFalse(vm.canExportDocument(denied, TraderScreen.RECEIPT))
+                assertEquals(receipt, vm.uiState.value.activeReceipt)
+                assertEquals(1, db.outboxDao().eventCount())
+                val retained = requireNotNull(storage.getRecord(company, actor, device, ClientUuid.parse(event)))
+                assertEquals(OutboxStatus.CONFIRMED, retained.status)
+                assertEquals(digest, retained.payloadDigest)
+            } finally {
+                vm.viewModelScope.cancel()
+                repo.close()
+            }
+        }
+    }
+
+    private val saleGrants = setOf("sales.invoice.create", "sales.invoice.post", "money.receipt.create", "money.receipt.allocate")
+
+    private fun absence(event: String) = """{"company_id":"${company.value}","client_event_id":"$event","status":"unknown","payload_digest":null,"official_invoice":null,"conflict":null,"queried_at":"2026-12-02T08:00:00Z"}"""
+
+    private fun onlineIntent() =
+        OnlineSaleIntentProfile(
+            actorId = actor, clientEventId = ClientUuid.random(), companyId = company, deviceId = device,
+            currency = "JOD", currencyMinorUnits = 2, customerId = ServerUlid.parse("01JMB000000000000000000005"),
+            warehouseId = ServerUlid.parse("01JMB000000000000000000003"),
+            payment = OnlineSaleIntentPayment("full", "cash", ServerUlid.parse("01JMB000000000000000000004"),
+                MoneyAmount.fromNonnegativeString("10.000000")),
+            lines = listOf(OnlineSaleIntentLine(product, productUnit,
+                PositiveDecimalQuantity.fromPositiveString("1.000000"),
+                PositiveDecimalQuantity.fromPositiveString("1.250000"),
+                MoneyAmount.fromNonnegativeString("8.000000"), null, TaxPercentage("0.000000"), false))
+        )
+
+    // Stop at the durable capture boundary, before a coordinator can send anything.
+    private fun interruptedSale(file: File, tender: Boolean = true): OnlineSaleIntentProfile {
+        val intent = onlineIntent()
+        withDatabase(file) { db ->
+            outbox(db).captureOnlineSaleIntent(company, actor, device, 2, intent,
+                localTender = if (tender) "20.00" to "10.00" else null)
+            assertEquals(1, db.outboxDao().eventCount())
+        }
+        return intent
+    }
+
+    @Test
+    fun unguardedSubmissionStillParksAForbiddenEventCollision() = withFixture { server, file ->
+        val intent = interruptedSale(file)
+        withDatabase(file) { db ->
+            val storage = outbox(db)
+            val origin = "http://127.0.0.1:${server.port}"
+            val coordinator = com.example.data.mobile.sync.SaleSyncCoordinatorImpl(storage,
+                HttpSaleSyncGateway(OkHttpTransport(origin, allowHttpLoopback = true), origin) { token })
+            server.enqueue(json(absence(intent.clientEventId.value)))
+            server.enqueue(json("""{"error":{"code":"FORBIDDEN","message":"Denied"}}""").setResponseCode(403))
+            val batch = coordinator.synchronizeScope(company, actor, device, batchSize = 1, onlyEventId = intent.clientEventId)
+            assertEquals(1, batch.conflictCount)
+            assertEquals(OutboxStatus.CONFLICT, storage.getRecord(company, actor, device, intent.clientEventId)!!.status)
+            assertFalse(storage.isQueueLocked(company, actor, device))
+            assertEquals(2, server.requestCount)
+        }
+    }
+
+    private fun salePermissionDenied() =
+        json("""{"error":{"code":"SALE_PERMISSION_DENIED","message":"Action is unauthorized."}}""").setResponseCode(403)
+
+    @Test
+    fun deniedRetryLookupReleasesClaimWithoutPosting() = verifyAmbiguousDenial(onPost = false)
+
+    @Test
+    fun ambiguousRetryPostCannotBeReopenedByAnotherAbsence() = verifyAmbiguousDenial(onPost = true)
+
+    private fun verifyAmbiguousDenial(onPost: Boolean) = withFixture { server, file ->
+        val intent = interruptedSale(file)
+        val id = intent.clientEventId
+        withDatabase(file) { db ->
+            val storage = outbox(db)
+            val repo = repository(server, storage, grants = saleGrants)
+            try {
+                server.enqueue(json(absence(id.value)))
+                val offer = checkNotNull(runBlocking { repo.checkHeldSaleForRecovery(id.value).getOrThrow() }.retry)
+                if (onPost) server.enqueue(json(absence(id.value)))
+                server.enqueue(json("""{"error":{"code":"FORBIDDEN","message":"Action is unauthorized."}}""").setResponseCode(403))
+                val held = runBlocking { repo.retryHeldSale(offer).getOrThrow() }
+                assertEquals("conflict", held.outboxStatus)
+                assertNull(repo.deniedSaleRetryEventId)
+                assertNull(storage.getRecord(company, actor, device, id)!!.deliveryState.claimToken)
+                assertEquals("GET", take(server).method)
+                if (onPost) assertEquals("GET", take(server).method)
+                assertEquals(if (onPost) "POST" else "GET", take(server).method)
+                assertTrue(runBlocking { repo.retryHeldSale(offer) }.isFailure)
+            } finally { repo.close() }
+            val renewed = repository(server, storage, scope = auth.copy(generation = 2), grants = saleGrants)
+            try {
+                server.enqueue(json(absence(id.value)))
+                assertNull(runBlocking { renewed.checkHeldSaleForRecovery(id.value).getOrThrow() }.retry)
+                assertEquals("GET", take(server).method)
+                // Even a parked online event may be confirmed by a matching receipt, without replay.
+                server.enqueue(json(status(id.value, intent.computePayloadDigest().value)))
+                val confirmed = runBlocking { renewed.checkHeldSaleStatus(id.value).getOrThrow() }
+                assertEquals("CONFIRMED", confirmed.outboxStatus)
+                assertEquals("GET", take(server).method)
+                assertEquals(if (onPost) 5 else 4, server.requestCount)
+            } finally { renewed.close() }
+        }
+    }
+
+    @Test
+    fun firstAndRepeatedPostDenialsKeepOneSaleUntilExplicitAuthorizedRetry() = withFixture { server, file ->
+        val intent = withDatabase(file) { db ->
+            val storage = outbox(db)
+            val repo = repository(server, storage, grants = saleGrants)
+            val vm = TraderViewModel(repo)
+            try {
+                await(vm) { !it.isPaymentUnverifiedHold }
+                server.enqueue(json(catalog(null, "10.00")))
+                runBlocking { repo.refreshProducts().getOrThrow() }
+                assertEquals("GET", take(server).method)
+                val item = repo.getProducts().single()
+                vm.addProductToBasket(item, 1)
+                vm.selectSaleLineTax(item.id, null)
+                vm.updateCashInputText("20.00")
+                val id = ClientUuid.parse(vm.uiState.value.currentSaleClientEventId)
+                server.enqueue(json(absence(id.value)))
+                server.enqueue(salePermissionDenied())
+                vm.completeCashSale()
+                val held = await(vm) { it.isPaymentUnverifiedHold && !it.isSubmittingSale }
+                assertEquals("unknown_ack", held.activeReceipt?.outboxStatus)
+                assertTrue(held.isSaleRetryDenied)
+                assertEquals("GET", take(server).method)
+                val original = storage.getRecord(company, actor, device, id)!!
+                val profile = OnlineSaleIntentProfile.fromStrictJson(StrictJsonParser.parseObject(original.payloadBytes.decodeToString()))
+                assertEquals(profile.toWireRequestJson(), take(server).body.readUtf8())
+                server.enqueue(json(absence(id.value)))
+                vm.checkHeldSaleStatus()
+                assertNull(await(vm) { !it.isSubmittingSale }.heldSaleRetry)
+                assertEquals("GET", take(server).method)
+                assertEquals(4, server.requestCount)
+                profile
+            } finally { vm.viewModelScope.cancel(); repo.close() }
+        }
+        verifyRetryDenial(server, file, intent)
+    }
+
+    @Test
+    fun deniedRetryPostRequiresRenewedGrantsAndFreshChecks() = withFixture { server, file ->
+        verifyRetryDenial(server, file, interruptedSale(file))
+    }
+
+    private fun verifyRetryDenial(server: MockWebServer, file: File, intent: OnlineSaleIntentProfile) {
+        val start = server.requestCount
+        val id = intent.clientEventId
+        val digest = intent.computePayloadDigest().value
+        val path = "/api/mobile/v2/companies/${company.value}/offline-events/${id.value}/status"
+        withDatabase(file) { db ->
+            val storage = outbox(db)
+            val original = storage.getRecord(company, actor, device, id)!!
+            val tender = checkNotNull(storage.loadLocalTender(company, actor, device, id, digest))
+            assertEquals(0, BigDecimal("20.00").compareTo(tender.first.toBigDecimal()))
+            assertEquals(0, BigDecimal("10.00").compareTo(tender.second.toBigDecimal()))
+            fun review(repo: ProductionTraderRepository): HeldSaleRetry? {
+                server.enqueue(json(absence(id.value)))
+                val result = runBlocking { repo.checkHeldSaleForRecovery(id.value).getOrThrow() }
+                assertLookup(server, path)
+                return result.retry
+            }
+            val repo = repository(server, storage, scope = auth.copy(generation = 2), grants = saleGrants)
+            try {
+                val choice = checkNotNull(review(repo))
+                server.enqueue(json(absence(id.value)))
+                server.enqueue(salePermissionDenied())
+                runBlocking { repo.retryHeldSale(choice).getOrThrow() }
+                assertLookup(server, path)
+                assertEquals(intent.toWireRequestJson(), take(server).body.readUtf8())
+                val retained = storage.getRecord(company, actor, device, id)!!
+                assertEquals(OutboxStatus.UNKNOWN_ACK, retained.status)
+                assertNull(retained.deliveryState.claimToken)
+                assertNull(retained.deliveryState.claimExpiresAt)
+                assertTrue(original.payloadBytes.contentEquals(retained.payloadBytes))
+                assertEquals(tender, storage.loadLocalTender(company, actor, device, id, digest))
+                assertFalse(storage.isQueueLocked(company, actor, device))
+                assertTrue(runBlocking { repo.retryHeldSale(choice) }.isFailure)
+                val origin = "http://127.0.0.1:${server.port}"
+                val coordinator = com.example.data.mobile.sync.SaleSyncCoordinatorImpl(storage,
+                    HttpSaleSyncGateway(OkHttpTransport(origin, allowHttpLoopback = true), origin) { token })
+                coordinator.synchronizeScope(company, actor, device, batchSize = 1, onlyEventId = id)
+                assertEquals(start + 3, server.requestCount)
+                assertNull(review(repo)) // Own-event access cannot renew denied posting grants.
+                assertEquals(start + 4, server.requestCount)
+            } finally { repo.close() }
+
+            val restricted = repository(server, storage, scope = auth.copy(generation = 3),
+                grants = saleGrants - "sales.invoice.post")
+            val vm = TraderViewModel(restricted)
+            try {
+                assertTrue(await(vm) { it.activeReceipt != null }.isSaleRetryDenied)
+                server.enqueue(json(absence(id.value)))
+                vm.checkHeldSaleStatus()
+                val held = await(vm) { !it.isSubmittingSale }
+                assertLookup(server, path)
+                assertTrue(held.isSaleRetryDenied)
+                assertNull(held.heldSaleRetry)
+                assertTrue(held.checkoutErrorEn.orEmpty().contains("permission"))
+                assertTrue(held.checkoutErrorAr.orEmpty().contains("صلاحية"))
+                assertEquals(start + 5, server.requestCount)
+            } finally { vm.viewModelScope.cancel(); restricted.close() }
+            val renewed = repository(server, storage, scope = auth.copy(generation = 4), grants = saleGrants)
+            try {
+                val choice = checkNotNull(review(renewed))
+                server.enqueue(json(absence(id.value)))
+                server.enqueue(MockResponse().setResponseCode(201).setBody("{}"))
+                server.enqueue(json(status(id.value, digest)))
+                val receipt = runBlocking { renewed.retryHeldSale(choice).getOrThrow() }
+                assertLookup(server, path)
+                val request = take(server)
+                assertEquals("POST", request.method)
+                assertEquals(intent.toWireRequestJson(), request.body.readUtf8())
+                assertLookup(server, path)
+                assertEquals("CONFIRMED", receipt.outboxStatus)
+                assertEquals(start + 9, server.requestCount)
+                assertTrue(original.payloadBytes.contentEquals(storage.getRecord(company, actor, device, id)!!.payloadBytes))
+                assertEquals(1, db.outboxDao().eventCount())
+            } finally { renewed.close() }
+        }
+    }
+
+    @Test
+    fun lockedEmptyQueueRejectsOnlineCaptureInsideRoom() = withFixture { _, file ->
+        withDatabase(file) { db ->
+            val storage = outbox(db)
+            val intent = onlineIntent()
+            storage.lockQueueOnAuthDenied(company, actor, device, "MEMBERSHIP_DENIED")
+            val result = storage.captureOnlineSaleIntent(company, actor, device, 2, intent,
+                requireNoOtherHeldSale = true, localTender = "20.00" to "10.00")
+            assertTrue(result is com.example.data.mobile.outbox.CaptureResult.ScopeRejected)
+            assertEquals(0, db.outboxDao().eventCount())
+            assertTrue(storage.isQueueLocked(company, actor, device))
+            assertFalse(storage.isQueueLocked(company, actor, ClientUuid.random()))
+        }
+    }
+
+    @Test
+    fun restoredMembershipCannotOpenPaymentOrCaptureAgainstLockedEmptyQueue() = withFixture { server, file ->
+        withDatabase(file) { db -> outbox(db).lockQueueOnAuthDenied(company, actor, device, "MEMBERSHIP_DENIED") }
+        withDatabase(file) { db ->
+            val storage = outbox(db)
+            val repo = repository(server, storage, scope = auth.copy(generation = 2), grants = saleGrants)
+            val vm = TraderViewModel(repo)
+            try {
+                await(vm) { !it.isSubmittingSale }
+                server.enqueue(json(catalog(null, "10.00")))
+                runBlocking { repo.refreshProducts().getOrThrow() }
+                take(server)
+                val item = repo.getProducts().single().copy(taxRateExact = BigDecimal.ZERO, taxRateId = null)
+                vm.addProductToBasket(item)
+                vm.selectSaleLineTax(item.id, null)
+                vm.navigateTo(TraderScreen.CASH_PAYMENT)
+                val blocked = vm.uiState.value
+                assertFalse(blocked.currentScreen == TraderScreen.CASH_PAYMENT)
+                assertTrue(blocked.checkoutErrorEn.orEmpty().contains("manager"))
+                assertTrue(blocked.checkoutErrorAr.orEmpty().contains("المدير"))
+                assertNull(blocked.activeReceipt)
+                assertEquals(1, blocked.basket.size)
+                vm.updateCashInputText("10.00")
+                vm.completeCashSale()
+                assertFalse(vm.uiState.value.isSubmittingSale)
+                assertEquals(blocked.basket, vm.uiState.value.basket)
+                val sale = InvoiceRecord(id = blocked.currentSaleClientEventId, invoiceNumber = 1,
+                    timestamp = "2026-12-02T08:00:00Z", items = listOf(BasketItem(item, 1)),
+                    subtotalExact = BigDecimal("10.00"), discountExact = BigDecimal.ZERO,
+                    netTotalExact = BigDecimal("10.00"), cashReceivedExact = BigDecimal("10.00"),
+                    changeReturnedExact = BigDecimal.ZERO, remainingDebitExact = BigDecimal.ZERO,
+                    customerNote = "", cashierNameAr = "Owner", cashierNameEn = "Owner",
+                    isPaidInFull = true, clientEventId = blocked.currentSaleClientEventId)
+                assertTrue(runBlocking { repo.recordSale(sale) }.isFailure)
+                assertTrue(storage.isQueueLocked(company, actor, device))
+                assertEquals(0, db.outboxDao().eventCount())
+                assertEquals(1, server.requestCount)
+            } finally { vm.viewModelScope.cancel(); repo.close() }
+        }
+    }
+
+    @Test
+    fun revokedMembershipDuringGuardedRetryKeepsLockedSaleAfterSignIn() = withFixture { server, file ->
+        val intent = interruptedSale(file)
+        val id = intent.clientEventId
+        withDatabase(file) { db ->
+            val storage = outbox(db)
+            val repo = repository(server, storage, grants = saleGrants)
+            try {
+                server.enqueue(json(absence(id.value)))
+                val choice = runBlocking { repo.checkHeldSaleForRecovery(id.value).getOrThrow().retry!! }
+                server.enqueue(json(absence(id.value)))
+                server.enqueue(json("""{"error":{"code":"FORBIDDEN_TENANT_MISMATCH","message":"Denied"}}""").setResponseCode(403))
+                runBlocking { repo.retryHeldSale(choice).getOrThrow() }
+                assertTrue(storage.isQueueLocked(company, actor, device))
+                assertEquals(OutboxStatus.AUTH_BLOCKED, storage.getRecord(company, actor, device, id)!!.status)
+            } finally { repo.close() }
+        }
+        withDatabase(file) { db ->
+            val storage = outbox(db)
+            val repo = repository(server, storage, scope = auth.copy(generation = 2), grants = saleGrants)
+            val vm = TraderViewModel(repo)
+            try {
+                val held = await(vm) { !it.isSubmittingSale }
+                assertEquals("auth_blocked", held.activeReceipt?.outboxStatus)
+                assertEquals(id.value, held.currentSaleClientEventId)
+                assertNull(held.heldSaleRetry)
+                vm.checkHeldSaleStatus()
+                vm.startFreshSale()
+                assertFalse(vm.uiState.value.isSubmittingSale)
+                assertTrue(vm.uiState.value.isPaymentUnverifiedHold)
+                assertEquals(3, server.requestCount)
+                assertTrue(storage.isQueueLocked(company, actor, device))
+                assertEquals("20.00" to "10.00", storage.loadLocalTender(company, actor, device, id, intent.computePayloadDigest().value))
+            } finally { vm.viewModelScope.cancel(); repo.close() }
+        }
+    }
+
+    @Test
+    fun interruptedCaptureNeedsTwoVerifiedLookupsAndOneExplicitOriginalPost() = withFixture { server, file ->
+        val intent = interruptedSale(file)
+        val id = intent.clientEventId
+        val digest = intent.computePayloadDigest().value
+        val path = "/api/mobile/v2/companies/${company.value}/offline-events/${id.value}/status"
+        withDatabase(file) { db ->
+            val storage = outbox(db)
+            val before = checkNotNull(storage.getRecord(company, actor, device, id))
+            assertEquals(OutboxStatus.PENDING, before.status)
+            val repo = repository(server, storage, grants = saleGrants)
+            val vm = TraderViewModel(repo)
+            try {
+                assertNull(await(vm) { it.activeReceipt != null }.heldSaleRetry)
+                assertEquals(0, server.requestCount)
+                server.enqueue(json(absence(id.value)))
+                vm.checkHeldSaleStatus()
+                val offer = checkNotNull(await(vm) { !it.isSubmittingSale }.heldSaleRetry)
+                assertLookup(server, path)
+                assertEquals(1, server.requestCount)
+                assertEquals(before.deliveryState, storage.getRecord(company, actor, device, id)!!.deliveryState)
+                server.enqueue(json(absence(id.value)))
+                server.enqueue(MockResponse().setResponseCode(201).setBody("{}"))
+                server.enqueue(json(status(id.value, digest)))
+                vm.retryHeldSale(offer)
+                vm.retryHeldSale(offer)
+                val receipt = checkNotNull(await(vm) { it.currentScreen == TraderScreen.RECEIPT }.activeReceipt)
+                assertLookup(server, path)
+                val post = take(server)
+                assertEquals("POST", post.method)
+                assertEquals("/api/mobile/v2/companies/${company.value}/sales/online-cash", post.path)
+                assertEquals("Bearer $token", post.getHeader("Authorization"))
+                assertEquals(intent.toWireRequestJson(), post.body.readUtf8())
+                assertLookup(server, path)
+                vm.retryHeldSale(offer)
+                assertTrue(runBlocking { repo.retryHeldSale(offer) }.isFailure)
+                assertEquals(4, server.requestCount)
+                assertEquals(1, db.outboxDao().eventCount())
+                val after = checkNotNull(storage.getRecord(company, actor, device, id))
+                assertEquals(OutboxStatus.CONFIRMED, after.status)
+                assertTrue(before.payloadBytes.contentEquals(after.payloadBytes))
+                assertEquals(digest, receipt.salePayloadDigest)
+                assertEquals(invoice.value, receipt.serverInvoiceUlid)
+                assertEquals(payment.value, receipt.serverPaymentUlid)
+                assertEquals(BigDecimal("20.00"), receipt.cashReceivedExact)
+                assertEquals(BigDecimal("10.00"), receipt.changeReturnedExact)
+                assertEquals("20.00" to "10.00", storage.loadLocalTender(company, actor, device, id, digest))
+            } finally { vm.viewModelScope.cancel(); repo.close() }
+        }
+    }
+
+    @Test
+    fun malformedDisabledAndMismatchedLookupsNeverPermitOrDispatchRetry() = withFixture { server, file ->
+        val intent = interruptedSale(file)
+        val id = intent.clientEventId.value
+        val raw = absence(id)
+        val digest = intent.computePayloadDigest().value
+        withDatabase(file) { db ->
+            val repo = repository(server, outbox(db), grants = saleGrants)
+            val vm = TraderViewModel(repo)
+            try {
+                await(vm) { it.activeReceipt != null }
+                val invalid = listOf(
+                    404 to raw, 503 to "{}", 200 to status(id), 200 to raw.replace(id, ClientUuid.random().value),
+                    200 to raw.replace(company.value, actor.value), 200 to raw.replace("2026-12-02", "2026-02-31"),
+                    200 to raw.replace("\"conflict\":null", "\"conflict\":{}"),
+                    200 to raw.replace("\"payload_digest\":null", "\"payload_digest\":\"$digest\""),
+                    200 to raw.replace("\"official_invoice\":null", "\"official_invoice\":{}"),
+                    200 to raw.replace("\"conflict\":null,", ""),
+                    200 to raw.replace("\"status\"", "\"device_id\":\"${ClientUuid.random().value}\",\"status\"")
+                )
+                for ((code, body) in invalid) {
+                    val start = server.requestCount
+                    server.enqueue(json(body).setResponseCode(code))
+                    vm.checkHeldSaleStatus()
+                    assertNull(await(vm) { !it.isSubmittingSale }.heldSaleRetry)
+                    server.enqueue(json(raw))
+                    vm.checkHeldSaleStatus()
+                    val offer = checkNotNull(await(vm) { !it.isSubmittingSale }.heldSaleRetry)
+                    server.enqueue(json(body).setResponseCode(code))
+                    vm.retryHeldSale(offer)
+                    val held = await(vm) { !it.isSubmittingSale }
+                    assertTrue(held.isPaymentUnverifiedHold)
+                    assertNull(held.heldSaleRetry)
+                    vm.retryHeldSale(offer)
+                    assertEquals(start + 3, server.requestCount)
+                    repeat(3) { assertEquals("GET", take(server).method) }
+                }
+                server.enqueue(json(raw))
+                vm.checkHeldSaleStatus()
+                val offer = checkNotNull(await(vm) { !it.isSubmittingSale }.heldSaleRetry)
+                server.enqueue(json(status(id, digest)))
+                vm.retryHeldSale(offer)
+                assertEquals(invoice.value, await(vm) { it.currentScreen == TraderScreen.RECEIPT }.activeReceipt?.serverInvoiceUlid)
+                repeat(2) { assertEquals("GET", take(server).method) }
+                assertEquals(3 * invalid.size + 2, server.requestCount)
+            } finally { vm.viewModelScope.cancel(); repo.close() }
+        }
+    }
+
+    @Test
+    fun failedFirstGetAndLostRetryAckStayHeldUntilStatusResolves() = withFixture { server, file ->
+        val intent = interruptedSale(file)
+        val id = intent.clientEventId.value
+        val digest = intent.computePayloadDigest().value
+        withDatabase(file) { db ->
+            val storage = outbox(db)
+            val coordinator = com.example.data.mobile.sync.SaleSyncCoordinatorImpl(storage,
+                HttpSaleSyncGateway(OkHttpTransport("http://127.0.0.1:${server.port}", allowHttpLoopback = true),
+                    "http://127.0.0.1:${server.port}") { token })
+            server.enqueue(MockResponse().setResponseCode(503))
+            coordinator.synchronizeScope(company, actor, device, batchSize = 1, onlyEventId = intent.clientEventId)
+            assertEquals("GET", take(server).method)
+            assertEquals(OutboxStatus.UNKNOWN_ACK, storage.getRecord(company, actor, device, intent.clientEventId)!!.status)
+        }
+        withDatabase(file) { db ->
+            val repo = repository(server, outbox(db), grants = saleGrants)
+            val vm = TraderViewModel(repo)
+            try {
+                await(vm) { it.activeReceipt != null }
+                server.enqueue(json(absence(id)))
+                vm.checkHeldSaleStatus()
+                val offer = checkNotNull(await(vm) { !it.isSubmittingSale }.heldSaleRetry)
+                server.enqueue(json(absence(id)))
+                server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST))
+                vm.retryHeldSale(offer)
+                val held = await(vm) { !it.isSubmittingSale }
+                assertNull(held.heldSaleRetry)
+                assertEquals("unknown_ack", held.activeReceipt?.outboxStatus)
+                vm.retryHeldSale(offer)
+                assertEquals(4, server.requestCount)
+                assertEquals(listOf("GET", "GET", "POST"), List(3) { take(server).method })
+                server.enqueue(json(status(id, digest)))
+                vm.checkHeldSaleStatus()
+                await(vm) { it.currentScreen == TraderScreen.RECEIPT }
+                assertEquals("GET", take(server).method)
+                assertEquals(5, server.requestCount)
+                assertEquals(1, db.outboxDao().eventCount())
+            } finally { vm.viewModelScope.cancel(); repo.close() }
+        }
+    }
+
+    @Test
+    fun heldRetryNeedsFullLiveGrantsSameScopeTenderAndConnection() = withFixture { server, file ->
+        val intent = interruptedSale(file)
+        val event = intent.clientEventId.value
+        withDatabase(file) { db ->
+            val storage = outbox(db)
+            fun check(repo: ProductionTraderRepository): HeldSaleRetry? {
+                server.enqueue(json(absence(event)))
+                val result = runBlocking { repo.checkHeldSaleForRecovery(event).getOrThrow() }
+                assertEquals("GET", take(server).method)
+                return result.retry
+            }
+            for (missing in saleGrants) {
+                val repo = repository(server, storage, grants = saleGrants - missing)
+                try { assertNull(check(repo)) } finally { repo.close() }
+            }
+            var live = auth
+            var connected = true
+            val repo = repository(server, storage, scopeProvider = { live }, grants = saleGrants, online = { connected })
+            try {
+                val first = checkNotNull(check(repo))
+                val current = checkNotNull(check(repo))
+                assertTrue(runBlocking { repo.retryHeldSale(first) }.isFailure)
+                assertTrue(runBlocking { repo.retryHeldSale(HeldSaleRetry(event, first.digest)) }.isFailure)
+                live = auth.copy(generation = auth.generation + 1)
+                assertTrue(runBlocking { repo.retryHeldSale(current) }.isFailure)
+                live = auth
+                val disconnected = checkNotNull(check(repo))
+                connected = false
+                assertTrue(runBlocking { repo.retryHeldSale(disconnected) }.isFailure)
+                assertNull(check(repo))
+                connected = true
+                val pilot = checkNotNull(check(repo))
+                repo.isOfflineSalesCapabilityEnabled = true
+                repo.isNetworkOffline = true
+                assertTrue(runBlocking { repo.retryHeldSale(pilot) }.isFailure)
+                assertNull(check(repo))
+                assertEquals(saleGrants.size + 6, server.requestCount)
+                assertEquals(OutboxStatus.PENDING, storage.getRecord(company, actor, device, intent.clientEventId)!!.status)
+            } finally { repo.close() }
+        }
+    }
+
+    @Test
+    fun missingTenderOrQueueLockNeverAuthorizesDispatch() = withFixture { server, file ->
+        val intent = interruptedSale(file, tender = false)
+        withDatabase(file) { db ->
+            val storage = outbox(db)
+            val repo = repository(server, storage, grants = saleGrants)
+            try {
+                server.enqueue(json(absence(intent.clientEventId.value)))
+                val lookup = runBlocking { repo.checkHeldSaleForRecovery(intent.clientEventId.value).getOrThrow() }
+                assertFalse(lookup.invoice.hasLocalTenderDetails)
+                assertNull(lookup.retry)
+                storage.lockQueueOnAuthDenied(company, actor, device, "AUTH_DENIED")
+                assertNull(runBlocking { repo.checkHeldSaleForRecovery(intent.clientEventId.value).getOrThrow() }.retry)
+                assertEquals(1, server.requestCount)
+                assertEquals("GET", take(server).method)
+                assertEquals(1, db.outboxDao().eventCount())
+            } finally { repo.close() }
+        }
+    }
+
+    @Test
+    fun retryStopsWhenConnectivityDropsDuringTheSecondLookup() = verifyInterruptedRetry(replaceScope = false)
+
+    @Test
+    fun retryStopsWhenScopeChangesDuringTheSecondLookup() = verifyInterruptedRetry(replaceScope = true)
+
+    private fun verifyInterruptedRetry(replaceScope: Boolean) = withFixture { server, file ->
+        val intent = interruptedSale(file)
+        withDatabase(file) { db ->
+            val storage = outbox(db)
+            val repo = repository(server, storage, grants = saleGrants,
+                scopeProvider = { if (replaceScope && server.requestCount >= 2) auth.copy(generation = 2L) else auth },
+                online = { replaceScope || server.requestCount < 2 })
+            try {
+                repeat(2) { server.enqueue(json(absence(intent.clientEventId.value))) }
+                val offer = checkNotNull(runBlocking { repo.checkHeldSaleForRecovery(intent.clientEventId.value).getOrThrow() }.retry)
+                runBlocking { repo.retryHeldSale(offer) }
+                assertEquals(2, server.requestCount)
+                repeat(2) { assertEquals("GET", take(server).method) }
+                assertEquals(OutboxStatus.UNKNOWN_ACK, storage.getRecord(company, actor, device, intent.clientEventId)!!.status)
+                assertTrue(runBlocking { repo.retryHeldSale(offer) }.isFailure)
+            } finally { repo.close() }
+        }
+    }
+
+    @Test
+    fun activeClaimCannotBeStolenAndExpiredRetryHonorsFreshRejection() = withFixture { server, file ->
+        val intent = interruptedSale(file)
+        val event = intent.clientEventId
+        val digest = intent.computePayloadDigest().value
+        var now = System.currentTimeMillis()
+        withDatabase(file) { db ->
+            val storage = OutboxRepositoryImpl(db, clock = { now }, payloadCipher = OutboxPayloadCipher(crypto))
+            val repo = repository(server, storage, grants = saleGrants)
+            repo.clock = { now }
+            try {
+                fun checkStatus(): HeldSaleRetry? {
+                    server.enqueue(json(absence(event.value)))
+                    return runBlocking { repo.checkHeldSaleForRecovery(event.value).getOrThrow() }.retry
+                }
+                val stale = checkNotNull(checkStatus())
+                val active = storage.claimNextBatch(company, actor, device, leaseDurationMillis = 30_000L, onlyEventId = event)
+                assertTrue(runBlocking { repo.retryHeldSale(stale) }.isFailure)
+                assertNull(checkStatus())
+                assertEquals(active.claimToken, storage.getRecord(company, actor, device, event)!!.deliveryState.claimToken)
+                now += 30_001L
+                val expired = checkNotNull(checkStatus())
+                server.enqueue(json("""{"company_id":"${company.value}","client_event_id":"${event.value}","payload_digest":"$digest","status":"parked_conflict","official_invoice":null,"conflict":{"resolution_status":"rejected"}}"""))
+                val rejected = runBlocking { repo.retryHeldSale(expired).getOrThrow() }
+                assertEquals("rejected", rejected.outboxStatus)
+                assertNull(checkStatus())
+                assertTrue(runBlocking { repo.retryHeldSale(expired) }.isFailure)
+                assertEquals(OutboxStatus.REJECTED, storage.getRecord(company, actor, device, event)!!.status)
+                assertEquals(5, server.requestCount)
+                repeat(5) { assertEquals("GET", take(server).method) }
+                assertEquals("20.00" to "10.00", storage.loadLocalTender(company, actor, device, event, digest))
+            } finally { repo.close() }
+        }
+    }
+
     private fun repository(
         server: MockWebServer,
         outbox: OutboxRepositoryImpl,
@@ -691,7 +1682,8 @@ class ProductionSaleRecoveryTest {
         baseCurrency: String = "JOD",
         scopeProvider: () -> CurrentAuthScope? = { scope },
         dispatcher: kotlinx.coroutines.CoroutineDispatcher = kotlinx.coroutines.Dispatchers.IO,
-        online: () -> Boolean = { true }
+        online: () -> Boolean = { true },
+        grants: Set<String> = setOf("customers.view")
     ): ProductionTraderRepository {
         val origin = "http://127.0.0.1:${server.port}"
         val transport = OkHttpTransport(origin, allowHttpLoopback = true, readTimeoutMs = 1500, callTimeoutMs = 3000)
@@ -704,6 +1696,7 @@ class ProductionSaleRecoveryTest {
                 tokenProvider = MerchantReadTokenProvider { _, _ -> scope.token }),
             baseCurrency = baseCurrency, currencyMinorUnits = precision, outboxRepository = outbox,
             saleSyncGateway = HttpSaleSyncGateway(transport, origin) { scope.token },
+            permissions = grants,
             bootstrapTaxes = listOf(inclusive, exclusive), partialPaymentOnline = online
         )
     }
@@ -751,9 +1744,9 @@ class ProductionSaleRecoveryTest {
         error("Checkout state did not settle")
     }
 
-    private fun status(eventId: String, digest: String? = null): String {
+    private fun status(eventId: String, digest: String? = null, grandTotal: String = "10.000000"): String {
         val official = if (digest == null) "null" else """
-            {"invoice_id":"${invoice.value}","payment_id":"${payment.value}","grand_total":"10.000000",
+            {"invoice_id":"${invoice.value}","payment_id":"${payment.value}","grand_total":"$grandTotal",
              "invoice_number":"INV-100","payment_receipt_number":"REC-100","posted_at":"2026-11-25T08:00:00Z"}
         """.trimIndent()
         return """
@@ -867,7 +1860,7 @@ class ProductionSaleRecoveryTest {
             val statusPath = "/api/mobile/v2/companies/${company.value}/offline-events/${eventId.value}/status"
             val savedDigest = withDatabase(file) { db ->
                 val outbox = outbox(db)
-                val repo = repository(server, outbox, precision = 2, baseCurrency = "ILS")
+                val repo = repository(server, outbox, precision = 2, baseCurrency = "ILS", grants = saleGrants)
                 try {
                     server.enqueue(json(boxDefaultCatalog()))
                     runBlocking { repo.refreshProducts().getOrThrow() }

@@ -10,8 +10,10 @@ import com.example.BuildConfig
 import com.example.data.mobile.client.MobileMerchantApiClient
 import com.example.data.mobile.contract.*
 import com.example.data.mobile.contract.v2.*
+import com.example.data.mobile.merchantread.MerchantReadAdapter
 import com.example.data.mobile.merchantread.MerchantReadClient
 import com.example.data.mobile.merchantread.MerchantReadTokenProvider
+import com.example.data.mobile.merchantread.ShiftCloseResponse
 import com.example.data.mobile.offline.RestrictedOfflineBootstrapStore
 import com.example.data.mobile.offline.RestrictedOfflineWorkspace
 import com.example.data.mobile.offline.SqliteOfflineLeaseStore
@@ -69,6 +71,214 @@ class PairedProductionSaleTest {
         val statusCode: Int,
         val body: String
     )
+
+    private suspend fun qualifyProductCreation(
+        repo: ProductionTraderRepository,
+        posts: List<Pair<TransportRequest, TransportResponse>>,
+        transport: ReadClientTransport,
+        evidence: File
+    ) {
+        val input = CatalogCreation(
+            nameAr = "صنف تجربة", nameEn = "Paired catalog creation", barcode = "000417279",
+            unitId = repo.bootstrapUnits.single { it.code == "piece" }.id,
+            price = BigDecimal("12.35"), cost = null
+        )
+        assertNull(repo.pendingCatalogCreation())
+        assertTrue(runCatching { repo.createCatalogProduct(input) }.isFailure)
+        val (sent, committed) = posts.single()
+        assertEquals(201, committed.statusCode)
+        assertNull(sent.headers["X-Product-Create-Recovery"])
+        assertEquals(input.bytes().decodeToString(), sent.body)
+        val key = requireNotNull(sent.headers["Idempotency-Key"])
+        val snapshot = input.validateReceipt(StrictJsonParser.parseObject(committed.body))
+        val restored = requireNotNull(repo.pendingCatalogCreation())
+        assertArrayEquals(input.bytes(), restored.bytes())
+        val changed = restored.copy(price = BigDecimal("12.36"))
+        assertTrue(runCatching { repo.createCatalogProduct(changed) }.isFailure)
+        assertEquals(1, posts.size)
+
+        val created = repo.createCatalogProduct(restored)
+        assertEquals(2, posts.size)
+        val (retry, replay) = posts.last()
+        assertEquals(200, replay.statusCode)
+        assertEquals("v1", retry.headers["X-Product-Create-Recovery"])
+        assertEquals(key, retry.headers["Idempotency-Key"])
+        assertEquals(sent.body, retry.body)
+        assertEquals("true", replay.headers.entries.single { it.key.equals("X-Idempotent-Replay", true) }.value)
+        assertEquals(snapshot, StrictJsonParser.parseObject(replay.body))
+        assertEquals(snapshot.require("id").asString(), created.id.value)
+        assertNull(repo.pendingCatalogCreation())
+        val conflict = transport.execute(sent.copy(body = changed.bytes().decodeToString()))
+        assertEquals(409, conflict.statusCode)
+        assertEquals("IDEMPOTENCY_KEY_CONFLICT", StrictJsonParser.parseObject(conflict.body)
+            .require("error").asObject().require("code").asString())
+
+        // Reuse the live barcode with a new command. Lose both the validation reply
+        // and the first recovery proof, then replay the same rejection from Account.
+        val duplicate = input.copy(nameEn = "Paired duplicate barcode")
+        assertTrue(runCatching { repo.createCatalogProduct(duplicate) }.isFailure)
+        val (original, invalid) = posts.last()
+        assertEquals(422, invalid.statusCode)
+        assertEquals("VALIDATION_FAILED", StrictJsonParser.parseObject(invalid.body)
+            .require("error").asObject().require("code").asString())
+        assertNull(original.headers["X-Product-Create-Recovery"])
+        val rejectedKey = original.headers.getValue("Idempotency-Key")
+        assertEquals(duplicate.bytes().decodeToString(), original.body)
+        val rejected = checkNotNull(repo.pendingCatalogCreation())
+        assertEquals(duplicate.copy(pendingKey = rejectedKey), rejected)
+        assertTrue(runCatching { repo.createCatalogProduct(rejected) }.isFailure)
+        assertEquals(rejected, repo.pendingCatalogCreation())
+        assertTrue(runCatching { repo.createCatalogProduct(rejected) }.exceptionOrNull() is MobileMerchantApiClient.ProductCreationRejected)
+        assertNull(repo.pendingCatalogCreation())
+        for ((request, response) in posts.takeLast(2)) {
+            assertEquals(original.body, request.body)
+            assertEquals(original.headers["Idempotency-Key"], request.headers["Idempotency-Key"])
+            assertEquals("v1", request.headers["X-Product-Create-Recovery"])
+            assertEquals(422, response.statusCode)
+            assertEquals("PRODUCT_CREATE_REJECTED", StrictJsonParser.parseObject(response.body)
+                .require("error").asObject().require("code").asString())
+        }
+        assertEquals("true", posts.last().second.headers.entries.single { it.key.equals("X-Idempotent-Replay", true) }.value)
+        assertTrue(runCatching { repo.createCatalogProduct(rejected) }.isFailure)
+        assertEquals(6, posts.size)
+
+        val correction = rejected.copy(barcode = "000417280", pendingKey = null)
+        val corrected = repo.createCatalogProduct(correction)
+        assertEquals(listOf(201, 200, 409, 422, 422, 422, 201), posts.map { it.second.statusCode })
+        val (resubmitted, accepted) = posts.last()
+        val correctedKey = resubmitted.headers.getValue("Idempotency-Key")
+        assertEquals(3, setOf(key, rejectedKey, correctedKey).size)
+        assertNull(resubmitted.headers["X-Product-Create-Recovery"])
+        assertEquals(correction.bytes().decodeToString(), resubmitted.body)
+        val receipt = correction.validateReceipt(StrictJsonParser.parseObject(accepted.body))
+        assertEquals(corrected.id.value, receipt.require("id").asString())
+        assertNotEquals(created.id, corrected.id)
+        assertNull(repo.pendingCatalogCreation())
+
+        // Match the actual Android keys and product IDs to the three durable Account receipts.
+        evidence.writeText(CanonicalJsonSerializer.serialize(mapOf(
+            "actor" to repo.actorId.value, "original_key" to key, "rejected_key" to rejectedKey,
+            "corrected_key" to correctedKey, "original_id" to created.id.value, "corrected_id" to corrected.id.value
+        )))
+        Files.setPosixFilePermissions(evidence.toPath(), setOf(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE))
+    }
+
+    private suspend fun qualifyReviewedCashCount(
+        context: Context,
+        company: ServerUlid,
+        posts: List<Pair<TransportRequest, TransportResponse>>,
+        evidence: File,
+        openSession: suspend (File) -> Pair<OutboxDatabase, ProductionTraderRepository>
+    ) {
+        val file = File(context.filesDir, "paired-count-${ClientUuid.random().value}.db")
+        suspend fun <T> withRepo(block: suspend (ProductionTraderRepository) -> T): T {
+            val (db, repo) = openSession(file)
+            try {
+                return block(repo)
+            } finally {
+                repo.close()
+                db.close()
+            }
+        }
+
+        val form = "shift_close"
+        val first = BigDecimal("12.50")
+        val second = BigDecimal("13.75")
+        val notes = "Synthetic reviewed count"
+        try {
+            val (summary, pending) = withRepo { repo ->
+                val report = checkNotNull(repo.refreshShiftSummary().getOrThrow())
+                assertEquals(company, report.companyId)
+                assertEquals(repo.approvedCashAccount.id, report.approvedCashAccountId)
+                assertEquals("ILS", report.currency)
+                assertEquals(2, report.currencyMinorUnits)
+                val id = repo.getDraftOperationId(form)
+                val reviewed = MerchantReadAdapter.toLiveShiftSummary(report)
+                val lost = repo.closeShift(first, notes, commandId = id, reviewedShift = reviewed)
+                assertTrue(lost.exceptionOrNull() is HttpTransportException)
+                assertEquals(1, posts.size)
+                val record = checkNotNull(repo.getActiveDraftRecord(form))
+                assertEquals("shift.close", record.commandType)
+                assertEquals(CommandStatus.UNKNOWN_ACK, record.status)
+                assertEquals(id, record.commandId)
+                assertEquals("shiftclose-$id", record.idempotencyKey)
+                report to record
+            }
+            val fields = mapOf(
+                "cash_account_id" to requireNotNull(summary.approvedCashAccountId).value,
+                "shift_date" to summary.shiftDate, "currency" to summary.currency,
+                "currency_minor_units" to summary.currencyMinorUnits, "notes" to notes
+            )
+            fun receipt(index: Int, key: String, mode: String, count: BigDecimal): ShiftCloseResponse {
+                val (request, response) = posts[index]
+                assertEquals("/api/mobile/v1/companies/${company.value}/reports/shift-close", request.path)
+                assertEquals(key, request.headers["Idempotency-Key"])
+                val wire = fields + mapOf("shift_review" to mode, "reviewed_cash" to count.toPlainString())
+                assertEquals(CanonicalJsonSerializer.serialize(wire), request.body)
+                assertEquals(200, response.statusCode)
+                val json = StrictJsonParser.parseObject(response.body)
+                assertEquals(StrictJsonBoolean(true), json["success"])
+                assertEquals(StrictJsonBoolean(true), json["observation_recorded"])
+                assertEquals(StrictJsonBoolean(false), json["is_shift_closed"])
+                assertEquals(json.require("id"), json.require("shift_closure_id"))
+                val result = ShiftCloseResponse.fromStrictJson(json)
+                assertEquals(summary.currency, result.currency)
+                assertEquals(summary.currencyMinorUnits, result.currencyMinorUnits)
+                assertEquals(summary.shiftDate, result.shiftDate)
+                assertEquals(summary.expectedCash, result.expectedCash)
+                assertEquals(count, result.countedCash)
+                return result
+            }
+
+            // Same file and session crypto, new Room database, command store and repository.
+            withRepo { repo ->
+                val restored = checkNotNull(repo.getActiveDraftRecord(form))
+                assertTrue(repo.isDraftRecovering(form))
+                assertEquals(pending, restored)
+                assertEquals(pending.commandId, repo.getDraftOperationId(form))
+                val intent = fields + mapOf("reviewed_shift" to true, "counted_cash" to first.toPlainString())
+                val bytes = CanonicalJsonSerializer.serializeToUtf8Bytes(intent)
+                assertArrayEquals(bytes, repo.commandStore.decryptPayload(restored))
+                assertEquals(StrictJsonParser.parseObject(bytes.decodeToString()), repo.getActiveDraftPayload(form))
+                assertEquals(CanonicalJsonSerializer.computeDigest(intent).value, pending.payloadDigest)
+                assertTrue(repo.closeShift(second, notes, commandId = pending.commandId, reviewedShift = null).isFailure)
+                assertEquals(1, posts.size)
+
+                val recovered = repo.closeShift(first, notes, commandId = pending.commandId, reviewedShift = null).getOrThrow()
+                assertEquals(2, posts.size)
+                assertEquals(receipt(0, pending.idempotencyKey, "submit_v1", first), recovered)
+                assertEquals(receipt(1, pending.idempotencyKey, "verify_v1", first), recovered)
+                assertEquals(recovered, repo.getLatestCompletedShiftClose())
+                assertEquals(summary, repo.shiftSummaryFlow.value)
+                assertFalse(repo.isDraftRecovering(form))
+
+                val next = repo.getDraftOperationId(form)
+                assertNotEquals(pending.commandId, next)
+                val key = "shiftclose-$next"
+                val recorded = repo.closeShift(second, notes, commandId = next).getOrThrow()
+                assertEquals(3, posts.size)
+                assertEquals(receipt(2, key, "submit_v1", second), recorded)
+                assertNotEquals(recovered.id, recorded.id)
+                assertEquals(summary, repo.shiftSummaryFlow.value)
+                assertFalse(repo.isDraftRecovering(form))
+                for (completed in listOf(pending.idempotencyKey, key)) {
+                    val row = repo.commandStore.findCommand(company.value, repo.actorId.value, repo.deviceId.value, completed)
+                    assertEquals(CommandStatus.COMPLETED, row?.status)
+                }
+
+                evidence.writeText(CanonicalJsonSerializer.serialize(mapOf(
+                    "company" to company.value, "actor" to repo.actorId.value, "device" to repo.deviceId.value,
+                    "cash_account" to requireNotNull(summary.approvedCashAccountId).value, "shift_date" to summary.shiftDate,
+                    "expected_cash" to requireNotNull(summary.expectedCash).toPlainString(),
+                    "first_key" to pending.idempotencyKey, "first_id" to recovered.id.value,
+                    "second_key" to key, "second_id" to recorded.id.value
+                )))
+                Files.setPosixFilePermissions(evidence.toPath(), setOf(PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE))
+            }
+        } finally {
+            context.deleteDatabase(file.absolutePath)
+        }
+    }
 
     private fun qualifyCatalogReplay(
         transport: ReadClientTransport, origin: String, company: ServerUlid, productId: String, token: String
@@ -491,7 +701,9 @@ class PairedProductionSaleTest {
         val managerDevice = ClientUuid.parse(handoff.require("manager_device").asString())
         val foreignCompany = ServerUlid.parse(handoff.require("foreign_company").asString())
 
+        val productPosts = CopyOnWriteArrayList<Pair<TransportRequest, TransportResponse>>()
         val grnPosts = CopyOnWriteArrayList<Pair<TransportRequest, TransportResponse>>()
+        val shiftClosePosts = CopyOnWriteArrayList<Pair<TransportRequest, TransportResponse>>()
         val upstream = OkHttpTransport(origin, allowHttpLoopback = true)
         var dropOnlineCommitReply = false
         var dropOnlineRequestBeforeServer = false
@@ -549,10 +761,29 @@ class PairedProductionSaleTest {
                 val exchange = RecordedHttpExchange(request.method, request.path, response.statusCode, response.body)
                 observedExchanges.add(exchange)
                 allExchanges.add(exchange)
+                if (request.method == HttpMethod.POST && request.path.endsWith("/products")) {
+                    productPosts.add(request to response)
+                    if (productPosts.size == 1 && response.statusCode == 201) {
+                        throw HttpTransportException(HttpTransportException.CATEGORY_NETWORK_IO, "Dropped committed product reply")
+                    }
+                    if (response.statusCode == 422 && productPosts.count { it.second.statusCode == 422 } <= 2) {
+                        throw HttpTransportException(HttpTransportException.CATEGORY_NETWORK_IO, "Dropped product rejection")
+                    }
+                }
                 if (request.method == HttpMethod.POST && request.path.endsWith("/grn")) {
                     grnPosts.add(request to response)
                     if (grnPosts.size == 1 && response.statusCode == 201) {
                         throw HttpTransportException(HttpTransportException.CATEGORY_NETWORK_IO, "Dropped committed GRN ACK")
+                    }
+                }
+                if (request.method == HttpMethod.GET && request.path.endsWith("/reports/shift-summary")) {
+                    assertEquals("v1", request.headers["X-Shift-Review"])
+                    assertEquals(200, response.statusCode)
+                }
+                if (request.method == HttpMethod.POST && request.path.endsWith("/reports/shift-close")) {
+                    shiftClosePosts.add(request to response)
+                    if (shiftClosePosts.size == 1 && response.statusCode == 200) {
+                        throw HttpTransportException(HttpTransportException.CATEGORY_NETWORK_IO, "Dropped committed shift count reply")
                     }
                 }
                 if (request.method == HttpMethod.POST && request.path.endsWith("/sales/online-cash")) {
@@ -611,10 +842,12 @@ class PairedProductionSaleTest {
             login: AuthLoginSuccessResponse,
             scopedDevice: ClientUuid,
             targetCompany: ServerUlid,
-            prefix: String
+            prefix: String = "paired",
+            roomFile: File? = null
         ): Triple<File, OutboxDatabase, Pair<OutboxRepositoryImpl, ProductionTraderRepository>> {
             val bootstrap = requireSuccess(client.getBootstrap(login.token, targetCompany))
-            val dbFile = File(context.filesDir, "$prefix-${ClientUuid.random().value}.db")
+            if (roomFile != null) assertTrue("reports.financial.view" in bootstrap.staff.permissions)
+            val dbFile = roomFile ?: File(context.filesDir, "$prefix-${ClientUuid.random().value}.db")
             val db = OutboxDatabase.buildDatabase(context, dbFile.absolutePath, allowMainThreadQueries = true)
             val authScope = CurrentAuthScope(targetCompany, login.actor.id, scopedDevice, login.token, 1L)
             val leaseStore = SqliteOfflineLeaseStore(crypto, bootIdentity = { "paired-jvm-boot" }) {
@@ -645,7 +878,7 @@ class PairedProductionSaleTest {
                 outboxRepository = outbox,
                 transport = transport,
                 baseOrigin = origin,
-                commandStore = InMemoryMerchantCommandStore(),
+                commandStore = if (roomFile == null) InMemoryMerchantCommandStore() else RoomMerchantCommandStore(db, crypto),
                 authScopeProvider = { authScope },
                 merchantReadClient = MerchantReadClient(
                     transport = transport,
@@ -1221,12 +1454,14 @@ class PairedProductionSaleTest {
                                     val (_, mgrRepo) = mgrPair
                                     try {
                                         qualifyCatalogReplay(transport, origin, company, onlineRejectId, managerLogin.token)
+                                        val dir = requireNotNull(File(path).parentFile)
+                                        qualifyProductCreation(mgrRepo, productPosts, transport, File(dir, "product-android.json"))
                                         for (account in listOf(null, bootstrap.approvedCashAccount.id)) {
                                             qualifyLegacyPurchase(transport, origin, company, fixture, mgrRepo, allExchanges, account) { managerLogin.token }
                                         }
                                         qualifyPartialReceipt(mgrRepo, fixture.require("paid_purchase_product").asString(),
                                             company, foreignCompany, upstream, grnPosts,
-                                            File(requireNotNull(File(requireNotNull(path)).parentFile), "grn-android-stock"))
+                                            File(dir, "grn-android-stock"))
                                         // Exercise the same on-demand reads as the live expense screen.
                                         val utilities = mgrRepo.loadExpenseCategories().getOrThrow().single { it.code == "PAIR-UTIL" }
                                         mgrRepo.refreshExpenses().getOrThrow()
@@ -1271,7 +1506,6 @@ class PairedProductionSaleTest {
                                             assertEquals(reversed, row.reversed)
                                         }
                                         checkHistory(false)
-                                        val dir = requireNotNull(File(path).parentFile)
                                         check(File(dir, "reverse.request").createNewFile())
                                         withTimeout(30000) {
                                             while (!File(dir, "reverse.done").exists()) delay(50)
@@ -1285,6 +1519,10 @@ class PairedProductionSaleTest {
                                         ).getOrThrow()
                                         assertEquals(0, BigDecimal("5.000000").compareTo(adjMovement.deltaExact))
                                         assertEquals(0, BigDecimal("6.000000").compareTo(requireNotNull(adjMovement.resultingStockExact)))
+                                        qualifyReviewedCashCount(context, company, shiftClosePosts, File(dir, "shift-count-android.json")) { file ->
+                                            val (_, db, pair) = openScopedSessionRepo(managerLogin, managerDevice, company, roomFile = file)
+                                            db to pair.second
+                                        }
                                     } finally {
                                         mgrRepo.close()
                                         mgrDb.close()
@@ -2137,6 +2375,19 @@ class PairedProductionSaleTest {
                     val prod = secondRepo.getProducts().single { it.id == targetProductId.value }
                     val secRejectProd = secondRepo.getProducts().single { it.id == targetRejectProductId.value }
 
+                    // Capture before the online hold. Revocation must preserve this earlier delivery.
+                    secondRepo.isNetworkOffline = true
+                    val retainedLocal = secondRepo.recordSale(
+                        invoiceFor(
+                            listOf(BasketItem(prod, BigDecimal("1.5"), BigDecimal("10.00"), exclTax.id.value, exclTax.rate.value, false)),
+                            secondRepo.currencyMinorUnits
+                        )
+                    ).getOrThrow()
+                    val evId = ClientUuid.parse(requireNotNull(retainedLocal.clientEventId))
+                    val beforeRevoke = requireNotNull(secondOutbox.getRecord(targetCompany, secondLogin.actor.id, secondDevice, evId))
+                    assertEquals("pending", retainedLocal.outboxStatus)
+                    secondRepo.isNetworkOffline = false
+
                     // Unknown online status hold via pre-delivery timeout + GET /status returning unknown (zero auto-POST)
                     dropOnlineRequestBeforeServer = true
                     val secUnknown = secondRepo.recordSale(
@@ -2164,14 +2415,19 @@ class PairedProductionSaleTest {
                     )
 
                     secondRepo.isNetworkOffline = true
-                    val retainedLocal = secondRepo.recordSale(
-                        invoiceFor(
-                            listOf(BasketItem(prod, BigDecimal("1.5"), BigDecimal("10.00"), exclTax.id.value, exclTax.rate.value, false)),
-                            secondRepo.currencyMinorUnits
-                        )
-                    ).getOrThrow()
-                    val evId = ClientUuid.parse(requireNotNull(retainedLocal.clientEventId))
-                    val beforeRevoke = requireNotNull(secondOutbox.getRecord(targetCompany, secondLogin.actor.id, secondDevice, evId))
+                    val secondBudget = secondOutbox.getPendingOfflineSalesBudget(targetCompany, secondLogin.actor.id, secondDevice, secondLease.leaseId)
+                    val secondRequests = allExchanges.size
+                    val secondAttempt = invoiceFor(
+                        listOf(BasketItem(prod, BigDecimal("1.5"), BigDecimal("10.00"), exclTax.id.value, exclTax.rate.value, false)),
+                        secondRepo.currencyMinorUnits
+                    )
+                    val secondBlocked = secondRepo.recordSale(secondAttempt)
+                    assertEquals("Check the previous online payment before starting a new sale", secondBlocked.exceptionOrNull()?.message)
+                    assertEquals(secondRequests, allExchanges.size)
+                    assertEquals(secondBudget, secondOutbox.getPendingOfflineSalesBudget(targetCompany, secondLogin.actor.id, secondDevice, secondLease.leaseId))
+                    assertNull(secondOutbox.getRecord(targetCompany, secondLogin.actor.id, secondDevice, ClientUuid.parse(requireNotNull(secondAttempt.clientEventId))))
+                    assertEquals(secUnknownId.value, secondRepo.restoreHeldSale().getOrThrow()?.clientEventId)
+                    assertArrayEquals(beforeRevoke.payloadBytes, requireNotNull(secondOutbox.getRecord(targetCompany, secondLogin.actor.id, secondDevice, evId)).payloadBytes)
 
                     requireSuccess(client.authLogout(secondLogin.token, AuthLogoutRequest(secondDevice)))
                     secondRepo.isNetworkOffline = false
@@ -2253,6 +2509,19 @@ class PairedProductionSaleTest {
                     val prod = devRepo.getProducts().single { it.id == targetProductId.value }
                     val devRejectProd = devRepo.getProducts().single { it.id == targetRejectProductId.value }
 
+                    // Capture before the online hold. Revocation must preserve this earlier delivery.
+                    devRepo.isNetworkOffline = true
+                    val devCaptured = devRepo.recordSale(
+                        invoiceFor(
+                            listOf(BasketItem(prod, BigDecimal("1.5"), BigDecimal("10.00"), exclTax.id.value, exclTax.rate.value, false)),
+                            devRepo.currencyMinorUnits
+                        )
+                    ).getOrThrow()
+                    val devEvId = ClientUuid.parse(requireNotNull(devCaptured.clientEventId))
+                    val beforeDevRevoke = requireNotNull(devOutbox.getRecord(targetCompany, devLogin.actor.id, revokedDevice, devEvId))
+                    assertEquals("pending", devCaptured.outboxStatus)
+                    devRepo.isNetworkOffline = false
+
                     // Record an online terminal rejection BEFORE device revocation, then verify auth-lock blocks local acknowledgement
                     val devRejSale = devRepo.recordSale(
                         invoiceFor(
@@ -2266,14 +2535,19 @@ class PairedProductionSaleTest {
                     assertNull(devRejSale.serverPaymentUlid)
 
                     devRepo.isNetworkOffline = true
-                    val devCaptured = devRepo.recordSale(
-                        invoiceFor(
-                            listOf(BasketItem(prod, BigDecimal("1.5"), BigDecimal("10.00"), exclTax.id.value, exclTax.rate.value, false)),
-                            devRepo.currencyMinorUnits
-                        )
-                    ).getOrThrow()
-                    val devEvId = ClientUuid.parse(requireNotNull(devCaptured.clientEventId))
-                    val beforeDevRevoke = requireNotNull(devOutbox.getRecord(targetCompany, devLogin.actor.id, revokedDevice, devEvId))
+                    val devBudget = devOutbox.getPendingOfflineSalesBudget(targetCompany, devLogin.actor.id, revokedDevice, devLease.leaseId)
+                    val devRequests = allExchanges.size
+                    val devAttempt = invoiceFor(
+                        listOf(BasketItem(prod, BigDecimal("1.5"), BigDecimal("10.00"), exclTax.id.value, exclTax.rate.value, false)),
+                        devRepo.currencyMinorUnits
+                    )
+                    val devBlocked = devRepo.recordSale(devAttempt)
+                    assertEquals("Check the previous online payment before starting a new sale", devBlocked.exceptionOrNull()?.message)
+                    assertEquals(devRequests, allExchanges.size)
+                    assertEquals(devBudget, devOutbox.getPendingOfflineSalesBudget(targetCompany, devLogin.actor.id, revokedDevice, devLease.leaseId))
+                    assertNull(devOutbox.getRecord(targetCompany, devLogin.actor.id, revokedDevice, ClientUuid.parse(requireNotNull(devAttempt.clientEventId))))
+                    assertEquals(devRejId.value, devRepo.restoreHeldSale().getOrThrow()?.clientEventId)
+                    assertArrayEquals(beforeDevRevoke.payloadBytes, requireNotNull(devOutbox.getRecord(targetCompany, devLogin.actor.id, revokedDevice, devEvId)).payloadBytes)
 
                     val revokeDeviceResp = executeRawRecorded(
                         TransportRequest(

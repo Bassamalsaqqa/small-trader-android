@@ -1,10 +1,13 @@
 package com.example
 
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasScrollToNodeAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -15,6 +18,8 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import com.example.data.OfflineDemoTraderRepository
 import com.example.model.AppLanguage
@@ -32,6 +37,7 @@ import com.example.ui.screens.PaySupplierDialog
 import com.example.ui.theme.SmallTraderTheme
 import com.example.viewmodel.TraderUiState
 import com.example.viewmodel.TraderViewModel
+import com.example.viewmodel.hasPartialTender
 import java.math.BigDecimal
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -109,6 +115,9 @@ class Phase2FollowOnUiRegressionTest {
         }
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("cash_collection_unrepresentable_warning").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("ناقص").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("recover_exact_cash_button").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("cash_exact_button").assertDoesNotExist()
         assertEquals("Must NOT leak raw 10.001 in CashPaymentScreen", 0, composeTestRule.onAllNodesWithText("10.001", substring = true).fetchSemanticsNodes().size)
         assertTrue(composeTestRule.onAllNodesWithText("\u206610.00 JOD\u2069", substring = true).fetchSemanticsNodes().isNotEmpty())
 
@@ -116,6 +125,64 @@ class Phase2FollowOnUiRegressionTest {
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("payment_credit_limit_warning").performScrollTo().assertIsDisplayed()
         assertTrue(composeTestRule.onAllNodesWithText("\u2066< 0.01 JOD\u2069", substring = true).fetchSemanticsNodes().isNotEmpty())
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h640dp-mdpi")
+    fun invalidTenderKeepsInputAndHidesCalculatedAmountsEnglish() = checkTender(AppLanguage.EN)
+
+    @Test
+    @Config(qualifiers = "ar-rPS-w320dp-h640dp-mdpi")
+    fun invalidTenderKeepsInputAndHidesCalculatedAmountsArabic() = checkTender(AppLanguage.AR)
+
+    private fun checkTender(lang: AppLanguage) {
+        val vm = TraderViewModel(OfflineDemoTraderRepository())
+        vm.addCustomQuickItem("Item", "10.00")
+        val state = mutableStateOf(vm.uiState.value.copy(language = lang, cashInputText = "20"))
+        composeTestRule.setContent {
+            SmallTraderTheme(isRtl = lang.isRtl) {
+                CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale = 2f)) {
+                    CashPaymentScreen(state.value, onSetExactAmount = {}, onSelectDenomination = {}, onCompleteSale = {})
+                }
+            }
+        }
+        fun enter(text: String) = composeTestRule.runOnIdle {
+            vm.updateCashInputText(text)
+            state.value = vm.uiState.value.copy(language = lang)
+        }
+        val amount = composeTestRule.onNodeWithTag("payment_change_due_text")
+        val submit = composeTestRule.onNodeWithTag("complete_sale_button")
+        val change = lang.tr("أرجع للزبون", "Give back")
+        val short = lang.tr("ناقص", "Short")
+        amount.performScrollTo().assertIsDisplayed().assertTextContains("\u206610.00 ₪\u2069")
+        for (invalid in listOf("10.0.00", "١٬٢", "20.001")) {
+            enter(invalid)
+            composeTestRule.onNodeWithTag("cash_tender_input").performScrollTo()
+                .assertIsDisplayed().assertTextContains(invalid)
+            val hint = lang.tr("راجع المبلغ المقبوض", "Check the cash received")
+            assertTrue(composeTestRule.onAllNodesWithText(hint, substring = true, useUnmergedTree = true)
+                .fetchSemanticsNodes().isNotEmpty())
+            composeTestRule.onNodeWithTag("payment_cash_received_text").assertTextContains("—")
+            amount.assertDoesNotExist()
+            composeTestRule.onNodeWithTag("recover_exact_cash_button").assertDoesNotExist()
+            composeTestRule.onNodeWithText(change).assertDoesNotExist()
+            composeTestRule.onNodeWithText(short).assertDoesNotExist()
+            submit.assertIsNotEnabled()
+        }
+        composeTestRule.onNodeWithText(lang.tr("كم استلمت؟", "How much did you receive?")).performScrollTo().assertIsDisplayed()
+        enter("8")
+        composeTestRule.onNodeWithTag("cash_exact_button").assertIsEnabled()
+        composeTestRule.onNodeWithTag("recover_exact_cash_button").assertIsEnabled()
+        composeTestRule.onNodeWithText(short).performScrollTo().assertIsDisplayed()
+        amount.performScrollTo().assertIsDisplayed().assertTextContains("\u20662.00 ₪\u2069")
+        submit.assertIsNotEnabled()
+        enter("10")
+        amount.performScrollTo().assertIsDisplayed().assertTextContains("\u20660.00 ₪\u2069")
+        submit.assertIsEnabled()
+        enter("١٢٫٥٠")
+        composeTestRule.onNodeWithText(change).performScrollTo().assertIsDisplayed()
+        amount.performScrollTo().assertIsDisplayed().assertTextContains("\u20662.50 ₪\u2069")
+        submit.assertIsEnabled()
     }
 
     @Test
@@ -131,7 +198,7 @@ class Phase2FollowOnUiRegressionTest {
         assertTrue("Shortfall message must wrap 0.01 JOD in LTR isolates: $err", err.contains("\u20660.01 JOD\u2069"))
         assertTrue("Full total must wrap 10.00 JOD in LTR isolates: $err", err.contains("\u206610.00 JOD\u2069"))
 
-        // Sub-cent (< 0.005) collect-full message on CashPaymentScreen when net total = 0.001 JOD
+        // A sub-cent total needs a warning, even with no tender entered.
         val itemTemplate = vm.uiState.value.basket.first()
         val screenState = TraderUiState(
             language = AppLanguage.EN,
@@ -140,10 +207,11 @@ class Phase2FollowOnUiRegressionTest {
             cashInputText = ""
         )
         assertEquals(0, BigDecimal("0.001").compareTo(screenState.remainingUnpaidExact))
+        val displayed = mutableStateOf(screenState)
         composeTestRule.setContent {
-            SmallTraderTheme(isRtl = false) {
+            SmallTraderTheme(isRtl = displayed.value.language.isRtl) {
                 CashPaymentScreen(
-                    state = screenState,
+                    state = displayed.value,
                     onSetExactAmount = {},
                     onSelectDenomination = {},
                     onCompleteSale = {}
@@ -151,7 +219,49 @@ class Phase2FollowOnUiRegressionTest {
             }
         }
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText("Collect full amount (\u2066< 0.01 JOD\u2069) to complete cash sale").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("cash_collection_unrepresentable_warning").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("Net amount (\u2066< 0.01 JOD\u2069)", substring = true).assertExists()
+        composeTestRule.onNodeWithText("Collect full amount", substring = true).assertDoesNotExist()
+        composeTestRule.onNodeWithTag("payment_change_due_text").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("recover_exact_cash_button").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("cash_exact_button").assertDoesNotExist()
+
+        // Two individually valid lines can put the full cash total one cent above the entry limit.
+        val boundary = TraderViewModel(OfflineDemoTraderRepository())
+        boundary.addCustomQuickItem("Large item", "99999999999999.99")
+        boundary.setCashExactAmount()
+        assertEquals("99999999999999.99", boundary.uiState.value.cashInputText)
+        assertTrue(boundary.uiState.value.isExactCashTendered)
+        boundary.addCustomQuickItem("Extra item", "0.01")
+        boundary.updateCashInputText("10")
+        val over = boundary.uiState.value
+        assertEquals(0, BigDecimal("100000000000000.00").compareTo(over.basketNetTotalExact))
+        assertFalse(over.cashTotalFitsEntry)
+        assertTrue(over.isCashCollectionUnrepresentable)
+        val seller = over.currentSession.copy(isDemoSession = false, permissions = setOf("sales.invoice.create", "sales.invoice.post", "money.receipt.create", "money.receipt.allocate") + "customers.view")
+        assertFalse(over.copy(currentSession = seller).hasPartialTender)
+        assertTrue(over.copy(currentSession = seller, basket = over.basket.take(1)).hasPartialTender)
+        boundary.setCashExactAmount()
+        assertEquals("10", boundary.uiState.value.cashInputText)
+        assertTrue(boundary.uiState.value.checkoutErrorEn.orEmpty().contains("too large"))
+        assertTrue(boundary.uiState.value.checkoutErrorAr.orEmpty().contains("الحد الأقصى"))
+        boundary.dismissCheckoutError()
+        boundary.completeCashSale()
+        assertTrue(boundary.uiState.value.checkoutErrorEn.orEmpty().contains("too large"))
+        for (lang in listOf(AppLanguage.EN, AppLanguage.AR)) {
+            composeTestRule.runOnIdle { displayed.value = over.copy(language = lang) }
+            composeTestRule.onNodeWithTag("cash_collection_unrepresentable_warning").performScrollTo().assertIsDisplayed()
+            composeTestRule.onNodeWithText(lang.tr(
+                "يتجاوز الإجمالي الحد الأقصى للدفع نقدًا.", "The total is too large for a cash payment."
+            )).assertExists()
+            composeTestRule.onNodeWithText(lang.tr(
+                "تجاوز الإجمالي حد الدفع نقدًا. عدّل السلة.", "Total exceeds the cash limit. Edit the basket."
+            )).assertIsDisplayed()
+            composeTestRule.onNodeWithTag("cash_exact_button").assertDoesNotExist()
+            composeTestRule.onNodeWithTag("recover_exact_cash_button").assertDoesNotExist()
+            composeTestRule.onNodeWithTag("payment_change_due_text").assertDoesNotExist()
+            composeTestRule.onNodeWithTag("complete_sale_button").assertIsNotEnabled()
+        }
     }
 
     @Test
@@ -223,6 +333,7 @@ class Phase2FollowOnUiRegressionTest {
         )
         val customer = Customer(id = "cust_1", nameAr = "زبون", nameEn = "Customer", balanceExact = BigDecimal("10.125"))
 
+        val paymentCurrency = mutableStateOf("JOD")
         composeTestRule.setContent {
             SmallTraderTheme {
                 CustomerPaymentCollectionDialog(
@@ -232,7 +343,7 @@ class Phase2FollowOnUiRegressionTest {
                     onConfirmPayment = { _, _, _, _ -> },
                     onConfirmPaymentExact = { _, _, _, _, _ -> },
                     settlementTargets = listOf(custTarget),
-                    currency = "JOD",
+                    currency = paymentCurrency.value,
                     minorUnits = 3
                 )
             }
@@ -241,7 +352,7 @@ class Phase2FollowOnUiRegressionTest {
         composeTestRule.onNodeWithText("Remaining: \u206645.51 USD\u2069").assertExists()
         assertEquals(0, composeTestRule.onAllNodesWithText("45.51 JOD", substring = true).fetchSemanticsNodes().size)
 
-        composeTestRule.onNodeWithTag("target_checkbox_invoice_inv_usd_3dp").performClick()
+        composeTestRule.onNodeWithTag("target_checkbox_invoice_inv_usd_3dp").performScrollTo().assertIsDisplayed().performClick()
         composeTestRule.onNodeWithTag("target_2dp_hint_invoice_inv_usd_3dp").performScrollTo().assertIsDisplayed()
         composeTestRule.onNodeWithTag("confirm_customer_payment_button").assertIsNotEnabled()
 
@@ -249,6 +360,12 @@ class Phase2FollowOnUiRegressionTest {
         composeTestRule.onNodeWithTag("payment_amount_input").performScrollTo().performTextInput("45.50")
         composeTestRule.waitForIdle()
         assertEquals(0, composeTestRule.onAllNodesWithText("cannot auto-fill", substring = true).fetchSemanticsNodes().size)
+        // Changing the display precision cannot make a cross-currency settlement safe.
+        composeTestRule.onNodeWithTag("confirm_customer_payment_button").assertIsNotEnabled()
+        composeTestRule.runOnIdle { paymentCurrency.value = "USD" }
+        composeTestRule.onNodeWithTag("target_checkbox_invoice_inv_usd_3dp").performScrollTo().performClick()
+        composeTestRule.onNodeWithTag("target_allocation_input_invoice_inv_usd_3dp").performScrollTo().performTextReplacement("45.50")
+        composeTestRule.onNodeWithTag("payment_amount_input").performScrollTo().performTextReplacement("45.50")
         composeTestRule.onNodeWithTag("confirm_customer_payment_button").assertIsEnabled()
     }
 
@@ -269,6 +386,7 @@ class Phase2FollowOnUiRegressionTest {
         )
         val supplier = Supplier(id = "sup_1", nameAr = "مورد", nameEn = "Supplier", balanceOwedExact = BigDecimal("15.125"))
 
+        val paymentCurrency = mutableStateOf("JOD")
         composeTestRule.setContent {
             SmallTraderTheme {
                 PaySupplierDialog(
@@ -280,7 +398,7 @@ class Phase2FollowOnUiRegressionTest {
                         onComplete(Result.success(SupplierPayment("sp_ack", supplier.id, "today", amount.toDouble(), "")))
                     },
                     settlementTargets = listOf(supTarget),
-                    currency = "JOD",
+                    currency = paymentCurrency.value,
                     minorUnits = 3
                 )
             }
@@ -289,7 +407,7 @@ class Phase2FollowOnUiRegressionTest {
         composeTestRule.onNodeWithText("Remaining: \u206672.13 EUR\u2069").assertExists()
         assertEquals(0, composeTestRule.onAllNodesWithText("72.13 JOD", substring = true).fetchSemanticsNodes().size)
 
-        composeTestRule.onNodeWithTag("target_checkbox_purchase_pur_eur_3dp").performClick()
+        composeTestRule.onNodeWithTag("target_checkbox_purchase_pur_eur_3dp").performScrollTo().assertIsDisplayed().performClick()
         composeTestRule.onNodeWithTag("target_2dp_hint_purchase_pur_eur_3dp").performScrollTo().assertIsDisplayed()
         composeTestRule.onNodeWithTag("confirm_supplier_payment_button").assertIsNotEnabled()
 
@@ -297,6 +415,12 @@ class Phase2FollowOnUiRegressionTest {
         composeTestRule.onNodeWithTag("supplier_pay_amount_input").performScrollTo().performTextInput("72.12")
         composeTestRule.waitForIdle()
         assertEquals(0, composeTestRule.onAllNodesWithText("cannot auto-fill", substring = true).fetchSemanticsNodes().size)
+        // Changing the display precision cannot make a cross-currency settlement safe.
+        composeTestRule.onNodeWithTag("confirm_supplier_payment_button").assertIsNotEnabled()
+        composeTestRule.runOnIdle { paymentCurrency.value = "EUR" }
+        composeTestRule.onNodeWithTag("target_checkbox_purchase_pur_eur_3dp").performScrollTo().performClick()
+        composeTestRule.onNodeWithTag("target_allocation_input_purchase_pur_eur_3dp").performScrollTo().performTextReplacement("72.12")
+        composeTestRule.onNodeWithTag("supplier_pay_amount_input").performScrollTo().performTextReplacement("72.12")
         composeTestRule.onNodeWithTag("confirm_supplier_payment_button").assertIsEnabled()
     }
 

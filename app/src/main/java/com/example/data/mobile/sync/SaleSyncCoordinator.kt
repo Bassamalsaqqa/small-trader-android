@@ -2,10 +2,12 @@ package com.example.data.mobile.sync
 
 import com.example.data.mobile.contract.ClientUuid
 import com.example.data.mobile.contract.ContractConstants
+import com.example.data.mobile.contract.MoneyAmount
 import com.example.data.mobile.contract.PayloadDigest
 import com.example.data.mobile.contract.Rfc3339Validator
 import com.example.data.mobile.contract.ServerUlid
 import com.example.data.mobile.contract.StrictJsonParser
+import com.example.data.mobile.contract.v2.OfflineSaleEventV2
 import com.example.data.mobile.contract.v2.OnlineSaleIntentProfile
 import com.example.data.mobile.outbox.OutboxRecord
 import com.example.data.mobile.outbox.OutboxRepository
@@ -26,7 +28,8 @@ data class SyncBatchResult(
     val authBlocked: Boolean = false,
     val membershipDenied: Boolean = false,
     val stoppedEarly: Boolean = false,
-    val summary: String = ""
+    val summary: String = "",
+    val salePermissionDenied: Boolean = false
 )
 
 /**
@@ -37,6 +40,7 @@ object SyncDiagnostics {
     const val BUSINESS_CONFLICT = "BUSINESS_CONFLICT"
     const val AUTH_DENIED = "AUTH_DENIED"
     const val MEMBERSHIP_DENIED = "MEMBERSHIP_DENIED"
+    const val SALE_PERMISSION_DENIED = "SALE_PERMISSION_DENIED"
     const val TRANSIENT_TIMEOUT = "TRANSIENT_TIMEOUT"
     const val TRANSIENT_ERROR = "TRANSIENT_ERROR"
     const val CANCELLED_IN_FLIGHT = "CANCELLED_IN_FLIGHT"
@@ -45,6 +49,7 @@ object SyncDiagnostics {
     const val CORRUPT_PAYLOAD_DIGEST = "CORRUPT_PAYLOAD_DIGEST_MISMATCH"
     const val PAYLOAD_OVERSIZED = "PAYLOAD_OVERSIZED"
     const val LEGACY_EVENT_VERSION = "LEGACY_EVENT_VERSION_PARKED"
+    const val INVALID_SALE_PAYLOAD = "INVALID_SALE_PAYLOAD"
     const val INVALID_SERVER_ACK = "INVALID_SERVER_ACK"
     const val QUEUE_LOCKED_AUTH_DENIED = "QUEUE_LOCKED_AUTH_DENIED"
     const val CLAIM_BATCH_FAILED = "CLAIM_BATCH_FAILED"
@@ -91,6 +96,9 @@ interface SaleSyncCoordinator {
         batchSize: Int = 10,
         leaseDurationMillis: Long = 30_000L,
         onlyEventId: ClientUuid? = null,
+        offlineOnly: Boolean = false,
+        // An operator retry requires fresh verified absence and renewed authority at each dispatch.
+        guardOnlineRetry: ((OutboxRecord) -> Unit)? = null,
         // Deliver verified receipt identifiers in memory, separately from diagnostic counts.
         onConfirmed: (ServerSaleAck) -> Unit = {}
     ): SyncBatchResult
@@ -151,6 +159,8 @@ class SaleSyncCoordinatorImpl(
         batchSize: Int,
         leaseDurationMillis: Long,
         onlyEventId: ClientUuid?,
+        offlineOnly: Boolean,
+        guardOnlineRetry: ((OutboxRecord) -> Unit)?,
         onConfirmed: (ServerSaleAck) -> Unit
     ): SyncBatchResult {
         require(batchSize in 1..OutboxRepository.MAX_BATCH_SIZE) {
@@ -160,6 +170,7 @@ class SaleSyncCoordinatorImpl(
             "leaseDurationMillis must be between 1,000 and ${OutboxRepository.MAX_LEASE_DURATION_MILLIS} ms (was $leaseDurationMillis)"
         }
 
+        require(guardOnlineRetry == null || (onlyEventId != null && batchSize == 1 && !offlineOnly))
         val receipts = mutableListOf<ServerSaleAck>()
 
         // 1. Guard against executing if scope is already locked due to auth denial
@@ -180,7 +191,8 @@ class SaleSyncCoordinatorImpl(
                 deviceId = deviceId,
                 batchSize = batchSize,
                 leaseDurationMillis = leaseDurationMillis,
-                onlyEventId = onlyEventId
+                onlyEventId = onlyEventId,
+                offlineOnly = offlineOnly
             )
         } catch (e: QueueLockedException) {
             return SyncBatchResult(
@@ -215,6 +227,7 @@ class SaleSyncCoordinatorImpl(
         var timeoutCount = 0
         var authBlocked = false
         var membershipDenied = false
+        var salePermissionDenied = false
         var stoppedEarly = false
 
         // 3. Process each claimed record individually
@@ -311,21 +324,58 @@ class SaleSyncCoordinatorImpl(
                 break
             }
 
-            // Extract original retained canonical intent profile from persisted payload bytes if available
-            val expectedIntent: OnlineSaleIntentProfile? = try {
-                if (event.eventVersion == 2) {
-                    val root = StrictJsonParser.parseObject(String(event.payloadBytes, StandardCharsets.UTF_8))
-                    if ("lines" in root.properties && "payment" in root.properties) {
-                        OnlineSaleIntentProfile.fromStrictJson(root)
-                    } else null
-                } else null
+            // The offline contract checks the line sum against the retained settlement.
+            // A malformed online intent must never fall through to offline confirmation.
+            val expectedIntent: OnlineSaleIntentProfile?
+            val offlineSettlement: MoneyAmount?
+            try {
+                val root = StrictJsonParser.parseObject(String(event.payloadBytes, StandardCharsets.UTF_8))
+                if (event.deviceLeaseId == null) {
+                    expectedIntent = OnlineSaleIntentProfile.fromStrictJson(root)
+                    offlineSettlement = null
+                } else {
+                    val offline = OfflineSaleEventV2.fromStrictJson(root)
+                    require(offline.deviceLeaseId.value == event.deviceLeaseId && offline.companyId == companyId &&
+                        offline.actorId == actorId && offline.deviceId == deviceId && offline.clientEventId == clientEventId)
+                    expectedIntent = null
+                    offlineSettlement = offline.payment.amountSettled
+                }
             } catch (_: Exception) {
-                null
+                if (outboxRepository.recordTimeout(companyId, actorId, deviceId, clientEventId,
+                        batch.claimToken, SyncDiagnostics.INVALID_SALE_PAYLOAD)) timeoutCount++
+                stoppedEarly = true
+                break
+            }
+
+            fun stopForDenial(membershipRevoked: Boolean) {
+                membershipDenied = true
+                stoppedEarly = true
+                if (membershipRevoked) {
+                    outboxRepository.lockQueueOnAuthDenied(companyId, actorId, deviceId, SyncDiagnostics.MEMBERSHIP_DENIED)
+                    authBlocked = true
+                } else if (outboxRepository.markClaimConflict(companyId, actorId, deviceId, clientEventId,
+                        batch.claimToken, SyncDiagnostics.MEMBERSHIP_DENIED)) {
+                    conflictCount++
+                }
+            }
+
+            // A fresh workspace must still obtain an explicit operator choice. Claiming
+            // this event in an ordinary batch cannot authorize a second submission.
+            if (guardOnlineRetry == null && expectedIntent != null &&
+                record.deliveryState.errorMessage == SyncDiagnostics.SALE_PERMISSION_DENIED) {
+                outboxRepository.recordTimeout(companyId, actorId, deviceId, clientEventId, batch.claimToken,
+                    SyncDiagnostics.SALE_PERMISSION_DENIED)
+                stoppedEarly = true
+                break
             }
 
             // Invariant: Reconcile gateway status BEFORE any submit (including UNKNOWN_ACK)
             val statusOutcome = try {
-                gateway.checkStatus(
+                if (guardOnlineRetry != null) {
+                    check(clientEventId == onlyEventId && expectedIntent != null && event.deviceLeaseId == null)
+                    guardOnlineRetry(record)
+                }
+                val status = gateway.checkStatus(
                     companyId = companyId,
                     actorId = actorId,
                     deviceId = deviceId,
@@ -333,6 +383,14 @@ class SaleSyncCoordinatorImpl(
                     payloadDigest = payloadDigest,
                     expectedIntent = expectedIntent
                 )
+                if (status is SyncStatusOutcome.Posted || status is SyncStatusOutcome.Rejected) {
+                    guardOnlineRetry?.invoke(record)
+                }
+                if (guardOnlineRetry != null && status is SyncStatusOutcome.NotFound) {
+                    SyncStatusOutcome.TransientUnknown()
+                } else status
+            } catch (denied: SaleWorkspaceLocked) {
+                throw denied
             } catch (e: CancellationException) {
                 try {
                     outboxRepository.recordTimeout(
@@ -387,7 +445,7 @@ class SaleSyncCoordinatorImpl(
                 is SyncStatusOutcome.Posted -> {
                     // Event was already posted on server: validate exact acknowledgement fields
                     val ack = statusOutcome.ack
-                    if (isValidAck(ack, companyId, clientEventId, payloadDigest, expectedIntent)) {
+                    if (isValidAck(ack, companyId, clientEventId, payloadDigest, expectedIntent, offlineSettlement)) {
                         val confirmed = try {
                             outboxRepository.confirmDelivery(
                                 companyId = companyId,
@@ -422,7 +480,7 @@ class SaleSyncCoordinatorImpl(
                     }
                 }
 
-                is SyncStatusOutcome.NotFound -> {
+                SyncStatusOutcome.VerifiedOnlineAbsence, SyncStatusOutcome.NotFound -> {
                     // Server does not have this record: submit original canonical bare event bytes.
                     // Guard: re-read scoped record immediately BEFORE submit to prevent stale dispatch.
                     if (!isClaimValidAndUnexpired(companyId, actorId, deviceId, clientEventId, batch.claimToken)) {
@@ -432,6 +490,7 @@ class SaleSyncCoordinatorImpl(
 
                     val canonicalBytesCopy = event.payloadBytes.clone()
                     val submitOutcome = try {
+                        guardOnlineRetry?.invoke(record)
                         gateway.submitSale(
                             companyId = companyId,
                             actorId = actorId,
@@ -440,6 +499,8 @@ class SaleSyncCoordinatorImpl(
                             payloadDigest = payloadDigest,
                             canonicalEventUtf8 = canonicalBytesCopy
                         )
+                    } catch (denied: SaleWorkspaceLocked) {
+                        throw denied
                     } catch (e: CancellationException) {
                         try {
                             outboxRepository.recordTimeout(
@@ -493,7 +554,7 @@ class SaleSyncCoordinatorImpl(
                         }
                         is SyncSubmitOutcome.Posted -> {
                             val ack = submitOutcome.ack
-                            if (isValidAck(ack, companyId, clientEventId, payloadDigest, expectedIntent)) {
+                            if (isValidAck(ack, companyId, clientEventId, payloadDigest, expectedIntent, offlineSettlement)) {
                                 val confirmed = try {
                                     outboxRepository.confirmDelivery(
                                         companyId = companyId,
@@ -552,26 +613,24 @@ class SaleSyncCoordinatorImpl(
                             break
                         }
 
-                        is SyncSubmitOutcome.MembershipDenied -> {
-                            if (submitOutcome.membershipRevoked) {
-                                outboxRepository.lockQueueOnAuthDenied(companyId, actorId, deviceId, SyncDiagnostics.MEMBERSHIP_DENIED)
-                                authBlocked = true
-                                membershipDenied = true
+                        SyncSubmitOutcome.SalePermissionDenied -> {
+                            if (expectedIntent == null || event.deviceLeaseId != null) {
+                                stopForDenial(membershipRevoked = false)
+                            } else {
+                                // Release only this claim. The original tender and intent remain
+                                // held for a new authenticated review, on first POST and on retry.
+                                salePermissionDenied = true
                                 stoppedEarly = true
-                                break
+                                if (isClaimValidAndUnexpired(companyId, actorId, deviceId, clientEventId, batch.claimToken)) {
+                                    outboxRepository.recordTimeout(companyId, actorId, deviceId, clientEventId,
+                                        batch.claimToken, SyncDiagnostics.SALE_PERMISSION_DENIED)
+                                }
                             }
-                            // 403 Membership denial: fail closed, mark conflict, no retry loops
-                            val updated = outboxRepository.markClaimConflict(
-                                companyId = companyId,
-                                actorId = actorId,
-                                deviceId = deviceId,
-                                clientEventId = clientEventId,
-                                claimToken = batch.claimToken,
-                                reason = SyncDiagnostics.MEMBERSHIP_DENIED
-                            )
-                            if (updated) conflictCount++
-                            membershipDenied = true
-                            stoppedEarly = true
+                            break
+                        }
+
+                        is SyncSubmitOutcome.MembershipDenied -> {
+                            stopForDenial(submitOutcome.membershipRevoked)
                             break
                         }
 
@@ -618,24 +677,7 @@ class SaleSyncCoordinatorImpl(
                 }
 
                 is SyncStatusOutcome.MembershipDenied -> {
-                    if (statusOutcome.membershipRevoked) {
-                        outboxRepository.lockQueueOnAuthDenied(companyId, actorId, deviceId, SyncDiagnostics.MEMBERSHIP_DENIED)
-                        authBlocked = true
-                        membershipDenied = true
-                        stoppedEarly = true
-                        break
-                    }
-                    val updated = outboxRepository.markClaimConflict(
-                        companyId = companyId,
-                        actorId = actorId,
-                        deviceId = deviceId,
-                        clientEventId = clientEventId,
-                        claimToken = batch.claimToken,
-                        reason = SyncDiagnostics.MEMBERSHIP_DENIED
-                    )
-                    if (updated) conflictCount++
-                    membershipDenied = true
-                    stoppedEarly = true
+                    stopForDenial(statusOutcome.membershipRevoked)
                     break
                 }
 
@@ -685,6 +727,7 @@ class SaleSyncCoordinatorImpl(
             timeoutCount = timeoutCount,
             authBlocked = authBlocked,
             membershipDenied = membershipDenied,
+            salePermissionDenied = salePermissionDenied,
             stoppedEarly = stoppedEarly,
             summary = summary
         )
@@ -722,13 +765,18 @@ class SaleSyncCoordinatorImpl(
         expectedCompanyId: ServerUlid,
         expectedClientEventId: ClientUuid,
         expectedDigest: PayloadDigest,
-        expectedIntent: OnlineSaleIntentProfile? = null
+        expectedIntent: OnlineSaleIntentProfile?,
+        offlineSettlement: MoneyAmount? = null
     ): Boolean {
         if (ack.companyId != expectedCompanyId) return false
         if (ack.clientEventId != expectedClientEventId) return false
         if (ack.payloadDigest != expectedDigest) return false
         if (!ServerUlid.isValid(ack.invoiceUlid.value)) return false
         if (!Rfc3339Validator.isValid(ack.serverAcknowledgedAt)) return false
+
+        if (expectedIntent != null) {
+            if (!expectedIntent.matchesOfficialTotal(ack.grandTotal)) return false
+        } else if (offlineSettlement == null || offlineSettlement.compareTo(ack.grandTotal) != 0) return false
 
         val mode = expectedIntent?.payment?.settlementMode
         if (mode == "unpaid") {

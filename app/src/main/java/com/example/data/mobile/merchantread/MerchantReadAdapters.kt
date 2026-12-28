@@ -77,8 +77,15 @@ data class LiveShiftSummary(
     val cashDisbursements: BigDecimal,
     val operatingExpenses: BigDecimal,
     val expectedCash: BigDecimal?,
-    val salesCount: Int
-)
+    val salesCount: Int,
+    val approvedCashAccountId: ServerUlid? = null
+) {
+    // V1 sends four placeholder zeros without an approved drawer. A known balance
+    // or any actual movement distinguishes a configured drawer from that response.
+    val hasCashActivityData: Boolean
+        get() = openingFloat != null || expectedCash != null || cashSales.signum() != 0 ||
+            cashCollections.signum() != 0 || cashDisbursements.signum() != 0 || operatingExpenses.signum() != 0
+}
 
 data class LiveTreasurySummary(
     val cashAccounts: List<TreasuryAccountItem>,
@@ -131,7 +138,7 @@ object MerchantReadAdapter {
                 ?: authoritativePaid,
             changeReturnedExact = localMatch?.takeIf { it.hasLocalTenderDetails }?.changeReturnedExact ?: BigDecimal.ZERO,
             customerId = serverItem.customerId.value,
-            customerNote = serverItem.customerName?.takeIf { it.isNotBlank() } ?: localMatch?.customerNote.orEmpty(),
+            customerNote = serverItem.customerName?.takeIf { it.isNotBlank() }.orEmpty(),
             cashierNameAr = localMatch?.cashierNameAr ?: "",
             cashierNameEn = localMatch?.cashierNameEn ?: "",
             isPaidInFull = serverItem.isPaidInFull,
@@ -287,6 +294,7 @@ object MerchantReadAdapter {
             cashDisbursements = response.cashDisbursements,
             operatingExpenses = response.operatingExpenses,
             expectedCash = response.expectedCash,
+            approvedCashAccountId = response.approvedCashAccountId,
             salesCount = response.salesCount
         )
     }
@@ -295,18 +303,13 @@ object MerchantReadAdapter {
      * Maps a server [TreasuryReportResponse] to [LiveTreasurySummary] computing active base totals.
      */
     fun toLiveTreasurySummary(response: TreasuryReportResponse): LiveTreasurySummary {
-        val totalCash = response.cashAccounts
-            .filter { it.isActive }
-            .fold(BigDecimal.ZERO) { acc, it -> acc.add(it.balanceBase) }
-        val totalBank = response.bankAccounts
-            .filter { it.isActive }
-            .fold(BigDecimal.ZERO) { acc, it -> acc.add(it.balanceBase) }
-
+        val cash = response.cashAccounts.filter { it.isActive }
+        val bank = response.bankAccounts.filter { it.isActive }
         return LiveTreasurySummary(
-            cashAccounts = response.cashAccounts,
-            bankAccounts = response.bankAccounts,
-            totalCashBase = totalCash,
-            totalBankBase = totalBank
+            cashAccounts = cash,
+            bankAccounts = bank,
+            totalCashBase = cash.fold(BigDecimal.ZERO) { acc, it -> acc.add(it.balanceBase) },
+            totalBankBase = bank.fold(BigDecimal.ZERO) { acc, it -> acc.add(it.balanceBase) }
         )
     }
 

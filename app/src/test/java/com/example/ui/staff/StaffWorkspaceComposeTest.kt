@@ -290,7 +290,7 @@ class StaffWorkspaceComposeTest {
         // Verify Product details
         composeTestRule.onNodeWithText("زيت زيتون بكر ممتاز").assertExists()
         composeTestRule.onNodeWithText("SKU-OIL-1L").assertExists()
-        composeTestRule.onNodeWithText("30.00 ILS").assertExists()
+        composeTestRule.onNodeWithText("\u206630.00 ₪\u2069").assertExists()
         composeTestRule.onNodeWithText("75.000000 كيلوغرام").assertExists()
 
         // Click Load More
@@ -424,7 +424,7 @@ class StaffWorkspaceComposeTest {
 
         // Verify nullable tax rate display shows "غير محددة"
         composeTestRule.onNodeWithText("الضريبة: غير محددة").assertExists()
-        composeTestRule.onNodeWithText("15.00 USD").assertExists()
+        composeTestRule.onNodeWithText("\u206615.00 USD\u2069").assertExists()
     }
 
     @Test

@@ -128,6 +128,32 @@ class StaffWorkspaceViewModelTest {
     }
 
     @Test
+    fun createOnlyStaffNeverRequestDirectoryDuringRestoreSearchOrSelection() = runTest(testDispatcher) {
+        val ready = fakeCoordinator.createReadReadyState(testCompanyId1, "Shop")
+        val staff = ready.bootstrap.staff.copy(permissions = listOf("customers.manage"))
+        val restricted = ready.copy(bootstrap = ready.bootstrap.copy(staff = staff))
+        fakeCoordinator.authState = restricted
+        fakeCoordinator.restoreResult = CoordinatorResult.Success(restricted, generation = 1L, companyId = testCompanyId1)
+        var reads = 0
+        fakeCoordinator.getCustomersResultProvider = {
+            reads++
+            CoordinatorResult.Error("Unexpected customer read")
+        }
+        val vm = StaffWorkspaceViewModel(
+            coordinator = fakeCoordinator, configuredOrigin = "https://small-trader.example.com",
+            ioDispatcher = testDispatcher
+        )
+        advanceUntilIdle()
+        assertEquals(StaffWorkspacePhase.READ_READY, vm.uiState.value.phase)
+        vm.updateCustomerSearchQuery("Ahmad")
+        vm.customerSelectorState.onQueryChanged("Ahmad")
+        advanceUntilIdle()
+        assertEquals(0, reads)
+        assertTrue(vm.uiState.value.customers.isEmpty())
+        assertTrue(vm.customerSelectorState.candidates.isEmpty())
+    }
+
+    @Test
     fun restoreSession_notFound_transitionsToSignIn() = runTest(testDispatcher) {
         fakeCoordinator.restoreResult = CoordinatorResult.Success(
             StaffAuthState.LoggedOut,
@@ -563,6 +589,7 @@ class StaffWorkspaceViewModelTest {
 
     private fun loadBootstrapJson(fixtures: File, minorUnits: Int = 2): String {
         val raw = File(fixtures, "golden-bootstrap.json").readText(Charsets.UTF_8)
+            .replace("customers.read", "customers.view")
         val obj = StrictJsonParser.parse(raw).asObject().properties.toMutableMap()
         obj["currency_minor_units"] = StrictJsonNumber(minorUnits.toString(), isInt = true)
         return CanonicalJsonSerializer.serialize(StrictJsonObject(obj))
@@ -1713,7 +1740,7 @@ class FakeStaffSessionCoordinator(
             companyName = companyName,
             baseCurrency = "ILS",
             walkInCustomerId = ServerUlid("01JCV8X9M2NQW3TYZ4R5S67890"),
-            staff = BootstrapStaff(initialActorId, "Bassam", "Cashier", listOf("catalog.read")),
+            staff = BootstrapStaff(initialActorId, "Bassam", "Cashier", listOf("catalog.read", "customers.view")),
             deviceLease = null,
             defaultWarehouse = DefaultWarehouse(ServerUlid("01JCV8X9M2NQW3TYZ4R5S6789W"), "WH-1", "Main Warehouse"),
             approvedCashAccount = ApprovedCashAccount(ServerUlid("01JCV8X9M2NQW3TYZ4R5S6789A"), "CASH-1", "Register 1", "ILS"),

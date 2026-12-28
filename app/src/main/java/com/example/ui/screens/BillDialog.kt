@@ -1,6 +1,8 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -63,7 +65,7 @@ internal fun BillDialog(
                     content(detail)
                 } else {
                     Surface(shape = MaterialTheme.shapes.large) {
-                        Column(Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally,
+                        Column(Modifier.verticalScroll(rememberScrollState()).padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             if (result == null) {
                                 CircularProgressIndicator()
@@ -86,7 +88,7 @@ internal fun BillDialog(
 @Composable
 private fun StatusNotice(lang: AppLanguage, status: String, close: () -> Unit) {
     Surface(shape = MaterialTheme.shapes.large) {
-        Column(Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Text(lang.billStatus(status))
             TextButton(onClick = close) { Text(lang.tr("إغلاق", "Close")) }
         }

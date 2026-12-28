@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.key
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import com.example.ui.navigation.*
@@ -18,8 +19,6 @@ import com.example.ui.shell.QuickActionSheet
 import com.example.ui.shell.QuickPartyPickerDialog
 import com.example.ui.screens.PeopleHubScreen
 import com.example.ui.screens.PurchasesScreen
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.ui.unit.dp
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -108,21 +107,26 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 fun SmallTraderApp(
-    traderViewModel: TraderViewModel = viewModel()
+    traderViewModel: TraderViewModel = viewModel(),
+    onSignOut: (() -> Unit)? = null
 ) {
     androidx.compose.runtime.CompositionLocalProvider(
         com.example.ui.screens.LocalBillReader provides traderViewModel.billReader,
         com.example.ui.screens.LocalReceiptSession provides traderViewModel.receiptSession
     ) {
-        TraderContent(traderViewModel)
+        TraderContent(traderViewModel, onSignOut)
     }
 }
 
 @Composable
-private fun TraderContent(traderViewModel: TraderViewModel) {
+private fun TraderContent(traderViewModel: TraderViewModel, onSignOut: (() -> Unit)?) {
     val state by traderViewModel.uiState.collectAsStateWithLifecycle()
 
+    val historyControls = androidx.compose.runtime.remember(traderViewModel, state.currentSession) {
+        com.example.ui.screens.InvoiceHistoryControls()
+    }
     val screenStates = rememberSaveableStateHolder()
+    val customerStates = key(state.customerCreateFormId) { rememberSaveableStateHolder() }
     val purchaseStates = key(state.purchaseFormId) { rememberSaveableStateHolder() }
     val saleScreenStates = key(state.saleSessionId) { rememberSaveableStateHolder() }
     val canNavigateBack = state.isQuickActionOpen || state.pendingAction != null || state.currentScreen != TraderScreen.HOME ||
@@ -151,10 +155,7 @@ private fun TraderContent(traderViewModel: TraderViewModel) {
                     state = state,
                     onNavigateBack = { traderViewModel.navigateBack() },
                     onNavigateTo = { target -> traderViewModel.navigateTo(target) },
-                    onToggleLanguage = { traderViewModel.toggleLanguage() },
-                    onToggleTheme = { traderViewModel.toggleTheme() },
-                    onOpenScanner = { traderViewModel.setScannerSheetOpen(true) },
-                    onOpenPrinter = { traderViewModel.setPrinterSheetOpen(true) }
+                    onToggleLanguage = traderViewModel::toggleLanguage
                 )
             },
             bottomBar = {
@@ -191,6 +192,8 @@ private fun TraderContent(traderViewModel: TraderViewModel) {
                                 if (MerchantAction.COLLECT.allowed(state.currentSession)) { cust -> traderViewModel.openPaymentCollectionForCustomer(cust) } else null,
                                 traderViewModel::dismissCustomerFeedback,
                                 onRetryRefresh = { traderViewModel.loadScreen(TraderScreen.CUSTOMERS, retry = true) },
+                                onVerifyPayment = { traderViewModel.verifyPendingPayment(false, state.draftCustomerPaymentOperationId) },
+                                onLoadMoreCustomers = traderViewModel::loadMoreCustomers,
                                 onSearchCustomers = traderViewModel::searchCustomers) },
                             suppliers = {
                                 androidx.compose.runtime.LaunchedEffect(traderViewModel) { traderViewModel.loadScreen(TraderScreen.SUPPLIERS) }
@@ -203,6 +206,7 @@ private fun TraderContent(traderViewModel: TraderViewModel) {
                                     onSaveSupplierWithResult = { sid, name, comp, phone, onComplete ->
                                         traderViewModel.saveSupplier(sid, name, comp, phone, onComplete)
                                     },
+                                    onVerifyPayment = { traderViewModel.verifyPendingPayment(true, state.draftSupplierPaymentOperationId) },
                                     onSearchSuppliers = traderViewModel::searchSuppliers,
                                     onPrepareSupplierCreateDraft = traderViewModel::prepareSupplierCreateDraft,
                                     onRetryRefresh = { traderViewModel.loadScreen(TraderScreen.SUPPLIERS, retry = true) }
@@ -234,17 +238,17 @@ private fun TraderContent(traderViewModel: TraderViewModel) {
                                     traderViewModel.navigateTo(TraderScreen.NEW_SALE)
                                     traderViewModel.setScannerSheetOpen(true)
                                 },
-                                onOpenPrinter = { traderViewModel.setPrinterSheetOpen(true) },
                                 onOpenCustomItem = {
-                                    traderViewModel.navigateTo(TraderScreen.NEW_SALE)
+                                    if (state.currentSession.isDemoSession) traderViewModel.navigateTo(TraderScreen.NEW_SALE)
                                     traderViewModel.openCustomItemDialog(true)
                                 },
                                 onReviewBasket = { traderViewModel.navigateTo(TraderScreen.NEW_SALE) },
                                 onOpenInvoice = { invoice -> traderViewModel.openInvoiceReceipt(invoice) },
                                 onViewAllInvoices = { traderViewModel.navigateTo(TraderScreen.INVOICES_HISTORY) },
-                                onRestockProduct = { traderViewModel.navigateTo(TraderScreen.PRODUCTS_CATALOG) },
-                                onAddProductToSale = { product -> traderViewModel.addProductToBasket(product, 1) },
-                                onNavigateToCatalog = traderViewModel::openLowStockInventory,
+                                onNavigateToCatalog = {
+                                    if (state.currentSession.isDemoSession) traderViewModel.openLowStockInventory()
+                                    else traderViewModel.navigateTo(TraderScreen.PRODUCTS_CATALOG)
+                                },
                                 onNavigateToCustomers = { traderViewModel.navigateTo(TraderScreen.CUSTOMERS) },
                                 onNavigateToSuppliers = { traderViewModel.navigateTo(TraderScreen.SUPPLIERS) },
                                 onNavigateToExpenses = { traderViewModel.navigateTo(TraderScreen.EXPENSES) },
@@ -261,6 +265,7 @@ private fun TraderContent(traderViewModel: TraderViewModel) {
                             }
                             NewSaleScreen(
                                 state = state,
+                                showTitle = false,
                                 onRetryCatalog = { traderViewModel.loadScreen(TraderScreen.PRODUCTS_CATALOG, retry = true) },
                                 onSearchQueryChange = traderViewModel::updateSearchQuery,
                                 onSelectCategory = traderViewModel::selectCategory,
@@ -281,8 +286,9 @@ private fun TraderContent(traderViewModel: TraderViewModel) {
                         }
 
                         TraderScreen.INVOICE_REVIEW -> {
+                            val reviewed = state
                             InvoiceReviewScreen(
-                                state = state,
+                                state = reviewed,
                                 onAddMoreItems = { traderViewModel.navigateTo(TraderScreen.NEW_SALE) },
                                 onIncrementProduct = { product -> traderViewModel.addProductToBasket(product, 1) },
                                 onDecrementProduct = traderViewModel::decrementProductInBasket,
@@ -307,7 +313,9 @@ private fun TraderContent(traderViewModel: TraderViewModel) {
                                     traderViewModel.updateBasketLineQuantity(lineId, qty)
                                 },
                                 onDeleteDraft = traderViewModel::deleteSaleDraft,
-                                onFormatQuotation = traderViewModel::formatQuotationShareText,
+                                onFormatQuotation = { traderViewModel.formatQuotationShareText(reviewed) },
+                                verifyQuotationExport = traderViewModel::verifyQuotationExport,
+                                onLoadMoreCustomers = traderViewModel::loadMoreCustomers,
                                 onSearchCustomers = traderViewModel::searchCustomers,
                                 onSelectLineTax = traderViewModel::selectSaleLineTax,
                                 onIncrementLine = traderViewModel::incrementBasketLine,
@@ -318,8 +326,7 @@ private fun TraderContent(traderViewModel: TraderViewModel) {
                         }
 
                         TraderScreen.CASH_PAYMENT -> {
-                            val onlinePartial = !state.currentSession.isDemoSession &&
-                                (if (BuildConfig.OFFLINE_OWNER_PILOT) !state.isNetworkOffline else com.example.ui.hasValidatedConnection())
+                            val onlinePartial = !state.currentSession.isDemoSession && !state.isNetworkOffline
                             CashPaymentScreen(
                                 state = state,
                                 onSetExactAmount = traderViewModel::setCashExactAmount,
@@ -333,8 +340,10 @@ private fun TraderContent(traderViewModel: TraderViewModel) {
                                 onCompleteSale = { traderViewModel.completeCashSale(asCreditDebt = false) },
                                 onCompletePartialSale = if (onlinePartial) traderViewModel::completePartialSale else null,
                                 onCompleteCreditSale = { traderViewModel.completeCashSale(asCreditDebt = true) },
+                                onLoadMoreCustomers = traderViewModel::loadMoreCustomers,
                                 onSearchCustomers = traderViewModel::searchCustomers,
                                 onCheckHeldStatus = traderViewModel::checkHeldSaleStatus,
+                                onRetryHeldSale = traderViewModel::retryHeldSale,
                                 onAcknowledgeRejectedSale = traderViewModel::acknowledgeRejectedSale
                             )
                         }
@@ -345,6 +354,7 @@ private fun TraderContent(traderViewModel: TraderViewModel) {
                                 state = reviewed,
                                 onRetryReceiptDetail = { traderViewModel.retryReceiptDetail(reviewed) },
                                 canExportReceipt = { traderViewModel.canExportDocument(reviewed, TraderScreen.RECEIPT) },
+                                verifyReceiptExport = { traderViewModel.verifyReceiptExport(reviewed) },
                                 onPrintReceipt = traderViewModel::simulateThermalPrint,
                                 onOpenPrinterSettings = { traderViewModel.setPrinterSheetOpen(true) },
                                 onStartNewSale = {
@@ -368,6 +378,9 @@ private fun TraderContent(traderViewModel: TraderViewModel) {
                         }
 
                         TraderScreen.INVOICES_HISTORY -> {
+                            androidx.compose.runtime.LaunchedEffect(traderViewModel, state.currentSession) {
+                                traderViewModel.loadScreen(screen)
+                            }
                             InvoicesHistoryScreen(
                                 state = state,
                                 onOpenInvoice = traderViewModel::openInvoiceReceipt,
@@ -378,7 +391,9 @@ private fun TraderContent(traderViewModel: TraderViewModel) {
                                         traderViewModel.startFreshSale()
                                     }
                                 },
-                                onLoadMore = { traderViewModel.loadMoreInvoices() }
+                                onLoadMore = { traderViewModel.loadMoreInvoices() },
+                                onRetry = { traderViewModel.loadScreen(screen, retry = true) },
+                                controls = historyControls
                             )
                         }
 
@@ -395,6 +410,7 @@ private fun TraderContent(traderViewModel: TraderViewModel) {
                                 },
                                 onQuickRestock = { prod -> traderViewModel.restockProduct(prod.id, 10) },
                                 launchCreate = state.pendingAction == MerchantAction.PRODUCT,
+                                onCreateLive = { traderViewModel.openCustomItemDialog(true) },
                                 onLaunchConsumed = traderViewModel::consumeAction,
                                 onOpenPurchases = { traderViewModel.navigateTo(TraderScreen.PURCHASES) },
                                 launchLowStock = state.inventoryLowStockRequested,
@@ -476,6 +492,8 @@ private fun TraderContent(traderViewModel: TraderViewModel) {
                                 } else null,
                                 onDismissFeedback = traderViewModel::dismissCustomerFeedback,
                                 onRetryRefresh = { traderViewModel.loadScreen(TraderScreen.CUSTOMERS, retry = true) },
+                                onVerifyPayment = { traderViewModel.verifyPendingPayment(false, state.draftCustomerPaymentOperationId) },
+                                onLoadMoreCustomers = traderViewModel::loadMoreCustomers,
                                 onSearchCustomers = traderViewModel::searchCustomers
                             )
                         }
@@ -502,8 +520,9 @@ private fun TraderContent(traderViewModel: TraderViewModel) {
                                     traderViewModel.updateCustomer(cid, name, phone, addr, upPhone, upAddr, upLimit, limitExact, onComplete)
                                 },
                                 canExportStatement = { traderViewModel.canExportDocument(reviewed, TraderScreen.CUSTOMER_DETAIL) },
+                                verifyStatementExport = { traderViewModel.verifyStatementExport(reviewed) },
                                 onFormatStatementText = { cid ->
-                                    (reviewed.customers.firstOrNull { it.id == cid } ?: reviewed.selectedCustomerForDetail?.takeIf { it.id == cid })?.let {
+                                    reviewed.selectedCustomerForDetail?.takeIf { it.id == cid }?.let {
                                         traderViewModel.formatCustomerStatementText(it)
                                     } ?: ""
                                 },
@@ -522,6 +541,7 @@ private fun TraderContent(traderViewModel: TraderViewModel) {
                                 onSaveSupplierWithResult = { sid, name, comp, phone, onComplete ->
                                     traderViewModel.saveSupplier(sid, name, comp, phone, onComplete)
                                 },
+                                onVerifyPayment = { traderViewModel.verifyPendingPayment(true, state.draftSupplierPaymentOperationId) },
                                 onSearchSuppliers = traderViewModel::searchSuppliers,
                                 onPrepareSupplierCreateDraft = traderViewModel::prepareSupplierCreateDraft,
                                 launchCreate = state.pendingAction == MerchantAction.SUPPLIER,
@@ -583,7 +603,11 @@ private fun TraderContent(traderViewModel: TraderViewModel) {
                         }
 
                         TraderScreen.FINANCIAL_REPORTS -> {
+                            LaunchedEffect(traderViewModel, state.currentSession) {
+                                traderViewModel.loadScreen(TraderScreen.FINANCIAL_REPORTS)
+                            }
                             FinancialReportsScreen(
+                                onRetry = { traderViewModel.loadScreen(TraderScreen.FINANCIAL_REPORTS, retry = true) },
                                 state = state,
                                 onUpdateOpeningCash = traderViewModel::updateStartingDrawerCash,
                                 onUpdateCountedCashText = traderViewModel::updateCountedPhysicalCashText,
@@ -596,8 +620,7 @@ private fun TraderContent(traderViewModel: TraderViewModel) {
                             UserProfileScreen(
                                 state = state,
                                 onSwitchUser = traderViewModel::switchUserSession,
-                                onToggleLanguage = traderViewModel::toggleLanguage,
-                                onToggleTheme = traderViewModel::toggleTheme,
+                                onSignOut = onSignOut,
                                 onOpenSettings = { traderViewModel.navigateTo(TraderScreen.BUSINESS_SETTINGS) }
                             )
                         }
@@ -605,12 +628,9 @@ private fun TraderContent(traderViewModel: TraderViewModel) {
                         TraderScreen.BUSINESS_SETTINGS -> {
                             BusinessSettingsScreen(
                                 state = state,
-                                onSwitchUser = traderViewModel::switchUserSession,
                                 onToggleLanguage = traderViewModel::toggleLanguage,
                                 onToggleTheme = traderViewModel::toggleTheme,
-                                onSelectPaperWidth = traderViewModel::selectPaperWidth,
-                                onOpenPrinterSheet = { traderViewModel.setPrinterSheetOpen(true) },
-                                onOpenProfile = { traderViewModel.navigateTo(TraderScreen.USER_PROFILE) }
+                                onOpenPrinterSheet = { traderViewModel.setPrinterSheetOpen(true) }
                             )
                         }
                     }
@@ -621,32 +641,33 @@ private fun TraderContent(traderViewModel: TraderViewModel) {
                 if (state.isQuickActionOpen) QuickActionSheet(state,
                     { traderViewModel.setQuickActionOpen(false) }, traderViewModel::openMerchantAction)
                 val showQuickCollectPicker = state.pendingAction == MerchantAction.COLLECT &&
-                    MerchantAction.COLLECT.allowed(state.currentSession)
+                    MerchantAction.COLLECT.canOpen(state.currentSession)
                 val showQuickPayPicker = state.pendingAction == MerchantAction.PAY &&
                     state.currentScreen != TraderScreen.SUPPLIER_DETAIL &&
-                    MerchantAction.PAY.allowed(state.currentSession)
+                    MerchantAction.PAY.canOpen(state.currentSession)
                 if (showQuickCollectPicker || showQuickPayPicker) {
                     val pickerAction = if (showQuickCollectPicker) MerchantAction.COLLECT else MerchantAction.PAY
                     QuickPartyPickerDialog(
                         state = state,
                         action = pickerAction,
                         onDismiss = traderViewModel::consumeAction,
+                        onLoadMoreCustomers = traderViewModel::loadMoreCustomers,
                         onSearchCustomers = traderViewModel::searchCustomers,
                         onSearchSuppliers = traderViewModel::searchSuppliers,
                         onSelectCustomer = { customer ->
-                            traderViewModel.consumeAction()
                             traderViewModel.openPaymentCollectionForCustomer(customer)
+                            traderViewModel.consumeAction()
                         },
                         onSelectSupplier = { supplier ->
                             traderViewModel.openSupplierPayment(supplier)
                         },
-                        onCreateCustomer = if (MerchantAction.CUSTOMER.allowed(state.currentSession)) {
+                        onCreateCustomer = if (!state.customerCreationDenied && MerchantAction.CUSTOMER.canOpen(state.currentSession)) {
                             {
                                 traderViewModel.consumeAction()
                                 traderViewModel.openMerchantAction(MerchantAction.CUSTOMER)
                             }
                         } else null,
-                        onCreateSupplier = if (MerchantAction.SUPPLIER.allowed(state.currentSession)) {
+                        onCreateSupplier = if (MerchantAction.SUPPLIER.canOpen(state.currentSession)) {
                             {
                                 traderViewModel.consumeAction()
                                 traderViewModel.openMerchantAction(MerchantAction.SUPPLIER)
@@ -687,9 +708,17 @@ private fun TraderContent(traderViewModel: TraderViewModel) {
                     )
                 }
 
-                // Custom Quick Item Dialog
-                if (state.isCustomItemDialogOpen) {
-                    CustomQuickItemDialog(
+                if (state.isCustomItemDialogOpen && !state.isScopeInvalidated) {
+                    if (!state.currentSession.isDemoSession) {
+                        com.example.ui.screens.CreateCatalogProductDialog(
+                            state.language, state.currentSession, state.businessInfo.defaultCurrency,
+                            traderViewModel.catalogUnits, state.isActionBusy,
+                            traderViewModel::pendingCatalogCreation, traderViewModel::createCatalogProduct,
+                            form = traderViewModel.catalogForm,
+                            onEdit = { traderViewModel.updateCatalogEntry(state.currentSession, it) },
+                            onDismiss = { traderViewModel.openCustomItemDialog(false) }
+                        )
+                    } else CustomQuickItemDialog(
                         language = state.language,
                         onDismiss = { traderViewModel.openCustomItemDialog(false) },
                         onConfirm = { name, price ->
@@ -699,9 +728,9 @@ private fun TraderContent(traderViewModel: TraderViewModel) {
                 }
 
                 // Payment Collection Dialog (Customer Debt / Advance Payment)
-                if (state.isPaymentCollectionDialogOpen && state.selectedCustomerForDetail != null) {
+                if (state.isPaymentCollectionDialogOpen && state.selectedCustomerForDetail != null && MerchantAction.COLLECT.allowed(state.currentSession)) {
                     val cust = state.selectedCustomerForDetail!!
-                    screenStates.SaveableStateProvider("collection_${cust.id}_${state.customerTransactions.size}") {
+                    screenStates.SaveableStateProvider("collection_${state.currentSession.id}_${cust.id}") {
                     CustomerPaymentCollectionDialog(
                         customer = cust,
                         lang = state.language,
@@ -746,18 +775,35 @@ private fun TraderContent(traderViewModel: TraderViewModel) {
                 }
 
                 // Add Customer Dialog
-                if (state.isAddCustomerDialogOpen) {
-                    screenStates.SaveableStateProvider("form_customer_${state.customers.size}") {
+                if (state.isAddCustomerDialogOpen && !state.isScopeInvalidated &&
+                    MerchantAction.CUSTOMER.canOpen(state.currentSession)) {
+                    val context = androidx.compose.ui.platform.LocalContext.current
+                    customerStates.SaveableStateProvider(state.customerCreateFormId) {
                     AddCustomerDialog(
                         lang = state.language,
                         onDismiss = { traderViewModel.openAddCustomerDialog(false) },
                         initialDraft = state.activeCustomerCreateDraft,
                         isRecovering = state.isCustomerCreateRecovering,
+                        permissionDenied = state.customerCreationDenied,
+                        busy = state.isActionBusy,
                         onConfirm = { name, phone, address ->
                             traderViewModel.createCustomer(name, phone, address)
                         },
                         onConfirmWithResult = { name, phone, address, onComplete ->
-                            traderViewModel.createCustomer(name, phone, address, onComplete)
+                            traderViewModel.createCustomer(name, phone, address) { saved ->
+                                val current = traderViewModel.uiState.value
+                                val message = when {
+                                    saved && !current.currentSession.canReadCustomers() ->
+                                        current.language.tr("تم حفظ الزبون", "Customer saved")
+                                    !saved && !current.isCustomerCreateRecovering && !current.customerCreationDenied ->
+                                        current.language.tr("تعذّر الحفظ. راجع البيانات وحاول مجددًا.", "Couldn’t save. Check the details and try again.")
+                                    else -> null
+                                }
+                                if (message != null) android.widget.Toast.makeText(
+                                    context, message, android.widget.Toast.LENGTH_SHORT
+                                ).show()
+                                onComplete(saved)
+                            }
                         }
                     )
                     }
@@ -765,13 +811,13 @@ private fun TraderContent(traderViewModel: TraderViewModel) {
 
                 // Add Expense Dialog
                 if (state.isAddExpenseDialogOpen) {
-                    screenStates.SaveableStateProvider("form_expense_${state.draftExpenseOperationId}") {
+                    screenStates.SaveableStateProvider("form_expense_${state.expenseFormId}") {
                     AddExpenseDialog(
                         state = state,
                         onDismiss = { traderViewModel.openAddExpenseDialog(false) },
                         onRetry = { traderViewModel.openAddExpenseDialog(true) },
                         onConfirmExpense = { title, category, amountIls, categoryId ->
-                            traderViewModel.addExpense(title, category, amountIls, categoryId)
+                            traderViewModel.addExpense(title, category, amountIls, categoryId, state.draftExpenseOperationId)
                         }
                     )
                     }

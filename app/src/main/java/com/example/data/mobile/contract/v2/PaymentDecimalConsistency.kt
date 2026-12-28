@@ -24,7 +24,9 @@ import java.math.RoundingMode
  */
 object PaymentDecimalConsistency {
 
-    private val DECIMAL_MONEY_REGEX = Regex("^(?:0|[1-9][0-9]{0,13})(?:\\.[0-9]{1,6})?\$")
+    // The entire computed invoice must fit, even when the tender is smaller or zero.
+    fun fitsSaleTotal(amount: BigDecimal, currencyMinorUnits: Int): Boolean =
+        amount.signum() > 0 && parseAndValidateMonetaryAmount(amount.toPlainString(), currencyMinorUnits) != null
 
     fun fitsCashEntry(amount: BigDecimal, currencyMinorUnits: Int): Boolean =
         currencyMinorUnits in 0..6 && amount.stripTrailingZeros().scale() <= minOf(2, currencyMinorUnits)
@@ -35,14 +37,14 @@ object PaymentDecimalConsistency {
 
     /**
      * Parses and validates a monetary string lexeme against the currency minor units scale:
-     * - Must be a string lexeme matching DECIMAL_MONEY_REGEX.
+     * - Must be a string lexeme matching ContractConstants.NONNEGATIVE_DECIMAL_REGEX.
      * - Must represent an integer number of currency minor units (cmu in 0..6) without rounding.
      *   Trailing zeros (e.g. "50.000000" at cmu 2) are accepted; fractions beyond cmu (e.g. "0.000001" at cmu 2) are rejected.
      * Returns BigDecimal if valid, or null if invalid (fail closed).
      */
     fun parseAndValidateMonetaryAmount(raw: String?, currencyMinorUnits: Int): BigDecimal? {
         if (raw == null) return null
-        if (!DECIMAL_MONEY_REGEX.matches(raw)) return null
+        if (!ContractConstants.NONNEGATIVE_DECIMAL_REGEX.matches(raw)) return null
         if (currencyMinorUnits !in 0..6) return null
 
         val bd: BigDecimal

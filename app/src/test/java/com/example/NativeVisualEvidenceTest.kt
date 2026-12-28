@@ -1,6 +1,16 @@
 package com.example
 
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.SemanticsNodeInteraction
+import androidx.compose.ui.test.assertHasClickAction
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToKey
 
 import androidx.compose.ui.test.assertIsDisplayed
 
@@ -61,6 +71,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.io.File
 import java.io.FileOutputStream
+import java.math.BigDecimal
 
 /**
  * Genuine Native Compose-Rendered Visual Evidence Test Suite.
@@ -71,7 +82,7 @@ import java.io.FileOutputStream
  * Captures:
  * 1. Home Screen (~393dp AR Light)
  * 2. Populated Catalog / POS Screen (~393dp AR Light)
- * 3. Cash Payment Screen (~393dp AR Light)
+ * 3. Cash Payment Screen (~393dp AR and EN Light)
  * 4. People / Customer Flow Screen (~393dp AR Light)
  * 5. Compact 360dp Font 1.5x Stress Test
  * 6. English Dark Theme Screen (~393dp EN Dark)
@@ -132,13 +143,10 @@ class NativeVisualEvidenceTest {
                     state = state,
                     onStartNewSale = {},
                     onOpenScanner = {},
-                    onOpenPrinter = {},
                     onOpenCustomItem = {},
                     onReviewBasket = {},
                     onOpenInvoice = {},
                     onViewAllInvoices = {},
-                    onRestockProduct = {},
-                    onAddProductToSale = {},
                     onNavigateToCatalog = {},
                     onNavigateToCustomers = {},
                     onNavigateToSuppliers = {},
@@ -192,9 +200,16 @@ class NativeVisualEvidenceTest {
 
     @Test
     @Config(sdk = [35], qualifiers = "ar-rEG-w393dp-h852dp-xxhdpi")
-    fun capture_03_cashPayment_ar_light_393dp() {
+    fun capture_03_cashPayment_ar_light_393dp() = checkCashPayment(AppLanguage.AR)
+
+    @Test
+    @Config(sdk = [35], qualifiers = "en-rUS-w393dp-h852dp-xxhdpi")
+    fun capture_03_cashPayment_en_light_393dp() = checkCashPayment(AppLanguage.EN)
+
+    private fun renderCashPayment(lang: AppLanguage, scale: Float = 1f): TraderViewModel {
         val repo = OfflineDemoTraderRepository()
         val viewModel = TraderViewModel(repo)
+        viewModel.setLanguage(lang)
 
         val p1 = viewModel.uiState.value.products.first { it.id == "p_olive_oil" }
         viewModel.addProductToBasket(p1, 2) // 76.00 ILS
@@ -206,24 +221,127 @@ class NativeVisualEvidenceTest {
 
         composeTestRule.setContent {
             val state by viewModel.uiState.collectAsState()
-            SmallTraderTheme(darkTheme = false, isRtl = true) {
-                androidx.compose.material3.Surface(modifier = androidx.compose.ui.Modifier.fillMaxSize()) {
-                CashPaymentScreen(
-                    state = state,
-                    onSetExactAmount = viewModel::setCashExactAmount,
-                    onSelectDenomination = viewModel::setCashQuickDenomination,
-                    onUpdateCashText = viewModel::updateCashInputText,
-                    onKeypadPress = viewModel::onCashKeypadPress,
-                    onAssignCustomer = viewModel::assignCustomerToSale,
-                    onCompleteSale = { viewModel.completeCashSale(asCreditDebt = false) },
-                    onCompleteCreditSale = { viewModel.completeCashSale(asCreditDebt = true) }
-                )
-            
+            val density = LocalDensity.current.density
+            CompositionLocalProvider(LocalDensity provides Density(density, scale)) {
+                SmallTraderTheme(darkTheme = false, isRtl = lang.isRtl) {
+                    androidx.compose.material3.Surface(modifier = androidx.compose.ui.Modifier.fillMaxSize()) {
+                        CashPaymentScreen(
+                            state = state,
+                            onSetExactAmount = viewModel::setCashExactAmount,
+                            onSelectDenomination = viewModel::setCashQuickDenomination,
+                            onUpdateCashText = viewModel::updateCashInputText,
+                            onKeypadPress = viewModel::onCashKeypadPress,
+                            onAssignCustomer = viewModel::assignCustomerToSale,
+                            onCompleteSale = { viewModel.completeCashSale(asCreditDebt = false) },
+                            onCompleteCreditSale = { viewModel.completeCashSale(asCreditDebt = true) }
+                        )
+                    }
                 }
-}
+            }
         }
+        return viewModel
+    }
 
-        captureViewToPng("03_cash_payment_ar_light_393dp.png")
+    @Test
+    @Config(sdk = [35], qualifiers = "ar-rEG-w360dp-h800dp-xxhdpi")
+    fun creditLabel_ar_scale1_5() = checkCreditLabel(AppLanguage.AR, 1.5f)
+
+    @Test
+    @Config(sdk = [35], qualifiers = "ar-rEG-w360dp-h800dp-xxhdpi")
+    fun creditLabel_ar_scale2_0() = checkCreditLabel(AppLanguage.AR, 2.0f)
+
+    @Test
+    @Config(sdk = [35], qualifiers = "en-rUS-w360dp-h800dp-xxhdpi")
+    fun creditLabel_en_scale1_5() = checkCreditLabel(AppLanguage.EN, 1.5f)
+
+    @Test
+    @Config(sdk = [35], qualifiers = "en-rUS-w360dp-h800dp-xxhdpi")
+    fun creditLabel_en_scale2_0() = checkCreditLabel(AppLanguage.EN, 2.0f)
+
+    private fun checkCreditLabel(lang: AppLanguage, scale: Float) {
+        val viewModel = renderCashPayment(lang, scale)
+        val label = composeTestRule.onNode(
+            hasAnyAncestor(hasTestTag("convert_to_credit_sale_button")) and
+                SemanticsMatcher.keyIsDefined(SemanticsActions.GetTextLayoutResult),
+            useUnmergedTree = true
+        ).performScrollTo().assertIsDisplayed()
+        val results = mutableListOf<TextLayoutResult>()
+        label.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(results) }
+        val layout = results.single()
+        assertFalse(layout.hasVisualOverflow)
+        assertFalse(layout.isLineEllipsized(layout.lineCount - 1))
+        assertEquals(label.getUnclippedBoundsInRoot(), label.getBoundsInRoot())
+
+        checkExactAmount("76.00")
+        composeTestRule.runOnIdle {
+            val item = viewModel.uiState.value.products.first { it.id == "p_olive_oil" }
+            viewModel.clearBasket()
+            viewModel.addProductToBasket(item.copy(id = "large_total", priceExact = BigDecimal("12345.67")))
+        }
+        checkExactAmount("12,345.67")
+    }
+
+    private fun checkExactAmount(amount: String) {
+        val expected = "\u2066$amount ₪\u2069"
+        val exact = composeTestRule.onNode(
+            hasAnyAncestor(hasTestTag("cash_exact_button")) and hasText(expected),
+            useUnmergedTree = true
+        ).performScrollTo().assertIsDisplayed()
+        val amounts = mutableListOf<TextLayoutResult>()
+        exact.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(amounts) }
+        val total = amounts.single()
+        assertEquals("Keep the exact amount and currency together", 1, total.lineCount)
+        assertFalse(total.didOverflowHeight)
+        val width = total.size.width
+        val first = total.getBoundingBox(expected.indexOfFirst { it.isDigit() })
+        val currency = total.getBoundingBox(expected.indexOf('₪'))
+        assertTrue("Line starts outside $amount", total.getLineLeft(0) >= -1f)
+        assertTrue("Line ends outside $amount", total.getLineRight(0) <= width + 1f)
+        for (glyph in listOf(first, currency)) {
+            assertTrue("$amount glyph $glyph outside $width px", glyph.width > 0f &&
+                glyph.left >= -1f && glyph.right <= width + 1f)
+        }
+        assertFalse(total.isLineEllipsized(0))
+        assertEquals(exact.getUnclippedBoundsInRoot(), exact.getBoundsInRoot())
+    }
+
+    private fun checkCashPayment(lang: AppLanguage) {
+        val viewModel = renderCashPayment(lang)
+        captureViewToPng("03_cash_payment_${lang.code}_light_393dp.png")
+
+        val credit = composeTestRule.onNodeWithTag("convert_to_credit_sale_button").assertIsDisplayed()
+        assertEquals(credit.getUnclippedBoundsInRoot(), credit.getBoundsInRoot())
+        val received = "\u2066100.00 ₪\u2069"
+        val due = "\u206676.00 ₪\u2069"
+        val formula = "$received - $due"
+        val node = composeTestRule.onNode(hasText(formula)).performScrollTo().assertIsDisplayed()
+        val results = mutableListOf<TextLayoutResult>()
+        node.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(results) }
+        val layout = results.single()
+        assertEquals(1, layout.lineCount)
+        val minus = layout.getBoundingBox(formula.indexOf('-'))
+        assertTrue("Tender must precede minus", layout.getBoundingBox(formula.indexOf("100.00")).right <= minus.left)
+        assertTrue("Due must follow minus", minus.right <= layout.getBoundingBox(formula.indexOf("76.00")).left)
+        // Compose reports the full row width for the paragraph, even when the line fits its node.
+        assertTrue("Cash formula must fit", layout.getLineRight(0) - layout.getLineLeft(0) <= layout.size.width)
+        assertFalse(layout.didOverflowHeight)
+        assertFalse(layout.isLineEllipsized(0))
+        assertEquals(node.getUnclippedBoundsInRoot(), node.getBoundsInRoot())
+        assertEquals(
+            listOf(lang.tr(
+                "المبلغ المقبوض $received ناقص المبلغ المطلوب $due",
+                "Cash received $received minus amount due $due"
+            )),
+            node.fetchSemanticsNode().config[SemanticsProperties.ContentDescription]
+        )
+        val amount = composeTestRule.onNodeWithTag("payment_change_due_text")
+        amount.assertTextContains("\u206624.00 ₪\u2069")
+
+        composeTestRule.runOnIdle { viewModel.updateCashInputText("50.00") }
+        composeTestRule.onNode(hasText("\u2069 - \u2066", substring = true)).assertDoesNotExist()
+        composeTestRule.onNode(hasText(lang.tr("ناقص", "Short"))).assertExists()
+        amount.assertTextContains("\u206626.00 ₪\u2069")
+        composeTestRule.onNodeWithTag("complete_sale_button").assertIsNotEnabled()
     }
 
     @Test
@@ -305,6 +423,11 @@ class NativeVisualEvidenceTest {
 
         captureViewToPng("05_compact_catalog_360dp_font1_5_stress.png")
 
+        val names = mutableListOf<TextLayoutResult>()
+        composeTestRule.onNodeWithTag("catalog_name_p_olive_oil", useUnmergedTree = true)
+            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(names) }
+        assertFalse("Show the complete product name", names.single().hasVisualOverflow)
+
         // 1. CTA bounds assertion: CTA button must be strictly within viewport [0, 780dp]
         val ctaBounds = composeTestRule.onNodeWithTag("review_invoice_button").getBoundsInRoot()
         assertTrue("1.5x font: CTA top must be within viewport", ctaBounds.top >= 0.dp)
@@ -367,6 +490,11 @@ class NativeVisualEvidenceTest {
 
         captureViewToPng("07_compact_catalog_360dp_font2_stress.png")
 
+        val names = mutableListOf<TextLayoutResult>()
+        composeTestRule.onNodeWithTag("catalog_name_p_olive_oil", useUnmergedTree = true)
+            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(names) }
+        assertFalse("Show the complete product name", names.single().hasVisualOverflow)
+
         // 1. CTA bounds assertion: CTA button must be strictly within viewport [0, 780dp]
         val ctaBounds = composeTestRule.onNodeWithTag("review_invoice_button").getBoundsInRoot()
         assertTrue("2.0x font: CTA top must be within viewport", ctaBounds.top >= 0.dp)
@@ -406,13 +534,10 @@ class NativeVisualEvidenceTest {
                     state = state.copy(isDarkTheme = true, language = AppLanguage.EN),
                     onStartNewSale = {},
                     onOpenScanner = {},
-                    onOpenPrinter = {},
                     onOpenCustomItem = {},
                     onReviewBasket = {},
                     onOpenInvoice = {},
                     onViewAllInvoices = {},
-                    onRestockProduct = {},
-                    onAddProductToSale = {},
                     onNavigateToCatalog = {},
                     onNavigateToCustomers = {},
                     onNavigateToSuppliers = {},
@@ -468,6 +593,7 @@ class NativeVisualEvidenceTest {
             }
         }
 
+        composeTestRule.onNode(hasText("بيع جديد"), useUnmergedTree = true).assertIsDisplayed()
         captureViewToPng("09_full_app_360dp_font2_stress.png")
 
         val ctaBounds = composeTestRule.onNodeWithTag("review_invoice_button").getBoundsInRoot()
@@ -593,44 +719,62 @@ class NativeVisualEvidenceTest {
         captureViewToPng("16_full_app_home_360dp_font2_stress.png")
         composeTestRule.onNodeWithTag("hero_new_sale_button").assertIsDisplayed()
 
-        // Explicit text bounds & overflow assertions for adaptive 2.0x Home KPI header & full date:
-        composeTestRule.onNodeWithTag("home_reports_button").assertExists()
-        // The Reports card can exceed the viewport at 2x. Scroll directly to its header action.
-        composeTestRule.onNodeWithTag("home_kpi_reports_action", useUnmergedTree = true).performScrollTo()
-        composeTestRule.onNodeWithTag("home_reports_button").assertIsDisplayed()
+        val home = composeTestRule.onNodeWithTag("home_screen_list")
+        home.performScrollToKey("today")
+        val viewport = home.getBoundsInRoot()
 
-        composeTestRule.onNodeWithTag("home_date_text", useUnmergedTree = true).assertExists()
-        composeTestRule.onNodeWithTag("home_date_text", useUnmergedTree = true).assertIsDisplayed()
-
-        val dateBounds = composeTestRule.onNodeWithTag("home_date_text", useUnmergedTree = true).getBoundsInRoot()
-        assertTrue("Date text right bound must be within 360dp screen width (was ${dateBounds.right})", dateBounds.right <= 360.dp)
-        assertTrue("Date text left bound must be non-negative (was ${dateBounds.left})", dateBounds.left >= 0.dp)
-
-        // Verify date layout has no visual overflow or clipping under 2.0x font scaling:
-        val nodeConfig = composeTestRule.onNodeWithTag("home_date_text", useUnmergedTree = true).fetchSemanticsNode().config
-        if (nodeConfig.contains(SemanticsActions.GetTextLayoutResult)) {
-            val dateLayoutResults = mutableListOf<TextLayoutResult>()
-            nodeConfig[SemanticsActions.GetTextLayoutResult].action?.invoke(dateLayoutResults)
-            if (dateLayoutResults.isNotEmpty()) {
-                val layout = dateLayoutResults[0]
-                org.junit.Assert.assertFalse(
-                    "Home date text must not have visual overflow under 2.0x font scaling",
-                    layout.hasVisualOverflow
-                )
-            }
+        fun assertFullyVisible(name: String, node: SemanticsNodeInteraction) {
+            node.assertIsDisplayed()
+            val bounds = node.getUnclippedBoundsInRoot()
+            assertEquals("$name is clipped", bounds, node.getBoundsInRoot())
+            assertTrue(
+                "$name must fit inside Home $viewport and the 360 × 780dp screen, got $bounds",
+                bounds.left >= viewport.left && bounds.top >= viewport.top &&
+                    bounds.right <= viewport.right && bounds.bottom <= viewport.bottom &&
+                    bounds.left >= 0.dp && bounds.top >= 0.dp &&
+                    bounds.right <= 360.dp && bounds.bottom <= 780.dp
+            )
         }
 
-        // Verify Reports action and KPI header title on narrow 360dp screen:
-        composeTestRule.onNodeWithTag("home_kpi_title_text", useUnmergedTree = true).assertIsDisplayed()
-        composeTestRule.onNodeWithTag("home_kpi_reports_action", useUnmergedTree = true).assertIsDisplayed()
+        fun assertFullText(name: String, node: SemanticsNodeInteraction, expected: String) {
+            assertFullyVisible(name, node)
+            val results = mutableListOf<TextLayoutResult>()
+            node.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(results) }
+            assertEquals("$name must expose its text layout", 1, results.size)
+            val layout = results.single()
+            assertEquals(name, expected, layout.layoutInput.text.text)
+            assertEquals("$name font scale", 2f, layout.layoutInput.density.fontScale, 0f)
+            assertFalse(
+                "$name overflows at ${layout.size}, " +
+                    "paragraph ${layout.multiParagraph.width} × ${layout.multiParagraph.height}, " +
+                    "lines ${layout.lineCount}, constraints ${layout.layoutInput.constraints}, " +
+                    "width ${layout.didOverflowWidth}, height ${layout.didOverflowHeight}",
+                layout.hasVisualOverflow
+            )
+            assertFalse("$name is truncated", (0 until layout.lineCount).any { layout.isLineEllipsized(it) })
+        }
 
-        val kpiTitleBounds = composeTestRule.onNodeWithTag("home_kpi_title_text", useUnmergedTree = true).getBoundsInRoot()
-        val reportsActionBounds = composeTestRule.onNodeWithTag("home_kpi_reports_action", useUnmergedTree = true).getBoundsInRoot()
+        val heading = composeTestRule.onNode(
+            hasText("اليوم") and SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading) and
+                hasAnyAncestor(hasTestTag("home_screen_list")),
+            useUnmergedTree = true
+        )
+        assertFullText("Today heading", heading, "اليوم")
+        val date = composeTestRule.onNodeWithTag("home_date_text", useUnmergedTree = true)
+        assertFullText("Home date", date, "\u2066${viewModel.uiState.value.todayDate}\u2069")
 
-        assertTrue("KPI title right bound must be within 360dp width (was ${kpiTitleBounds.right})", kpiTitleBounds.right <= 360.dp)
-        assertTrue("Reports action right bound must be within 360dp width (was ${reportsActionBounds.right})", reportsActionBounds.right <= 360.dp)
-        assertTrue("KPI title left bound must be non-negative (was ${kpiTitleBounds.left})", kpiTitleBounds.left >= 0.dp)
-        assertTrue("Reports action left bound must be non-negative (was ${reportsActionBounds.left})", reportsActionBounds.left >= 0.dp)
+        // The sales summary can put the action below the fold at 2×.
+        val reports = composeTestRule.onNodeWithTag("home_reports_button")
+        reports.performScrollTo().assertIsEnabled().assertHasClickAction()
+        assertFullyVisible("Reports button", reports)
+        val label = composeTestRule.onNode(
+            hasText("التقارير") and hasAnyAncestor(hasTestTag("home_reports_button")),
+            useUnmergedTree = true
+        )
+        assertFullText("Reports label", label, "التقارير")
+        reports.performClick()
+        composeTestRule.onNodeWithTag("financial_reports_screen").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("reports_today_sales_total").assertIsDisplayed()
     }
 
     // =========================================================================

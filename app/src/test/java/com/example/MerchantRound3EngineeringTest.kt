@@ -67,8 +67,8 @@ class MerchantRound3EngineeringTest {
 
         // Invariant: Error state and message must be surfaced
         assertTrue("Error flag must be true after failed supplier payment", viewModel.uiState.value.isSupplierActionError)
-        val errMsgAr = viewModel.uiState.value.supplierActionMessage(AppLanguage.AR)
-        val errMsgEn = viewModel.uiState.value.supplierActionMessage(AppLanguage.EN)
+        val errMsgAr = checkNotNull(viewModel.uiState.value.supplierFeedback).text(AppLanguage.AR)
+        val errMsgEn = checkNotNull(viewModel.uiState.value.supplierFeedback).text(AppLanguage.EN)
         assertTrue("Arabic error message must not be blank", errMsgAr.isNotBlank())
         assertTrue("English error message must not be blank", errMsgEn.isNotBlank())
     }

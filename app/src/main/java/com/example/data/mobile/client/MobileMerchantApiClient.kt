@@ -5,6 +5,7 @@ import com.example.model.CatalogDraft
 import com.example.data.mobile.contract.CanonicalJsonSerializer
 import com.example.data.mobile.contract.ClientUuid
 import com.example.data.mobile.contract.MoneyAmount
+import com.example.data.mobile.contract.PayloadDigest
 import com.example.data.mobile.contract.NonnegativeDecimalQuantity
 import com.example.data.mobile.contract.PositiveDecimalQuantity
 import com.example.data.mobile.contract.ServerUlid
@@ -17,6 +18,8 @@ import com.example.data.mobile.contract.StrictJsonObject
 import com.example.data.mobile.contract.StrictJsonParser
 import com.example.data.mobile.contract.StrictJsonString
 import com.example.data.mobile.contract.v2.OfflineSaleLease
+import com.example.data.mobile.readclient.BootstrapResponse
+import com.example.data.mobile.readclient.EndpointSecurity
 import com.example.data.mobile.readclient.CustomerDirectoryItem
 import com.example.data.mobile.readclient.CustomerDirectoryResponse
 import com.example.data.mobile.readclient.HttpMethod
@@ -64,25 +67,48 @@ class MobileMerchantApiClient(
         return headers
     }
 
+    // Echoes are optional on status GETs. Every supplied alias must agree with the request.
+    private fun TransportResponse.hasReceiptConflict(key: String, company: String?): Boolean =
+        headers.any { (name, value) ->
+            when (name.lowercase()) {
+                "idempotency-key", "x-idempotency-key" -> value != key
+                "company-id", "x-company-id" -> company != null && value != company
+                else -> false
+            }
+        }
+
     private fun execute(
         method: HttpMethod,
         path: String,
         body: String? = null,
         idempotencyKey: String? = null,
-        queryParams: Map<String, String> = emptyMap()
+        queryParams: Map<String, String> = emptyMap(),
+        onCreated: (() -> Unit)? = null
     ): Result<StrictJsonObject> {
         val request = TransportRequest(
             method = method,
             path = path,
             baseOrigin = baseOrigin,
             queryParams = queryParams,
-            headers = authHeaders(idempotencyKey),
+            headers = if (method == HttpMethod.GET && path.endsWith("/reports/shift-summary")) {
+                authHeaders() + ("X-Shift-Review" to "v1")
+            } else authHeaders(idempotencyKey),
             body = body
         )
         return try {
             val response = transport.execute(request)
+            val shiftCount = path.endsWith("/reports/shift-close")
+            val conflictingReceipt = idempotencyKey != null &&
+                (shiftCount || path.endsWith("/payments") || path.endsWith("/expenses") || path.endsWith("/customers")) &&
+                response.hasReceiptConflict(idempotencyKey, extractCompanyIdFromPath(path))
             if (response.statusCode in 200..299) {
-                if (response.body.isBlank()) {
+                if (shiftCount && (response.statusCode != 200 || !isJsonMediaType(headerIgnoreCase(response.headers, "Content-Type")))) {
+                    return Result.failure(IllegalStateException("Unexpected cash count response"))
+                }
+                if (conflictingReceipt) {
+                    return Result.failure(IllegalStateException("Receipt acknowledgement mismatch"))
+                }
+                val parsed = if (response.body.isBlank()) {
                     Result.success(StrictJsonObject(emptyMap()))
                 } else {
                     val root = StrictJsonParser.parse(response.body)
@@ -92,9 +118,11 @@ class MobileMerchantApiClient(
                         Result.success(StrictJsonObject(mapOf("data" to root)))
                     }
                 }
+                if (response.statusCode == 201) onCreated?.invoke()
+                parsed
             } else {
                 val requestCompanyId = extractCompanyIdFromPath(path)
-                val rejection = parseAuthoritativeRejection(
+                val rejection = if (conflictingReceipt) null else parseAuthoritativeRejection(
                     response = response,
                     requestCompanyId = requestCompanyId,
                     requestIdempotencyKey = idempotencyKey
@@ -304,31 +332,45 @@ class MobileMerchantApiClient(
         }
     }
 
-    fun createProduct(
-        companyId: ServerUlid,
-        nameAr: String,
-        nameEn: String,
-        barcode: String,
-        priceIls: BigDecimal,
-        costIls: BigDecimal?,
-        unitId: ServerUlid?
-    ): Result<StrictJsonObject> {
-        val path = "/api/mobile/v1/companies/${companyId.value}/products"
-        val payload = buildString {
-            append("{")
-            append("\"name_ar\":\"").append(escapeJson(nameAr)).append("\",")
-            append("\"name_en\":\"").append(escapeJson(nameEn)).append("\",")
-            append("\"barcode\":\"").append(escapeJson(barcode)).append("\",")
-            append("\"price_ils\":\"").append(priceIls.setScale(2, RoundingMode.HALF_UP).toPlainString()).append("\"")
-            if (costIls != null) {
-                append(",\"cost_ils\":\"").append(costIls.setScale(2, RoundingMode.HALF_UP).toPlainString()).append("\"")
-            }
-            if (unitId != null) {
-                append(",\"base_unit_id\":\"").append(unitId.value).append("\"")
-            }
-            append("}")
+    internal class ProductCreationRejected : RuntimeException("Product creation was rejected.")
+
+    internal fun createProduct(companyId: ServerUlid, body: String, key: String, recovering: Boolean = false): Result<StrictJsonObject> {
+        val path = EndpointSecurity.productsPath(companyId)
+        if (!recovering) return execute(HttpMethod.POST, path, body = body, idempotencyKey = key)
+
+        // Ordinary validation errors (including replies from older servers) cannot resolve a lost reply.
+        val response = try {
+            transport.execute(TransportRequest(HttpMethod.POST, path, baseOrigin,
+                headers = authHeaders(key) + ("X-Product-Create-Recovery" to "v1"), body = body))
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            return Result.failure(IllegalStateException("Product creation unconfirmed", e))
         }
-        return execute(HttpMethod.POST, path, body = payload, idempotencyKey = UUID.randomUUID().toString())
+        if (response.statusCode == 200 || response.statusCode == 201) {
+            return runCatching {
+                check(!response.hasReceiptConflict(key, companyId.value)) { "Receipt acknowledgement mismatch" }
+                StrictJsonParser.parseObject(response.body)
+            }
+        }
+        val verified = response.statusCode == 422 &&
+            response.headers.entries.singleOrNull { it.key.equals("Idempotency-Key", true) }?.value == key &&
+            !response.hasReceiptConflict(key, companyId.value) &&
+            isJsonMediaType(headerIgnoreCase(response.headers, "Content-Type")) &&
+            runCatching {
+                val root = StrictJsonParser.parseObject(response.body)
+                val error = ReadClientErrorResponse.fromStrictJson(root)
+                error.code == "PRODUCT_CREATE_REJECTED" && error.message == "Product creation was rejected." &&
+                    "conflict_evidence" !in root.require("error").asObject().properties &&
+                    error.details == StrictJsonObject(mapOf(
+                        "version" to StrictJsonString("v1"),
+                        "command_type" to StrictJsonString("product_create"),
+                        "status" to StrictJsonString("rejected"),
+                        "company_id" to StrictJsonString(companyId.value),
+                        "idempotency_key" to StrictJsonString(key),
+                        "request_sha256" to StrictJsonString(PayloadDigest.fromUtf8String(body).hexString)
+                    ))
+            }.getOrDefault(false)
+        return Result.failure(if (verified) ProductCreationRejected() else IllegalStateException("Product creation unconfirmed"))
     }
 
     fun changeSalePrice(
@@ -422,24 +464,8 @@ class MobileMerchantApiClient(
         val params = mutableMapOf("limit" to limit.coerceIn(1, 100).toString())
         if (cursor != null) params["cursor"] = cursor
         if (search != null && search.isNotBlank()) params["search"] = search.trim()
-        val request = TransportRequest(
-            method = HttpMethod.GET,
-            path = path,
-            baseOrigin = baseOrigin,
-            queryParams = params,
-            headers = authHeaders()
-        )
-        return try {
-            val response = transport.execute(request)
-            if (response.statusCode in 200..299) {
-                val obj = StrictJsonParser.parseObject(response.body)
-                Result.success(CustomerDirectoryResponse.fromStrictJson(obj))
-            } else {
-                Result.failure(HttpTransportException(HttpTransportException.CATEGORY_SERVER_ERROR, parseErrorMessage(response.body, response.statusCode)))
-            }
-        } catch (e: Exception) {
-            Result.failure(e)
-        }
+        return execute(HttpMethod.GET, path, queryParams = params)
+            .mapCatching { CustomerDirectoryResponse.fromStrictJson(it) }
     }
 
     fun getCustomer(companyId: ServerUlid, customerId: ServerUlid): Result<StrictJsonObject> {
@@ -453,7 +479,8 @@ class MobileMerchantApiClient(
         phone: String?,
         creditLimit: BigDecimal?,
         address: String? = null,
-        idempotencyKey: String? = null
+        idempotencyKey: String? = null,
+        includeCreditLimit: Boolean = creditLimit != null
     ): Result<StrictJsonObject> {
         val path = "/api/mobile/v1/companies/${companyId.value}/customers"
         val payload = buildString {
@@ -466,8 +493,8 @@ class MobileMerchantApiClient(
                 append(",\"address_ar\":\"").append(escapeJson(address)).append("\"")
             }
             if (creditLimit != null) {
-                append(",\"credit_limit\":\"").append(creditLimit.setScale(2, RoundingMode.HALF_UP).toPlainString()).append("\"")
-            }
+                append(",\"credit_limit\":\"").append(creditLimit.toPlainString()).append("\"")
+            } else if (includeCreditLimit) append(",\"credit_limit\":null")
             append("}")
         }
         val key = idempotencyKey ?: UUID.randomUUID().toString()
@@ -859,7 +886,8 @@ class MobileMerchantApiClient(
         amount: BigDecimal,
         categoryId: ServerUlid,
         description: String,
-        idempotencyKey: String? = null
+        idempotencyKey: String? = null,
+        onCreated: (() -> Unit)? = null
     ): Result<StrictJsonObject> {
         val path = "/api/mobile/v1/companies/${companyId.value}/expenses"
         val payload = buildString {
@@ -871,7 +899,7 @@ class MobileMerchantApiClient(
             append("}")
         }
         val key = idempotencyKey ?: UUID.randomUUID().toString()
-        return execute(HttpMethod.POST, path, body = payload, idempotencyKey = key)
+        return execute(HttpMethod.POST, path, body = payload, idempotencyKey = key, onCreated = onCreated)
     }
 
     // -------------------------------------------------------------------------
@@ -901,12 +929,13 @@ class MobileMerchantApiClient(
             val response = transport.execute(request)
             when (response.statusCode) {
                 200 -> {
+                    check(!response.hasReceiptConflict(idempotencyKey, companyId.value)) { "Receipt status header mismatch" }
                     val obj = StrictJsonParser.parseObject(response.body)
                     ReceiptStatusResult.Found(obj)
                 }
                 404 -> {
                     val rejection = parseAuthoritativeRejection(response, companyId.value, idempotencyKey)
-                    if (rejection?.code == "NOT_FOUND") {
+                    if (rejection?.code == "NOT_FOUND" && !response.hasReceiptConflict(idempotencyKey, companyId.value)) {
                         ReceiptStatusResult.NotFound
                     } else {
                         ReceiptStatusResult.Error(
@@ -922,12 +951,18 @@ class MobileMerchantApiClient(
                     }
                 }
                 else -> {
+                    val denial = if (response.statusCode == 403 && !response.hasReceiptConflict(idempotencyKey, companyId.value)) {
+                        parseAuthoritativeRejection(response, companyId.value, idempotencyKey)
+                    } else null
                     val errorMsg = parseErrorMessage(response.body, response.statusCode)
                     ReceiptStatusResult.Error(
                         HttpTransportException(
                             category = HttpTransportException.CATEGORY_SERVER_ERROR,
                             message = errorMsg,
-                            httpStatusCode = response.statusCode
+                            httpStatusCode = response.statusCode,
+                            authoritativeErrorCode = denial?.code,
+                            companyId = denial?.companyId,
+                            idempotencyKey = denial?.idempotencyKey
                         )
                     )
                 }
@@ -946,32 +981,26 @@ class MobileMerchantApiClient(
         return execute(HttpMethod.GET, path)
     }
 
-    fun closeShift(
+    internal fun closeShift(
         companyId: ServerUlid,
-        countedCash: BigDecimal,
-        idempotencyKey: String = UUID.randomUUID().toString(),
-        cashAccountId: ServerUlid? = null,
-        notes: String? = null,
-        currencyMinorUnits: Int = 2
+        idempotencyKey: String,
+        request: StrictJsonObject
     ): Result<StrictJsonObject> {
         val path = "/api/mobile/v1/companies/${companyId.value}/reports/shift-close"
-        if (countedCash.signum() < 0) {
-            return Result.failure(IllegalArgumentException("Counted physical cash must be non-negative"))
-        }
-        if (countedCash.scale() > currencyMinorUnits) {
-            return Result.failure(IllegalArgumentException("Counted physical cash precision (${countedCash.scale()}) exceeds currency minor units ($currencyMinorUnits)"))
-        }
-        val jsonMap = mutableMapOf<String, StrictJsonElement>(
-            "counted_cash" to StrictJsonString(countedCash.toPlainString())
-        )
-        if (cashAccountId != null) {
-            jsonMap["cash_account_id"] = StrictJsonString(cashAccountId.value)
-        }
-        if (!notes.isNullOrBlank()) {
-            jsonMap["notes"] = StrictJsonString(notes.trim())
-        }
-        val payload = CanonicalJsonSerializer.serialize(StrictJsonObject(jsonMap))
-        return execute(HttpMethod.POST, path, body = payload, idempotencyKey = idempotencyKey)
+        val body = CanonicalJsonSerializer.serialize(request)
+        require(body.toByteArray(Charsets.UTF_8).size <= 65_536)
+        return execute(HttpMethod.POST, path, body = body, idempotencyKey = idempotencyKey)
+    }
+
+    // Read through the guarded merchant transport without changing the workspace or renewing a session.
+    internal fun readQuotationBootstrap(companyId: ServerUlid): BootstrapResponse {
+        val response = transport.execute(TransportRequest(
+            method = HttpMethod.GET, path = EndpointSecurity.bootstrapPath(companyId),
+            baseOrigin = baseOrigin, headers = authHeaders()
+        ))
+        check(response.statusCode == 200)
+        return BootstrapResponse.fromStrictJson(StrictJsonParser.parseObject(response.body))
+            .also { check(it.companyId == companyId) }
     }
 
     fun getBusinessSettings(companyId: ServerUlid): Result<StrictJsonObject> {

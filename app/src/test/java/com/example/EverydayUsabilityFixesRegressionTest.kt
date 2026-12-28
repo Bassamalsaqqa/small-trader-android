@@ -1,5 +1,6 @@
 package com.example
 
+import com.example.data.PartyPage
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -7,9 +8,17 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.performTextReplacement
+import com.example.data.CustomerSupplierDirectoryWireTest.RecordingTransport
+import com.example.data.mobile.readclient.HttpMethod
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.junit4.StateRestorationTester
+import com.example.data.mobile.outbox.InMemoryMerchantCommandStore
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
@@ -23,6 +32,7 @@ import com.example.data.ProductionTraderRepository
 import com.example.data.TraderRepository
 import com.example.data.mobile.client.MobileMerchantApiClient
 import com.example.data.mobile.contract.ClientUuid
+import com.example.data.mobile.contract.StrictJsonParser
 import com.example.data.mobile.contract.ServerUlid
 import com.example.data.mobile.merchantread.CustomerStatementAging
 import com.example.data.mobile.merchantread.CustomerStatementCurrencySummary
@@ -49,6 +59,7 @@ import com.example.model.TraderScreen
 import com.example.model.UserRole
 import com.example.model.UserSession
 import com.example.ui.navigation.MerchantAction
+import com.example.ui.navigation.canOpen
 import com.example.ui.screens.CashPaymentScreen
 import com.example.ui.screens.CustomerDetailScreen
 import com.example.ui.screens.CustomerPickerModalSheet
@@ -124,34 +135,34 @@ class EverydayUsabilityFixesRegressionTest {
             )
         }
 
-        override suspend fun searchCustomers(query: String): Result<List<Customer>> {
+        override suspend fun searchCustomers(query: String, cursor: String?): Result<PartyPage<Customer>> {
             val custom = searchCustomersHandler
-            if (custom != null) return custom(query)
+            if (custom != null) return custom(query).map { PartyPage(it) }
             val all = delegate.getCustomers() + extraCustomers
             val cleanPhoneQ = query.replace("-", "").replace(" ", "")
-            return Result.success(
+            return Result.success(PartyPage(
                 all.filter { c ->
                     c.nameAr.contains(query, ignoreCase = true) ||
                         c.nameEn.contains(query, ignoreCase = true) ||
                         (c.code?.contains(query, ignoreCase = true) == true) ||
                         (cleanPhoneQ.isNotBlank() && (c.phone?.replace("-", "")?.contains(cleanPhoneQ) == true))
                 }
-            )
+            ))
         }
 
-        override suspend fun searchSuppliers(query: String): Result<List<Supplier>> {
+        override suspend fun searchSuppliers(query: String): Result<PartyPage<Supplier>> {
             val custom = searchSuppliersHandler
-            if (custom != null) return custom(query)
+            if (custom != null) return custom(query).map { PartyPage(it) }
             val all = delegate.getSuppliers() + extraSuppliers
             val cleanPhoneQ = query.replace("-", "").replace(" ", "")
-            return Result.success(
+            return Result.success(PartyPage(
                 all.filter { s ->
                     s.nameAr.contains(query, ignoreCase = true) ||
                         s.nameEn.contains(query, ignoreCase = true) ||
                         (s.code?.contains(query, ignoreCase = true) == true) ||
                         (cleanPhoneQ.isNotBlank() && (s.phone?.replace("-", "")?.contains(cleanPhoneQ) == true))
                 }
-            )
+            ))
         }
 
         override suspend fun getCustomerDetail(customerId: String): Result<Customer> {
@@ -415,6 +426,7 @@ class EverydayUsabilityFixesRegressionTest {
                 actorId = actorId,
                 deviceId = deviceId,
                 authScopeProvider = scopeProvider,
+                permissions = setOf("customers.view", "sales.statement.view"),
                 merchantReadClient = readClient,
                 ioDispatcher = dispatcher
             )
@@ -613,7 +625,7 @@ class EverydayUsabilityFixesRegressionTest {
             saleCurrencyMinorUnits = 3
         )
         val jodState = TraderUiState(
-            currentSession = productionSession(),
+            currentSession = productionSession(permissions = setOf("sales.invoice.create", "sales.invoice.post", "money.receipt.create", "money.receipt.allocate") + "customers.view"),
             businessInfo = BusinessInfo(defaultCurrency = "JOD", defaultCurrencyMinorUnits = 3),
             customers = listOf(jodCustomer),
             selectedCustomerId = jodCustomer.id,
@@ -639,8 +651,8 @@ class EverydayUsabilityFixesRegressionTest {
         }
 
         // Tender field uses JOD instead of ILS
-        composeTestRule.onNodeWithText("Tender Amount (JOD)").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Tender Amount (ILS)").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Cash received (JOD)").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Cash received (ILS)").assertDoesNotExist()
         // Bill chips use JOD instead of ₪
         composeTestRule.onAllNodesWithText("JOD").apply {
             assertTrue("Bill denomination chips must render JOD currency tag", fetchSemanticsNodes().isNotEmpty())
@@ -708,6 +720,343 @@ class EverydayUsabilityFixesRegressionTest {
     // 5. Unauthorized Quick Collect & Quick Pay Gating (UI + ViewModel)
     // -------------------------------------------------------------------------
     @Test
+    fun shortcutsRequireBothTheActionAndItsDestination() {
+        val manage = setOf("vendors.manage", "customers.manage", "money.receipt.create")
+        val view = setOf("vendors.view", "customers.view")
+        val session = mutableStateOf(productionSession(permissions = manage))
+        val actions = mutableListOf<MerchantAction>()
+        composeTestRule.setContent {
+            SmallTraderTheme {
+                QuickActionSheet(TraderUiState(currentSession = session.value), {}, { actions.add(it) })
+            }
+        }
+        for (grants in listOf(manage, view, emptySet())) {
+            composeTestRule.runOnIdle { session.value = productionSession(permissions = grants) }
+            if ("customers.manage" in grants) {
+                composeTestRule.onNodeWithTag("quick_customer").performScrollTo().assertIsDisplayed()
+            } else composeTestRule.onNodeWithTag("quick_customer").assertDoesNotExist()
+            for (tag in listOf("quick_supplier", "quick_collect")) {
+                composeTestRule.onNodeWithTag(tag).assertDoesNotExist()
+            }
+        }
+        composeTestRule.runOnIdle { session.value = productionSession(permissions = manage + view) }
+        composeTestRule.onNodeWithTag("quick_supplier").performScrollTo().performClick()
+        composeTestRule.runOnIdle { assertEquals(listOf(MerchantAction.SUPPLIER), actions) }
+
+        val vm = TraderViewModel(ControllableLiveRepo())
+        vm.switchUserSession(productionSession(permissions = manage))
+        val before = vm.uiState.value.currentScreen
+        for (action in listOf(MerchantAction.SUPPLIER, MerchantAction.COLLECT)) {
+            assertFalse(action.canOpen(vm.uiState.value.currentSession))
+            vm.openMerchantAction(action)
+            assertEquals(before, vm.uiState.value.currentScreen)
+            assertNull(vm.uiState.value.pendingAction)
+            assertFalse(vm.uiState.value.isAddCustomerDialogOpen)
+        }
+    }
+
+    @Test
+    fun createOnlyCustomerFormSavesFromHomeWithoutDirectoryOrHistory() {
+        val repo = ControllableLiveRepo()
+        val vm = TraderViewModel(repo)
+        vm.switchUserSession(productionSession(permissions = setOf("customers.manage")))
+        vm.setLanguage(AppLanguage.EN)
+        val before = vm.uiState.value
+        val existing = repo.getCustomers().first()
+        composeTestRule.setContent { SmallTraderApp(vm) }
+        composeTestRule.onNodeWithTag("nav_quick_add").performClick()
+        composeTestRule.onNodeWithTag("quick_collect").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("quick_customer").performScrollTo().performClick()
+        composeTestRule.onNodeWithTag("new_customer_name_input").performTextInput("New standalone customer")
+        composeTestRule.runOnIdle {
+            assertEquals(before.currentScreen, vm.uiState.value.currentScreen)
+            assertFalse(vm.uiState.value.isQuickActionOpen)
+        }
+        composeTestRule.onNodeWithTag("confirm_add_customer_button").performClick()
+        composeTestRule.waitUntil(5_000) {
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            !vm.uiState.value.isAddCustomerDialogOpen
+        }
+        composeTestRule.runOnIdle {
+            assertEquals(1, repo.getCustomers().count { it.nameEn == "New standalone customer" })
+            assertTrue(before.draftCustomerCreateOperationId != vm.uiState.value.draftCustomerCreateOperationId)
+            vm.navigateTo(TraderScreen.CUSTOMERS)
+            vm.loadScreen(TraderScreen.CUSTOMERS)
+            vm.searchCustomers("New")
+            vm.selectCustomerForDetail(existing)
+            vm.loadCustomerStatement(existing.id)
+            vm.loadCustomerSettlementTargets(existing.id)
+            assertFalse(vm.updateCustomer(existing.id, "Changed", "", ""))
+            val after = vm.uiState.value
+            assertEquals(before.currentScreen, after.currentScreen)
+            assertEquals(before.screenHistory, after.screenHistory)
+            assertTrue(after.customers.isEmpty() && after.customerTransactions.isEmpty())
+            assertNull(after.readStatus[TraderScreen.CUSTOMERS])
+            assertEquals("", after.customerSearchQuery)
+            assertNull(after.customerSearchResults)
+            assertNull(after.selectedCustomerForDetail)
+            assertNull(after.selectedCustomerStatement)
+            assertTrue(after.customerSettlementTargets.isEmpty())
+            assertEquals("", vm.formatCustomerStatementText(existing))
+        }
+        composeTestRule.onNodeWithTag("nav_quick_add").performClick()
+        composeTestRule.onNodeWithTag("quick_customer").performScrollTo().performClick()
+        composeTestRule.onNodeWithText("New standalone customer").assertDoesNotExist()
+    }
+
+    @Test
+    fun uncertainCustomerCreateLocksOriginalFieldsAndRetriesSameRequest() {
+        verifyCustomerRetry(uncertain = true)
+    }
+
+    @Test
+    fun rejectedCustomerCreateKeepsEditableFieldsAndSendsCorrectionWithFreshKey() {
+        verifyCustomerRetry(uncertain = false)
+    }
+
+    @Test
+    fun customerSavedDuringRecreationOpensBlankNextTime() {
+        val demo = OfflineDemoTraderRepository()
+        val pending = CompletableDeferred<Unit>()
+        val repo = object : TraderRepository by demo {
+            override suspend fun createCustomer(
+                name: String, phone: String, address: String, operationId: String
+            ): Result<Customer> {
+                pending.await()
+                return demo.createCustomer(name, phone, address, operationId)
+            }
+        }
+        val vm = TraderViewModel(repo)
+        vm.switchUserSession(productionSession(permissions = setOf("customers.manage")))
+        vm.openMerchantAction(MerchantAction.CUSTOMER)
+        val form = vm.uiState.value.customerCreateFormId
+        val restoration = StateRestorationTester(composeTestRule)
+        restoration.setContent { SmallTraderApp(vm) }
+        val name = composeTestRule.onNodeWithTag("new_customer_name_input")
+        val phone = composeTestRule.onNodeWithTag("new_customer_phone_input")
+        val address = composeTestRule.onNodeWithTag("new_customer_address_input")
+        val save = composeTestRule.onNodeWithTag("confirm_add_customer_button")
+        name.performScrollTo().performTextInput("Previous customer")
+        phone.performScrollTo().performTextInput("0599000111")
+        address.performScrollTo().performTextInput("Previous address")
+        save.performClick()
+        try {
+            restoration.emulateSavedInstanceStateRestore()
+            name.assertIsNotEnabled().assertTextContains("Previous customer")
+            save.assertIsNotEnabled()
+        } finally {
+            pending.complete(Unit)
+        }
+        composeTestRule.waitUntil(7_000) {
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            !vm.uiState.value.isActionBusy
+        }
+        name.assertDoesNotExist()
+        composeTestRule.runOnIdle {
+            assertTrue(form != vm.uiState.value.customerCreateFormId)
+            vm.openMerchantAction(MerchantAction.CUSTOMER)
+        }
+        name.assertTextContains("")
+        phone.assertTextContains("")
+        address.assertTextContains("")
+        save.assertIsNotEnabled()
+    }
+
+    @Test
+    fun restoredPendingCustomerRejectionKeepsAllFieldsForCorrection() {
+        verifyCustomerRetry(uncertain = false, restored = true)
+    }
+
+    @Test
+    fun staleEditorRetiresFailedKeyBeforeCorrectedSubmission() {
+        verifyCustomerRetry(uncertain = false, stale = true)
+    }
+
+    private fun verifyCustomerRetry(uncertain: Boolean, restored: Boolean = false, stale: Boolean = false) {
+        val transport = RecordingTransport()
+        val rejection = TransportResponse(422, body = """{"error":{"code":"VALIDATION_FAILED","message":"Invalid name"}}""")
+        transport.responseQueue.add(if (uncertain) TransportResponse(201, body = """{"id":"invalid"}""") else rejection)
+        val store = InMemoryMerchantCommandStore()
+        val company = ServerUlid.parse("01JCV8X9M2NQW3TYZ4R5S6789A")
+        val actor = ServerUlid.parse("01JCV8X9M2NQW3TYZ4R5S6789B")
+        val device = ClientUuid.parse("550e8400-e29b-41d4-a716-446655440000")
+        if (restored) {
+            // PENDING survived process death before the first POST. A 422 can still be definitive.
+            val id = store.getDraftOperationId(company.value, actor.value, device.value, "customer_create")
+            val bytes = """{"address_ar":"Shop","credit_limit":"1000.00","name_ar":"Original","phone":"0599000111"}""".toByteArray()
+            val digest = java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+            store.recordPendingCommand(company.value, id, actor.value, device.value, "customer_create",
+                "custcreate-$id", "sha256:$digest", bytes)
+        }
+        val repo = ProductionTraderRepository.forTesting(
+            MobileMerchantApiClient(transport, "https://api.example.com") { "sample_test_token_for_customer_creation" },
+            company, actor, device, commandStore = store, permissions = setOf("customers.manage")
+        )
+        val vm = TraderViewModel(repo, initialLanguage = AppLanguage.EN)
+        vm.openMerchantAction(MerchantAction.CUSTOMER)
+        val original = vm.uiState.value.draftCustomerCreateOperationId
+        composeTestRule.setContent { SmallTraderApp(vm) }
+        val name = composeTestRule.onNodeWithTag("new_customer_name_input")
+        val phone = composeTestRule.onNodeWithTag("new_customer_phone_input")
+        val address = composeTestRule.onNodeWithTag("new_customer_address_input")
+        val save = composeTestRule.onNodeWithTag("confirm_add_customer_button")
+        fun submit() {
+            save.performClick()
+            composeTestRule.waitUntil(7_000) {
+                org.robolectric.shadows.ShadowLooper.idleMainLooper()
+                !vm.uiState.value.isActionBusy
+            }
+            composeTestRule.waitForIdle()
+        }
+        val form = vm.uiState.value.customerCreateFormId
+        if (restored) {
+            name.assertIsNotEnabled().assertTextContains("Original")
+            phone.assertIsNotEnabled().assertTextContains("0599000111")
+            address.assertIsNotEnabled().assertTextContains("Shop")
+        } else {
+            name.performScrollTo().performTextInput("  Original  ")
+            phone.performScrollTo().performTextInput("0599000111")
+            address.performScrollTo().performTextInput("Shop")
+        }
+        if (stale) {
+            // The command failed after this editor opened, before it received that result.
+            assertTrue(runBlocking { repo.createCustomer("Earlier", "", "", original) }.isFailure)
+            assertEquals(original, vm.uiState.value.draftCustomerCreateOperationId)
+        }
+        submit()
+        if (stale) assertEquals(1, transport.requests.size)
+        val after = vm.uiState.value
+        assertTrue(after.isAddCustomerDialogOpen)
+        assertEquals(uncertain, after.isCustomerCreateRecovering)
+        assertEquals(uncertain, original == after.draftCustomerCreateOperationId)
+        assertEquals(repo.getDraftOperationId("customer_create"), after.draftCustomerCreateOperationId)
+        phone.assertTextContains("0599000111")
+        address.assertTextContains("Shop")
+        if (uncertain) {
+            name.assertIsNotEnabled().assertTextContains("Original")
+            phone.assertIsNotEnabled()
+            address.assertIsNotEnabled()
+            // A later 422 cannot disprove an earlier commit.
+            transport.responseQueue.add(rejection)
+            submit()
+            assertTrue(vm.uiState.value.isCustomerCreateRecovering)
+            assertEquals(original, vm.uiState.value.draftCustomerCreateOperationId)
+            name.assertIsNotEnabled()
+        } else {
+            assertEquals(form, after.customerCreateFormId)
+            name.assertIsEnabled().assertTextContains(if (restored) "Original" else "  Original  ")
+            phone.assertIsEnabled()
+            composeTestRule.onNodeWithText("Phone number (optional)", useUnmergedTree = true).assertExists()
+            address.assertIsEnabled()
+            val count = transport.requests.size
+            assertTrue(runBlocking { repo.createCustomer("Original", "0599000111", "Shop", original) }.isFailure)
+            assertEquals(count, transport.requests.size)
+            name.performScrollTo().performTextReplacement("Corrected")
+            if (restored) {
+                phone.performScrollTo().performTextReplacement("")
+                composeTestRule.runOnIdle { vm.openAddCustomerDialog(false) }
+                name.assertDoesNotExist()
+                composeTestRule.runOnIdle { vm.openAddCustomerDialog(true) }
+                name.assertTextContains("Corrected")
+                phone.assertTextContains("")
+                address.assertTextContains("Shop")
+            }
+        }
+        transport.responseQueue.add(TransportResponse(201, body = """{"id":"01JCV8X9M2NQW3TYZ4R5S6789Z"}"""))
+        submit()
+        assertFalse(vm.uiState.value.isAddCustomerDialogOpen)
+        assertFalse(repo.isDraftRecovering("customer_create"))
+        val posts = transport.requests.filter { it.method == HttpMethod.POST }
+        assertEquals(if (uncertain) 3 else 2, posts.size)
+        assertEquals("custcreate-$original", posts.first().headers["Idempotency-Key"])
+        assertEquals("custcreate-${after.draftCustomerCreateOperationId}", posts.last().headers["Idempotency-Key"])
+        if (uncertain) {
+            assertEquals(1, posts.map { it.body }.distinct().size)
+            assertEquals(1, posts.map { it.headers["Idempotency-Key"] }.distinct().size)
+        } else {
+            assertTrue(posts.last().body.orEmpty().contains("Corrected"))
+            if (restored) assertFalse("phone" in StrictJsonParser.parseObject(posts.last().body.orEmpty()).properties)
+        }
+    }
+
+    @Test
+    fun confirmedCustomerDenialGivesGuidanceAndBlocksOnlyCreation() {
+        val transport = RecordingTransport()
+        val company = ServerUlid.parse("01JCV8X9M2NQW3TYZ4R5S6789A")
+        val repo = ProductionTraderRepository.forTesting(
+            MobileMerchantApiClient(transport, "https://api.example.com") { "sample_test_token_for_customer_creation" },
+            company, ServerUlid.parse("01JCV8X9M2NQW3TYZ4R5S6789B"),
+            ClientUuid.parse("550e8400-e29b-41d4-a716-446655440000"),
+            permissions = setOf("customers.manage", "customers.view")
+        )
+        val vm = TraderViewModel(repo, initialLanguage = AppLanguage.EN)
+        vm.openAddCustomerDialog(true)
+        composeTestRule.setContent { SmallTraderApp(vm) }
+        transport.responseQueue.add(TransportResponse(403, body = """{"error":{"code":"FORBIDDEN","message":"Denied"}}"""))
+        composeTestRule.onNodeWithTag("new_customer_name_input").performScrollTo().performTextInput("Rejected")
+        composeTestRule.onNodeWithTag("confirm_add_customer_button").performClick()
+        composeTestRule.waitUntil(7_000) {
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            vm.uiState.value.customerCreationDenied && !vm.uiState.value.isActionBusy
+        }
+        composeTestRule.onNodeWithText("Customer creation permission required").assertExists()
+        composeTestRule.onNodeWithText("Close").performClick()
+        composeTestRule.runOnIdle {
+            vm.openMerchantAction(MerchantAction.CUSTOMER)
+            vm.openAddCustomerDialog(true)
+            assertFalse(vm.uiState.value.isAddCustomerDialogOpen)
+            assertTrue(vm.uiState.value.currentSession.canReadCustomers())
+            vm.setQuickActionOpen(true)
+        }
+        composeTestRule.onNodeWithTag("quick_customer").assertDoesNotExist()
+        assertTrue(runBlocking { repo.createCustomer("Again", "", "").isFailure })
+        assertEquals(1, transport.requests.size)
+        val row = """{"id":"01JMBCST000000000000000001","code":null,"phone":null,"name":"Authorized","is_walk_in":false}"""
+        transport.responseQueue.add(TransportResponse(200, body =
+            """{"company_id":"${company.value}","generated_at":"2026-11-22T10:00:00Z","customers":[$row],"has_more":false,"next_cursor":null}"""))
+        runBlocking { repo.refreshCustomers().getOrThrow() }
+        assertEquals("Authorized", repo.getCustomers().single().nameEn)
+    }
+
+    @Test
+    fun losingCreatePermissionClosesFormAndBlocksDirectOpenAndSubmit() {
+        val repo = ControllableLiveRepo()
+        val vm = TraderViewModel(repo)
+        vm.switchUserSession(productionSession(permissions = setOf("customers.manage")))
+        vm.openMerchantAction(MerchantAction.CUSTOMER)
+        assertTrue(vm.uiState.value.isAddCustomerDialogOpen)
+        for (grants in listOf(emptySet(), setOf("customers.view"))) {
+            vm.switchUserSession(productionSession(permissions = grants))
+            assertFalse(MerchantAction.CUSTOMER.canOpen(vm.uiState.value.currentSession))
+            vm.openMerchantAction(MerchantAction.CUSTOMER)
+            vm.openAddCustomerDialog(true)
+            assertFalse(vm.uiState.value.isAddCustomerDialogOpen)
+            var result: Boolean? = null
+            vm.createCustomer("Forbidden", "", "") { result = it }
+            assertEquals(false, result)
+            assertFalse(repo.getCustomers().any { it.nameEn == "Forbidden" })
+        }
+    }
+
+    @Test
+    fun quickSheetOpensThePermittedCreationActionDirectlyInArabic() {
+        val state = TraderUiState(
+            currentSession = productionSession(permissions = setOf("customers.manage", "customers.view")),
+            language = AppLanguage.AR
+        )
+        val actions = mutableListOf<MerchantAction>()
+        composeTestRule.setContent {
+            SmallTraderTheme(isRtl = true) {
+                QuickActionSheet(state, onDismiss = {}, onAction = { actions.add(it) })
+            }
+        }
+        composeTestRule.onNodeWithTag("quick_sale").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("quick_supplier").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("quick_customer").assertIsDisplayed().performClick()
+        composeTestRule.runOnIdle { assertEquals(listOf(MerchantAction.CUSTOMER), actions) }
+    }
+
+    @Test
     fun testQuickCollectAndPay_policyGating_hidesUnauthorizedButtonsAndBlocksVmActions() {
         val cashierNoReceiptOrPay = productionSession(
             role = UserRole.CASHIER,
@@ -738,6 +1087,8 @@ class EverydayUsabilityFixesRegressionTest {
             }
         }
         composeTestRule.onNodeWithTag("quick_sale").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("quick_customer").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("quick_product").assertDoesNotExist()
         composeTestRule.onNodeWithTag("quick_collect").assertDoesNotExist()
         composeTestRule.onNodeWithTag("quick_pay").assertDoesNotExist()
 
@@ -797,6 +1148,10 @@ class EverydayUsabilityFixesRegressionTest {
         }
         composeTestRule.onNodeWithTag("quick_collect_${debtor.id}").assertDoesNotExist()
         composeTestRule.onNodeWithTag("collect_payment_button").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("customer_new_sale_button").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("customer_detail_balance_value").assertExists()
+        composeTestRule.onNodeWithTag("customer_statement_loading").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("share_customer_statement_button").assertDoesNotExist()
     }
 
     // -------------------------------------------------------------------------
@@ -977,6 +1332,50 @@ class EverydayUsabilityFixesRegressionTest {
     // 7. Customer Statement & Product History Error/Retry, 403 Scope Safety, and Generation Isolation
     // -------------------------------------------------------------------------
     @Test
+    fun losingStatementGrantKeepsTheDirectoryAndRejectsLateSuccess() = runTest {
+        Dispatchers.setMain(StandardTestDispatcher(testScheduler))
+        try {
+            val customer = Customer("01JCV8X9M2NQW3TYZ4R5S6789C", "الأمل", "Amal")
+            val repo = ControllableLiveRepo()
+            var calls = 0
+            val reply = CompletableDeferred<Unit>()
+            repo.customerStatementHandler = {
+                calls++
+                kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { reply.await() }
+                Result.success(CustomerStatementResponse(ServerUlid.parse(it), "Amal", null, null, emptyMap()))
+            }
+            val vm = TraderViewModel(repo)
+            val directory = productionSession(permissions = setOf("customers.view"))
+            vm.switchUserSession(directory)
+            vm.selectCustomerForDetail(customer)
+            vm.loadCustomerStatement(customer.id)
+            advanceUntilIdle()
+            assertEquals(0, calls)
+            assertEquals(customer.id, vm.uiState.value.selectedCustomerForDetail?.id)
+            assertFalse(vm.uiState.value.isLoadingCustomerStatement)
+            assertTrue(vm.formatCustomerStatementText(customer).isBlank())
+            vm.switchUserSession(productionSession(permissions = setOf("customers.view", "sales.statement.view")))
+            advanceUntilIdle()
+            assertEquals(1, calls)
+            vm.switchUserSession(directory)
+            reply.complete(Unit)
+            advanceUntilIdle()
+            assertEquals(1, calls)
+            assertNull(vm.uiState.value.selectedCustomerStatement)
+            assertFalse(vm.uiState.value.isLoadingCustomerStatement)
+            assertTrue(vm.formatCustomerStatementText(customer).isBlank())
+            vm.switchUserSession(productionSession(permissions = setOf("sales.statement.view")))
+            vm.selectCustomerForDetail(customer)
+            advanceUntilIdle()
+            assertNull(vm.uiState.value.selectedCustomerForDetail)
+            assertTrue(vm.formatCustomerStatementText(customer).isBlank())
+            assertEquals(1, calls)
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
     fun testDetailStatementAndStockHistory_403ForbiddenSafeError_networkRetry_andStaleGenerationIsolation() = runTest {
         val dispatcher = StandardTestDispatcher(testScheduler)
         Dispatchers.setMain(dispatcher)
@@ -1002,8 +1401,15 @@ class EverydayUsabilityFixesRegressionTest {
                     """{"error":{"code":"FORBIDDEN","message":"secret internal sql trace diagnostic"}}"""
                 )
             )
-            // 2) Customer A detail GET fails 403 too (selectCustomerForDetail launches both)
+            // A statement denial alone keeps the directory and its safe statement error visible.
+            transport.responses.addLast(TransportResponse(200, emptyMap(),
+                """{"id":"${custAId.value}","name":"Cust A","currency":"ILS","balance":"10.00"}"""))
+            // 2) Reopen with both reads denied. Directory denial clears the entire selection.
             transport.responses.addLast(TransportResponse(403, emptyMap(), """{}"""))
+            transport.responses.addLast(TransportResponse(403, emptyMap(), """{}"""))
+            // The detail denial withdraws directory access. A fresh list permits reopening.
+            transport.responses.addLast(TransportResponse(200, emptyMap(),
+                """{"company_id":"${companyId.value}","generated_at":"2026-11-22T10:00:00Z","customers":[{"id":"${custAId.value}","name":"Cust A","code":null,"phone":null,"is_walk_in":false}],"has_more":false,"next_cursor":null}"""))
             // 3) Retry Customer A statement -> 200 OK
             transport.responses.addLast(
                 TransportResponse(
@@ -1012,6 +1418,8 @@ class EverydayUsabilityFixesRegressionTest {
                     """{"customer_id":"${custAId.value}","customer_name":"Cust A","from_date":null,"to_date":null,"currencies":{"ILS":{"currency":"ILS","opening_balance":"0.00","closing_balance":"55.00","total_debits":"55.00","total_credits":"0.00","entries":[{"date":"2026-11-18","type":"invoice","number":"INV-1","reference":null,"description":"Sale","debit":"55.00","credit":"0.00","balance":"55.00"}],"aging":{"current":"55.00","days_1_30":"0.00","days_31_60":"0.00","days_61_90":"0.00","days_90_plus":"0.00","total":"55.00"}}}}"""
                 )
             )
+            transport.responses.addLast(TransportResponse(200, emptyMap(),
+                """{"id":"${custAId.value}","name":"Cust A","currency":"ILS","balance":"10.00"}"""))
             // 4) Product history 403 Forbidden -> must NOT invalidate scope or leak secret text
             transport.responses.addLast(
                 TransportResponse(
@@ -1028,6 +1436,7 @@ class EverydayUsabilityFixesRegressionTest {
                 actorId = actorId,
                 deviceId = deviceId,
                 authScopeProvider = { scope },
+                permissions = setOf("customers.view", "sales.statement.view"),
                 merchantReadClient = MerchantReadClient(
                     transport = transport,
                     baseOrigin = "https://api.example.com",
@@ -1038,7 +1447,9 @@ class EverydayUsabilityFixesRegressionTest {
 
             val vm = TraderViewModel(wireRepo)
             advanceUntilIdle()
-            vm.switchUserSession(productionSession())
+            vm.switchUserSession(productionSession().copy(
+                id = actorId.value, permissions = productionSession().permissions.orEmpty() + "sales.statement.view"
+            ))
 
             val custA = Customer(id = custAId.value, nameAr = "زبون أ", nameEn = "Cust A", balanceExact = BigDecimal("55.00"))
             vm.selectCustomerForDetail(custA)
@@ -1049,13 +1460,23 @@ class EverydayUsabilityFixesRegressionTest {
             assertNotNull(vm.uiState.value.customerStatementError)
             assertFalse(vm.uiState.value.customerStatementError.orEmpty().contains("secret internal sql trace diagnostic"))
             assertNull(vm.uiState.value.selectedCustomerStatement)
+            assertEquals(custA.id, vm.uiState.value.selectedCustomerForDetail?.id)
 
-            // Retry loads statement cleanly
-            vm.loadCustomerStatement(custA.id)
+            vm.selectCustomerForDetail(custA)
+            advanceUntilIdle()
+            assertFalse(vm.uiState.value.isScopeInvalidated)
+            assertNull(vm.uiState.value.selectedCustomerStatement)
+            assertNull(vm.uiState.value.selectedCustomerForDetail)
+            vm.selectCustomerForDetail(custA)
+            assertNull(vm.uiState.value.selectedCustomerForDetail)
+            wireRepo.refreshCustomers().getOrThrow()
+            advanceUntilIdle()
+            vm.selectCustomerForDetail(wireRepo.getCustomers().single())
             advanceUntilIdle()
             assertFalse(vm.uiState.value.isLoadingCustomerStatement)
             assertNull(vm.uiState.value.customerStatementError)
             assertNotNull(vm.uiState.value.selectedCustomerStatement)
+            assertEquals(custA.id, vm.uiState.value.selectedCustomerStatement?.customerId)
 
             // Product stock history 403 Forbidden check
             val prod = Product(
@@ -1085,7 +1506,7 @@ class EverydayUsabilityFixesRegressionTest {
             raceRepo.customerStatementHandler = { cid -> if (cid == custAId.value) slowA.await() else fastB.await() }
             val raceVm = TraderViewModel(raceRepo)
             advanceUntilIdle()
-            raceVm.switchUserSession(productionSession())
+            raceVm.switchUserSession(productionSession(permissions = setOf("customers.view", "sales.statement.view")))
 
             raceVm.selectCustomerForDetail(custA)
             val custB = Customer(id = custBId.value, nameAr = "زبون ب", nameEn = "Cust B", balanceExact = BigDecimal("20.00"))
@@ -1133,7 +1554,7 @@ class EverydayUsabilityFixesRegressionTest {
             balanceExact = BigDecimal("100.00")
         )
         val errState = TraderUiState(
-            currentSession = productionSession(),
+            currentSession = productionSession(permissions = setOf("customers.view", "sales.statement.view")),
             customers = listOf(cust),
             selectedCustomerForDetail = cust,
             customerStatementError = "تعذر الاتصال بالخادم أثناء تحميل كشف حساب الزبون | Network error while loading customer statement",

@@ -56,7 +56,7 @@ class OkHttpTransportLoopbackServerTest {
 
     @Test
     fun bootstrapCurrencyMetadataReachesRealTransportAndStrictParser() {
-        val fixture = generateSequence(java.io.File(System.getProperty("user.dir"))) { it.parentFile }
+        val fixture = generateSequence(java.io.File(checkNotNull(System.getProperty("user.dir")))) { it.parentFile }
             .map { java.io.File(it, "docs/integration/mobile-v1/fixtures/golden-bootstrap.json") }
             .first { it.isFile }.readText()
             .replace("01JCV8X9M2NQW3TYZ4R5S6789A", validCompanyUlid.value)
@@ -168,6 +168,34 @@ class OkHttpTransportLoopbackServerTest {
         val response = transport.execute(req)
         assertEquals(200, response.statusCode)
         assertEquals(responseBody, response.body)
+    }
+
+    @Test
+    fun productRecoveryHeaderIsBoundToTheAuthenticatedCreationPost() {
+        val path = "/api/mobile/v1/companies/${validCompanyUlid.value}/products"
+        val transport = OkHttpTransport(baseOrigin, allowHttpLoopback = true)
+        val header = "X-Product-Create-Recovery"
+        val headers = mapOf("Authorization" to "Bearer $validToken", "Idempotency-Key" to "original", header to "v1")
+        val request = TransportRequest(HttpMethod.POST, path, baseOrigin, headers = headers, body = """{"name_ar":"زيت"}""")
+        val received = java.util.concurrent.atomic.AtomicInteger()
+        server!!.createContext(path) { exchange ->
+            received.incrementAndGet()
+            assertEquals("v1", exchange.requestHeaders.getFirst(header))
+            assertEquals("original", exchange.requestHeaders.getFirst("Idempotency-Key"))
+            assertEquals(request.body, exchange.requestBody.readBytes().decodeToString())
+            exchange.sendResponseHeaders(422, -1)
+            exchange.close()
+        }
+        for (invalid in listOf(request.copy(headers = headers - "Idempotency-Key"),
+            request.copy(headers = headers - "Authorization"), request.copy(headers = headers + (header to "v2")),
+            request.copy(headers = headers + (header.lowercase() to "v1")), request.copy(body = null),
+            request.copy(method = HttpMethod.GET, body = null), request.copy(path = path.replace("/products", "/customers")),
+            request.copy(path = "$path?search=/products"), request.copy(queryParams = mapOf("search" to "Oil")))) {
+            val error = assertThrows(HttpTransportException::class.java) { transport.execute(invalid) }
+            assertEquals(HttpTransportException.CATEGORY_SECURITY_VIOLATION, error.category)
+        }
+        assertEquals(422, transport.execute(request).statusCode)
+        assertEquals(1, received.get())
     }
 
     @Test

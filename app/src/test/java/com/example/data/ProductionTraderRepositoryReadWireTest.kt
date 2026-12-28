@@ -2,18 +2,23 @@ package com.example.data
 
 import com.example.data.mobile.client.MobileMerchantApiClient
 import com.example.data.mobile.contract.ClientUuid
+import com.example.data.mobile.contract.PayloadDigest
 import com.example.data.mobile.contract.ServerUlid
 import com.example.data.mobile.contract.StrictJsonObject
 import com.example.data.mobile.merchantread.MerchantReadClient
 import com.example.data.mobile.merchantread.MerchantReadResult
 import com.example.data.mobile.merchantread.MerchantReadTokenProvider
 import com.example.data.mobile.merchantread.SalesInvoicesQuery
+import com.example.data.mobile.outbox.CommandStatus
 import com.example.data.mobile.outbox.InMemoryMerchantCommandStore
 import com.example.data.mobile.readclient.HttpMethod
 import com.example.data.mobile.readclient.ReadClientTransport
 import com.example.data.mobile.readclient.TransportRequest
 import com.example.data.mobile.readclient.TransportResponse
+import com.example.data.mobile.readclient.http.HttpTransportException
+import com.example.model.AppLanguage
 import com.example.model.BasketItem
+import com.example.model.ExpenseCategory
 import com.example.model.InvoiceRecord
 import com.example.model.Product
 import com.example.model.ProductCategory
@@ -22,10 +27,17 @@ import com.example.data.mobile.contract.StrictJsonParser
 import com.example.data.mobile.contract.StrictJsonNull
 import androidx.lifecycle.viewModelScope
 import com.example.model.TraderScreen
+import com.example.model.WesternFormatters
+import com.example.viewmodel.CatalogEntry
 import com.example.viewmodel.MissingProductEditStatus
 import com.example.viewmodel.ReadStatus
 import com.example.viewmodel.TraderViewModel
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
@@ -40,6 +52,8 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.math.BigDecimal
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 /**
  * Pure Wire DTO Contract and Repository Integration Tests for ProductionTraderRepository Live Reads.
@@ -82,7 +96,9 @@ class ProductionTraderRepositoryReadWireTest {
         transport: ReadClientTransport,
         generation: Long = 1L,
         editPermissions: Set<String>? = null,
-        dispatcher: kotlinx.coroutines.CoroutineDispatcher = Dispatchers.IO
+        dispatcher: kotlinx.coroutines.CoroutineDispatcher = Dispatchers.IO,
+        commands: InMemoryMerchantCommandStore = InMemoryMerchantCommandStore(),
+        units: List<com.example.data.mobile.readclient.BootstrapUnit> = emptyList()
     ): Pair<ProductionTraderRepository, MerchantReadClient> {
         val tokenProvider = MerchantReadTokenProvider { reqComp, reqGen ->
             if (reqComp == companyId && (reqGen == null || reqGen == generation)) validToken else null
@@ -115,6 +131,8 @@ class ProductionTraderRepositoryReadWireTest {
                 )
             },
             ioDispatcher = dispatcher,
+            commandStore = commands,
+            bootstrapUnits = units,
             permissions = editPermissions ?: setOf("pos.sale", "purchases.manage", "purchasing.purchase.create",
                 "purchasing.purchase.post", "purchasing.purchase.view", "purchasing.cost.view", "money.expense.view", "money.expense.manage", "reports.financial.view"),
             merchantReadClient = readClient
@@ -124,6 +142,42 @@ class ProductionTraderRepositoryReadWireTest {
     }
 
     // ------------------------------------------------------------------------
+    @Test
+    fun lateCustomerRefreshKeepsWalkInDetailAndRedaction() = checkLateCustomerPage(search = false)
+
+    @Test
+    fun lateCustomerSearchKeepsWalkInDetailAndRedaction() = checkLateCustomerPage(search = true)
+
+    private fun checkLateCustomerPage(search: Boolean) = runBlocking {
+        val wire = ExpenseWire()
+        val (repo, _) = createRepository(wire)
+        val id = customerId.value
+        try {
+            wire.response = TransportResponse(200, body = """{"id":"$id","name":"Cash","balance":"12.34"}""")
+            assertEquals(BigDecimal("12.34"), repo.getCustomerDetail(id).getOrThrow().balanceExact)
+            wire.response = TransportResponse(200, body = """
+                {"company_id":"${companyId.value}","generated_at":"2026-12-01T10:00:00Z","has_more":false,
+                 "next_cursor":null,"customers":[{"id":"$id","name":"Cash","code":null,"is_walk_in":false}]}
+            """.trimIndent())
+            val result = wire.delayed({
+                if (search) repo.searchCustomers("Cash").getOrThrow().rows.single()
+                else {
+                    repo.refreshCustomers().getOrThrow()
+                    repo.getCustomers().single()
+                }
+            }) {
+                wire.response = TransportResponse(200, body = """{"id":"$id","name":"Cash","is_walk_in":true,"balance":null}""")
+                assertTrue(repo.getCustomerDetail(id).getOrThrow().isWalkIn)
+            }
+            assertTrue(result.isWalkIn)
+            assertNull(result.balanceExact)
+            assertTrue(repo.getCustomers().single().isWalkIn)
+            assertNull(repo.getCustomers().single().balanceExact)
+        } finally {
+            repo.close()
+        }
+    }
+
     @Test
     fun confirmedPriceRejectsCacheDriftAndPreservesExactWireValues() = runBlocking {
         val transport = QueueMockTransport()
@@ -163,6 +217,123 @@ class ProductionTraderRepositoryReadWireTest {
         assertEquals(firstKey, request.headers.getValue("Idempotency-Key"))
         assertEquals(HttpMethod.PUT, request.method)
         assertEquals("""{"sale_price_change":{"previous":"10.123400","price":"12.00","unit_id":"${actorId.value}"}}""", request.body)
+    }
+
+    @Test
+    fun creationReusesReviewedPayloadAcrossRestartWithoutInventingStockOrUnitIdentity() = runBlocking {
+        val wire = QueueMockTransport()
+        val store = InMemoryMerchantCommandStore()
+        val kg = com.example.data.mobile.readclient.BootstrapUnit(actorId, "kg", "Kilogram", "kg", true, 3)
+        val box = com.example.data.mobile.readclient.BootstrapUnit(customerId, "box", "Box", null, false, 0)
+        val grants = setOf("inventory.product.manage", "inventory.cost.view")
+        fun open(generation: Long, permissions: Set<String> = grants) = createRepository(
+            wire, generation, permissions, commands = store, units = listOf(kg, box)
+        ).first
+        val draft = CatalogCreation("زيت", "Oil", "001234", box.id, BigDecimal("19.90"), BigDecimal("8.75"))
+        val first = open(1L)
+        try {
+            assertTrue(runCatching { first.createCatalogProduct(draft.copy(price = BigDecimal("1.234"))) }.isFailure)
+            assertTrue(runCatching { first.createCatalogProduct(draft.copy(unitId = productId)) }.isFailure)
+            assertTrue(wire.requests.isEmpty())
+            wire.defaultResponse = TransportResponse(201, body = """{"price_ils":"19.90","name":"Oil"}""")
+            assertTrue(runCatching { first.createCatalogProduct(draft) }.isFailure)
+            assertTrue(first.getProducts().isEmpty())
+            val fields = StrictJsonParser.parseObject(wire.requests.single().body!!).properties
+            assertEquals(box.id.value, fields.getValue("base_unit_id").asString())
+            assertEquals("001234", fields.getValue("barcode").asString())
+            assertEquals("19.90", fields.getValue("price_ils").asString())
+            assertFalse(fields.containsKey("stock_count"))
+        } finally { first.close() }
+        val restricted = open(2L, grants - "inventory.cost.view")
+        try {
+            assertTrue(runCatching { restricted.pendingCatalogCreation() }.isFailure)
+            assertTrue(runCatching { restricted.createCatalogProduct(draft) }.isFailure)
+            assertTrue(runCatching { restricted.createCatalogProduct(draft.copy(cost = null)) }.isFailure)
+            assertEquals(1, wire.requests.size)
+        } finally { restricted.close() }
+        // The original unit has since been retired. Only the original command may be retried.
+        val next = createRepository(wire, 3L, grants, commands = store, units = listOf(kg)).first
+        try {
+            val restored = checkNotNull(next.pendingCatalogCreation())
+            assertEquals(draft.copy(pendingKey = wire.requests.single().headers.getValue("Idempotency-Key")), restored)
+            assertTrue(runCatching { next.createCatalogProduct(restored.copy(nameAr = "مختلف")) }.isFailure)
+            assertEquals(1, wire.requests.size)
+            val receipt = TransportResponse(201, body =
+                """{"id":"${productId.value}","name":"Oil","sku":"M-32","price_ils":"19.90","stock_count":"0.0000"}""")
+            val conflicts = listOf(
+                mapOf("Idempotency-Key" to "wrong"),
+                mapOf("Company-Id" to actorId.value),
+                mapOf("Idempotency-Key" to checkNotNull(restored.pendingKey), "x-idempotency-key" to "wrong"),
+                mapOf("Company-Id" to companyId.value, "X-Company-Id" to actorId.value)
+            )
+            for (status in listOf(200, 201)) for (headers in conflicts) {
+                wire.responseQueue += receipt.copy(statusCode = status, headers = headers)
+                assertTrue(runCatching { next.createCatalogProduct(restored) }.isFailure)
+                assertEquals(restored, next.pendingCatalogCreation())
+            }
+            // A legacy success without optional receipt headers is still supported.
+            wire.responseQueue += receipt
+            wire.defaultResponse = TransportResponse(503, body = "{}")
+            val created = next.createCatalogProduct(restored)
+            assertEquals(productId, created.id)
+            assertFalse(created.inCatalog)
+            assertTrue(next.getProducts().isEmpty())
+            val requests = wire.requests.filter { it.method == HttpMethod.POST }
+            assertEquals(2 + 2 * conflicts.size, requests.size)
+            assertNull(requests.first().headers["X-Product-Create-Recovery"])
+            for (retry in requests.drop(1)) {
+                assertEquals(restored.pendingKey, retry.headers["Idempotency-Key"])
+                assertEquals(requests.first().body, retry.body)
+                assertEquals("v1", retry.headers["X-Product-Create-Recovery"])
+            }
+            assertNull(next.pendingCatalogCreation())
+            assertTrue(runCatching { next.createCatalogProduct(restored) }.isFailure)
+            assertEquals(requests.size, wire.requests.count { it.method == HttpMethod.POST })
+        } finally { next.close() }
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun verifiedProductCorrectionBelongsOnlyToTheSubmittingForm() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val wire = QueueMockTransport()
+        val unit = com.example.data.mobile.readclient.BootstrapUnit(actorId, "kg", "Kilogram", "kg", true, 3)
+        val (repo, _) = createRepository(wire, editPermissions = setOf("inventory.product.manage"),
+            dispatcher = dispatcher, units = listOf(unit))
+        Dispatchers.setMain(dispatcher)
+        val vm = TraderViewModel(repo)
+        try {
+            wire.defaultResponse = TransportResponse(503, body = "{}")
+            val original = CatalogCreation("زيت", "Oil", "001234", unit.id, BigDecimal("19.90"), null)
+            assertTrue(runCatching { repo.createCatalogProduct(original) }.isFailure)
+            vm.openCustomItemDialog(true)
+            val pending = checkNotNull(vm.pendingCatalogCreation())
+            val key = checkNotNull(pending.pendingKey)
+            val hash = PayloadDigest.fromUtf8String(checkNotNull(wire.requests.single().body)).hexString
+            wire.defaultResponse = TransportResponse(422, mapOf("Idempotency-Key" to key), """
+                {"error":{"code":"PRODUCT_CREATE_REJECTED","message":"Product creation was rejected.","details":{
+                 "version":"v1","command_type":"product_create","status":"rejected","company_id":"${companyId.value}",
+                 "idempotency_key":"$key","request_sha256":"$hash"}}}
+            """.trimIndent())
+            vm.createCatalogProduct(pending)
+            advanceUntilIdle()
+            assertTrue(vm.catalogForm.failure.value?.rejected == true)
+            assertEquals(CatalogEntry(original), vm.catalogForm.entry)
+            assertNull(vm.pendingCatalogCreation())
+            vm.createCatalogProduct(original.copy(barcode = "001235"))
+            advanceUntilIdle()
+            assertEquals(3, wire.requests.size)
+            assertTrue(wire.requests.last().headers.getValue("Idempotency-Key") != key)
+            assertNull(wire.requests.last().headers["X-Product-Create-Recovery"])
+            vm.switchUserSession(vm.uiState.value.currentSession.copy(permissions = emptySet()))
+            assertFalse(vm.uiState.value.isCustomItemDialogOpen)
+            assertEquals(CatalogEntry(), vm.catalogForm.entry)
+            assertNull(vm.catalogForm.failure.value)
+        } finally {
+            vm.viewModelScope.cancel()
+            repo.close()
+            Dispatchers.resetMain()
+        }
     }
 
     @Test
@@ -209,6 +380,195 @@ class ProductionTraderRepositoryReadWireTest {
         assertEquals(3, writes.size)
         assertTrue(writes.all { it.headers["Idempotency-Key"] == key && it.body == first.body })
         assertNull(repo.findProductById(productId.value))
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun reportDenialHidesCompletedCountAndClosesDialogWithoutDiscardingPendingCount() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val wire = QueueMockTransport()
+        val today = WesternFormatters.currentDate()
+        val summary = TransportResponse(200, body = """
+            {"company_id":"${companyId.value}","shift_date":"$today","currency":"ILS","currency_minor_units":2,
+             "approved_cash_account_id":"01JMB000000000000000000004","opening_float":null,"cash_sales":"0.00","cash_collections":"0.00","cash_disbursements":"0.00",
+             "operating_expenses":"0.00","expected_cash":null,"sales_count":0}
+        """.trimIndent())
+        val denied = TransportResponse(403, body = """{"error":{"code":"FORBIDDEN","message":"Denied"}}""")
+        val (repo, _) = createRepository(wire, dispatcher = dispatcher)
+        Dispatchers.setMain(dispatcher)
+        try {
+            val available = TransportResponse(200, body = summary.body.replace("\"expected_cash\":null", "\"expected_cash\":\"10.00\""))
+            wire.responseQueue += available
+            repo.refreshShiftSummary().getOrThrow()
+            wire.responseQueue += TransportResponse(200, body = """
+                {"id":"${productId.value}","shift_closure_id":"${productId.value}","shift_date":"$today","currency":"ILS","currency_minor_units":2,
+                 "success":true,"observation_recorded":true,"is_shift_closed":false,"closed_at":"${today}T10:00:00Z",
+                 "expected_cash":"10.00","counted_cash":"12.00","variance":"2.00","variance_status":"OVERAGE"}
+            """.trimIndent())
+            wire.responseQueue += available
+            val completed = repo.closeShift(BigDecimal("12.00"), commandId = "saved-count").getOrThrow()
+            wire.defaultResponse = TransportResponse(503, body = "{}")
+            assertTrue(repo.closeShift(BigDecimal("13.00"), commandId = "pending-count").isFailure)
+            val pending = checkNotNull(repo.getActiveDraftRecord("shift_close"))
+            val vm = TraderViewModel(repo)
+            try {
+                val screen = TraderScreen.FINANCIAL_REPORTS
+                vm.navigateTo(screen)
+                advanceUntilIdle()
+                for (denyTreasury in listOf(false, true)) {
+                    assertEquals(completed, vm.uiState.value.shiftCloseSuccessSnapshot)
+                    vm.openShiftCloseDialog(true)
+                    assertEquals("13.00", vm.uiState.value.shiftCloseCountedCashInput)
+                    wire.responseQueue += denied // Home has its own grant.
+                    if (denyTreasury) wire.responseQueue += summary
+                    wire.responseQueue += denied
+                    vm.loadScreen(screen, retry = true)
+                    advanceUntilIdle()
+                    val hidden = vm.uiState.value
+                    assertTrue(hidden.reportAccessDenied)
+                    assertEquals(ReadStatus.FAILED, hidden.readStatus[screen])
+                    assertFalse(hidden.isShiftCloseDialogOpen)
+                    assertNull(hidden.liveShiftSummary)
+                    assertNull(hidden.liveTreasurySummary)
+                    assertNull(hidden.shiftCloseSuccessSnapshot)
+                    assertNull(repo.getLatestCompletedShiftClose())
+                    assertNull(hidden.activeShiftCloseDraft)
+                    assertTrue(hidden.shiftCloseCountedCashInput.isEmpty())
+                    vm.openShiftCloseDialog(true)
+                    assertFalse(vm.uiState.value.isShiftCloseDialogOpen)
+                    assertEquals(pending, repo.getActiveDraftRecord("shift_close"))
+                    wire.responseQueue += summary
+                    assertNull(checkNotNull(repo.refreshShiftSummary().getOrThrow()).expectedCash)
+                    advanceUntilIdle()
+                    assertFalse(vm.uiState.value.reportAccessDenied)
+                    assertTrue(vm.uiState.value.isShiftCloseRecovering)
+                    assertEquals(completed, vm.uiState.value.shiftCloseSuccessSnapshot)
+                }
+            } finally { vm.viewModelScope.cancel() }
+        } finally {
+            repo.close()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    fun unreadableForbiddenReportResponsesStillRevokeAccess() = runBlocking {
+        val transport = object : ReadClientTransport {
+            override fun execute(request: TransportRequest): TransportResponse {
+                throw HttpTransportException(HttpTransportException.CATEGORY_NETWORK_IO, "Unreadable", 403)
+            }
+        }
+        val (repo, _) = createRepository(transport)
+        try {
+            assertTrue(repo.refreshShiftSummary().exceptionOrNull() is SecurityException)
+            assertTrue(repo.refreshTreasuryReport().exceptionOrNull() is SecurityException)
+            assertTrue(repo.reportAccess.value.denied)
+        } finally { repo.close() }
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun reportsRequestTheirOwnFreshDataOnlyForAuthorizedSessions() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val screen = TraderScreen.FINANCIAL_REPORTS
+        Dispatchers.setMain(dispatcher)
+        try {
+            for (allowed in listOf(false, true)) {
+                val wire = QueueMockTransport()
+                val permissions = if (allowed) setOf("reports.financial.view") else setOf("money.cash.view")
+                val (repo, _) = createRepository(wire, editPermissions = permissions, dispatcher = dispatcher)
+                val vm = TraderViewModel(repo)
+                try {
+                    wire.defaultResponse = TransportResponse(503, body = "{}")
+                    vm.navigateTo(screen)
+                    vm.loadScreen(screen)
+                    vm.loadScreen(screen)
+                    advanceUntilIdle()
+                    if (!allowed) {
+                        assertTrue(wire.requests.isEmpty())
+                        continue
+                    }
+                    val paths = listOf("/home", "/reports/shift-summary", "/reports/treasury")
+                    assertEquals(ReadStatus.FAILED, vm.uiState.value.readStatus[screen])
+                    assertEquals(3, wire.requests.size)
+                    assertTrue(paths.all { path -> wire.requests.count { it.path.endsWith(path) } == 1 })
+                    vm.loadScreen(screen, retry = true)
+                    advanceUntilIdle()
+                    assertEquals(6, wire.requests.size)
+                    assertTrue(wire.requests.all { it.method == HttpMethod.GET })
+                    for (request in wire.requests) {
+                        val expected = if (request.path.endsWith("/reports/shift-summary")) "v1" else null
+                        assertEquals(expected, request.headers["X-Shift-Review"])
+                    }
+                } finally {
+                    repo.close()
+                }
+            }
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun historyLoadsOnEntryAndRetriesWithoutEverReadingForARestrictedCashier() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val screen = TraderScreen.INVOICES_HISTORY
+        Dispatchers.setMain(dispatcher)
+        try {
+            for (allowed in listOf(false, true)) {
+                val wire = QueueMockTransport()
+                val permissions = if (allowed) setOf("sales.invoice.view") else setOf("sales.invoice.create")
+                val (repo, _) = createRepository(wire, editPermissions = permissions, dispatcher = dispatcher)
+                val vm = TraderViewModel(repo)
+                try {
+                    vm.navigateTo(screen)
+                    wire.defaultResponse = TransportResponse(503, body = "{}")
+                    vm.loadScreen(screen)
+                    vm.loadScreen(screen)
+                    advanceUntilIdle()
+                    if (!allowed) {
+                        vm.loadScreen(screen, retry = true)
+                        vm.loadMoreInvoices()
+                        advanceUntilIdle()
+                        assertTrue(wire.requests.isEmpty())
+                        assertTrue(vm.uiState.value.invoices.isEmpty())
+                        continue
+                    }
+                    assertEquals(ReadStatus.FAILED, vm.uiState.value.readStatus[screen])
+                    assertEquals(1, wire.requests.size)
+                    wire.defaultResponse = TransportResponse(200, body = """
+                        {"company_id":"${companyId.value}","count":1,"has_more":false,"next_cursor":null,
+                         "invoices":[{"id":"01JCV8X9M2NQW3TYZ4R5S6789E","invoice_number":"INV-2026-0001",
+                         "status":"posted","customer_id":"${customerId.value}","customer_name":"Customer",
+                         "date":"2026-12-20","subtotal":"10.00","discount":"0.00","tax":"1.60",
+                         "total":"11.60","paid":"11.60","remaining":"0.00","currency":"ILS",
+                         "currency_minor_units":2,"payment_status":"PAID_CASH","created_at":"2026-12-20T10:47:54Z"}]}
+                    """.trimIndent())
+                    vm.loadScreen(screen, retry = true)
+                    advanceUntilIdle()
+                    val history = vm.uiState.value
+                    assertEquals(ReadStatus.READY, history.readStatus[screen])
+                    val row = history.invoices.single()
+                    assertEquals("INV-2026-0001", row.serverInvoiceNumber)
+                    assertEquals(0, BigDecimal("11.60").compareTo(row.settledPaidExact))
+                    assertEquals(2, wire.requests.size)
+                    assertTrue(wire.requests.all { it.method == HttpMethod.GET && it.path.endsWith("/sales/invoices") })
+                    vm.navigateTo(TraderScreen.HOME)
+                    vm.navigateTo(screen)
+                    wire.defaultResponse = TransportResponse(403, body = "{}")
+                    vm.loadScreen(screen)
+                    advanceUntilIdle()
+                    assertEquals(ReadStatus.FAILED, vm.uiState.value.readStatus[screen])
+                    assertEquals(3, wire.requests.size)
+                } finally {
+                    vm.viewModelScope.cancel()
+                    repo.close()
+                }
+            }
+        } finally {
+            Dispatchers.resetMain()
+        }
     }
 
     private fun editable(cost: Boolean = true) = TransportResponse(200, body = """
@@ -549,7 +909,7 @@ class ProductionTraderRepositoryReadWireTest {
         assertFalse(serverInv2.isPaidInFull)
 
         // Verify bounded paging gap status
-        assertFalse(repo.invoicesHasMoreGapFlow.value)
+        assertFalse(repo.invoicesHasMoreFlow.value)
     }
 
     // ------------------------------------------------------------------------
@@ -600,7 +960,6 @@ class ProductionTraderRepositoryReadWireTest {
         assertTrue(result.exceptionOrNull()?.toString() ?: "Expected success", result.isSuccess)
         // has_more and next_cursor are surfaced faithfully
         assertTrue(repo.invoicesHasMoreFlow.value)
-        assertTrue(repo.invoicesHasMoreGapFlow.value)
         assertEquals(nextCursorToken, repo.invoicesNextCursorFlow.value)
 
         // Ensure request did not invent offset or page parameter
@@ -688,6 +1047,22 @@ class ProductionTraderRepositoryReadWireTest {
     // 4. On-Demand Customer Statement (Zero N+1 Full Directory Queries)
     // ------------------------------------------------------------------------
     @Test
+    fun statementNeedsBothReadGrantsBeforeTransport() = runBlocking {
+        for (grants in listOf(emptySet(), setOf("customers.view"), setOf("sales.statement.view"),
+            setOf("customers.view", "customers.statement.view", "sales.document.share", "sales.document.pdf"))) {
+            val transport = QueueMockTransport()
+            val (repo, _) = createRepository(transport, editPermissions = grants)
+            try {
+                val customer = com.example.model.Customer(customerId.value, "الأمل", "Amal")
+                assertTrue(repo.getCustomerStatement(customer.id).exceptionOrNull() is SecurityException)
+                assertTrue(transport.requests.isEmpty())
+            } finally {
+                repo.close()
+            }
+        }
+    }
+
+    @Test
     fun testOnDemandCustomerStatement_RealGetWithoutNPlusOneFullCatalog() = runBlocking {
         val transport = QueueMockTransport()
         transport.responseQueue.add(
@@ -744,7 +1119,7 @@ class ProductionTraderRepositoryReadWireTest {
             )
         )
 
-        val (repo, _) = createRepository(transport)
+        val (repo, _) = createRepository(transport, editPermissions = setOf("customers.view", "sales.statement.view"))
 
         // Call on-demand
         val result = repo.getCustomerStatement(customerId.value, fromDate = "2026-11-01", toDate = "2026-11-18")
@@ -762,8 +1137,11 @@ class ProductionTraderRepositoryReadWireTest {
         assertEquals("2026-11-01", req.queryParams["from_date"])
         assertEquals("2026-11-18", req.queryParams["to_date"])
 
-        // Verify customerTransactionsFlow was populated truthfully
-        val txs = repo.customerTransactionsFlow.value
+        // A statement GET must never populate or replace the shift's confirmed collections.
+        assertTrue(repo.customerTransactionsFlow.value.isEmpty())
+        val txs = statement.currencies.getValue("ILS").entries.map {
+            com.example.data.mobile.merchantread.MerchantReadAdapter.toDomainCustomerTransaction(it, customerId.value, currency = "ILS")
+        }
         assertEquals(2, txs.size)
         assertEquals("فاتورة مبيعات", txs[0].typeAr)
         assertEquals(BigDecimal("500.00"), txs[0].debitExact)
@@ -1047,7 +1425,6 @@ class ProductionTraderRepositoryReadWireTest {
 
         // Exhaustion reached
         assertFalse(repo.invoicesHasMoreFlow.value)
-        assertFalse(repo.invoicesHasMoreGapFlow.value)
         assertNull(repo.invoicesNextCursorFlow.value)
 
         // Verify that the second request sent cursorPage1
@@ -1616,6 +1993,590 @@ class ProductionTraderRepositoryReadWireTest {
         assertEquals(com.example.model.InvoicePaymentStatus.PARTIAL, intermediate.paymentStatus)
     }
 
+    private class ExpenseWire : ReadClientTransport {
+        @Volatile var response = TransportResponse(403, body = "{}")
+        var postResponse: TransportResponse? = null
+        @Volatile private var pauseNext: (() -> Unit)? = null
+
+        override fun execute(request: TransportRequest): TransportResponse {
+            val captured = if (request.method == HttpMethod.POST) postResponse ?: response else response
+            val pause = pauseNext
+            pauseNext = null
+            pause?.invoke()
+            return captured
+        }
+
+        suspend fun <T> delayed(request: suspend () -> T, during: suspend () -> Unit): T = coroutineScope {
+            val started = CompletableDeferred<Unit>()
+            val release = CountDownLatch(1)
+            pauseNext = {
+                started.complete(Unit)
+                check(release.await(10, TimeUnit.SECONDS))
+            }
+            val pending = async { request() }
+            try {
+                withTimeout(5_000) { started.await() }
+                during()
+            } finally {
+                release.countDown()
+            }
+            pending.await()
+        }
+    }
+
+    private fun expenseHistory(ids: List<String>, reversed: String? = null): TransportResponse {
+        val rows = ids.joinToString(",") { id ->
+            val status = if (id == reversed) "reversed" else "posted"
+            """{"id":"$id","title":"Taxi","date":"2026-12-01","amount":"4.250000","paid_from":"cash",
+                "currency":"ILS","category_name":"نقل","status":"$status"}"""
+        }
+        return TransportResponse(200, body = """{"company_id":"${companyId.value}","shop_today":"2026-12-02","expenses":[$rows]}""")
+    }
+
+    private fun expenseCategories(id: String) = TransportResponse(200, body = """
+        {"company_id":"${companyId.value}","categories":[{"id":"$id","name_ar":"نقل","name_en":null,"code":null}]}
+    """.trimIndent())
+
+    private fun expenseReceipt(id: String, day: String? = null, postedAt: String? = null): TransportResponse {
+        val date = day?.let { "\"expense_date\":\"$it\"," }.orEmpty()
+        val timestamp = postedAt?.let { "\"$it\"" } ?: "null"
+        return TransportResponse(201, body = """
+            {"id":"$id","amount":"4.250000","category_name":"نقل","category_name_en":null,
+                ${date}"posted_at":$timestamp}
+        """.trimIndent())
+    }
+
+    private suspend fun ProductionTraderRepository.submitTaxi(operation: String) = recordExpense(
+        "Taxi", ExpenseCategory.TRANSPORT, BigDecimal("4.25"), getCurrentSession(), actorId.value, operation
+    ).getOrThrow()
+
+    private fun expenseError(status: Int, code: String) =
+        TransportResponse(status, body = """{"error":{"code":"$code","message":"Rejected"}}""")
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun reopenedExpenseChecksTheSavedKeyBeforeOfferingAnIdenticalRetry(): Unit = runBlocking {
+        Dispatchers.setMain(Dispatchers.Unconfined)
+        val wire = QueueMockTransport()
+        val commands = InMemoryMerchantCommandStore()
+        val (previous, _) = createRepository(wire, commands = commands)
+        val draft = previous.getDraftOperationId("expense")
+        try {
+            wire.defaultResponse = TransportResponse(504, body = "{}")
+            assertTrue(runCatching { previous.submitTaxi(draft) }.isFailure)
+        } finally {
+            previous.close()
+        }
+        val (repo, _) = createRepository(wire, commands = commands)
+        try {
+            val vm = TraderViewModel(repo)
+            suspend fun checkSaved() = withTimeout(5_000) {
+                vm.openAddExpenseDialog(true)
+                vm.uiState.first { !it.isActionBusy }
+            }
+            assertEquals(draft, vm.uiState.value.draftExpenseOperationId)
+            assertTrue(vm.uiState.value.expenseRecovery != null)
+            wire.responseQueue += expenseError(404, "NOT_FOUND")
+            wire.responseQueue += expenseCategories(productId.value)
+            val inactive = checkSaved()
+            assertTrue(inactive.isAddExpenseDialogOpen)
+            assertEquals(com.example.viewmodel.ExpenseRecovery.MissingCategory, inactive.expenseRecovery)
+            assertEquals(1, wire.requests.count { it.method == HttpMethod.POST })
+            wire.responseQueue += expenseError(404, "NOT_FOUND")
+            wire.responseQueue += expenseCategories(actorId.value)
+            val ready = checkSaved()
+            val retry = ready.expenseRecovery as com.example.viewmodel.ExpenseRecovery.Retry
+            assertEquals("Taxi", retry.description)
+            assertEquals(actorId.value, retry.category.id)
+            assertEquals(0, retry.amount.compareTo(BigDecimal("4.25")))
+            assertEquals(1, wire.requests.count { it.method == HttpMethod.POST })
+            wire.responseQueue += expenseError(403, "FORBIDDEN")
+            assertTrue(repo.refreshExpenses().isFailure)
+            withTimeout(5_000) { vm.uiState.first { it.expenseDenialRevision > 0 } }
+            assertFalse(vm.uiState.value.expenseRecovery is com.example.viewmodel.ExpenseRecovery.Retry)
+            assertEquals(draft, repo.getDraftOperationId("expense"))
+            wire.responseQueue += taxiStatus(draft)
+            wire.responseQueue += expenseHistory(listOf(productId.value))
+            val checked = checkSaved()
+            assertNull(checked.expenseRecovery)
+            assertFalse(checked.isAddExpenseDialogOpen)
+            assertTrue(checked.draftExpenseOperationId != draft)
+            assertEquals(1, wire.requests.count { it.method == HttpMethod.POST })
+            assertEquals(2, wire.requests.count { it.path.endsWith("/expenses/categories") })
+        } finally {
+            repo.close()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun expenseCorrectionUsesANewDurableKeyOnlyAfterConfirmedRejection(): Unit = runBlocking {
+        Dispatchers.setMain(Dispatchers.Unconfined)
+        val wire = QueueMockTransport()
+        val store = InMemoryMerchantCommandStore()
+        val (repo, _) = createRepository(wire, commands = store)
+        val vm = TraderViewModel(repo)
+        try {
+            suspend fun submit(amount: String): Boolean = withTimeout(5_000) {
+                val done = CompletableDeferred<Boolean>()
+                vm.addExpense("Taxi", ExpenseCategory.TRANSPORT, BigDecimal(amount), actorId.value) {
+                    done.complete(it)
+                }
+                val success = done.await()
+                vm.uiState.first { !it.isActionBusy }
+                success
+            }
+
+            wire.responseQueue += expenseCategories(actorId.value)
+            vm.openAddExpenseDialog(true)
+            withTimeout(5_000) { vm.uiState.first { it.expenseCategoryStatus == ReadStatus.READY } }
+            val initial = vm.uiState.value.draftExpenseOperationId
+            wire.responseQueue += expenseError(422, "VALIDATION_FAILED")
+            assertFalse(submit("9.00"))
+            val rejected = vm.uiState.value
+            assertTrue(rejected.isAddExpenseDialogOpen && rejected.isExpenseActionError)
+            assertEquals(actorId.value, rejected.serverExpenseCategories.single().id)
+            assertEquals(CommandStatus.FAILED,
+                store.findCommand(companyId.value, actorId.value, deviceId.value, "exp-$initial")?.status)
+            val correction = rejected.draftExpenseOperationId
+            assertFalse(initial == correction)
+            assertEquals(repo.getDraftOperationId("expense"), correction)
+
+            wire.responseQueue += expenseReceipt(productId.value)
+            assertTrue(submit("4.25"))
+            assertFalse(vm.uiState.value.isAddExpenseDialogOpen)
+            val posts = wire.requests.filter { it.method == HttpMethod.POST }
+            assertEquals(listOf("exp-$initial", "exp-$correction"), posts.map { it.headers["Idempotency-Key"] })
+            assertEquals("4.250000", StrictJsonParser.parseObject(posts.last().body!!).properties.getValue("amount").asString())
+        } finally {
+            vm.viewModelScope.cancel()
+            repo.close()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    fun expenseDenialAndUncertainRetryRetainTheDurableIntent() = runBlocking {
+        for (failure in listOf(expenseError(403, "FORBIDDEN"), TransportResponse(504, body = "{}"),
+            TransportResponse(422, body = "{}"))) {
+            val wire = QueueMockTransport()
+            val (repo, _) = createRepository(wire)
+            try {
+                val draft = repo.getDraftOperationId("expense")
+                wire.defaultResponse = expenseError(404, "NOT_FOUND")
+                wire.responseQueue += failure
+                assertTrue(runCatching { repo.submitTaxi(draft) }.isFailure)
+                assertEquals(draft, repo.getDraftOperationId("expense"))
+                // A later validation failure cannot disprove the unacknowledged first attempt.
+                wire.responseQueue += wire.defaultResponse
+                wire.responseQueue += expenseError(422, "VALIDATION_FAILED")
+                assertTrue(runCatching { repo.submitTaxi(draft) }.isFailure)
+                assertEquals(draft, repo.getDraftOperationId("expense"))
+                assertEquals(listOf("exp-$draft", "exp-$draft"),
+                    wire.requests.filter { it.method == HttpMethod.POST }.map { it.headers["Idempotency-Key"] })
+            } finally {
+                repo.close()
+            }
+        }
+    }
+
+    // The server adds the stored command identity and repeats the same snapshot under both names.
+    private fun taxiStatus(
+        operation: String,
+        snapshot: String = expenseReceipt(productId.value).body,
+        result: String = snapshot
+    ) = TransportResponse(200, body = """
+        {"idempotency_key":"exp-$operation","command_type":"expense","status":"completed",
+         "entity_type":"expense","entity_public_id":"${productId.value}","outcome":"replay",
+         "result":$result,"response_snapshot":$snapshot}
+    """.trimIndent())
+
+    @Test
+    fun conflictingExpenseStatusCannotCompleteOrReplaceTheOriginalOperation() = runBlocking {
+        val commands = InMemoryMerchantCommandStore()
+        val wire = QueueMockTransport()
+        val (repo, _) = createRepository(wire, commands = commands)
+        try {
+            val draft = repo.getDraftOperationId("expense")
+            val key = "exp-$draft"
+            fun status() = commands.findCommand(companyId.value, actorId.value, deviceId.value, key)?.status
+            wire.defaultResponse = TransportResponse(504, body = "{}")
+            assertTrue(runCatching { repo.submitTaxi(draft) }.isFailure)
+            val valid = taxiStatus(draft)
+            fun changed(from: String, to: String): TransportResponse {
+                check(from in valid.body)
+                return valid.copy(body = valid.body.replaceFirst(from, to))
+            }
+            val invalid = listOf(
+                changed("completed", "failed"),
+                changed(""""status":"completed",""", ""),
+                changed(""""command_type":"expense"""", """"command_type":"supplier_payment""""),
+                changed(""""command_type":"expense",""", ""),
+                changed(key, "another-key"),
+                changed(""""idempotency_key":"$key",""", ""),
+                changed("{", """{"company_id":"${actorId.value}","""),
+                changed(""""entity_type":"expense"""", """"entity_type":"customer_payment""""),
+                changed(""""entity_public_id":"${productId.value}"""", """"entity_public_id":"${customerId.value}""""),
+                changed("{", """{"success":false,"""),
+                changed("replay", "failed"),
+                // Both snapshots are independently valid. Only the second describes the original receipt.
+                taxiStatus(draft, result = expenseReceipt(customerId.value).body),
+                taxiStatus(draft, result = "null"),
+                valid.copy(headers = mapOf("iDeMpOtEnCy-KeY" to "other")),
+                valid.copy(headers = mapOf("Idempotency-Key" to key, "X-Idempotency-Key" to "other")),
+                valid.copy(headers = mapOf("X-Company-Id" to actorId.value)),
+                expenseError(404, "NOT_FOUND").copy(headers = mapOf("Idempotency-Key" to key, "X-Idempotency-Key" to "other")),
+                expenseError(403, "FORBIDDEN")
+            )
+            for ((index, reply) in invalid.withIndex()) {
+                wire.responseQueue += reply
+                val error = runCatching { repo.submitTaxi(draft) }.exceptionOrNull()
+                assertNotNull("Rejected status $index", error)
+                if (reply.statusCode == 403) {
+                    assertEquals(403, (error as? com.example.data.mobile.readclient.http.HttpTransportException)?.httpStatusCode)
+                }
+                assertEquals(CommandStatus.UNKNOWN_ACK, status())
+                assertEquals(draft, repo.getDraftOperationId("expense"))
+                assertTrue(repo.getExpenses().isEmpty())
+            }
+            wire.responseQueue += valid.copy(headers = mapOf("Idempotency-Key" to key))
+            assertEquals(productId.value, repo.submitTaxi(draft).id)
+            assertEquals(CommandStatus.COMPLETED, status())
+            assertEquals(key, wire.requests.single { it.method == HttpMethod.POST }.headers["Idempotency-Key"])
+            val lookups = wire.requests.filter { it.path.endsWith("/receipts/status") }
+            assertEquals(invalid.size + 2, lookups.size)
+            assertTrue(lookups.all { it.method == HttpMethod.GET && it.queryParams["idempotency_key"] == key })
+        } finally {
+            repo.close()
+        }
+    }
+
+    @Test
+    fun invalidExpenseConfirmationsRemainPendingAcrossRestartAndOnlyReadStatus() = runBlocking {
+        val valid = expenseReceipt(productId.value).body
+        for (reply in listOf(
+            TransportResponse(201, body = ""),
+            TransportResponse(200, body = "{}"),
+            TransportResponse(201, body = valid.replace(productId.value, "bad-id")),
+            TransportResponse(201, body = """{"id":"${productId.value}"}"""),
+            TransportResponse(201, body = valid.replace("4.250000", "4.250001")),
+            TransportResponse(201, mapOf("idempotency-key" to "other"), valid),
+            TransportResponse(201, mapOf("Company-Id" to actorId.value), valid),
+            TransportResponse(200, mapOf("X-Idempotency-Key" to "other"), valid),
+            TransportResponse(201, body = valid.replaceFirst("{", """{"idempotency_key":"other",""")),
+            TransportResponse(201, body = valid.replaceFirst("{", """{"expense_id":"${customerId.value}",""")),
+            TransportResponse(201, body = valid.replaceFirst("{", """{"entity_public_id":"${customerId.value}",""")),
+            TransportResponse(201, body = valid.replaceFirst("{", """{"command_type":"customer_payment",""")),
+            TransportResponse(201, body = valid.replaceFirst("{", """{"currency":"USD",""")),
+            TransportResponse(201, body = valid.replaceFirst("{", """{"category_id":"${customerId.value}","""))
+        )) {
+            val commands = InMemoryMerchantCommandStore()
+            val wire = QueueMockTransport()
+            wire.defaultResponse = TransportResponse(503, body = "{}")
+            val (repo, _) = createRepository(wire, commands = commands)
+            val draft = repo.getDraftOperationId("expense")
+            fun status() = commands.findCommand(companyId.value, actorId.value, deviceId.value, "exp-$draft")?.status
+            try {
+                wire.responseQueue += reply
+                assertTrue(runCatching { repo.submitTaxi(draft) }.isFailure)
+                assertEquals(CommandStatus.UNKNOWN_ACK, status())
+                assertTrue(repo.getExpenses().isEmpty())
+            } finally {
+                repo.close()
+            }
+            val (restarted, _) = createRepository(wire, commands = commands)
+            try {
+                assertEquals(draft, restarted.getDraftOperationId("expense"))
+                wire.responseQueue += taxiStatus(draft, """{"amount":"4.25"}""")
+                assertTrue(runCatching { restarted.submitTaxi(draft) }.isFailure)
+                assertEquals(CommandStatus.UNKNOWN_ACK, status())
+                assertEquals(draft, restarted.getDraftOperationId("expense"))
+                wire.responseQueue += taxiStatus(draft)
+                assertEquals(productId.value, restarted.submitTaxi(draft).id)
+                assertEquals(CommandStatus.COMPLETED, status())
+                assertEquals(1, wire.requests.count { it.method == HttpMethod.POST })
+                assertTrue(wire.requests.filter { it.path.endsWith("/receipts/status") }
+                    .all { it.queryParams["idempotency_key"] == "exp-$draft" })
+            } finally {
+                restarted.close()
+            }
+        }
+    }
+
+    @Test
+    fun incompleteCachedExpenseFromOlderBuildReopensUnderTheSameKey() = runBlocking {
+        val commands = InMemoryMerchantCommandStore()
+        val wire = QueueMockTransport()
+        val (repo, _) = createRepository(wire, commands = commands)
+        val draft = repo.getDraftOperationId("expense")
+        try {
+            wire.defaultResponse = TransportResponse(504, body = "{}")
+            assertTrue(runCatching { repo.submitTaxi(draft) }.isFailure)
+            assertTrue(commands.markCompleted(companyId.value, draft, "{}".encodeToByteArray()))
+        } finally {
+            repo.close()
+        }
+        val (restarted, _) = createRepository(wire, commands = commands)
+        try {
+            assertEquals(draft, restarted.getDraftOperationId("expense"))
+            wire.responseQueue += taxiStatus(draft)
+            assertEquals(productId.value, restarted.submitTaxi(draft).id)
+            assertTrue(draft != restarted.getDraftOperationId("expense"))
+            assertEquals(1, wire.requests.count { it.method == HttpMethod.POST })
+        } finally {
+            restarted.close()
+        }
+    }
+
+    @Test
+    fun delayedDenialClearsExpensesEvenWhenReplayOrANewerRefreshFails() = runBlocking {
+        for (replay in listOf(true, false)) {
+            val wire = ExpenseWire()
+            val (repo, _) = createRepository(wire)
+            try {
+                wire.response = expenseHistory(listOf(actorId.value))
+                repo.refreshExpenses().getOrThrow()
+                wire.response = expenseCategories(actorId.value)
+                repo.loadExpenseCategories().getOrThrow()
+                wire.response = TransportResponse(403, body = "{}")
+                val denied = wire.delayed({ repo.refreshExpenses() }) {
+                    wire.response = TransportResponse(503, body = "{}")
+                    if (replay) {
+                        wire.postResponse = expenseReceipt(productId.value).copy(statusCode = 200)
+                        assertEquals(productId.value, repo.submitTaxi(repo.getDraftOperationId("expense")).id)
+                    } else {
+                        assertTrue(repo.refreshExpenses().isFailure)
+                    }
+                }
+                assertTrue(denied.isFailure)
+                assertTrue(repo.getExpenses().isEmpty())
+                assertTrue(repo.getServerExpenseCategories().isEmpty())
+            } finally {
+                repo.close()
+            }
+        }
+    }
+
+    @Test
+    fun expenseUnknownAckRecoveryRefreshesTheLatestFiftyWithoutInsertingAnOldVoucher() = runBlocking {
+        val wire = QueueMockTransport()
+        val (repo, _) = createRepository(wire)
+        try {
+            val draft = repo.getDraftOperationId("expense")
+            wire.defaultResponse = TransportResponse(504, body = "{}")
+            assertTrue(runCatching { repo.submitTaxi(draft) }.isFailure)
+            val ids = (1..50).map { it.toString().padStart(26, '0') }
+            wire.responseQueue += expenseHistory(ids)
+            repo.refreshExpenses().getOrThrow()
+            wire.responseQueue += taxiStatus(draft)
+            wire.responseQueue += expenseHistory(ids, reversed = ids.last())
+            assertEquals(productId.value, repo.submitTaxi(draft).id)
+            assertEquals(ids, repo.getExpenses().map { it.id })
+            assertTrue(repo.getExpenses().last().reversed)
+            assertEquals(1, wire.requests.count { it.method == HttpMethod.POST })
+            assertEquals(2, wire.requests.count { it.path.endsWith("/receipts/status") })
+        } finally {
+            repo.close()
+        }
+    }
+
+    @Test
+    fun expenseWireReplayAndImmediateRecoveryKeepConfirmationOnHistoryFailureOrDenial() = runBlocking {
+        for (status in listOf(200, 403, 503)) {
+            val wire = QueueMockTransport()
+            val (repo, _) = createRepository(wire)
+            try {
+                wire.responseQueue += expenseHistory(listOf(actorId.value))
+                repo.refreshExpenses().getOrThrow()
+                val draft = repo.getDraftOperationId("expense")
+                if (status == 200) {
+                    wire.responseQueue += expenseReceipt(productId.value).copy(statusCode = 200)
+                    wire.responseQueue += expenseHistory(listOf(productId.value), reversed = productId.value)
+                } else {
+                    wire.responseQueue += TransportResponse(504, body = "{}")
+                    wire.responseQueue += taxiStatus(draft)
+                    wire.responseQueue += TransportResponse(status, body = "{}")
+                }
+                assertEquals(productId.value, repo.submitTaxi(draft).id)
+                assertEquals(2, wire.requests.count { it.method == HttpMethod.GET && it.path.endsWith("/expenses") })
+                when (status) {
+                    200 -> assertTrue(repo.getExpenses().single().reversed)
+                    403 -> assertTrue(repo.getExpenses().isEmpty())
+                    503 -> assertEquals(actorId.value, repo.getExpenses().single().id)
+                }
+            } finally {
+                repo.close()
+            }
+        }
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun expenseHistoryDenialAlsoRemovesLoadedFormChoices() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        Dispatchers.setMain(dispatcher)
+        val wire = ExpenseWire()
+        val (repo, _) = createRepository(wire, dispatcher = dispatcher)
+        try {
+            val vm = TraderViewModel(repo)
+            wire.response = expenseHistory(listOf(actorId.value))
+            vm.loadScreen(TraderScreen.EXPENSES)
+            advanceUntilIdle()
+            assertEquals(actorId.value, vm.uiState.value.expenses.single().id)
+            assertEquals("2026-12-02", vm.uiState.value.expenseShopToday)
+            wire.response = expenseCategories(productId.value)
+            vm.openAddExpenseDialog(true)
+            advanceUntilIdle()
+            assertEquals(1, vm.uiState.value.serverExpenseCategories.size)
+            wire.response = TransportResponse(403, body = "{}")
+            vm.loadScreen(TraderScreen.EXPENSES)
+            advanceUntilIdle()
+            val denied = vm.uiState.value
+            assertEquals(ReadStatus.FAILED, denied.readStatus[TraderScreen.EXPENSES])
+            assertTrue(denied.expenses.isEmpty())
+            assertTrue(denied.serverExpenseCategories.isEmpty())
+            assertNull(denied.expenseShopToday)
+            assertNull(denied.lastExpenseActionMessageEn)
+            wire.response = expenseHistory(listOf(customerId.value))
+            vm.loadScreen(TraderScreen.EXPENSES, retry = true)
+            advanceUntilIdle()
+            assertEquals(customerId.value, vm.uiState.value.expenses.single().id)
+            assertTrue(vm.uiState.value.serverExpenseCategories.isEmpty())
+        } finally {
+            repo.close()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    fun expenseDenialClearsBothCachesAndBlocksAnOlderReadUntilFreshAccess() = runBlocking {
+        val wire = ExpenseWire()
+        val (repo, _) = createRepository(wire)
+        wire.response = expenseHistory(listOf(actorId.value))
+        repo.refreshExpenses().getOrThrow()
+        wire.response = expenseCategories(productId.value)
+        assertEquals("نقل", repo.loadExpenseCategories().getOrThrow().single().name(AppLanguage.EN))
+        val draft = repo.getDraftOperationId("expense")
+
+        val late = wire.delayed({ repo.loadExpenseCategories() }) {
+            wire.response = TransportResponse(403, body = "{}")
+            assertTrue(repo.refreshExpenses().isFailure)
+            assertTrue(repo.expensesFlow.value.isEmpty())
+            assertTrue(repo.getServerExpenseCategories().isEmpty())
+        }
+        assertTrue(late.isFailure)
+        assertTrue(repo.getServerExpenseCategories().isEmpty())
+        assertEquals(draft, repo.getDraftOperationId("expense"))
+
+        wire.response = expenseHistory(listOf(customerId.value))
+        repo.refreshExpenses().getOrThrow()
+        assertEquals(customerId.value, repo.getExpenses().single().id)
+        val oldHistory = wire.delayed({ repo.refreshExpenses() }) {
+            wire.response = TransportResponse(403, body = "{}")
+            assertTrue(repo.loadExpenseCategories().isFailure)
+        }
+        assertTrue(oldHistory.isFailure)
+        assertTrue(repo.getExpenses().isEmpty())
+    }
+
+    @Test
+    fun newerExpenseReadsWinOverLateSuccessAndLateDenial() = runBlocking {
+        val wire = ExpenseWire()
+        val (repo, _) = createRepository(wire)
+        for (old in listOf(expenseHistory(listOf(actorId.value)), TransportResponse(403, body = "{}"))) {
+            wire.response = old
+            val late = wire.delayed({ repo.refreshExpenses() }) {
+                wire.response = expenseHistory(listOf(productId.value))
+                repo.refreshExpenses().getOrThrow()
+            }
+            assertTrue(late.isFailure)
+            assertEquals(productId.value, repo.getExpenses().single().id)
+        }
+        wire.response = expenseCategories(actorId.value)
+        val late = wire.delayed({ repo.loadExpenseCategories() }) {
+            wire.response = expenseCategories(productId.value)
+            repo.loadExpenseCategories().getOrThrow()
+        }
+        assertTrue(late.isFailure)
+        assertEquals(productId.value, repo.getServerExpenseCategories().single().id)
+    }
+
+    @Test
+    fun expenseReadsRejectChangedCredentialsAndForeignCompany() = runBlocking {
+        val wire = ExpenseWire()
+        var active = CurrentAuthScope(companyId, actorId, deviceId, validToken, 1L)
+        val repo = ProductionTraderRepository.forTesting(
+            MobileMerchantApiClient(wire, "https://api.example.com") { active.token },
+            companyId, actorId, deviceId, authScopeProvider = { active }
+        )
+        wire.response = expenseHistory(listOf(productId.value))
+        val late = wire.delayed({ repo.refreshExpenses() }) { active = active.copy(token = "rotated-token") }
+        assertTrue(late.isFailure)
+        assertTrue(repo.getExpenses().isEmpty())
+        wire.response = wire.response.copy(body = wire.response.body.replace(companyId.value, actorId.value))
+        assertTrue(repo.refreshExpenses().isFailure)
+        wire.response = expenseCategories(actorId.value)
+        val categories = wire.delayed({ repo.loadExpenseCategories() }) { active = active.copy(generation = 2L) }
+        assertTrue(categories.isFailure)
+        assertTrue(repo.getServerExpenseCategories().isEmpty())
+    }
+
+    @Test
+    fun expenseReceiptUsesServerDayEvenOnReplayAndNeverInventsDeviceDay() = runBlocking {
+        val wire = ExpenseWire()
+        val (repo, _) = createRepository(wire)
+        wire.response = expenseReceipt(actorId.value, "2026-12-02", "2026-12-01T23:30:00Z")
+        val receipt = repo.submitTaxi("taxi-midnight")
+        assertEquals("2026-12-02", receipt.date)
+        assertEquals("نقل", receipt.categoryLabel(AppLanguage.EN))
+        wire.response = expenseReceipt(productId.value, postedAt = "2026-12-01T23:30:00-03:00")
+        assertEquals(receipt, repo.submitTaxi("taxi-midnight"))
+        assertEquals("2026-12-01", repo.submitTaxi("taxi-legacy").date)
+        wire.response = expenseReceipt(customerId.value)
+        assertEquals("", repo.submitTaxi("taxi-undated").date)
+    }
+
+    @Test
+    fun expenseDenialDoesNotLoseACompletedReceiptOrRestoreDeniedHistory() = runBlocking {
+        val wire = ExpenseWire()
+        val (repo, _) = createRepository(wire)
+        wire.response = expenseReceipt(productId.value, "2026-12-02")
+        val receipt = wire.delayed({ repo.submitTaxi("taxi-in-flight") }) {
+            wire.response = TransportResponse(403, body = "{}")
+            assertTrue(repo.refreshExpenses().isFailure)
+        }
+        assertEquals(productId.value, receipt.id)
+        assertTrue(repo.getExpenses().isEmpty())
+        assertEquals(receipt, repo.submitTaxi("taxi-in-flight"))
+        assertTrue(repo.getExpenses().isEmpty())
+    }
+
+    @Test
+    fun expenseWindowKeepsOnlyMissingConcurrentReceiptsAndServerReversalWins() = runBlocking {
+        val wire = ExpenseWire()
+        val (repo, _) = createRepository(wire)
+        val ids = (1..50).map { it.toString().padStart(26, '0') }
+        wire.response = expenseHistory(ids)
+        repo.refreshExpenses().getOrThrow()
+        val server = listOf(customerId.value) + ids.drop(1)
+        wire.response = expenseHistory(server, reversed = customerId.value)
+        wire.delayed({ repo.refreshExpenses() }) {
+            wire.response = expenseReceipt(customerId.value, "2026-12-02")
+            repo.submitTaxi("taxi-reversed")
+            assertEquals(50, repo.getExpenses().size)
+            wire.response = expenseReceipt(productId.value, "2026-12-02")
+            repo.submitTaxi("taxi-concurrent")
+            assertEquals(50, repo.getExpenses().size)
+        }.getOrThrow()
+        val merged = repo.getExpenses()
+        assertEquals(listOf(productId.value) + server.take(49), merged.map { it.id })
+        assertTrue(merged[1].reversed)
+        wire.response = expenseHistory(ids)
+        repo.refreshExpenses().getOrThrow()
+        assertEquals(ids, repo.getExpenses().map { it.id })
+    }
+
     @Test
     fun expenseHistoryPreservesServerVoucherAndExactReversalAmount() = runBlocking {
         val transport = QueueMockTransport()
@@ -1624,11 +2585,12 @@ class ProductionTraderRepositoryReadWireTest {
             {"company_id":"${companyId.value}","expenses":[{
                 "id":"${actorId.value}","currency":"ILS","title":"Delivery","date":"2026-12-01",
                 "amount":"90071992547409.010000","paid_from":"cash","category_name":"Transport",
-                "expense_number":"EXP-000017","status":"reversed"
+                "category_name_en":null,"expense_number":"EXP-000017","status":"reversed"
             }]}
         """.trimIndent())
         repo.refreshExpenses().getOrThrow()
         val entry = repo.getExpenses().single()
+        assertEquals("Transport", entry.categoryLabel(AppLanguage.EN))
         assertEquals("EXP-000017", entry.voucherNumber)
         assertEquals(BigDecimal("90071992547409.010000"), entry.amountExact)
         assertTrue(entry.reversed)

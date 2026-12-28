@@ -1,7 +1,9 @@
 package com.example.data.mobile.sync
 
 import com.example.data.mobile.contract.ClientUuid
+import com.example.data.mobile.contract.MoneyAmount
 import com.example.data.mobile.contract.PayloadDigest
+import com.example.data.mobile.contract.SalesLineCalculator
 import com.example.data.mobile.contract.ServerUlid
 import com.example.data.mobile.contract.v2.OnlineSaleIntentProfile
 
@@ -25,11 +27,29 @@ data class ServerSaleAck(
     val invoiceUlid: ServerUlid,
     val paymentUlid: ServerUlid?,
     val serverAcknowledgedAt: String,
+    val grandTotal: MoneyAmount,
     val invoiceNumber: String? = null,
     val paymentReceiptNumber: String? = null
 ) {
     override fun toString(): String {
         return "ServerSaleAck(companyId=$companyId, clientEventId=$clientEventId, payloadDigest=$payloadDigest, invoiceUlid=$invoiceUlid, paymentUlid=$paymentUlid, serverAcknowledgedAt='$serverAcknowledgedAt', invoiceNumber=$invoiceNumber, paymentReceiptNumber=$paymentReceiptNumber)"
+    }
+}
+
+/** Only retained terms participate in confirmation. No catalog or current currency lookups. */
+internal fun OnlineSaleIntentProfile.matchesOfficialTotal(total: MoneyAmount): Boolean {
+    val calculated = lines.sumOf { line ->
+        SalesLineCalculator.preview(
+            line.quantity, line.unitPrice, line.taxRate, line.taxInclusive, currencyMinorUnits
+        ).lineTotal
+    }
+    if (total.value.signum() <= 0 || total.value.compareTo(calculated) != 0) return false
+    val paid = payment.amount.value
+    return when (payment.settlementMode) {
+        "full" -> paid.compareTo(calculated) == 0
+        "partial" -> paid.signum() > 0 && paid < calculated
+        "unpaid" -> paid.signum() == 0
+        else -> false
     }
 }
 
@@ -69,11 +89,11 @@ sealed interface SyncStatusOutcome {
      */
     data class Posted(val ack: ServerSaleAck) : SyncStatusOutcome
 
-    /**
-     * The server has no record of this clientEventId for this company.
-     * Permits submission of the original canonical bare event bytes.
-     */
+    /** Legacy initial/offline dispatch signal. Never sufficient to retry a held sale. */
     data object NotFound : SyncStatusOutcome
+
+    /** Authenticated 200 with the complete, empty V2 status projection for this online intent. */
+    data object VerifiedOnlineAbsence : SyncStatusOutcome
 
     /**
      * 409 Business conflict: The event conflicts with existing server business rules or ledger state.
@@ -128,6 +148,9 @@ sealed interface SyncStatusOutcome {
  * - Typed category metadata provides safe inspection for callers.
  */
 sealed interface SyncSubmitOutcome {
+    /** Only the online POST can attest to a missing execution grant before posting. */
+    data object SalePermissionDenied : SyncSubmitOutcome
+
     data class Rejected(val receipt: ServerSaleRejection) : SyncSubmitOutcome
 
     /**

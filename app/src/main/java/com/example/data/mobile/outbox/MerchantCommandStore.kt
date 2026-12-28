@@ -96,6 +96,9 @@ interface MerchantCommandStore {
         errorMessage: String? = null
     ): Boolean
 
+    /** Claim a specific uncertain product retry, or retire that claim after verified rejection. */
+    fun transitionProductRecovery(expected: MerchantCommandRecord, next: CommandStatus): MerchantCommandRecord?
+
     fun markSubmitted(companyId: String, commandId: String): Boolean
     fun markSubmitted(commandId: String): Boolean
     fun claimSubmittedCommand(companyId: String, commandId: String, expectedUpdatedAt: Long): Boolean
@@ -362,14 +365,25 @@ internal class MerchantCommandCipher internal constructor(private val engine: Se
     }
 }
 
+private fun MerchantCommandRecord.productRecoveryTransition(next: CommandStatus): MerchantCommandRecord? {
+    if (commandType != "product_create" || status !in setOf(CommandStatus.UNKNOWN_ACK, CommandStatus.SUBMITTED)) return null
+    if (next != CommandStatus.SUBMITTED && !(next == CommandStatus.FAILED && status == CommandStatus.SUBMITTED)) return null
+    return copy(status = next, updatedAt = maxOf(System.currentTimeMillis(), updatedAt + 1),
+        errorMessage = if (next == CommandStatus.FAILED) "PRODUCT_CREATE_REJECTED" else null)
+}
+
+// Older customer commands persisted currency-scale limits but sent two decimal places.
+internal const val EXACT_CUSTOMER_CREATE = "customer.create.exact"
+
 internal fun singleDraftFormGroup(commandType: String): String? {
-    if (commandType.startsWith("product.edit.")) return commandType
+    if (commandType == "product_create" || commandType.startsWith("product.edit.")) return commandType
     return when (commandType) {
         "purchase", "purchase.bill" -> "purchase"
+        "expense", "expense.create" -> "expense"
         "customer_payment", "customer.payment" -> "customer_payment"
         "supplier_payment", "supplier.payment" -> "supplier_payment"
         "shift_close", "shift.close" -> "shift_close"
-        "customer_create", "customer.create" -> "customer_create"
+        "customer_create", "customer.create", EXACT_CUSTOMER_CREATE -> "customer_create"
         "supplier_create", "supplier.create" -> "supplier_create"
         else -> null
     }
@@ -383,7 +397,7 @@ internal fun candidateCommandTypes(formType: String): List<String> {
         "customer_payment", "customer.payment" -> listOf("customer.payment", "customer_payment")
         "purchase", "purchase.bill" -> listOf("purchase.bill", "purchase")
         "goods_receipt_note", "purchase.grn" -> listOf("purchase.grn", "goods_receipt_note")
-        "customer_create", "customer.create" -> listOf("customer_create", "customer.create")
+        "customer_create", "customer.create", EXACT_CUSTOMER_CREATE -> listOf("customer_create", "customer.create", EXACT_CUSTOMER_CREATE)
         "supplier_create", "supplier.create" -> listOf("supplier_create", "supplier.create")
         "inventory.adjustment" -> listOf("inventory.adjustment")
         else -> listOf(formType)
@@ -622,6 +636,27 @@ class RoomMerchantCommandStore internal constructor(
         stmt.bindString(6, expectedStatus.name)
         val affected = stmt.executeUpdateDelete()
         return affected > 0
+    }
+
+    override fun transitionProductRecovery(expected: MerchantCommandRecord, next: CommandStatus): MerchantCommandRecord? {
+        val updated = expected.productRecoveryTransition(next) ?: return null
+        val stmt = dbProvider().compileStatement(
+            "UPDATE merchant_commands SET status = ?, updated_at = ?, error_message = ? " +
+                "WHERE command_type = 'product_create' AND company_id = ? AND actor_id = ? AND device_id = ? " +
+                "AND command_id = ? AND idempotency_key = ? AND payload_digest = ? AND status = ? AND updated_at = ?"
+        )
+        stmt.bindString(1, updated.status.name)
+        stmt.bindLong(2, updated.updatedAt)
+        if (updated.errorMessage == null) stmt.bindNull(3) else stmt.bindString(3, updated.errorMessage)
+        stmt.bindString(4, expected.companyId)
+        stmt.bindString(5, expected.actorId)
+        stmt.bindString(6, expected.deviceId)
+        stmt.bindString(7, expected.commandId)
+        stmt.bindString(8, expected.idempotencyKey)
+        stmt.bindString(9, expected.payloadDigest)
+        stmt.bindString(10, expected.status.name)
+        stmt.bindLong(11, expected.updatedAt)
+        return updated.takeIf { stmt.executeUpdateDelete() == 1 }
     }
 
     override fun markSubmitted(companyId: String, commandId: String): Boolean {
@@ -1268,6 +1303,17 @@ class InMemoryMerchantCommandStore : MerchantCommandStore {
         records["$companyId:${existing.idempotencyKey}"] = updated
         return true
     }
+
+    override fun transitionProductRecovery(expected: MerchantCommandRecord, next: CommandStatus): MerchantCommandRecord? =
+        synchronized(lock) {
+            val id = "id:${expected.companyId}:${expected.commandId}"
+            val current = records[id] ?: return null
+            if (current != expected || current.updatedAt != expected.updatedAt) return null
+            val updated = current.productRecoveryTransition(next) ?: return null
+            records[id] = updated
+            records["${expected.companyId}:${expected.idempotencyKey}"] = updated
+            updated
+        }
 
     override fun markSubmitted(companyId: String, commandId: String): Boolean = synchronized(lock) {
         val idKey = "id:$companyId:$commandId"

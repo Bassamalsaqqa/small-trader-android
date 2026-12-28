@@ -11,8 +11,10 @@ import com.example.data.mobile.readclient.TransportResponse
 import com.example.data.mobile.session.CoordinatorResult
 import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.ui.unit.dp
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.DisposableEffect
@@ -35,6 +37,8 @@ import com.example.data.ProductionTraderRepository
 import com.example.data.mobile.contract.ClientUuid
 import com.example.data.mobile.contract.ServerUlid
 import com.example.data.mobile.integration.OutboxAuthDenialBridge
+import com.example.data.mobile.sync.SaleWorkspaceLocked
+import com.example.data.mobile.sync.membershipRevoked
 import com.example.data.mobile.session.AndroidKeyStoreCryptoEngine
 import com.example.data.mobile.outbox.OutboxDatabase
 import com.example.data.mobile.outbox.OutboxRepositoryImpl
@@ -118,6 +122,9 @@ fun AuthenticatedTraderApp(
         Box(
             modifier = modifier
                 .fillMaxSize()
+                .then(if (com.example.BuildConfig.OFFLINE_OWNER_PILOT) {
+                    Modifier.windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+                } else Modifier)
                 .background(MaterialTheme.colorScheme.background)
         ) {
             when (uiState.phase) {
@@ -141,22 +148,26 @@ fun AuthenticatedTraderApp(
                     )
                 }
                 StaffWorkspacePhase.SIGN_IN -> {
-                    if (enterRestrictedOffline) RestrictedOfflineScreen(configuredOrigin,
+                    if (enterRestrictedOffline) RestrictedOfflineScreen(configuredOrigin, uiState.language,
                         onRetry = { enterRestrictedOffline = false; staffViewModel.restoreSession() },
                         onLogout = { enterRestrictedOffline = false; staffViewModel.logout() })
-                    else androidx.compose.foundation.layout.Column {
-                        if (com.example.BuildConfig.OFFLINE_OWNER_PILOT) androidx.compose.material3.TextButton(
-                            onClick = { enterRestrictedOffline = true }) {
-                            androidx.compose.material3.Text("Restricted offline capture / البيع دون اتصال بصلاحية محدودة")
+                    else Column {
+                        if (com.example.BuildConfig.OFFLINE_OWNER_PILOT) {
+                            TextButton(
+                                onClick = { enterRestrictedOffline = true },
+                                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                            ) {
+                                Text(uiState.language.tr("فتح المبيعات دون اتصال", "Open offline sales"))
+                            }
                         }
-                    StaffSignInScreen(
-                        uiState = uiState,
-                        onSignIn = { email, password, rememberSession ->
-                            staffViewModel.signIn(email, password, rememberSession = rememberSession)
-                        },
-                        onToggleLanguage = { staffViewModel.toggleLanguage() },
-                        onToggleTheme = { staffViewModel.toggleTheme() }
-                    )
+                        StaffSignInScreen(
+                            uiState = uiState,
+                            onSignIn = { email, password, rememberSession ->
+                                staffViewModel.signIn(email, password, rememberSession = rememberSession)
+                            },
+                            onToggleLanguage = { staffViewModel.toggleLanguage() },
+                            onToggleTheme = { staffViewModel.toggleTheme() }
+                        )
                     }
                 }
                 StaffWorkspacePhase.MFA_REQUIRED -> {
@@ -222,11 +233,19 @@ fun AuthenticatedTraderApp(
                             return@Box
                         }
 
-                        androidx.compose.foundation.layout.Column {
+                        ObserveTraderConnectivity(trader.model)
+                        Column {
                             if (com.example.BuildConfig.OFFLINE_OWNER_PILOT) {
                                 OfflinePilotControls(trader.repository, trader.model)
                             }
-                            SmallTraderApp(traderViewModel = trader.model)
+                            SmallTraderApp(traderViewModel = trader.model, onSignOut = {
+                                if (workspace.entry === trader && !staffViewModel.uiState.value.isSubmitting &&
+                                    staffViewModel.getCoordinator() === identity.coordinator &&
+                                    identity.coordinator.currentGeneration == identity.generation
+                                ) {
+                                    staffViewModel.logout()
+                                }
+                            })
                         }
                     } else {
                         Box(
@@ -254,7 +273,7 @@ fun AuthenticatedTraderApp(
                 }
                 StaffWorkspacePhase.OFFLINE_ERROR -> {
                     if (com.example.BuildConfig.OFFLINE_OWNER_PILOT) {
-                        RestrictedOfflineScreen(configuredOrigin,
+                        RestrictedOfflineScreen(configuredOrigin, uiState.language,
                             onRetry = { staffViewModel.restoreSession() }, onLogout = { staffViewModel.logout() })
                     } else StaffOfflineScreen(
                         category = uiState.offlineErrorMessage,
@@ -328,12 +347,48 @@ internal class WorkspaceScope(
         return CurrentAuthScope(company, actor, device, current.session.token, generation, current.session.expiresAtEpochMs)
     }
 
+    fun guardSaleRequests(
+        delegate: ReadClientTransport,
+        origin: String,
+        allowHttpLoopback: Boolean = false,
+        onLockFailure: () -> Unit = {},
+        onDenied: () -> Unit
+    ): ReadClientTransport = object : ReadClientTransport {
+        private val validatedOrigin = EndpointSecurity.validateBaseOrigin(origin, allowHttpLoopback)
+
+        override fun execute(request: TransportRequest): TransportResponse {
+            val ready = original.authState as? StaffAuthState.ReadReady
+            check(ready != null && invoke() != null && extractCompanyIdFromPath(request.path) == company.value &&
+                request.headers["Authorization"] == "Bearer ${ready.session.token}" &&
+                EndpointSecurity.validateBaseOrigin(request.baseOrigin, allowHttpLoopback) == validatedOrigin)
+            val response = delegate.execute(request.copy(baseOrigin = validatedOrigin))
+            val revoked = response.statusCode == 403 && membershipRevoked(response.body)
+            if (response.statusCode != 401 && !revoked) return response
+
+            // Never forward a late denial to a newer credential's queue.
+            check(invoke() != null)
+            val result = if (revoked) original.denyMembership(generation, ready)
+                else original.denyMerchantRequest(generation, ready)
+            check(result !is CoordinatorResult.StaleOperation)
+            try {
+                // Staff custody is locked before the synchronous bridge writes
+                // Room. If the bridge failed, use the retained scope to retry.
+                if (result is CoordinatorResult.Error) onLockFailure()
+            } finally {
+                onDenied()
+            }
+            // No second Room write is safe once onDenied can tear down this workspace.
+            throw SaleWorkspaceLocked()
+        }
+    }
+
     // Inspect the status before either merchant decoder handles a malformed denial.
     fun guardMerchantRequests(
         delegate: ReadClientTransport,
         origin: String,
         commands: MerchantCommandStore,
         allowHttpLoopback: Boolean = false,
+        onLockFailure: () -> Unit = {},
         onDenied: () -> Unit
     ): ReadClientTransport = object : ReadClientTransport {
         private val validatedOrigin = EndpointSecurity.validateBaseOrigin(origin, allowHttpLoopback)
@@ -350,9 +405,11 @@ internal class WorkspaceScope(
             val response = delegate.execute(
                 if (request.baseOrigin == validatedOrigin) request else request.copy(baseOrigin = validatedOrigin)
             )
-            if (response.statusCode == 401 && invoke() != null &&
-                original.denyMerchantRequest(generation, ready) !is CoordinatorResult.StaleOperation
-            ) {
+            val revoked = response.statusCode == 403 && membershipRevoked(response.body)
+            if ((response.statusCode == 401 || revoked) && invoke() != null) {
+                val result = if (revoked) original.denyMembership(generation, ready)
+                    else original.denyMerchantRequest(generation, ready)
+                if (result is CoordinatorResult.StaleOperation) return response
                 try {
                     // UI teardown can close Room before the caller regains control.
                     // If persistence fails, SUBMITTED still requires reconciliation.
@@ -365,7 +422,12 @@ internal class WorkspaceScope(
                         )
                     }
                 } finally {
-                    onDenied()
+                    try {
+                        // Retry the scoped queue lock even if command persistence failed.
+                        if (result is CoordinatorResult.Error) onLockFailure()
+                    } finally {
+                        onDenied()
+                    }
                 }
             }
             return response
@@ -410,13 +472,23 @@ internal suspend fun openWorkspaceRepository(
                         authScopeProvider.permitsCapture(lease.companyId, lease.actorId, lease.deviceId) &&
                             leaseStore.authorizesCapture(lease, event)
                     })
+                val retryQueueLock: () -> Unit = {
+                    outboxRepo.lockQueueOnAuthDenied(
+                        readyState.bootstrap.companyId, readyState.session.actorUlid,
+                        readyState.session.deviceUuid, "AUTH_DENIED"
+                    )
+                }
                 ProductionTraderRepository.fromReadReady(
                     readReady = readyState,
                     outboxRepository = outboxRepo,
                     transport = authScopeProvider.guardMerchantRequests(
-                        transport, configuredOrigin, commandStore, allowHttpLoopback, onDenied
+                        transport, configuredOrigin, commandStore, allowHttpLoopback,
+                        onLockFailure = retryQueueLock, onDenied = onDenied
                     ),
-                    syncTransport = transport,
+                    syncTransport = authScopeProvider.guardSaleRequests(
+                        transport, configuredOrigin, allowHttpLoopback,
+                        onLockFailure = retryQueueLock, onDenied = onDenied
+                    ),
                     baseOrigin = configuredOrigin,
                     allowHttpLoopback = allowHttpLoopback,
                     commandStore = commandStore,

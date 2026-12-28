@@ -1556,9 +1556,9 @@ class EncryptedOutboxTest {
             val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3)
             var observedProductionLockWait = false
             while (System.nanoTime() < deadline && !observedProductionLockWait) {
-                val info = bean.getThreadInfo(t2.id)
+                val info = bean.getThreadInfo(t2.threadId())
                 observedProductionLockWait = info != null && info.threadState == Thread.State.BLOCKED &&
-                    info.lockOwnerId == t1.id && info.lockInfo?.identityHashCode == System.identityHashCode(lock1)
+                    info.lockOwnerId == t1.threadId() && info.lockInfo?.identityHashCode == System.identityHashCode(lock1)
                 if (!observedProductionLockWait) Thread.yield()
             }
             assertTrue("Second engine must actually wait on the production alias lock owned by first engine", observedProductionLockWait)

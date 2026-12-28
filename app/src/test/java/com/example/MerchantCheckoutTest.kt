@@ -416,7 +416,7 @@ class MerchantCheckoutTest {
             branchNameAr = "الفرع الرئيسي",
             branchNameEn = "Main Branch",
             isDemoSession = false,
-            permissions = setOf("pos.sale", "reports.financial.view")
+            permissions = setOf("sales.invoice.create", "sales.invoice.post", "money.receipt.create", "money.receipt.allocate")
         )
         viewModel.switchUserSession(prodSession)
         assertTrue("Role has discount permission", viewModel.uiState.value.currentSession.canApplyDiscounts())
@@ -464,7 +464,7 @@ class MerchantCheckoutTest {
             branchNameAr = "الفرع الرئيسي",
             branchNameEn = "Main Branch",
             isDemoSession = false,
-            permissions = setOf("pos.sale")
+            permissions = setOf("sales.invoice.create", "sales.invoice.post", "money.receipt.create", "money.receipt.allocate")
         )
         val demo = OfflineDemoTraderRepository()
         val template = demo.getProducts().first { it.id == "p_olive_oil" }

@@ -3,7 +3,6 @@ package com.example.ui.components
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -616,9 +615,7 @@ fun <T> SearchableTypeaheadField(
                     .testTag("${testTagPrefix}_dropdown"),
                 shape = RoundedCornerShape(10.dp),
                 color = MaterialTheme.colorScheme.surface,
-                tonalElevation = 2.dp,
-                shadowElevation = 4.dp,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                shadowElevation = 2.dp,
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
                     // Error message state with retry button
@@ -639,7 +636,7 @@ fun <T> SearchableTypeaheadField(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = state.errorMessage ?: "",
+                                    text = lang.tr("تعذّر تحميل النتائج.", "Couldn’t load results."),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onErrorContainer,
                                     modifier = Modifier.weight(1f)
@@ -755,7 +752,7 @@ fun SearchableProductSelector(
     state: SearchableSelectorState<ProductCatalogItem>,
     modifier: Modifier = Modifier,
     label: String? = null,
-    placeholder: String = "بحث بالاسم أو الباركود أو الرمز...",
+    placeholder: String? = null,
     currencyCode: String = "ILS",
     lang: AppLanguage = AppLanguage.AR,
     testTagPrefix: String = "product_selector",
@@ -765,7 +762,7 @@ fun SearchableProductSelector(
         state = state,
         modifier = modifier,
         label = label,
-        placeholder = placeholder,
+        placeholder = placeholder ?: lang.tr("بحث بالاسم أو الباركود أو الرمز...", "Name, barcode or SKU"),
         testTagPrefix = testTagPrefix,
         lang = lang,
         onItemSelected = onProductSelected
@@ -794,7 +791,7 @@ fun SearchableProductSelector(
                         text = product.name,
                         style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
                         color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
@@ -817,12 +814,8 @@ fun SearchableProductSelector(
 
                 Spacer(modifier = Modifier.height(2.dp))
 
-                // Row 2: Monospace ID prefix + Barcode + Price & available stock
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+                // Keep long codes from taking the space needed for price and stock.
+                Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(
                         text = "\u2066ID: ${product.id.value.take(8)}\u2069" +
                                 (product.barcode?.let { " • \u2066$it\u2069" } ?: ""),
@@ -832,11 +825,7 @@ fun SearchableProductSelector(
                         ),
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    val priceDisplay = if (product.unitPrice != null) {
-                        "\u2066${product.unitPrice.toPlainString()} $currencyCode\u2069"
-                    } else {
-                        if (lang == AppLanguage.AR) "غير محدد" else "Unavailable"
-                    }
+                    val priceDisplay = StitchBidiUtils.formatHumanMoney2dp(product.unitPrice?.value, currencyCode, lang)
                     Text(
                         text = "$priceDisplay • " +
                                 "${product.availableQuantity.value.toPlainString()} ${product.baseUnit.name}",
@@ -862,7 +851,7 @@ fun SearchableCustomerSelector(
     state: SearchableSelectorState<CustomerDirectoryItem>,
     modifier: Modifier = Modifier,
     label: String? = null,
-    placeholder: String = "بحث باسم الزبون أو الهاتف أو الرمز...",
+    placeholder: String? = null,
     lang: AppLanguage = AppLanguage.AR,
     testTagPrefix: String = "customer_selector",
     onCustomerSelected: (CustomerDirectoryItem) -> Unit = {}
@@ -871,7 +860,7 @@ fun SearchableCustomerSelector(
         state = state,
         modifier = modifier,
         label = label,
-        placeholder = placeholder,
+        placeholder = placeholder ?: lang.tr("بحث باسم الزبون أو الهاتف أو الرمز...", "Customer name, phone or code"),
         testTagPrefix = testTagPrefix,
         lang = lang,
         onItemSelected = onCustomerSelected
@@ -961,7 +950,7 @@ fun SearchableDemoProductSelector(
     state: SearchableSelectorState<Product>,
     modifier: Modifier = Modifier,
     label: String? = null,
-    placeholder: String = "ابحث بالاسم أو الباركود...",
+    placeholder: String? = null,
     lang: AppLanguage = AppLanguage.AR,
     testTagPrefix: String = "demo_product_selector",
     onProductSelected: (Product) -> Unit = {}
@@ -970,7 +959,7 @@ fun SearchableDemoProductSelector(
         state = state,
         modifier = modifier,
         label = label,
-        placeholder = placeholder,
+        placeholder = placeholder ?: lang.tr("ابحث بالاسم أو الباركود...", "Name or barcode"),
         testTagPrefix = testTagPrefix,
         lang = lang,
         onItemSelected = onProductSelected
@@ -1035,7 +1024,7 @@ fun SearchableDemoProductSelector(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Text(
-                        text = "${StitchBidiUtils.formatIls(product.priceIls)} • ${product.stockCount} ${product.unit(lang)}",
+                        text = "${StitchBidiUtils.formatHumanMoney2dp(product.priceExact, "ILS", lang)} • ${product.stockCount} ${product.unit(lang)}",
                         style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
                         color = MaterialTheme.colorScheme.primary
                     )

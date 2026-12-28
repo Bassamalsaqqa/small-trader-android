@@ -6,6 +6,7 @@ import com.example.data.mobile.contract.PositiveDecimalQuantity
 import com.example.data.mobile.contract.SalesLineCalculator
 import com.example.data.mobile.contract.TaxPercentage
 import com.example.data.mobile.contract.StrictJsonObject
+import com.example.data.mobile.contract.v2.PaymentDecimalConsistency
 import com.example.data.mobile.contract.StrictJsonArray
 import com.example.data.mobile.contract.toNullableString
 import com.example.data.mobile.contract.toNullableBigDecimal
@@ -70,8 +71,17 @@ data class UserSession(
     fun canAdjustStock(): Boolean = permissions?.contains("inventory.stock.adjust") ?: canManageInventory()
     fun canEditProducts(): Boolean = permissions?.contains("inventory.product.manage") ?: canManageInventory()
     fun canManageInventory(): Boolean = permissions?.any { it in setOf("inventory.product.manage", "inventory.stock.view", "inventory.stock.adjust") } ?: (role == UserRole.OWNER || role == UserRole.MANAGER)
+    fun canReadCustomers(): Boolean = permissions?.contains("customers.view") ?: isDemoSession
+    fun canReadCustomerStatement(): Boolean =
+        canReadCustomers() && (isDemoSession || permissions?.contains("sales.statement.view") == true)
+    fun canReadInvoices(): Boolean = permissions?.contains("sales.invoice.view") ?: isDemoSession
     fun canViewReports(): Boolean = permissions?.contains("reports.financial.view") ?: (role == UserRole.OWNER || role == UserRole.MANAGER)
     fun canManageSuppliers(): Boolean = permissions?.contains("vendors.view") ?: (role == UserRole.OWNER || role == UserRole.MANAGER)
+    fun canReadVendorBalances(): Boolean = permissions?.let { grants ->
+        "vendors.view" in grants && "purchasing.cost.view" in grants &&
+            listOf("money.vendor_payment.create", "money.vendor_payment.allocate", "money.vendor_payment.reverse",
+                "vendors.statement.view").any { it in grants }
+    } ?: (isDemoSession && canManageSuppliers())
     fun canReadBills(): Boolean = canManageSuppliers() && (permissions?.let {
         "purchasing.purchase.view" in it && "purchasing.cost.view" in it
     } ?: isDemoSession)
@@ -100,6 +110,13 @@ data class BusinessInfo(
 ) {
     fun name(lang: AppLanguage): String = lang.tr(nameAr, nameEn)
     fun city(lang: AppLanguage): String = lang.tr(cityAr, cityEn)
+
+    /** Ordinary lists and feedback. Confirmation and recovery show exact detail when needed. */
+    fun expenseMoney(amount: BigDecimal, currency: String = defaultCurrency, lang: AppLanguage = AppLanguage.EN): String {
+        val units = if (currency == defaultCurrency) defaultCurrencyMinorUnits else 2
+        val places = maxOf(units, amount.stripTrailingZeros().scale())
+        return if (places in 0..6) WesternFormatters.formatReceiptMoneyBidi(amount, currency, lang) else "—"
+    }
 }
 
 enum class ProductCategory(val labelAr: String, val labelEn: String) {
@@ -329,9 +346,11 @@ data class BasketItem(
         get() = taxRateExact != null && (taxRateId != null ||
             (taxRateExact.signum() == 0 && !isTaxInclusive))
 
-    fun calculateLine(minorUnits: Int): SalesLineCalculator.CalculationResult {
+    fun calculateLine(minorUnits: Int): SalesLineCalculator.CalculationResult = previewLine(minorUnits).toContract()
+
+    internal fun previewLine(minorUnits: Int): SalesLineCalculator.Preview {
         require(hasResolvedTax) { "Select a tax treatment for each item" }
-        return SalesLineCalculator.calculate(
+        return SalesLineCalculator.preview(
             quantity = PositiveDecimalQuantity(quantity.stripTrailingZeros()),
             unitPrice = MoneyAmount(unitPriceExact.stripTrailingZeros().toPlainString()),
             taxPercentage = TaxPercentage.fromString(requireNotNull(taxRateExact).stripTrailingZeros().toPlainString()),
@@ -344,7 +363,7 @@ data class BasketItem(
         get() {
             if (precomputedLineTotalExact != null) return precomputedLineTotalExact
             val minorUnits = product.saleCurrencyMinorUnits?.takeIf { it in 0..6 }
-            if (minorUnits != null && hasResolvedTax) return calculateLine(minorUnits).lineTotal.value
+            if (minorUnits != null && hasResolvedTax) return previewLine(minorUnits).lineTotal
 
             val subtotal = quantity.multiply(unitPriceExact)
             if (taxRateId == null || isTaxInclusive) return subtotal
@@ -372,7 +391,9 @@ data class SaleDraft(
     val netTotalIls: Double = items.sumOf { it.lineTotal },
     // In-memory drafts created by the current save path carry explicit discount intent.
     val hasExplicitDiscountIntent: Boolean = false,
-    val warehouseId: String? = null
+    val warehouseId: String? = null,
+    // Only newly saved drafts have an exact, post-discount snapshot.
+    val netTotalExact: BigDecimal? = null
 ) {
     fun title(lang: AppLanguage): String = lang.tr(titleAr, titleEn)
     val totalQuantityDecimal: BigDecimal
@@ -674,6 +695,12 @@ data class CustomerTransaction(
     fun type(lang: AppLanguage): String = lang.tr(typeAr, typeEn)
 }
 
+data class SupplierBalance(val owed: BigDecimal?, val advances: BigDecimal?) {
+    // Legacy negative payables already include their advance.
+    val net: BigDecimal?
+        get() = owed?.let { if (it.signum() < 0) it else it - (advances ?: BigDecimal.ZERO) }
+}
+
 data class Supplier(
     val id: String,
     val nameAr: String,
@@ -685,6 +712,12 @@ data class Supplier(
     val advancesExact: BigDecimal? = null,
     val code: String? = null
 ) {
+    val netBalanceExact: BigDecimal?
+        get() = SupplierBalance(balanceOwedExact, advancesExact).net
+
+    fun withBalance(balance: SupplierBalance?): Supplier =
+        copy(balanceOwedExact = balance?.owed, advancesExact = balance?.advances)
+
     constructor(
         id: String,
         nameAr: String,
@@ -957,7 +990,8 @@ data class SupplierPayment(
     val allocatedAmountExact: BigDecimal = BigDecimal.ZERO,
     val unallocatedAmountExact: BigDecimal = BigDecimal.ZERO,
     val allocations: List<PaymentAllocationResult> = emptyList(),
-    val currency: String = "ILS"
+    val currency: String = "ILS",
+    val refreshedBalance: SupplierBalance? = null
 ) {
     constructor(
         id: String,
@@ -1062,51 +1096,47 @@ data class SettlementTargetsResponse(
             val minorUnits = root.properties["currency_minor_units"]?.asNumber()?.toInt() ?: fallbackMinorUnits
             val totalTargets = root.properties["total_targets"]?.asNumber()?.toInt() ?: 0
 
+            val document = if (isSupplier) "purchase" else "invoice"
+            val seen = mutableSetOf<Pair<String, String>>()
             val targetsList = mutableListOf<SettlementTarget>()
-            val targetsEl = root.properties["targets"]
-            if (targetsEl is StrictJsonArray) {
-                for (item in targetsEl.elements) {
-                    if (item is StrictJsonObject) {
-                        val tType = item.properties["target_type"].toNullableString() ?: continue
-                        val tId = item.properties["target_id"].toNullableString() ?: continue
-                        val tNum = item.properties["target_number"].toNullableString() ?: tId
-                        val bDate = item.properties["business_date"].toNullableString()
-                            ?: item.properties["opening_date"].toNullableString()
-                            ?: item.properties["issue_date"].toNullableString()
-                            ?: item.properties["purchase_date"].toNullableString()
-                            ?: WesternFormatters.currentDate()
-                        val dDate = item.properties["due_date"].toNullableString()
-                        val overdue = item.properties["days_overdue"]?.asNumber()?.toInt() ?: 0
-                        val curr = item.properties["currency"].toNullableString() ?: currency ?: "ILS"
-                        val itemMinUnits = item.properties["currency_minor_units"]?.asNumber()?.toInt() ?: minorUnits
-
-                        val orig = item.properties["original_amount_exact"].toNullableBigDecimal()
-                            ?: item.properties["original_amount"].toNullableBigDecimal(itemMinUnits)
-                            ?: BigDecimal.ZERO
-                        val alloc = item.properties["allocated_amount_exact"].toNullableBigDecimal()
-                            ?: item.properties["allocated_amount"].toNullableBigDecimal(itemMinUnits)
-                            ?: BigDecimal.ZERO
-                        val rem = item.properties["remaining_amount_exact"].toNullableBigDecimal()
-                            ?: item.properties["remaining_amount"].toNullableBigDecimal(itemMinUnits)
-                            ?: BigDecimal.ZERO
-
-                        targetsList.add(
-                            SettlementTarget(
-                                targetType = tType,
-                                targetId = tId,
-                                targetNumber = tNum,
-                                businessDate = bDate,
-                                dueDate = dDate,
-                                daysOverdue = overdue,
-                                currency = curr,
-                                currencyMinorUnits = itemMinUnits,
-                                originalAmountExact = orig,
-                                allocatedAmountExact = alloc,
-                                remainingAmountExact = rem
-                            )
-                        )
-                    }
+            val targets = root.properties["targets"] as? StrictJsonArray ?: error("Missing settlement list")
+            for (element in targets.elements) {
+                val item = element as? StrictJsonObject ?: error("Invalid settlement row")
+                val fields = item.properties
+                val type = requireNotNull(fields["target_type"].toNullableString())
+                val id = fields["target_id"].toNullableString()
+                require(type == document || type == "opening_trade_item")
+                require(!id.isNullOrBlank() && seen.add(type to id))
+                val unit = fields["currency"].toNullableString() ?: currency
+                require(!unit.isNullOrBlank())
+                val digits = fields["currency_minor_units"]?.asNumber()?.toInt() ?: minorUnits
+                require(digits in 0..6)
+                fun value(field: String): BigDecimal {
+                    val exact = "${field}_exact"
+                    val token = fields[if (exact in fields) exact else field].toNullableString()
+                    return requireNotNull(PaymentDecimalConsistency.parseAndValidateMonetaryAmount(token, if (exact in fields) 6 else digits))
                 }
+                val remaining = value("remaining_amount")
+                val allocated = value("allocated_amount")
+                val original = value("original_amount")
+                targetsList.add(
+                    SettlementTarget(
+                        targetType = type,
+                        targetId = id,
+                        targetNumber = fields["target_number"].toNullableString() ?: id,
+                        businessDate = fields["business_date"].toNullableString()
+                            ?: fields["opening_date"].toNullableString()
+                            ?: fields["issue_date"].toNullableString()
+                            ?: fields["purchase_date"].toNullableString().orEmpty(),
+                        dueDate = fields["due_date"].toNullableString(),
+                        daysOverdue = fields["days_overdue"]?.asNumber()?.toInt() ?: 0,
+                        currency = unit,
+                        currencyMinorUnits = digits,
+                        originalAmountExact = original,
+                        allocatedAmountExact = allocated,
+                        remainingAmountExact = remaining
+                    )
+                )
             }
 
             var hasMore = false
@@ -1117,6 +1147,7 @@ data class SettlementTargetsResponse(
                 nextCursor = pagEl.properties["next_cursor"].toNullableString()
             }
 
+            require(!hasMore || !nextCursor.isNullOrBlank())
             val remainingTotals = mutableMapOf<String, SettlementCurrencyTotal>()
             val originalTotals = mutableMapOf<String, SettlementCurrencyTotal>()
             val totalsEl = root.properties["totals"]
@@ -1197,6 +1228,10 @@ data class ExpenseEntry(
     val reversed: Boolean = false,
     val categoryNameEn: String? = null
 ) {
+    companion object {
+        fun descriptionTooLong(value: String): Boolean = value.trim().let { it.codePointCount(0, it.length) > 2_000 }
+    }
+
     fun categoryLabel(lang: AppLanguage): String =
         lang.tr(categoryName.orEmpty(), categoryNameEn.orEmpty()).ifBlank {
             categoryName.orEmpty().ifBlank { categoryNameEn.orEmpty().ifBlank { category.label(lang) } }
@@ -1321,31 +1356,48 @@ object WesternFormatters {
         return DecimalFormat("#,##0.00", usSymbols).format(safe)
     }
 
-    private val humanSubCentThreshold = BigDecimal("0.01")
+    internal val humanSubCentThreshold = BigDecimal("0.01")
+
+    internal fun isSubCent(amount: BigDecimal): Boolean =
+        amount.signum() != 0 && amount.abs() < humanSubCentThreshold
 
     /**
-     * Authoritative human 2dp money formatter preserving exact sign awareness for sub-cent
-     * nonzero balances (`0 < abs(amount) < 0.01` renders `< 0.01 CCY` without 3dp or Settled lie).
+     * At two decimals, distinguish nonzero magnitudes below 0.01 from true zero.
+     * Name the sign of a negative amount so it cannot be mistaken for a reversed inequality.
      */
     fun formatHumanMoney2dp(
         amount: BigDecimal?,
         currency: String?,
         unavailableLabel: String = "--",
-        unavailableCurrencyLabel: String = "Currency unavailable"
+        unavailableCurrencyLabel: String = "Currency unavailable",
+        language: AppLanguage = AppLanguage.EN
     ): String {
         if (amount == null) return unavailableLabel
-        val cleanCurrency = currency?.trim()?.takeIf { it.isNotEmpty() }?.uppercase(Locale.US)
-        val tag = when (cleanCurrency) {
-            null -> "($unavailableCurrencyLabel)"
-            "ILS" -> "₪"
-            else -> cleanCurrency
+        return moneyDisplay(amount, currency, unavailableCurrencyLabel, language, isolate = false)
+    }
+
+    private fun moneyDisplay(
+        amount: BigDecimal?,
+        currency: String?,
+        unavailableCurrencyLabel: String,
+        language: AppLanguage,
+        isolate: Boolean
+    ): String {
+        val tag = currency?.trim()?.takeIf { it.isNotEmpty() }?.uppercase(Locale.US)
+            ?.let { if (it == "ILS") "₪" else it }
+        // Keep the sign or comparison with the digits. Localized prose follows the paragraph.
+        fun number(value: String, bidi: Boolean = isolate): String {
+            val token = if (tag == null) value else "$value $tag"
+            val display = if (bidi) "\u2066$token\u2069" else token
+            return if (tag == null) "$display ($unavailableCurrencyLabel)" else display
         }
-        val absVal = amount.abs()
-        if (absVal.signum() > 0 && absVal < humanSubCentThreshold) {
-            val sign = if (amount.signum() < 0) "-" else ""
-            return "$sign< 0.01 $tag"
+        if (amount == null) return number("--")
+        if (isSubCent(amount)) {
+            if (amount.signum() > 0) return number("< 0.01")
+            val limit = number("0.01", isolate || language.isRtl)
+            return language.tr("سالب (أقل من $limit)", "Negative (less than $limit)")
         }
-        return "${formatHumanDecimal2dp(amount)} $tag"
+        return number(formatHumanDecimal2dp(amount))
     }
 
     fun formatHumanMoney2dp(
@@ -1356,7 +1408,8 @@ object WesternFormatters {
         amount = amount,
         currency = currency,
         unavailableLabel = lang.tr("غير متاح", "Unavailable"),
-        unavailableCurrencyLabel = lang.tr("العملة غير متاحة", "Currency unavailable")
+        unavailableCurrencyLabel = lang.tr("العملة غير متاحة", "Currency unavailable"),
+        language = lang
     )
 
     /**
@@ -1366,36 +1419,17 @@ object WesternFormatters {
     fun formatReceiptMoney(
         amount: BigDecimal?,
         currency: String?,
-        unavailableCurrencyLabel: String = "Currency unavailable"
-    ): String {
-        val cleanCurrency = currency?.trim()?.takeIf { it.isNotEmpty() }?.uppercase(Locale.US)
-        if (amount == null) {
-            return when (cleanCurrency) {
-                null -> "-- ($unavailableCurrencyLabel)"
-                "ILS" -> "-- ₪"
-                else -> "-- $cleanCurrency"
-            }
-        }
-        val num = formatHumanDecimal2dp(amount)
-        return when (cleanCurrency) {
-            null -> "$num ($unavailableCurrencyLabel)"
-            "ILS" -> "$num ₪"
-            else -> "$num $cleanCurrency"
-        }
-    }
+        unavailableCurrencyLabel: String = "Currency unavailable",
+        language: AppLanguage = AppLanguage.EN
+    ): String = moneyDisplay(amount, currency, unavailableCurrencyLabel, language, isolate = false)
 
     fun formatReceiptMoneyBidi(
         amount: BigDecimal?,
         currency: String?,
         lang: AppLanguage
-    ): String {
-        val formatted = formatReceiptMoney(
-            amount = amount,
-            currency = currency,
-            unavailableCurrencyLabel = lang.tr("العملة غير متاحة", "Currency unavailable")
-        )
-        return "\u2066$formatted\u2069"
-    }
+    ): String = moneyDisplay(
+        amount, currency, lang.tr("العملة غير متاحة", "Currency unavailable"), lang, isolate = true
+    )
 
     fun formatReceiptCurrencyTag(currency: String?, lang: AppLanguage): String {
         val cleanCurrency = currency?.trim()?.takeIf { it.isNotEmpty() }?.uppercase(Locale.US)
@@ -1475,13 +1509,32 @@ object WesternFormatters {
         return sdf.format(Date())
     }
 
-    /** Parse an editable money field without accepting exponents or rounding excess digits. */
-    fun parseMoneyInput(input: String, minorUnits: Int): BigDecimal? {
-        val value = sanitizeWesternDigits(input)
-        if (value.isEmpty() || value.any { it !in '0'..'9' && it != '.' }) return null
-        val amount = value.toBigDecimalOrNull() ?: return null
-        return amount.takeIf { it.signum() > 0 && it.stripTrailingZeros().scale() <= minorUnits }
+    // Validate grouping before the shared formatter removes separators.
+    private val enteredNumber = Regex(
+        """[0-9٠-٩۰-۹]+(?:[.٫][0-9٠-٩۰-۹]+|,[0-9٠-٩۰-۹]{1,2})?|[.٫][0-9٠-٩۰-۹]+""" +
+            """|[0-9٠-٩۰-۹]{1,3}(?:,[0-9٠-٩۰-۹]{3})+(?:[.][0-9٠-٩۰-۹]+)?""" +
+            """|[0-9٠-٩۰-۹]{1,3}(?:٬[0-9٠-٩۰-۹]{3})+(?:٫[0-9٠-٩۰-۹]+)?""" +
+            """|[0-9٠-٩۰-۹]{1,3}(?:[.][0-9٠-٩۰-۹]{3})+,[0-9٠-٩۰-۹]+"""
+    )
+
+    /** Check the whole pasted value before removing any separator. */
+    private fun normalizedEntry(input: String): String? {
+        val text = input.trim()
+        if (text.length > 64 || !enteredNumber.matches(text)) return null
+        // A lone comma and three digits could be a decimal or a grouping mark.
+        if (text.count { it == ',' } == 1 && '.' !in text && text.substringAfter(',').length == 3) return null
+        return sanitizeWesternDigits(text)
     }
+
+    /** Leave an invalid edit visible. A changed digit must never resurrect a previous amount. */
+    fun decimalEdit(input: String): String = normalizedEntry(input) ?: input
+
+    fun enteredDecimal(input: String): BigDecimal? = normalizedEntry(input)?.toBigDecimalOrNull()
+
+    fun parseMoneyInput(input: String, minorUnits: Int): BigDecimal? =
+        enteredDecimal(input)?.takeIf {
+            it.signum() > 0 && it <= purchaseMoneyMax && it.stripTrailingZeros().scale() <= minorUnits
+        }
 
     fun sanitizeWesternDigits(input: String): String {
         val sb = StringBuilder(input.length)

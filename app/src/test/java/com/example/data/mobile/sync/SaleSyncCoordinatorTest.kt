@@ -100,6 +100,7 @@ class SaleSyncCoordinatorTest {
             serverPostEffectCounter.incrementAndGet()
             SyncSubmitOutcome.Posted(
                 ServerSaleAck(
+                    grandTotal = MoneyAmount.of(50),
                     companyId = ServerUlid.parse("01JCV8X9MBV4W5X6Y7Z8012345"),
                     clientEventId = clientEventId,
                     payloadDigest = PayloadDigest.parse("sha256:" + "00".repeat(32)),
@@ -161,6 +162,7 @@ class SaleSyncCoordinatorTest {
 
         val digest = sampleEvent.computePayloadDigest()
         val expectedAck = ServerSaleAck(
+            grandTotal = sampleEvent.payment.amountSettled,
             companyId = sampleEvent.companyId,
             clientEventId = sampleEvent.clientEventId,
             payloadDigest = digest,
@@ -218,6 +220,7 @@ class SaleSyncCoordinatorTest {
 
         val digest = sampleEvent.computePayloadDigest()
         val canonicalServerAck = ServerSaleAck(
+            grandTotal = sampleEvent.payment.amountSettled,
             companyId = sampleEvent.companyId,
             clientEventId = sampleEvent.clientEventId,
             payloadDigest = digest,
@@ -297,6 +300,7 @@ class SaleSyncCoordinatorTest {
 
         val digest = sampleEvent.computePayloadDigest()
         val expectedAck = ServerSaleAck(
+            grandTotal = sampleEvent.payment.amountSettled,
             companyId = sampleEvent.companyId,
             clientEventId = sampleEvent.clientEventId,
             payloadDigest = digest,
@@ -346,6 +350,7 @@ class SaleSyncCoordinatorTest {
             repo.captureSaleV2(sampleEvent.companyId, sampleEvent.actorId, sampleEvent.deviceId, 2, sampleEvent)
 
             val alteredAck = ServerSaleAck(
+                grandTotal = sampleEvent.payment.amountSettled,
                 companyId = sampleEvent.companyId,
                 clientEventId = sampleEvent.clientEventId,
                 payloadDigest = PayloadDigest.parse("sha256:" + "ff".repeat(32)), // altered digest!
@@ -372,6 +377,7 @@ class SaleSyncCoordinatorTest {
             repo.captureSaleV2(sampleEvent.companyId, sampleEvent.actorId, sampleEvent.deviceId, 2, sampleEvent)
 
             val alteredAck = ServerSaleAck(
+                grandTotal = sampleEvent.payment.amountSettled,
                 companyId = ServerUlid.parse("01JCV8X9MBV4W5X6Y7Z8000000"), // foreign company!
                 clientEventId = sampleEvent.clientEventId,
                 payloadDigest = digest,
@@ -398,6 +404,7 @@ class SaleSyncCoordinatorTest {
             repo.captureSaleV2(sampleEvent.companyId, sampleEvent.actorId, sampleEvent.deviceId, 2, sampleEvent)
 
             val alteredAck = ServerSaleAck(
+                grandTotal = sampleEvent.payment.amountSettled,
                 companyId = sampleEvent.companyId,
                 clientEventId = ClientUuid.random(), // mismatched event ID!
                 payloadDigest = digest,
@@ -424,6 +431,7 @@ class SaleSyncCoordinatorTest {
             repo.captureSaleV2(sampleEvent.companyId, sampleEvent.actorId, sampleEvent.deviceId, 2, sampleEvent)
 
             val alteredAck = ServerSaleAck(
+                grandTotal = sampleEvent.payment.amountSettled,
                 companyId = sampleEvent.companyId,
                 clientEventId = sampleEvent.clientEventId,
                 payloadDigest = digest,
@@ -506,6 +514,7 @@ class SaleSyncCoordinatorTest {
                 serverPostEffectCounter.incrementAndGet()
                 SyncSubmitOutcome.Posted(
                     ServerSaleAck(
+                        grandTotal = sampleEvent.payment.amountSettled,
                         companyId = sampleEvent.companyId,
                         clientEventId = clientEventId,
                         payloadDigest = sampleEvent.computePayloadDigest(),
@@ -752,6 +761,7 @@ class SaleSyncCoordinatorTest {
 
         val digest = sampleEvent.computePayloadDigest()
         val expectedAck = ServerSaleAck(
+            grandTotal = sampleEvent.payment.amountSettled,
             companyId = sampleEvent.companyId,
             clientEventId = sampleEvent.clientEventId,
             payloadDigest = digest,
@@ -798,6 +808,7 @@ class SaleSyncCoordinatorTest {
 
         val digest = sampleEvent.computePayloadDigest()
         val expectedAck = ServerSaleAck(
+            grandTotal = sampleEvent.payment.amountSettled,
             companyId = sampleEvent.companyId,
             clientEventId = sampleEvent.clientEventId,
             payloadDigest = digest,
@@ -1172,6 +1183,7 @@ class SaleSyncCoordinatorTest {
         val digest = sampleEvent.computePayloadDigest()
         // Invalid non-existent calendar date (February 30th)
         val invalidAck = ServerSaleAck(
+            grandTotal = sampleEvent.payment.amountSettled,
             companyId = sampleEvent.companyId,
             clientEventId = sampleEvent.clientEventId,
             payloadDigest = digest,
@@ -1454,6 +1466,7 @@ class SaleSyncCoordinatorTest {
             statusOutcomeProvider = {
                 SyncStatusOutcome.Posted(
                     ServerSaleAck(
+                        grandTotal = MoneyAmount.of(50),
                         companyId = profile.companyId,
                         clientEventId = profile.clientEventId,
                         payloadDigest = digest,
@@ -1500,6 +1513,7 @@ class SaleSyncCoordinatorTest {
             statusOutcomeProvider = {
                 SyncStatusOutcome.Posted(
                     ServerSaleAck(
+                        grandTotal = MoneyAmount.of(50),
                         companyId = profile.companyId,
                         clientEventId = profile.clientEventId,
                         payloadDigest = digest,
@@ -1545,6 +1559,7 @@ class SaleSyncCoordinatorTest {
             statusOutcomeProvider = {
                 SyncStatusOutcome.Posted(
                     ServerSaleAck(
+                        grandTotal = MoneyAmount.of(50),
                         companyId = profile.companyId,
                         clientEventId = profile.clientEventId,
                         payloadDigest = digest,
@@ -1590,6 +1605,7 @@ class SaleSyncCoordinatorTest {
             statusOutcomeProvider = {
                 SyncStatusOutcome.Posted(
                     ServerSaleAck(
+                        grandTotal = MoneyAmount.of(50),
                         companyId = profile.companyId,
                         clientEventId = profile.clientEventId,
                         payloadDigest = digest,
@@ -1629,6 +1645,7 @@ class SaleSyncCoordinatorTest {
             statusOutcomeProvider = {
                 SyncStatusOutcome.Posted(
                     ServerSaleAck(
+                        grandTotal = MoneyAmount.of(50),
                         companyId = profile.companyId,
                         clientEventId = profile.clientEventId,
                         payloadDigest = digest,
@@ -1667,6 +1684,7 @@ class SaleSyncCoordinatorTest {
             statusOutcomeProvider = {
                 SyncStatusOutcome.Posted(
                     ServerSaleAck(
+                        grandTotal = MoneyAmount.of(50),
                         companyId = profile.companyId,
                         clientEventId = profile.clientEventId,
                         payloadDigest = digest,
@@ -1707,6 +1725,7 @@ class SaleSyncCoordinatorTest {
             statusOutcomeProvider = {
                 SyncStatusOutcome.Posted(
                     ServerSaleAck(
+                        grandTotal = MoneyAmount.of(50),
                         companyId = wrongCompany, // Scope mismatch!
                         clientEventId = profile.clientEventId,
                         payloadDigest = digest,
@@ -1763,6 +1782,7 @@ class SaleSyncCoordinatorTest {
         gateway.statusOutcomeProvider = {
             SyncStatusOutcome.Posted(
                 ServerSaleAck(
+                    grandTotal = MoneyAmount.of(50),
                     companyId = profile.companyId,
                     clientEventId = profile.clientEventId,
                     payloadDigest = digest,
@@ -1815,6 +1835,7 @@ class SaleSyncCoordinatorTest {
             statusOutcomeProvider = {
                 SyncStatusOutcome.Posted(
                     ServerSaleAck(
+                        grandTotal = MoneyAmount.of(50),
                         companyId = profile.companyId,
                         clientEventId = profile.clientEventId,
                         payloadDigest = digest,
@@ -1860,6 +1881,7 @@ class SaleSyncCoordinatorTest {
             statusOutcomeProvider = {
                 SyncStatusOutcome.Posted(
                     ServerSaleAck(
+                        grandTotal = MoneyAmount.of(50),
                         companyId = profile.companyId,
                         clientEventId = profile.clientEventId,
                         payloadDigest = digest,

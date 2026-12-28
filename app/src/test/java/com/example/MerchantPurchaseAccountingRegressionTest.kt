@@ -2,9 +2,12 @@ package com.example
 
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -27,6 +30,8 @@ import com.example.model.AppLanguage
 import com.example.model.PurchaseBill
 import com.example.model.PurchaseLineItem
 import com.example.model.Supplier
+import com.example.model.TraderScreen
+import com.example.model.UserRole
 import com.example.model.UserSession
 import com.example.ui.navigation.MerchantAction
 import com.example.ui.navigation.allowed
@@ -34,7 +39,9 @@ import com.example.ui.screens.PurchaseBillMode
 import com.example.ui.screens.PurchasesScreen
 import com.example.ui.screens.ReceivePurchaseBillDialog
 import com.example.ui.screens.SupplierDetailScreen
+import com.example.ui.screens.SuppliersScreen
 import com.example.ui.theme.SmallTraderTheme
+import com.example.viewmodel.ReadStatus
 import com.example.viewmodel.TraderUiState
 import com.example.viewmodel.TraderViewModel
 import org.junit.Assert.assertEquals
@@ -53,6 +60,294 @@ class MerchantPurchaseAccountingRegressionTest {
 
     @get:Rule
     val composeTestRule = createComposeRule()
+
+    private fun livePurchaseState(): TraderUiState {
+        val state = TraderUiState()
+        return state.copy(
+            currentSession = state.currentSession.copy(isDemoSession = false, permissions = setOf(
+                "vendors.view", "purchasing.purchase.create", "purchasing.purchase.post",
+                "purchasing.purchase.view", "purchasing.cost.view"
+            )),
+            currentScreen = TraderScreen.PURCHASES
+        )
+    }
+
+    @Test
+    fun directPurchaseKeepsExplicitSearchChoiceUntilListedSupplierIsWithdrawn() {
+        val product = OfflineDemoTraderRepository().getProducts().first { it.isStockTracked }
+        val supplier = Supplier("outside", "ندى", "Nada", code = "V-200")
+        val state = mutableStateOf(livePurchaseState().copy(products = listOf(product)))
+        var submitted: String? = null
+        composeTestRule.setContent {
+            SmallTraderTheme {
+                ReceivePurchaseBillDialog(state.value, {}, onSearchSuppliers = { query ->
+                    state.value = state.value.copy(
+                        supplierSearchQuery = query,
+                        supplierSearchResults = if (query.isBlank()) null else listOf(supplier)
+                    )
+                }, onConfirmStructuredBillWithResult = { id, _, _, _, _ -> submitted = id })
+            }
+        }
+        fun node(tag: String) = composeTestRule.onNodeWithTag(tag)
+        node("chip_product_${product.id}").performSemanticsAction(SemanticsActions.OnClick)
+        node("purchase_bill_unit_cost_input").apply { performTextClearance() }.performTextInput("10")
+        node("add_purchase_bill_line_button").assertIsEnabled().performSemanticsAction(SemanticsActions.OnClick)
+        val confirm = node("confirm_purchase_bill_button")
+        confirm.assertIsNotEnabled()
+        node("purchase_supplier_search_input").performTextInput("V-200")
+        val choice = node("purchase_supplier_chip_outside")
+        choice.assertIsNotSelected().performSemanticsAction(SemanticsActions.OnClick)
+        composeTestRule.runOnIdle { assertEquals("", state.value.supplierSearchQuery) }
+        choice.assertIsSelected()
+        confirm.assertIsEnabled().performSemanticsAction(SemanticsActions.OnClick)
+        composeTestRule.runOnIdle {
+            assertEquals(supplier.id, submitted)
+            state.value = state.value.copy(suppliers = listOf(supplier.copy(code = "V-201")))
+        }
+        choice.assertIsSelected().assertTextContains("V-201", substring = true)
+        composeTestRule.runOnIdle { state.value = state.value.copy(suppliers = emptyList()) }
+        choice.assertDoesNotExist()
+        confirm.assertIsNotEnabled()
+        composeTestRule.runOnIdle { state.value = state.value.copy(suppliers = listOf(supplier)) }
+        choice.assertIsNotSelected()
+    }
+
+    @Test
+    fun reopenedBillKeepsOnlyTheLatestOffPageChoiceInTheSameAuthorizedScope() {
+        val first = Supplier("one", "ندى", "Nada", phone = "0599000000", code = "V-100")
+        val second = first.copy(id = "two", code = "V-200")
+        val product = OfflineDemoTraderRepository().getProducts().first { it.isStockTracked }
+        val state = mutableStateOf(livePurchaseState().copy(
+            language = AppLanguage.EN, isReceivePurchaseDialogOpen = true,
+            products = listOf(product), suppliersHasMore = true
+        ))
+        var posts = 0
+        val restoration = StateRestorationTester(composeTestRule)
+        restoration.setContent {
+            val current = state.value
+            val bills = rememberSaveableStateHolder()
+            SmallTraderTheme(isRtl = current.language.isRtl) {
+                if (current.isReceivePurchaseDialogOpen) bills.SaveableStateProvider(current.purchaseFormId) {
+                    ReceivePurchaseBillDialog(current, onDismiss = {
+                        state.value = state.value.copy(isReceivePurchaseDialogOpen = false)
+                    }, onSearchSuppliers = { query ->
+                        state.value = state.value.copy(
+                            supplierSearchQuery = query,
+                            supplierSearchResults = if (query.isBlank()) null else listOf(first, second).filter { it.code == query }
+                        )
+                    }, onConfirmStructuredBillWithResult = { _, _, _, _, _ -> posts++ })
+                }
+            }
+        }
+        fun node(tag: String) = composeTestRule.onNodeWithTag(tag)
+        fun choose(supplier: Supplier) {
+            node("purchase_supplier_search_input").performTextInput(requireNotNull(supplier.code))
+            val chip = node("purchase_supplier_chip_${supplier.id}")
+            chip.assertIsNotSelected().performSemanticsAction(SemanticsActions.OnClick)
+            chip.assertIsSelected()
+        }
+        val confirm = node("confirm_purchase_bill_button")
+        fun reopen(change: (TraderUiState) -> TraderUiState) {
+            composeTestRule.onNodeWithText(state.value.language.tr("إلغاء", "Cancel"))
+                .performSemanticsAction(SemanticsActions.OnClick)
+            confirm.assertDoesNotExist()
+            composeTestRule.runOnIdle {
+                state.value = change(state.value).copy(isReceivePurchaseDialogOpen = true)
+            }
+        }
+        node("chip_product_${product.id}").performSemanticsAction(SemanticsActions.OnClick)
+        node("purchase_bill_unit_cost_input").apply { performTextClearance() }.performTextInput("10")
+        node("add_purchase_bill_line_button").assertIsEnabled().performSemanticsAction(SemanticsActions.OnClick)
+        choose(first)
+        reopen { it }
+        node("purchase_supplier_chip_one").assertIsSelected().assertTextContains("Nada")
+        choose(second)
+        reopen { it.copy(language = AppLanguage.AR) }
+        val secondChip = node("purchase_supplier_chip_two")
+        secondChip.assertIsSelected().assertTextContains("ندى").assertTextContains("V-200", substring = true)
+        restoration.emulateSavedInstanceStateRestore()
+        secondChip.assertIsSelected()
+        node("purchase_supplier_chip_one").assertDoesNotExist()
+        confirm.assertIsEnabled()
+
+        fun assertCleared() {
+            secondChip.assertDoesNotExist()
+            node("purchase_supplier_chip_one").assertDoesNotExist()
+            node("structured_purchase_lines_container").assertExists()
+            confirm.assertIsNotEnabled()
+        }
+        composeTestRule.runOnIdle { state.value = state.value.copy(suppliers = listOf(second.copy(code = "V-201"))) }
+        secondChip.assertIsSelected().assertTextContains("V-201", substring = true)
+        reopen { it.copy(suppliers = emptyList()) }
+        assertCleared()
+        choose(second)
+        reopen { it.copy(supplierDirectoryRevision = it.supplierDirectoryRevision + 1) }
+        assertCleared()
+        choose(second)
+        reopen { it.copy(currentSession = it.currentSession.copy(id = "new-actor")) }
+        assertCleared()
+        choose(second)
+        reopen { it.copy(currentSession = it.currentSession.copy(
+            role = if (it.currentSession.role == UserRole.MANAGER) UserRole.OWNER else UserRole.MANAGER
+        )) }
+        assertCleared()
+        choose(second)
+        val permitted = state.value.currentSession
+        reopen { it.copy(currentSession = permitted.copy(permissions = emptySet())) }
+        confirm.assertDoesNotExist()
+        secondChip.assertDoesNotExist()
+        composeTestRule.runOnIdle { state.value = state.value.copy(currentSession = permitted) }
+        secondChip.assertDoesNotExist()
+        confirm.assertIsNotEnabled()
+        choose(second)
+        reopen { it.copy(purchaseFormId = "another-form") }
+        secondChip.assertDoesNotExist()
+        node("structured_purchase_lines_container").assertDoesNotExist()
+        confirm.assertIsNotEnabled()
+        composeTestRule.runOnIdle { assertEquals(0, posts) }
+    }
+
+    @Test
+    fun searchBeyondCompleteOrFailedDirectoryStaysWithinTheCurrentBillAndSession() {
+        val first = Supplier("first", "ندى", "Nada", code = "V-100")
+        val other = first.copy(id = "second", code = "V-200")
+        val state = mutableStateOf(livePurchaseState().copy(
+            suppliers = listOf(first), readStatus = mapOf(TraderScreen.SUPPLIERS to ReadStatus.READY)
+        ))
+        composeTestRule.setContent {
+            SmallTraderTheme {
+                ReceivePurchaseBillDialog(state.value, {}, onSearchSuppliers = { query ->
+                    state.value = state.value.copy(
+                        supplierSearchQuery = query,
+                        supplierSearchResults = if (query.isBlank()) null else listOf(other)
+                    )
+                })
+            }
+        }
+        val choice = composeTestRule.onNodeWithTag("purchase_supplier_chip_second")
+        fun chooseOther() {
+            composeTestRule.onNodeWithTag("purchase_supplier_search_input").performTextInput("V-200")
+            choice.assertIsNotSelected().performSemanticsAction(SemanticsActions.OnClick)
+            choice.assertIsSelected()
+        }
+        chooseOther()
+        composeTestRule.runOnIdle {
+            state.value = state.value.copy(purchaseFormId = "another-bill",
+                readStatus = mapOf(TraderScreen.SUPPLIERS to ReadStatus.FAILED))
+        }
+        choice.assertDoesNotExist()
+        composeTestRule.onNodeWithTag("purchase_supplier_chip_first").assertIsNotSelected()
+        chooseOther()
+        composeTestRule.runOnIdle {
+            state.value = state.value.copy(currentSession = state.value.currentSession.copy(id = "another-session"))
+        }
+        choice.assertDoesNotExist()
+        chooseOther()
+        composeTestRule.runOnIdle { state.value = state.value.copy(isScopeInvalidated = true) }
+        choice.assertDoesNotExist()
+    }
+
+    @Test
+    fun openingSupplierFromDetailDoesNotSurviveDirectoryWithdrawal() {
+        val supplier = Supplier("detail", "ندى", "Nada", code = "V-300")
+        val state = mutableStateOf(livePurchaseState().copy(
+            selectedSupplierForDetail = supplier, purchaseFormSupplierId = supplier.id
+        ))
+        composeTestRule.setContent { SmallTraderTheme { ReceivePurchaseBillDialog(state.value, {}) } }
+        val choice = composeTestRule.onNodeWithTag("purchase_supplier_chip_detail")
+        choice.assertIsSelected()
+        composeTestRule.runOnIdle { state.value = state.value.copy(suppliers = listOf(supplier)) }
+        choice.assertIsSelected()
+        composeTestRule.runOnIdle { state.value = state.value.copy(suppliers = emptyList(), suppliersHasMore = true) }
+        choice.assertDoesNotExist()
+    }
+
+    @Test
+    fun suppliersResumeDirectoryQueryOnlyAfterBillDismissalOrSelection() {
+        val first = Supplier("first", "ندى", "Nada", code = "V-100")
+        val other = first.copy(id = "second", code = "V-200")
+        val state = mutableStateOf(livePurchaseState().copy(currentScreen = TraderScreen.PEOPLE))
+        val searches = mutableListOf<String>()
+        fun search(query: String) {
+            searches.add(query)
+            state.value = state.value.copy(
+                supplierSearchQuery = query,
+                supplierSearchResults = when (query) {
+                    "A" -> listOf(first)
+                    "B" -> listOf(other)
+                    else -> null
+                }
+            )
+        }
+        composeTestRule.setContent {
+            SmallTraderTheme {
+                SuppliersScreen(state.value, {}, onOpenReceivePurchaseDialog = {
+                    state.value = state.value.copy(isReceivePurchaseDialogOpen = true)
+                }, onSearchSuppliers = ::search)
+                if (state.value.isReceivePurchaseDialogOpen) {
+                    ReceivePurchaseBillDialog(state.value, {
+                        state.value = state.value.copy(isReceivePurchaseDialogOpen = false)
+                    }, onSearchSuppliers = ::search)
+                }
+            }
+        }
+        fun node(tag: String) = composeTestRule.onNodeWithTag(tag)
+        node("supplier_search_input").performTextInput("A")
+        for (select in listOf(false, true)) {
+            node("supplier_row_first").assertExists()
+            node("record_purchase_bill_button").performSemanticsAction(SemanticsActions.OnClick)
+            node("purchase_supplier_search_input").performTextInput("B")
+            val choice = node("purchase_supplier_chip_second")
+            choice.assertExists()
+            // Consuming a pending action must not restart A behind the open picker.
+            composeTestRule.runOnIdle { state.value = state.value.copy(pendingAction = MerchantAction.SUPPLIER) }
+            composeTestRule.runOnIdle { state.value = state.value.copy(pendingAction = null) }
+            choice.assertExists()
+            if (select) choice.performSemanticsAction(SemanticsActions.OnClick)
+            composeTestRule.runOnIdle {
+                assertEquals(if (select) "" else "B", state.value.supplierSearchQuery)
+                state.value = state.value.copy(isReceivePurchaseDialogOpen = false)
+            }
+            node("supplier_search_progress").assertDoesNotExist()
+            node("supplier_row_first").assertExists()
+        }
+        composeTestRule.runOnIdle { assertEquals(listOf("A", "B", "A", "B", "", "A"), searches) }
+    }
+
+    @Test
+    fun choosingASupplierOutsideTheFirstPageSurvivesClearingSearchButNotCompanyAccess() {
+        val demo = TraderViewModel(OfflineDemoTraderRepository()).uiState.value
+        val session = demo.currentSession.copy(isDemoSession = false, permissions = setOf(
+            "vendors.view", "purchasing.purchase.create", "purchasing.purchase.post",
+            "purchasing.purchase.view", "purchasing.cost.view"
+        ))
+        val first = Supplier("first", "الندى", "Nada", phone = "0599000000")
+        val other = first.copy(id = "second", code = "V-200")
+        val state = androidx.compose.runtime.mutableStateOf(
+            demo.copy(currentSession = session, suppliers = listOf(first), suppliersHasMore = true)
+        )
+        composeTestRule.setContent {
+            SmallTraderTheme {
+                ReceivePurchaseBillDialog(state.value, {}, onSearchSuppliers = { text ->
+                    state.value = state.value.copy(
+                        supplierSearchQuery = text,
+                        supplierSearchResults = if (text.isNotBlank()) listOf(other) else null
+                    )
+                })
+            }
+        }
+        fun node(tag: String) = composeTestRule.onNodeWithTag(tag)
+        node("purchase_supplier_chip_first").assertIsNotSelected()
+        val search = node("purchase_supplier_search_input")
+        search.performTextInput("V-200")
+        val choice = node("purchase_supplier_chip_second")
+        choice.performSemanticsAction(SemanticsActions.OnClick)
+        search.performTextClearance()
+        choice.assertIsSelected().assertTextContains("V-200", substring = true)
+        composeTestRule.runOnIdle { state.value = state.value.copy(isScopeInvalidated = true) }
+        choice.assertDoesNotExist()
+        node("confirm_purchase_bill_button").assertDoesNotExist()
+    }
 
     @Test
     fun billUsesOpeningSupplierEvenWhenDetailIsLeftBeforeComposition() {
@@ -177,7 +472,8 @@ class MerchantPurchaseAccountingRegressionTest {
             node("purchase_supplier_chip_${supplier.id}").assertIsSelected()
             node("purchase_bill_summary_input").assertTextContains("Order 47")
             node("purchase_bill_paid_input").assertTextContains("10.00")
-            node("purchase_bill_total_input").assertTextContains("25.00", substring = true)
+            val total = node("purchase_bill_total_input").assertTextContains("25.00", substring = true)
+            assertFalse(total.fetchSemanticsNode().config.contains(androidx.compose.ui.semantics.SemanticsActions.SetText))
             node("structured_purchase_line_${submissions.first().single().id}").assertExists()
         }
         assertEditor()
@@ -308,7 +604,11 @@ class MerchantPurchaseAccountingRegressionTest {
             override fun needsPurchaseRecovery() = outstanding
         }
         assertTrue(session.canManageSuppliers())
-        assertTrue(MerchantAction.PAY.allowed(session))
+        // The same missing cost grant prevents payment and purchase access.
+        assertFalse(MerchantAction.PAY.allowed(session))
+        val payOnly = session.copy(permissions = setOf("vendors.view", "purchasing.cost.view", "money.vendor_payment.create"))
+        assertTrue(MerchantAction.PAY.allowed(payOnly))
+        assertFalse(MerchantAction.PURCHASE.allowed(payOnly))
         assertFalse(MerchantAction.PURCHASE.allowed(session))
         val fresh = TraderViewModel(repo)
         fresh.openReceivePurchaseDialog(true)
@@ -362,6 +662,42 @@ class MerchantPurchaseAccountingRegressionTest {
         composeTestRule.runOnIdle { vm.switchUserSession(vm.uiState.value.availableUsers[1]) }
         composeTestRule.runOnIdle { vm.openReceivePurchaseDialog(true) }
         note.assertTextContains("")
+    }
+
+    @Test
+    fun clearedPurchaseEditorKeepsExactCostAndTheCurrencyRoundedLineTotal() {
+        val repo = OfflineDemoTraderRepository()
+        val product = repo.getProducts().first { it.isStockTracked }
+        val seed = TraderUiState(language = AppLanguage.EN, products = listOf(product), suppliers = repo.getSuppliers())
+        val state = seed.copy(businessInfo = seed.businessInfo.copy(defaultCurrency = "JOD", defaultCurrencyMinorUnits = 3))
+        var submitted: PurchaseLineItem? = null
+        composeTestRule.setContent {
+            SmallTraderTheme(isRtl = false) {
+                ReceivePurchaseBillDialog(state, onDismiss = {}, onConfirmStructuredBillWithResult = { _, lines, _, _, _ ->
+                    submitted = lines.single()
+                })
+            }
+        }
+        fun node(tag: String) = composeTestRule.onNodeWithTag(tag)
+        node("chip_product_${product.id}").performScrollTo().performClick()
+        fun enter(tag: String, text: String) {
+            node(tag).performScrollTo().performTextClearance()
+            node(tag).performTextInput(text)
+        }
+        enter("purchase_bill_linked_qty_input", "100")
+        enter("purchase_bill_unit_cost_input", "1.234567")
+        node("add_purchase_bill_line_button").performScrollTo().assertIsEnabled().performClick()
+        node("purchase_bill_unit_cost_input").assertDoesNotExist()
+        composeTestRule.onNodeWithText("\u2066100 ×\u2069 \u20661.23 JOD\u2069 (exactly \u20661.234567 JOD\u2069)")
+            .performScrollTo().assertIsDisplayed()
+        val total = "\u2066123.46 JOD\u2069 (exactly \u2066123.457 JOD\u2069)"
+        composeTestRule.onNodeWithText("Line total · $total").performScrollTo().assertIsDisplayed()
+        node("purchase_bill_total_input").assertTextContains(total)
+        node("confirm_purchase_bill_button").assertIsEnabled().performClick()
+        val line = requireNotNull(submitted)
+        assertEquals(100, line.quantity)
+        assertEquals(BigDecimal("1.234567"), line.unitCostExact)
+        assertEquals(BigDecimal("123.457"), line.totalAt(3))
     }
 
     /**

@@ -16,7 +16,7 @@ import androidx.compose.ui.graphics.Color
  * 4. Secondary Wells & Input BG: Soft surface (#F5F7FB).
  * 5. High-Contrast Text: Primary ink (#172033), Secondary slate (#475467), Muted hint (#526174).
  * 6. Financial Semantics:
- *    - Success (Paid): #14804A, Container #E8F5E9
+ *    - Success (Paid): #137A46, Container #E8F5E9
  *    - Warning (Partial / Low Stock): #A15C00, Container #FFF5DF
  *    - Danger / Debt (Receivables / Removal): #B42318, Container #FFF0EE
  * 7. Accessible Dark Theme: High contrast #7EB3F7 with #0B2545 text (no white on 7EB3F7),
@@ -58,8 +58,8 @@ val SurfaceContainerHighestLight = Color(0xFFE4E9F1)
 val SurfaceBrightLight = Color(0xFFFFFFFF)
 val SurfaceDimLight = Color(0xFFDCE3EC)
 
-val OutlineLight = Color(0xFFE4E9F1)                  // Card outline & row dividers
-val OutlineVariantLight = Color(0xFFE4E9F1)
+val OutlineLight = Color(0xFF748296)                  // Enabled control borders
+val OutlineVariantLight = Color(0xFFE4E9F1)           // Card outlines & row dividers
 val InverseSurfaceLight = Color(0xFF172033)
 val InverseOnSurfaceLight = Color(0xFFF7F9FC)
 
@@ -120,7 +120,7 @@ val SurfaceContainerHighestDark = Color(0xFF2E3846)
 val SurfaceBrightDark = Color(0xFF344050)
 val SurfaceDimDark = Color(0xFF161B22)
 
-val OutlineDark = Color(0xFF3E4C5E)                   // Structural borders in dark theme
+val OutlineDark = Color(0xFF8593A7)                   // Enabled control borders
 val OutlineVariantDark = Color(0xFF2C3646)            // Subtle dividers
 val InverseSurfaceDark = Color(0xFFE2E8F0)
 val InverseOnSurfaceDark = Color(0xFF161B22)
@@ -148,9 +148,9 @@ data class FinancialColors(
 )
 
 val LightFinancialColors = FinancialColors(
-    income = Color(0xFF14804A),             // Canonical Success Accent
+    income = Color(0xFF137A46),             // Canonical Success Accent
     incomeContainer = Color(0xFFE8F5E9),    // Success Pale Container
-    onIncomeContainer = Color(0xFF14804A),
+    onIncomeContainer = Color(0xFF137A46),
     debit = Color(0xFFB42318),              // Danger / Debt Accent
     debitContainer = Color(0xFFFFF0EE),     // Danger Pale Container
     onDebitContainer = Color(0xFFB42318),

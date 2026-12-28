@@ -1,41 +1,45 @@
-# Small Trader Android — Local Developer Handoff
+# Build and run Small Trader
 
-Developer guide for Android Studio setup, launch modes, security/outbox architecture, and integration status with **`Bassamalsaqqa/account`** (`/api/mobile/v1` and `/api/mobile/v2`).
+Open the repository root in Android Studio. Use JDK 21, Android SDK 36.1, the checked-in Gradle wrapper and a local SDK path. Keep credentials, local properties, build products and device records out of Git. [The app build](../app/build.gradle.kts) owns SDK levels, package identity and flags. [The version catalogue](../gradle/libs.versions.toml) owns dependencies.
 
-## 1. Gradle & SDK Configuration
+Use Python 3.10 or newer and the [pinned validator packages](../tools/requirements-validator.txt). The debug build expects an ignored `debug.keystore` at the repository root. Reuse the matching development key for an in-place debug upgrade. On a fresh workstation, generate a disposable debug key only if none exists. Keep it separate from release signing.
 
-Verified against `app/build.gradle.kts`, `gradle/libs.versions.toml`, and `gradle/wrapper/gradle-wrapper.properties`:
-- **Toolchain:** Gradle `9.3.1`, AGP `9.1.1`, Kotlin `2.2.10`, Compose BOM `2024.09.00`, Room `2.7.0`, OkHttp `4.10.0`, Java 11 target (runs under JDK 17/21).
-- **Android App Config:** `namespace = "com.example"`, `applicationId = "com.aistudio.smalltrader.psdukx"`, `compileSdk 36.1`, `minSdk 24`, `targetSdk 36`. See the [release record](../README.md#current-release--verification-reality) for current and previous signed versions.
-- **Gradle Opt-In Flags (`gradle.properties`):**
-  - `smalltrader.staffWorkspaceOrigin` (default `https://account.palsync.net`)
-  - `smalltrader.staffReadWorkspace` (`false` by default)
-  - `smalltrader.staffAllowHttpLoopback` (`false`; debug builds only)
-  - `smalltrader.offlineOwnerPilot` (`false`; also requires `smalltrader.offlineCatalogMaxPages` & `smalltrader.offlineCatalogMaxProducts` for pilot UI)
-  - `smalltrader.allowInsecureDebugSigningForRelease` (`false`; local debug-signed release testing only — never distribute)
+```bash
+python3 -m venv .venv
+. .venv/bin/activate
+python3 -m pip install -r tools/requirements-validator.txt
+if [ ! -e debug.keystore ]; then
+    keytool -genkeypair -keystore debug.keystore -alias androiddebugkey \
+      -storepass android -keypass android -keyalg RSA -keysize 2048 \
+      -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+fi
+./gradlew :app:assembleDebug
+./gradlew :app:testDebugUnitTest :app:lintDebug
+python3 tools/validate-mobile-contract.py
+python3 -O tools/validate-mobile-contract.py
+```
 
-## 2. Launch Routing & Security Architecture
+Run the [paired HTTP harness](../tools/paired/README.md) separately with exact Account and Android commits. For the optional 1,000-record outbox test, use a disposable workspace.
 
-- **No Silent Demo Fallback (`AppLaunchTargetResolver`):** Release/configured builds route strictly to `FULL_SHELL` (`AuthenticatedTraderApp`), `STAFF_WORKSPACE` (`StaffWorkspaceApp`), or fail-closed `UNCONFIGURED`. Demo mode (`OfflineDemoTraderRepository`) is segregated to debug builds with explicit opt-in.
-- **Session & Keystore (`data/mobile/session/`):** `SecureStaffSessionStore` encrypts bearer sessions with `AndroidKeyStore` AES-256-GCM (`purpose=staff_session;pkg=<id>;v=1`) inside `noBackupFilesDir`. Plaintext passwords/MFA codes remain transient. Revoked tokens/devices (`401`) lock outbox scope (`AUTH_BLOCKED`).
-- **Encrypted Durable Room Outbox (`data/mobile/outbox/`):** Room schema v1 (`6eddfecc8dabbb7ec370b858ec36714a`, `allowBackup="false"`, explicit cloud/device-transfer exclusions). Stores immutable canonical bare event bytes encrypted with `STO/1` AES-256-GCM envelopes, composite PK `(company_id, client_event_id)`, and scope locks (`OutboxScopeLockEntity`) that survive restarts.
-- **Restricted Offline Workspace (`data/mobile/offline/`):** Activated only when `OFFLINE_OWNER_PILOT=true` and an explicit server lease is acquired; enforces `Settings.Global.BOOT_COUNT` continuity and monotonic elapsed-time checks.
-- **Financial & Precision Rules:** All quantities, prices, and totals use Kotlin `BigDecimal` (`RoundingMode.HALF_UP`) and Western digits (`WesternFormatters`). JCS canonical serialization (`CanonicalJsonSerializer`) matches Laravel byte-for-byte.
+```bash
+OUTBOX_BENCHMARK_ENABLED=true ./gradlew :app:testDebugUnitTest \
+  --tests "com.example.data.mobile.outbox.OutboxScaleBenchmarkHarnessTest"
+```
 
-## 3. Backend Integration Map (`Bassamalsaqqa/account`)
+## Choose the workspace
 
-Backend mobile routes exist in `routes/mobile-v1.php` and `routes/mobile-v2.php` behind **default-OFF** server flags (`MOBILE_API_ENABLED=false`, `MOBILE_MERCHANT_API_ENABLED=false`, `MOBILE_V2_API_ENABLED=false`, `MOBILE_V2_CASH_SLICE_ENABLED=false`, `MOBILE_V2_OFFLINE_SALES_ENABLED=false`):
+[MainActivity](../app/src/main/java/com/example/MainActivity.kt) requests the merchant shell. With a valid HTTPS origin it opens the authenticated flow even when `smalltrader.staffReadWorkspace=false`. The default points at the live service. Use a disposable backend for tests. For a debug emulator, pass both options below and set the port to your isolated server's reverse mapping.
 
-| Domain | Wired Client Surface | Backend Boundary & Status |
-|---|---|---|
-| **Auth & Sessions** | `SmallTraderReadClient`, `StaffSessionCoordinator` | `/api/mobile/v1/auth/{challenge,login,logout}`, `/devices/{id}/revoke`, `/sessions` |
-| **Bootstrap & Settings** | `SmallTraderReadClient`, `ProductionTraderRepository` | `/companies/{id}/bootstrap`, `/settings/business` (minor units & company identity) |
-| **Catalog, Customers, Suppliers** | `MerchantReadClient`, `MobileMerchantApiClient` | V1 bounded cursor reads & CRUD (`/products`, `/customers`, `/suppliers`) |
-| **AR/AP Settlement & Payments** | `MobileMerchantApiClient`, `SettlementTargets` | V1 `/customers\|suppliers/{id}/settlement-targets` & `/payments` (exact decimals, explicit allocations) |
-| **Online Invoices & V2 Cash** | `MobileMerchantApiClient`, `HttpSaleSyncGateway` | V1 `/sales/invoices*`, V2 `/sales/online-cash` (nonzero discounts **rejected** in production; document discount extension is a **future proposal**) |
-| **Offline Lease & Sync** | `OfflineLeaseStore`, `SaleSyncCoordinator` | V2 `/offline-sale-lease`, `/offline-events`, `/offline-events/{id}/status` (**OFF** by default) |
-| **Purchases, cash counts and hardware** | `PurchasesScreen`, `ShiftCloseDialog`, scanner/printer sheets | Production supports itemized purchases, partial goods receipts and cash-count observations. Exclusive shift close remains blocked. Scanner and printer simulations do not qualify hardware. See [surface coverage](SURFACE_COVERAGE.md). |
+```bash
+./gradlew :app:assembleDebug \
+  -Psmalltrader.staffWorkspaceOrigin=http://127.0.0.1:8080 \
+  -Psmalltrader.staffAllowHttpLoopback=true
+```
 
-## 4. Local Build, Test & Paired Verification
+A blank or invalid origin shows setup. Demo requires an explicit debug entry. The separate staff read workspace, loopback, offline owner pilot and insecure release signing default off. A pilot also requires approved catalogue limits, an active server lease, the same boot and valid elapsed time. Keep these controls off for distribution.
 
-See [README.md](../README.md) for standard Gradle/contract test commands, [Release Playbook](RELEASING.md) for signed APKs and outbox preservation, and [Paired Harness](../tools/paired/README.md) for real-HTTP Laravel integration.
+## Protect work during troubleshooting
+
+- Keystore protects sessions under `noBackupFilesDir`. Reauthenticate with the same company, actor and device. A manager must resolve persistent authentication locks.
+- Room v3 migrates v1 → v2 → v3 in place. Keep encrypted event bytes, stable references, receipts and locks. Never clear storage to resolve a failed migration, signature mismatch or missing key. Follow the [upgrade procedure](RELEASING.md).
+- V1 serves sign-in, bootstrap, catalogue, documents and settlements. V2 owns online sale delivery and the gated offline path. Inspect [surface coverage](SURFACE_COVERAGE.md) before inferring support from a route or a demo.

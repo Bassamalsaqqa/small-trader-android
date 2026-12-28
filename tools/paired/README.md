@@ -19,6 +19,16 @@ The runner disables Gradle build-cache reuse and reruns tasks for each financial
 - **Canonical fixtures & strict verify:** `fixture.php` creates master data via canonical Laravel actions/services; `verify.php` independently derives expected decimals and asserts stored snapshots (`mobile_event_receipts`, `sales_invoices`, `sales_invoice_lines`, `customer_payments`, `customer_payment_allocations`, `posting_batches`/`posting_lines`), remaining stock (ILS exclusive main/low `92.750000`/`1.000000`, JOD inclusive `93.625000`, ILS without tax `94.750000` after the registered partial sale), zero foreign leakage, and all 6 domain reconciliations.
 - **Private handoff & cleanup:** Temp dir (`0700`, `umask 0077`) holds `handoff.json`/`credentials.json` (`0600`) and `gradle.log`. By default `backend.php` drops the disposable schema and stops `127.0.0.1:18400` on exit; set `PAIRED_CLEANUP_PRIVATE=1` (or `always`) to remove the temp dir automatically.
 
+### Catalog creation
+
+Use Account’s merchant capability `products.store` for `POST /api/mobile/v1/companies/{companyId}/products`. Require the following evidence for the pinned pair.
+
+1. Lose the 201 reply. In the same company, actor and device scope, resend the original UTF-8 bytes and `Idempotency-Key` with `X-Product-Create-Recovery: v1`. Expect 200, the original snapshot and `X-Idempotent-Replay: true`. Changing the price under that key must give 409 `IDEMPOTENCY_KEY_CONFLICT`.
+2. Reuse the barcode with a second key and no recovery header. Lose both the ordinary 422 validation reply and the first recovery 422. Repeat recovery unchanged. Require the replay header, an exact `Idempotency-Key` echo and JSON error `PRODUCT_CREATE_REJECTED` with the exact message `Product creation was rejected.` and six matching details — `version=v1`, `command_type=product_create`, `status=rejected`, `company_id`, `idempotency_key` and `request_sha256` (lowercase SHA-256 of the original body bytes). Reject conflicting headers or `conflict_evidence`.
+3. After verified rejection, review the corrected barcode and submit a fresh POST under a third key without the recovery header. Verify three distinct scoped receipts, two completed products with matching public IDs, units and barcodes, one rejected receipt without an entity and no stock movements.
+
+A late original without opt-in or changed bytes reaching the rejected receipt must conflict (409). Older clients omit the recovery header and receive ordinary validation. A plain 422 from an older server or any mismatched proof leaves a lost reply unresolved. Keep the saved command and key.
+
 ## Guarded Run Command
 
 Run only when slot `3342` is explicitly assigned:

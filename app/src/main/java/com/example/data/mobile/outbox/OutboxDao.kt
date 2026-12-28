@@ -313,6 +313,13 @@ abstract class OutboxDao {
           AND actor_id = :actorId
           AND device_id = :deviceId
           AND (:onlyEventId IS NULL OR client_event_id = :onlyEventId)
+          AND (:offlineOnly = 0 OR EXISTS (
+            SELECT 1 FROM outbox_events AS event
+            WHERE event.company_id = outbox_delivery_states.company_id
+              AND event.client_event_id = outbox_delivery_states.client_event_id
+              AND event.actor_id = :actorId AND event.device_id = :deviceId
+              AND event.device_lease_id IS NOT NULL
+          ))
           AND (
             status = 'pending'
             OR (status IN ('in_flight', 'unknown_ack') AND (claim_expires_at IS NULL OR claim_expires_at < :nowMillis))
@@ -326,7 +333,8 @@ abstract class OutboxDao {
         deviceId: String,
         nowMillis: Long,
         limit: Int,
-        onlyEventId: String? = null
+        onlyEventId: String? = null,
+        offlineOnly: Boolean = false
     ): List<String>
 
     @Query("""

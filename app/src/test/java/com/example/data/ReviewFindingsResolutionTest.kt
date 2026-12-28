@@ -35,7 +35,6 @@ import com.example.ui.components.StitchBidiUtils
 import com.example.viewmodel.TraderUiState
 import com.example.viewmodel.TraderViewModel
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -299,27 +298,28 @@ class ReviewFindingsResolutionTest {
             isDetailLoaded = true
         )
 
+        val postStarted = CountDownLatch(1)
         val paymentPostLatch = CountDownLatch(1)
         val getStartedLatch = CountDownLatch(1)
-        val getCompleteLatch = CountDownLatch(1)
 
         val transport = object : ReadClientTransport {
             override fun execute(request: TransportRequest): TransportResponse {
                 return when {
                     request.method == HttpMethod.POST && request.path.contains("/customers/$custId/payments") -> {
                         // Payment POST is running; wait until GET has started and sampled revisionBefore
-                        getStartedLatch.await(5, TimeUnit.SECONDS)
+                        postStarted.countDown()
+                        check(getStartedLatch.await(5, TimeUnit.SECONDS))
                         TransportResponse(
                             statusCode = 201,
                             headers = emptyMap(),
-                            body = """{"id":"01JCV8X9M2NQW3TYZ4R5SPAY01","amount":"30.00","balance":"70.00","posted_at":"2026-11-22"}"""
+                            body = """{"id":"01JCV8X9M2NQW3TYZ4R5SPAY01","customer_id":"$custId","currency":"ILS","amount":"30.00","balance":"70.00","posted_at":"2026-11-22"}"""
                         )
                     }
                     request.method == HttpMethod.GET && request.path.endsWith("/customers/$custId") -> {
                         // This GET represents an in-flight read returning stale balance 100.00
                         getStartedLatch.countDown()
                         // Wait for payment to fully complete and publish 70.00 first
-                        paymentPostLatch.await(5, TimeUnit.SECONDS)
+                        check(paymentPostLatch.await(5, TimeUnit.SECONDS))
                         TransportResponse(
                             statusCode = 200,
                             headers = emptyMap(),
@@ -355,7 +355,7 @@ class ReviewFindingsResolutionTest {
         flow.value = listOf(initialCust)
 
         // Launch concurrent payment and getCustomerDetail
-        val paymentJob = kotlinx.coroutines.GlobalScope.launch(Dispatchers.IO) {
+        val paymentJob = launch(Dispatchers.IO) {
             repo.recordCustomerPayment(
                 customerId = custId,
                 amountIls = 30.0,
@@ -365,11 +365,10 @@ class ReviewFindingsResolutionTest {
             paymentPostLatch.countDown()
         }
 
-        val getJob = kotlinx.coroutines.GlobalScope.launch(Dispatchers.IO) {
+        val getJob = launch(Dispatchers.IO) {
             // Wait until payment has started and incremented in-flight counter
-            delay(50)
+            check(postStarted.await(5, TimeUnit.SECONDS))
             repo.getCustomerDetail(custId)
-            getCompleteLatch.countDown()
         }
 
         paymentJob.join()
@@ -407,7 +406,7 @@ class ReviewFindingsResolutionTest {
                         TransportResponse(
                             statusCode = 201,
                             headers = mapOf("Content-Type" to "application/json"),
-                            body = """{"id":"01JCV8X9M2NQW3TYZ4R5SPAYNEW","amount":"50.00","balance":"100.00","posted_at":"2026-11-22"}"""
+                            body = """{"id":"01JCV8X9M2NQW3TYZ4R5SPAYNEW","customer_id":"$custId","currency":"ILS","amount":"50.00","balance":"100.00","posted_at":"2026-11-22"}"""
                         )
                     }
                     request.method == HttpMethod.GET && request.path.endsWith("/customers/$custId") -> {
@@ -446,7 +445,7 @@ class ReviewFindingsResolutionTest {
         val flow = customersFlowField.get(repo) as kotlinx.coroutines.flow.MutableStateFlow<List<Customer>>
         flow.value = listOf(initialCust)
 
-        val staleGetJob = kotlinx.coroutines.GlobalScope.launch(Dispatchers.IO) {
+        val staleGetJob = launch(Dispatchers.IO) {
             repo.getCustomerDetail(custId)
         }
         try {
@@ -1109,7 +1108,7 @@ class ReviewFindingsResolutionTest {
         val searchCustomerResult = repo.searchCustomers("طارق")
         assertTrue(searchCustomerResult.isSuccess)
         assertEquals("طارق", searchedCustomerQuery)
-        assertEquals("CUST-FOUND-01", searchCustomerResult.getOrThrow().first().code)
+        assertEquals("CUST-FOUND-01", searchCustomerResult.getOrThrow().rows.first().code)
     }
 
     // =========================================================================
@@ -1127,6 +1126,7 @@ class ReviewFindingsResolutionTest {
             balanceOwedExact = BigDecimal("500.00")
         )
 
+        val postStarted = CountDownLatch(1)
         val paymentPostLatch = CountDownLatch(1)
         val getStartedLatch = CountDownLatch(1)
 
@@ -1134,12 +1134,13 @@ class ReviewFindingsResolutionTest {
             override fun execute(request: TransportRequest): TransportResponse {
                 return when {
                     request.method == HttpMethod.POST && request.path.contains("/suppliers/$supId/payments") -> {
-                        getStartedLatch.await(5, TimeUnit.SECONDS)
+                        postStarted.countDown()
+                        check(getStartedLatch.await(5, TimeUnit.SECONDS))
                         TransportResponse(
                             statusCode = 201,
                             headers = emptyMap(),
                             body = """{
-                                "id": "01JCV8X9M2NQW3TYZ4R5SSUPPAY01",
+                                "id": "01JCV8X9M2NQW3TYZ4R5SSUPPAY01", "supplier_id": "$supId", "currency": "ILS",
                                 "amount": "100.00",
                                 "balance_owed": "400.00",
                                 "owed": "400.00",
@@ -1150,7 +1151,7 @@ class ReviewFindingsResolutionTest {
                     }
                     request.method == HttpMethod.GET && request.path.endsWith("/suppliers/$supId") -> {
                         getStartedLatch.countDown()
-                        paymentPostLatch.await(5, TimeUnit.SECONDS)
+                        check(paymentPostLatch.await(5, TimeUnit.SECONDS))
                         TransportResponse(
                             statusCode = 200,
                             headers = emptyMap(),
@@ -1189,7 +1190,7 @@ class ReviewFindingsResolutionTest {
         val flow = suppliersFlowField.get(repo) as kotlinx.coroutines.flow.MutableStateFlow<List<Supplier>>
         flow.value = listOf(initialSupplier)
 
-        val paymentJob = kotlinx.coroutines.GlobalScope.launch(Dispatchers.IO) {
+        val paymentJob = launch(Dispatchers.IO) {
             repo.recordSupplierPayment(
                 supplierId = supId,
                 amountIls = 100.0,
@@ -1200,8 +1201,8 @@ class ReviewFindingsResolutionTest {
             paymentPostLatch.countDown()
         }
 
-        val getJob = kotlinx.coroutines.GlobalScope.launch(Dispatchers.IO) {
-            delay(50)
+        val getJob = launch(Dispatchers.IO) {
+            check(postStarted.await(5, TimeUnit.SECONDS))
             repo.getSupplierDetail(supId)
         }
 
@@ -1274,7 +1275,7 @@ class ReviewFindingsResolutionTest {
                 return TransportResponse(
                     statusCode = 201,
                     headers = emptyMap(),
-                    body = """{"id":"01JCV8X9M2NQW3TYZ4R5SPAY88","amount":"100.00","balance":"0.00","posted_at":"2026-11-22"}"""
+                    body = """{"id":"01JCV8X9M2NQW3TYZ4R5SPAY88","customer_id":"$custId","currency":"ILS","amount":"100.00","balance":"0.00","posted_at":"2026-11-22"}"""
                 )
             }
         }

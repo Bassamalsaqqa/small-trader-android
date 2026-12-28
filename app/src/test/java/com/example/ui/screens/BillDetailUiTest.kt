@@ -12,6 +12,7 @@ import com.example.model.*
 import com.example.ui.theme.SmallTraderTheme
 import com.example.viewmodel.ReceiptSession
 import com.example.viewmodel.TraderUiState
+import com.example.viewmodel.TraderViewModel
 import kotlinx.coroutines.*
 import org.junit.Assert.*
 import org.junit.Rule
@@ -34,6 +35,110 @@ class BillDetailUiTest {
     private val state = TraderUiState(language = AppLanguage.EN, products = listOf(product),
         purchaseBills = listOf(summary), currentSession = repo.getCurrentSession().copy(isDemoSession = false,
             permissions = setOf("vendors.view", "purchasing.cost.view", "purchasing.purchase.view", "inventory.stock.transfer")))
+
+    @Test fun postedSupplierCostsAndAuthoritativeTotalsSurviveReopeningUntilAccessEnds() {
+        val supplier = repo.getSuppliers().first()
+        val posted = summary.copy(
+            supplierId = supplier.id, currency = "JOD", currencyMinorUnits = 3, summaryOnly = false,
+            totalExact = BigDecimal("123.457"), paidExact = BigDecimal("23.001"),
+            returnedExact = BigDecimal("0.002"), serverOutstandingExact = BigDecimal("100.454"),
+            lines = listOf(line.copy(
+                productNameEn = "Rice", productNameAr = "أرز", documentUnitName = "kg",
+                quantity = 100, quantityExact = BigDecimal("100.000000"), receivedQuantityExact = BigDecimal("100"),
+                unitCostExact = BigDecimal("1.234567")
+            ))
+        )
+        val current = mutableStateOf(state.copy(suppliers = listOf(supplier), selectedSupplierForDetail = supplier,
+            purchaseBills = listOf(posted)))
+        var reads = 0
+        val reader: suspend (PurchaseBill) -> PurchaseBill = { reads++; posted }
+        ui.setContent {
+            SmallTraderTheme(darkTheme = false, isRtl = current.value.language.isRtl) {
+                CompositionLocalProvider(LocalBillReader provides reader) {
+                    SupplierDetailScreen(current.value, onBack = {}, onOpenReceivePurchaseDialog = {})
+                }
+            }
+        }
+        val cost = "\u20661.23 JOD\u2069 (exactly \u20661.234567 JOD\u2069)"
+        ui.onNode(hasScrollAction()).performScrollToNode(hasTestTag("open_bill_bill"))
+        ui.onNodeWithText("Quantity \u2066100\u2069 kg").assertExists()
+        ui.onNodeWithText(cost).performScrollTo().assertIsDisplayed()
+        val inDetail = hasAnyAncestor(hasTestTag("purchase_bill_detail_bill"))
+        repeat(2) { index ->
+            ui.onNodeWithTag("open_bill_bill").performScrollTo().performClick()
+            ui.onNode(inDetail and hasText(cost)).performScrollTo().assertIsDisplayed()
+            ui.onNode(inDetail and hasText("\u2066123.46 JOD\u2069 (exactly \u2066123.457 JOD\u2069)")).assertExists()
+            for (raw in listOf("23.001", "0.002", "100.454")) {
+                ui.onNode(inDetail and hasText("exactly \u2066$raw JOD\u2069", substring = true)).assertExists()
+            }
+            if (index == 0) ui.onNodeWithTag("back_from_bill_detail_button").performClick()
+        }
+        ui.runOnIdle {
+            assertEquals(2, reads)
+            current.value = current.value.copy(language = AppLanguage.AR)
+        }
+        ui.onNode(inDetail and hasText("\u20661.23 JOD\u2069 (بالضبط \u20661.234567 JOD\u2069)")).assertExists()
+        ui.runOnIdle {
+            val session = current.value.currentSession
+            current.value = current.value.copy(currentSession = session.copy(permissions = session.permissions.orEmpty() - "purchasing.cost.view"))
+        }
+        ui.onNodeWithTag("purchase_bill_detail_bill").assertDoesNotExist()
+        ui.onAllNodesWithText("1.234567", substring = true).assertCountEquals(0)
+    }
+
+    @Test fun supplierManagerCanSeeSavesWithoutPaymentAccessInBothLanguages() {
+        val vm = TraderViewModel(repo)
+        assertTrue(vm.saveSupplier(null, "Sana", "Grocery", "0598445566"))
+        val role = state.currentSession.copy(permissions = setOf("vendors.view", "vendors.manage"))
+        val current = mutableStateOf(vm.uiState.value.copy(language = AppLanguage.AR, currentSession = role))
+        ui.setContent {
+            SmallTraderTheme(darkTheme = false, isRtl = current.value.language == AppLanguage.AR) {
+                SuppliersScreen(current.value, {}, {})
+            }
+        }
+        ui.onNodeWithText("تمت إضافة المورد", substring = true).assertExists()
+        ui.runOnIdle { current.value = current.value.copy(language = AppLanguage.EN) }
+        ui.onNodeWithText("Added supplier Sana", substring = true).assertExists()
+        ui.runOnIdle { current.value = current.value.copy(currentSession = state.currentSession) }
+        ui.onNodeWithText("Added supplier", substring = true).assertDoesNotExist()
+    }
+
+    @Test fun receiverSeesOnlyTheReceiptForThatBillInBothLanguages() {
+        val vm = TraderViewModel(repo)
+        assertTrue(vm.confirmPhysicalGoodsReceipt("pb_03", "p_rice_medium", 12, "LOT-RICE-GRN303"))
+        val receipt = vm.uiState.value.copy(currentSession = state.currentSession)
+        val bill = mutableStateOf(receipt.purchaseBills.single { it.id == "pb_03" })
+        val language = mutableStateOf(AppLanguage.AR)
+        ui.setContent {
+            SmallTraderTheme(darkTheme = false, isRtl = language.value == AppLanguage.AR) {
+                PurchaseBillDetailView(bill.value, null, receipt, language.value, {}, {}, null)
+            }
+        }
+        ui.onNodeWithText("تم اعتماد سند الاستلام المخزني").assertExists()
+        ui.runOnIdle { language.value = AppLanguage.EN }
+        ui.onNodeWithText("Physical Goods Receipt confirmed").assertExists()
+        ui.runOnIdle { bill.value = bill.value.copy(id = "unrelated") }
+        ui.onNodeWithTag("purchase_receipt_feedback").assertDoesNotExist()
+    }
+
+    @Test fun purchaseWriterGetsConfirmationWithoutAccessToVendorStatements() {
+        val vm = TraderViewModel(repo)
+        val role = state.currentSession.copy(permissions = state.currentSession.permissions.orEmpty() +
+            setOf("purchasing.purchase.create", "purchasing.purchase.post"))
+        val input = PurchaseLineItem(productId = "p_olive_oil", quantity = 2, unitCostIls = 10.0)
+        val posted = vm.recordStructuredPurchaseBill(repo.getSuppliers().first().id, listOf(input), BigDecimal.ZERO).getOrThrow()
+        val current = mutableStateOf(vm.uiState.value.copy(currentSession = role, language = AppLanguage.AR))
+        ui.setContent {
+            SmallTraderTheme(darkTheme = false, isRtl = current.value.language == AppLanguage.AR) {
+                PurchasesScreen(current.value, {}, {})
+            }
+        }
+        ui.onNodeWithText("تم اعتماد فاتورة الشراء #" + posted.billNumber, substring = true).assertExists()
+        ui.runOnIdle { current.value = current.value.copy(language = AppLanguage.EN) }
+        ui.onNodeWithText("Purchase bill #" + posted.billNumber, substring = true).assertExists()
+        ui.runOnIdle { current.value = current.value.copy(currentSession = state.currentSession) }
+        ui.onNodeWithText("Purchase bill #", substring = true).assertDoesNotExist()
+    }
 
     @Test fun incompleteHistoryKeepsRowsAndWithholdsTotalsUntilComplete() {
         val current = mutableStateOf(state.copy(purchaseHistoryStatus = PurchaseHistoryStatus.INCOMPLETE))
@@ -313,6 +418,32 @@ class BillDetailUiTest {
         ui.runOnIdle {
             assertEquals(listOf(listOf(bill.id, product.id, "0.4", "saved", "original", line.id)), sent)
         }
+    }
+
+    @Test
+    fun supplierAccountIsNeverInferredFromOneBillOrShownWithoutAccess() {
+        val supplier = Supplier("s", "المورّد", "Supplier", balanceOwedExact = BigDecimal("251.90"), advancesExact = BigDecimal("150"))
+        val party = mutableStateOf<Supplier?>(null)
+        val allowed = mutableStateOf(true)
+        val grants = state.currentSession.permissions.orEmpty() + "money.vendor_payment.create"
+        ui.setContent {
+            val session = state.currentSession.copy(permissions = if (allowed.value) grants else grants - "vendors.view")
+            SmallTraderTheme(darkTheme = false, isRtl = false) {
+                PurchaseBillDetailView(
+                    bill = summary.copy(summaryOnly = false), supplier = party.value, state = state.copy(currentSession = session),
+                    lang = AppLanguage.EN, onBack = {}, onSupplier = {}, onConfirmPhysicalGoodsReceipt = null
+                )
+            }
+        }
+        ui.onNodeWithText("Balance unavailable", substring = true).assertExists()
+        ui.runOnIdle { party.value = supplier.copy(id = "other") }
+        ui.onNodeWithText("Balance unavailable", substring = true).assertExists()
+        ui.onNodeWithText("101.90", substring = true).assertDoesNotExist()
+        ui.runOnIdle { party.value = supplier }
+        ui.onNodeWithText("101.90", substring = true).assertExists()
+        ui.runOnIdle { allowed.value = false }
+        ui.onNodeWithText("101.90", substring = true).assertDoesNotExist()
+        ui.onNodeWithText("150.00", substring = true).assertDoesNotExist()
     }
 
     @Test fun clearedReturnEnglish() = clearedReturn(AppLanguage.EN)

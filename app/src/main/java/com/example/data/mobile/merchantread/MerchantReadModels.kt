@@ -1667,7 +1667,8 @@ data class ShiftSummaryReportResponse(
     val cashDisbursements: BigDecimal,
     val operatingExpenses: BigDecimal,
     val expectedCash: BigDecimal?,
-    val salesCount: Int
+    val salesCount: Int,
+    val approvedCashAccountId: ServerUlid? = null
 ) {
     init {
         MerchantReadValidationUtils.validateDateString(shiftDate, "shift_summary.shift_date")
@@ -1683,7 +1684,7 @@ data class ShiftSummaryReportResponse(
         private val ALLOWED_KEYS = setOf(
             "company_id", "shift_date", "currency", "currency_minor_units",
             "opening_float", "cash_sales", "cash_collections",
-            "cash_disbursements", "operating_expenses", "expected_cash", "sales_count"
+            "cash_disbursements", "operating_expenses", "expected_cash", "sales_count", "approved_cash_account_id"
         )
 
         fun fromStrictJson(obj: StrictJsonObject): ShiftSummaryReportResponse {
@@ -1699,6 +1700,7 @@ data class ShiftSummaryReportResponse(
                 cashDisbursements = MerchantReadValidationUtils.requireBigDecimal(obj, "cash_disbursements"),
                 operatingExpenses = MerchantReadValidationUtils.requireBigDecimal(obj, "operating_expenses"),
                 expectedCash = MerchantReadValidationUtils.requireNullableBigDecimal(obj, "expected_cash"),
+                approvedCashAccountId = MerchantReadValidationUtils.optionalUlid(obj, "approved_cash_account_id"),
                 salesCount = MerchantReadValidationUtils.requireInt(obj, "sales_count", min = 0)
             )
         }

@@ -1,7 +1,10 @@
 package com.example.viewmodel
 
+import com.example.data.ProductionTraderRepository.TenderLease
 import com.example.data.PurchaseHistoryStatus
+import com.example.data.mobile.offline.OfflineQueueSummary
 import com.example.data.mobile.contract.v2.OfflineSaleLease
+import com.example.data.SaleBlock
 import com.example.data.mobile.contract.v2.PaymentDecimalConsistency
 import com.example.data.mobile.readclient.BootstrapTax
 import com.example.ui.navigation.TraderNavigationPolicy
@@ -33,11 +36,16 @@ import com.example.model.SettlementTarget
 import com.example.model.StockMovement
 import com.example.model.Supplier
 import com.example.model.SupplierPayment
+import com.example.data.mobile.contract.ServerUlid
+import com.example.data.mobile.contract.StrictJsonObject
+import com.example.data.mobile.merchantread.LiveShiftSummary
+import com.example.data.mobile.merchantread.MerchantReadValidationUtils
 import com.example.data.mobile.merchantread.ShiftCloseResponse
 import com.example.model.TraderScreen
 import com.example.model.UserRole
 import com.example.model.UserSession
 import com.example.model.WesternFormatters
+import com.example.model.purchaseMoneyMax
 import java.math.BigDecimal
 import java.math.RoundingMode
 import kotlin.math.max
@@ -53,16 +61,96 @@ enum class MissingProductEditStatus { CONFIRMED, UNCONFIRMED }
 
 enum class ReadStatus { LOADING, FAILED, READY }
 
+sealed interface ExpenseRecovery {
+    data object Check : ExpenseRecovery
+    data object MissingCategory : ExpenseRecovery
+    data class Retry(
+        val description: String,
+        val amount: BigDecimal,
+        val category: com.example.model.ServerExpenseCategory
+    ) : ExpenseRecovery
+}
+
+data class PaymentFormError(val partyId: String, val message: String, val rejectedOperationId: String? = null)
+
+/** Directory checks can finish after navigation, including for inactive parties. */
+data class PaymentCheckMessage(val ar: String, val en: String) {
+    fun text(lang: AppLanguage) = if (lang == AppLanguage.AR) ar else en
+}
+
+internal val InvoiceRecord.isServerInvoice: Boolean
+    get() = serverInvoiceUlid != null || serverLifecycleStatus != null || serverPaymentStatus != null ||
+        outboxStatus.equals("confirmed", ignoreCase = true)
+
+// Transient presentation only. Never retain a completed draft, notes or amounts for feedback.
+class CountFeedback(
+    val outcome: Outcome,
+    val saved: SavedCount? = null,
+    val recordedDate: String? = null
+) {
+    enum class Outcome { VERIFIED, SAVED, ABSENT, STALE, PENDING, FAILED }
+
+    fun message(lang: AppLanguage) = when (outcome) {
+        Outcome.VERIFIED -> lang.tr("تأكّدنا من تسجيل العدّ السابق.", "Previous count confirmed.")
+        Outcome.SAVED -> lang.tr("تم حفظ العدّ. الوردية ما زالت مفتوحة.", "Count saved. The shift is still open.")
+        Outcome.ABSENT -> lang.tr("لم يُسجّل العدّ السابق. راجع الصندوق ثم عدّ النقد من جديد.",
+            "The previous count wasn’t recorded. Review the drawer and count again.")
+        Outcome.STALE -> lang.tr("حدّث التقرير وراجع الصندوق قبل إعادة العدّ.",
+            "Refresh the report and review the drawer before counting again.")
+        Outcome.PENDING -> lang.tr("لم يصل تأكيد العدّ. تحقّق من العدّ السابق قبل تسجيل عدّ جديد.",
+            "Count unconfirmed. Check the previous count before recording a new one.")
+        Outcome.FAILED -> lang.tr("تعذّر تسجيل العدّ. راجع المبلغ وحاول مجددًا.",
+            "Couldn’t record the count. Check the amount and try again.")
+    }
+}
+
+class SavedCount private constructor(
+    val date: String,
+    private val drawer: ServerUlid,
+    private val fromReview: Boolean = false
+) {
+    fun matches(shift: LiveShiftSummary?) = shift != null && shift.shiftDate == date &&
+        shift.approvedCashAccountId == drawer
+
+    fun label(lang: AppLanguage, current: ServerUlid?): String {
+        val relation = when (current) {
+            null -> lang.tr("تعذّرت مقارنة الصندوقين", "Drawer comparison unavailable")
+            drawer -> lang.tr("الصندوق الحالي نفسه", "Same as the current drawer")
+            else -> lang.tr("صندوق مختلف عن الحالي", "Different from the current drawer")
+        }
+        val heading = if (fromReview) lang.tr("تاريخ العدّ", "Count date")
+            else lang.tr("تاريخ العدّ المحفوظ", "Saved count date")
+        return "$heading \u2066$date\u2069\n$relation"
+    }
+
+    companion object {
+        fun reviewed(shift: LiveShiftSummary) = shift.approvedCashAccountId?.let {
+            SavedCount(shift.shiftDate, it, fromReview = true)
+        }
+
+        fun from(draft: StrictJsonObject?): SavedCount? {
+            if (draft == null) return null
+            return runCatching {
+                val date = draft.require("shift_date").asString()
+                MerchantReadValidationUtils.validateDateString(date, "shift_date")
+                SavedCount(date, MerchantReadValidationUtils.requireUlid(draft, "cash_account_id"))
+            }.getOrNull()
+        }
+    }
+}
+
 data class TraderUiState(
     // Mobile V1 Merchant Live Read Authoritative Projections
     val liveHomeMetrics: com.example.data.mobile.merchantread.LiveHomeMetrics? = null,
     val liveShiftSummary: com.example.data.mobile.merchantread.LiveShiftSummary? = null,
     val liveTreasurySummary: com.example.data.mobile.merchantread.LiveTreasurySummary? = null,
-    val liveInvoicesHasMoreGap: Boolean = false,
+    val reportAccessDenied: Boolean = false,
+    val invoiceAccessDenied: Boolean = false,
+    val invoicePageFailed: Boolean = false,
     val liveInvoicesHasMore: Boolean = false,
-    val liveInvoicesNextCursor: String? = null,
     val isLiveInvoicesLoading: Boolean = false,
     val selectedCustomerStatement: com.example.data.mobile.merchantread.LiveCustomerStatement? = null,
+    val customerStatementRevision: Long = 0L,
     val isLoadingCustomerStatement: Boolean = false,
     val customerStatementError: String? = null,
     val selectedProductHistory: com.example.data.mobile.merchantread.LiveStockMovementHistory? = null,
@@ -129,6 +217,8 @@ data class TraderUiState(
     val isActionBusy: Boolean = false,
     val currentSaleClientEventId: String = java.util.UUID.randomUUID().toString(),
     val draftExpenseOperationId: String = java.util.UUID.randomUUID().toString(),
+    // A corrected submission changes the command key, but keeps the same editable form.
+    val expenseFormId: String = draftExpenseOperationId,
     val draftStockAdjustOperationId: String = java.util.UUID.randomUUID().toString(),
     val purchaseReview: com.example.data.PurchaseReview? = null,
     // Only the retained ViewModel owns a running submission. Never persist this in saved state.
@@ -147,11 +237,16 @@ data class TraderUiState(
     val draftCustomerPaymentOperationId: String = java.util.UUID.randomUUID().toString(),
     val draftGrnOperationId: String = java.util.UUID.randomUUID().toString(),
     val draftCustomerCreateOperationId: String = "",
+    // A workspace owns its editor. A rejected request changes only the command ID.
+    val customerCreateFormId: String = java.util.UUID.randomUUID().toString(),
     val draftSupplierCreateOperationId: String = "",
     val draftShiftCloseOperationId: String = "",
     val isShiftCloseRecovering: Boolean = false,
     val activeShiftCloseDraft: com.example.data.mobile.contract.StrictJsonObject? = null,
     val isPaymentUnverifiedHold: Boolean = false,
+    val heldSaleRetry: com.example.data.HeldSaleRetry? = null,
+    val isSaleQueueLocked: Boolean = false,
+    val isSaleRetryDenied: Boolean = false,
     val checkoutErrorAr: String? = null,
     val checkoutErrorEn: String? = null,
 
@@ -159,11 +254,14 @@ data class TraderUiState(
     val isOfflineSalesCapabilityEnabled: Boolean = false,
     val isNetworkOffline: Boolean = false,
     val activeOfflineSaleLease: OfflineSaleLease? = null,
-    val pendingOfflineSalesCount: Int = 0,
-    val pendingOfflineSalesTotalExact: java.math.BigDecimal = java.math.BigDecimal.ZERO,
-    val rejectedCashSales: List<InvoiceRecord> = emptyList(),
+    val offlineTender: TenderLease? = null,
+    val checkingOfflineTender: Boolean = false,
+    val offlineRefreshRevision: Long = 0L,
+    val offlineQueue: OfflineQueueSummary? = null,
+    val offlineQueueUnavailable: Boolean = false,
     val isOfflineSyncing: Boolean = false,
-    val offlineSyncSummary: String? = null,
+    val offlineSyncFailed: Boolean = false,
+    val offlineConfirmedCount: Int = 0,
 
     // Invoices, Cash Shift & Accounting
     val invoices: List<InvoiceRecord> = emptyList(),
@@ -179,7 +277,9 @@ data class TraderUiState(
     val shiftObservedTimestamp: String? = null,
     val isShiftCloseDialogOpen: Boolean = false,
     val isShiftCloseSubmitting: Boolean = false,
+    val shiftCloseReview: com.example.data.mobile.merchantread.LiveShiftSummary? = null,
     val shiftCloseError: String? = null,
+    val countFeedback: CountFeedback? = null,
     val shiftCloseSuccessSnapshot: ShiftCloseResponse? = null,
     val shiftCloseCountedCashInput: String = "",
     val shiftCloseNotesInput: String = "",
@@ -187,20 +287,27 @@ data class TraderUiState(
     // Customers & Balances
     val customers: List<Customer> = emptyList(),
     val customersHasMore: Boolean = false,
+    val customerDirectoryRevision: Long = 0,
     val customerSearchQuery: String = "",
+    val customerSearchNextCursor: String? = null,
+    val customerSearchHasMore: Boolean = false,
+    val isLoadingMoreCustomers: Boolean = false,
     val customerSearchResults: List<Customer>? = null,
     val isSearchingCustomers: Boolean = false,
     val customerSearchError: String? = null,
     val customerTransactions: List<CustomerTransaction> = emptyList(),
     val selectedCustomerForDetail: Customer? = null,
+    val customerBalanceMessageId: String? = null,
     val lastCustomerPaymentMessageAr: String? = null,
     val lastCustomerPaymentMessageEn: String? = null,
     val activeCustomerCreateDraft: com.example.data.mobile.contract.StrictJsonObject? = null,
     val isCustomerCreateRecovering: Boolean = false,
+    val customerCreationDenied: Boolean = false,
     val activeCustomerPaymentDraft: com.example.data.mobile.contract.StrictJsonObject? = null,
     val isCustomerPaymentRecovering: Boolean = false,
     val isCustomerPaymentSubmitting: Boolean = false,
-    val customerPaymentError: String? = null,
+    val customerPaymentCheck: PaymentCheckMessage? = null,
+    val customerPaymentError: PaymentFormError? = null,
     val customerSettlementTargets: List<SettlementTarget> = emptyList(),
     val isLoadingCustomerSettlementTargets: Boolean = false,
     val customerSettlementTargetsError: String? = null,
@@ -210,7 +317,9 @@ data class TraderUiState(
     // Suppliers & Purchasing
     val suppliers: List<Supplier> = emptyList(),
     val suppliersHasMore: Boolean = false,
+    val supplierDirectoryRevision: Long = 0,
     val supplierSearchQuery: String = "",
+    val supplierSearchHasMore: Boolean = false,
     val supplierSearchResults: List<Supplier>? = null,
     val isSearchingSuppliers: Boolean = false,
     val supplierSearchError: String? = null,
@@ -219,7 +328,8 @@ data class TraderUiState(
     val activeSupplierPaymentDraft: com.example.data.mobile.contract.StrictJsonObject? = null,
     val isSupplierPaymentRecovering: Boolean = false,
     val isSupplierPaymentSubmitting: Boolean = false,
-    val supplierPaymentError: String? = null,
+    val supplierPaymentCheck: PaymentCheckMessage? = null,
+    val supplierPaymentError: PaymentFormError? = null,
     val supplierSettlementTargets: List<SettlementTarget> = emptyList(),
     val isLoadingSupplierSettlementTargets: Boolean = false,
     val supplierSettlementTargetsError: String? = null,
@@ -229,12 +339,13 @@ data class TraderUiState(
     val purchaseBills: List<PurchaseBill> = emptyList(),
     val supplierPayments: List<SupplierPayment> = emptyList(),
     val selectedSupplierForDetail: Supplier? = null,
-    val lastSupplierActionMessageAr: String? = null,
-    val lastSupplierActionMessageEn: String? = null,
-    val isSupplierActionError: Boolean = false,
+    val supplierFeedback: SupplierFeedback? = null,
 
     // Expenses
     val expenses: List<ExpenseEntry> = emptyList(),
+    val expenseShopToday: String? = null,
+    val expenseDenialRevision: Long = 0,
+    val expenseRecovery: ExpenseRecovery? = null,
     val expenseCategoryStatus: ReadStatus? = null,
     val serverExpenseCategories: List<com.example.model.ServerExpenseCategory> = emptyList(),
     val lastExpenseActionMessageAr: String? = null,
@@ -267,6 +378,35 @@ data class TraderUiState(
     val printProgressFraction: Float = 0f,
     val receiptPaperWidthMm: Int = 58
 ) {
+    internal val invoiceHistoryRestricted: Boolean
+        get() = invoiceAccessDenied || (currentSession.permissions != null && !currentSession.canReadInvoices())
+
+    // A just-completed checkout and a local pending sale have their own evidence.
+    // History denial must not turn either into a failed sale or a fresh draft.
+    internal fun canReviewReceipt(receipt: InvoiceRecord): Boolean =
+        !isScopeInvalidated && (!invoiceHistoryRestricted || !receipt.isServerInvoice ||
+            (isNewlyCompletedSale && receipt === activeReceipt))
+
+    // Review survives history denial for a completed checkout or a local receipt.
+    // External handoff always requires a confirmed invoice and current read rights.
+    internal fun receiptExportBlock(): String? {
+        if (currentSession.isDemoSession) return null
+        val receipt = activeReceipt
+        return when {
+            receipt?.serverInvoiceUlid == null || isPaymentUnverifiedHold ||
+                (receipt.outboxStatus != null && !receipt.outboxStatus.equals("confirmed", ignoreCase = true)) ->
+                language.tr("النسخ والمشاركة متاحان فقط لفاتورة مؤكدة.", "Only confirmed invoices can be copied or shared.")
+            invoiceAccessDenied || !currentSession.canReadInvoices() ->
+                language.tr("لا تملك صلاحية نسخ الفاتورة أو مشاركتها.", "You don’t have permission to copy or share this invoice.")
+            isNetworkOffline -> language.tr("اتصل بالإنترنت للنسخ أو المشاركة.", "Go online to copy or share.")
+            receipt.needsPostedLines && (selectedInvoiceDetail?.id != receipt.serverInvoiceUlid ||
+                selectedInvoiceDetail?.lines.isNullOrEmpty()) ->
+                language.tr("حمّل الفاتورة المرحّلة وراجعها قبل النسخ أو المشاركة.",
+                    "Load and review the posted invoice before copying or sharing.")
+            else -> null
+        }
+    }
+
     fun readStatusFor(screen: TraderScreen): ReadStatus =
         readStatus[screen] ?: if (currentSession.isDemoSession) ReadStatus.READY else ReadStatus.LOADING
 
@@ -341,6 +481,11 @@ data class TraderUiState(
         } else {
             selectedCategory
         }
+
+    internal fun catalogDecrementTarget(productId: String): BasketItem? {
+        val product = effectiveProductSearchSource(searchQuery).singleOrNull { it.id == productId } ?: return null
+        return basket.singleCatalogLine(product)
+    }
 
     private fun effectiveProductSearchSource(currentQuery: String): List<Product> {
         if (isScopeInvalidated) return emptyList()
@@ -503,16 +648,16 @@ data class TraderUiState(
     val basketNetTotalIls: Double
         get() = basketNetTotalExact.setScale(2, RoundingMode.HALF_UP).toDouble()
 
+    private val parsedTender: BigDecimal?
+        get() = WesternFormatters.enteredDecimal(cashInputText)?.takeIf { it <= purchaseMoneyMax }
+
+    val hasInvalidTender: Boolean
+        get() = cashInputText.isNotBlank() && parsedTender?.let {
+            PaymentDecimalConsistency.fitsCashEntry(it, businessInfo.defaultCurrencyMinorUnits)
+        } != true
+
     val cashTenderedExact: BigDecimal
-        get() {
-            val sanitized = WesternFormatters.sanitizeWesternDigits(cashInputText).trim()
-            if (sanitized.isEmpty()) return BigDecimal.ZERO
-            return try {
-                BigDecimal(sanitized)
-            } catch (_: NumberFormatException) {
-                BigDecimal.ZERO
-            }
-        }
+        get() = parsedTender ?: BigDecimal.ZERO
 
     val cashTenderedIls: Double
         get() = cashTenderedExact.toDouble()
@@ -544,11 +689,56 @@ data class TraderUiState(
     val hasUnresolvedSaleTax: Boolean
         get() = basket.any { it.product.saleCurrencyMinorUnits != null && !it.hasResolvedTax }
 
+    internal fun saleBlock(paid: Boolean): SaleBlock? {
+        if (currentSession.isDemoSession || isPaymentUnverifiedHold) return null
+        if (isNetworkOffline && !isOfflineSalesCapabilityEnabled) return SaleBlock.OFFLINE_DISABLED
+        SaleBlock.missingGrant(currentSession.permissions.orEmpty(), paid, isNetworkOffline)?.let { return it }
+        if (isNetworkOffline) {
+            if (checkingOfflineTender) return SaleBlock.OFFLINE_CHECKING
+            val lease = activeOfflineSaleLease ?: return SaleBlock.OFFLINE_LEASE
+            val tender = offlineTender?.takeIf { it.lease == lease } ?: return SaleBlock.OFFLINE_LEASE
+            if (lease.actorId.value != currentSession.id || lease.currency != businessInfo.defaultCurrency ||
+                lease.currencyMinorUnits != businessInfo.defaultCurrencyMinorUnits ||
+                android.os.SystemClock.elapsedRealtime() >= tender.deadlineElapsed
+            ) return SaleBlock.OFFLINE_LEASE
+            if (selectedCustomerId != null && selectedCustomerId != lease.walkInCustomerId.value) {
+                return SaleBlock.OFFLINE_CUSTOMER
+            }
+        }
+        if (basket.isEmpty()) return null
+        val total = basketNetTotalExact
+        SaleBlock.invalidTotal(total, businessInfo.defaultCurrencyMinorUnits)?.let { return it }
+        return if (isNetworkOffline) offlineTender?.blockFor(total, basket) else null
+    }
+
+    internal val canChooseCredit: Boolean
+        get() = currentSession.canReadCustomers() && saleBlock(paid = false) == null
+
+    internal val checkoutBlock: SaleBlock?
+        get() = saleBlock(paid = true)?.takeUnless { canChooseCredit }
+
+    internal fun cashFractionAdvice(lang: AppLanguage) = if (canChooseCredit) {
+        lang.tr("اختر البيع الآجل أو عدّل السلة.", "Select credit sale or adjust the basket.")
+    } else {
+        lang.tr("عدّل السلة قبل قبض النقد.", "Adjust the basket before taking cash.")
+    }
+
+    internal val cashTotalFitsPrecision: Boolean
+        get() = PaymentDecimalConsistency.fitsCashEntry(basketNetTotalExact, businessInfo.defaultCurrencyMinorUnits)
+
+    internal val cashTotalExceedsLimit: Boolean
+        get() = basketNetTotalExact > purchaseMoneyMax
+
+    internal val cashTotalFitsEntry: Boolean
+        get() = !cashTotalExceedsLimit && cashTotalFitsPrecision
+
+    internal fun cashTotalLimitMessage(lang: AppLanguage) = lang.tr(
+        "يتجاوز الإجمالي الحد الأقصى للدفع نقدًا.",
+        "The total is too large for a cash payment."
+    )
+
     val isCashCollectionUnrepresentable: Boolean
-        get() = basket.isNotEmpty() && (
-            !PaymentDecimalConsistency.fitsCashEntry(basketNetTotalExact, businessInfo.defaultCurrencyMinorUnits) ||
-            !PaymentDecimalConsistency.fitsCashEntry(cashTenderedExact, businessInfo.defaultCurrencyMinorUnits)
-        )
+        get() = basket.isNotEmpty() && (!cashTotalFitsEntry || hasInvalidTender)
 
     val isCashSufficient: Boolean
         get() = basket.isNotEmpty() && !isCashCollectionUnrepresentable && cashTenderedExact >= basketNetTotalExact
@@ -557,7 +747,11 @@ data class TraderUiState(
         get() = isCashSufficient && cashTenderedExact.compareTo(basketNetTotalExact) == 0
 
     val selectedCustomer: Customer?
-        get() = customers.firstOrNull { it.id == selectedCustomerId }
+        get() = if (currentSession.canReadCustomers()) customers.firstOrNull { it.id == selectedCustomerId } else null
+
+    val needsCustomerDecision: Boolean
+        get() = selectedCustomerId != null && selectedCustomer == null &&
+            selectedCustomerId != activeOfflineSaleLease?.walkInCustomerId?.value
 
     val stockUnitsToDeduct: Int
         get() = stockUnitsToDeductExact.toInt()
@@ -606,6 +800,16 @@ data class TraderUiState(
 
     val creditCeilingExcessIls: Double
         get() = creditCeilingExcessExact.toDouble()
+
+    internal fun saleRetryDeniedMessage(lang: AppLanguage) = lang.tr(
+        "ليس لديك صلاحية إعادة إرسال هذا البيع. اطلب من المدير مراجعة صلاحياتك، ثم سجّل الدخول من جديد وتحقّق من حالة البيع. لا تكرّر البيع أو تقبض المبلغ مرة أخرى.",
+        "You don’t have permission to retry this sale. Ask your manager to review your permissions, then sign back in and check the sale status. Do not repeat the sale or collect cash again."
+    )
+
+    internal fun saleLockMessage(lang: AppLanguage) = lang.tr(
+        "المبيعات مقفلة. لا تقبض أي مبلغ. اطلب من المدير مراجعة المبيعات على هذا الجهاز.",
+        "Sales are locked. Do not collect cash. Ask your manager to review sales on this device."
+    )
 
     val checkoutErrorMessage: String?
         get() = language.tr(checkoutErrorAr ?: "", checkoutErrorEn ?: "").takeIf { it.isNotBlank() }
@@ -976,8 +1180,7 @@ data class TraderUiState(
         )
     }
 
-    fun supplierActionMessage(lang: AppLanguage): String =
-        if (lang == AppLanguage.AR) lastSupplierActionMessageAr.orEmpty() else lastSupplierActionMessageEn.orEmpty()
+    val isSupplierActionError: Boolean get() = supplierFeedback?.isError == true
 
     companion object {
         val ROOT_DESTINATIONS = setOf(
@@ -1023,6 +1226,20 @@ data class ScopedProductAvailability(
     val isStockTracked: Boolean,
     val availableQuantityExact: BigDecimal
 )
+
+// A product-level action cannot choose between lines, even with the same unit and price.
+internal fun List<BasketItem>.singleCatalogLine(catalog: Product): BasketItem? {
+    if (catalog.id.isBlank() || catalog.conversionToBaseExact.signum() <= 0) return null
+    val line = singleOrNull { it.product.id == catalog.id } ?: return null
+    val unit = line.product
+    if (unit.productUnitId != catalog.productUnitId ||
+        unit.conversionToBaseExact.compareTo(catalog.conversionToBaseExact) != 0) return null
+    // Legacy demo products have no unit ID. Require matching labels in both languages.
+    if (catalog.productUnitId.isNullOrBlank() &&
+        (unit.unitAr != catalog.unitAr || unit.unitEn != catalog.unitEn ||
+            (unit.unitAr.isBlank() && unit.unitEn.isBlank()))) return null
+    return line
+}
 
 internal fun Product.normalizedConversionToBase(): BigDecimal =
     conversionToBaseExact.takeIf { it > BigDecimal.ZERO } ?: BigDecimal.ONE

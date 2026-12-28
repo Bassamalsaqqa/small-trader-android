@@ -55,7 +55,14 @@ class LiveStateAndSaleWiringTest {
                         assertFalse(StrictJsonParser.parseObject(request.body!!).properties.containsKey("actor_id"))
                         return TransportResponse(201, body = "{}")
                     }
-                    return TransportResponse(200, body = """{"company_id":"${p.companyId.value}","client_event_id":"${p.clientEventId.value}","status":"posted","payload_digest":"${digest.value}","official_invoice":{"invoice_id":"01M3WMTQQZE7P30Z3KC93N7YJC","payment_id":"01M3WMTQQZE7P30Z3KC93N7YJB","posted_at":"2026-11-19T00:00:00Z"}}""")
+                    return TransportResponse(200, body = """
+                        {"company_id":"${p.companyId.value}","client_event_id":"${p.clientEventId.value}",
+                         "status":"posted","payload_digest":"${digest.value}","official_invoice":{
+                         "invoice_id":"01M3WMTQQZE7P30Z3KC93N7YJC","invoice_number":"INV-2026-001",
+                         "payment_id":"01M3WMTQQZE7P30Z3KC93N7YJB","payment_receipt_number":"RCT-2026-001",
+                         "grand_total":"50.000000","posted_at":"2026-11-19T00:00:00Z"},
+                         "conflict":null,"queried_at":"2026-11-19T00:00:01Z"}
+                    """.trimIndent())
                 }
             }
             val result = HttpSaleSyncGateway(transport, "https://example.com") { "test-token" }.submitSale(p.companyId, p.actorId, p.deviceId, p.clientEventId, digest, canonical)

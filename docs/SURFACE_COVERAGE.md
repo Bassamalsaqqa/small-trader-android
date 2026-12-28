@@ -1,27 +1,21 @@
-# Small Trader Android — Surface Coverage Matrix
+# Android screens and permissions
 
-Truthful classification of Android surfaces distinguishing **Live Backend-Wired** (gated behind default-OFF flags), **Debug-Demo Only** (`OfflineDemoTraderRepository`), **Interactive Simulation / Shallow Preview**, and **Blocked / Future Proposal**.
+The configured app opens sign-in and the merchant shell. [Local setup](LOCAL_ANDROID_HANDOFF.md) explains the alternate launch targets. The server authorizes the current workspace on every operation. A role label alone cannot authorize an action.
 
-## 1. Shell, Auth & Offline Gate Surfaces
-
-| Surface | Classification | Notes & Authority |
+| Entry | Live behavior | Limits and recovery |
 |---|---|---|
-| `StaffSignInScreen`, `StaffMfaScreen`, `StaffCompanySelectScreen` | **Live-Wired (Flag-Gated)** | Uses `/api/mobile/v1/auth/*` + `SecureStaffSessionStore` (`noBackupFilesDir`). Defaults OFF via `AppLaunchTargetResolver`. |
-| `StaffWorkspaceScreen` & `StaffOutboxRecoveryScreen` | **Live-Wired (Flag-Gated)** | Read-only catalog/customer workspace (`SmallTraderReadClient`) + scoped outbox health gate (`OutboxHealthInspector`). |
-| `RestrictedOfflineScreen` | **Live-Wired (Pilot Flag OFF)** | Active only with `OFFLINE_OWNER_PILOT=true` + acquired V2 server lease (`BOOT_COUNT` bound). Labels pending sales provisional. |
-| `Demo Role Switcher` (`UserProfileScreen`) | **Debug-Demo Only** | Isolated to debug demo sessions; unavailable in production/staging launch targets. |
+| Sign-in, MFA, workspace | Follow the server challenge and authorized company selection. | Reauthenticate after expiry or revocation. Keep unresolved records in their original scope. |
+| Today and quick actions | Resume the basket or start a sale. Authorized totals come from Home. Open recent invoices, search or reports. | Sales include posted base-currency invoices before returns. Home sums positive base-currency amounts owed by active customers and due to active suppliers separately. Cash shows only the approved drawer used for shift counts. With cash access, `null` means unavailable and `"0.00"` means a known zero. Without access, hide the balance. |
+| New sale and review | Find a saved item by name, code or verified barcode. Check quantity, unit, warehouse and price. | No live free-form item. [Search rules](workflows/product-picker.md) preserve leading zeros. Mobile discounts remain blocked. |
+| Cash payment | Record full cash, change, credit or online partial payment for an eligible registered customer. | Check a lost reply using the same event. A pending local receipt carries a provisional reference. |
+| Invoice history and receipt | Open the current invoice and review the document before Copy or Share. | A draft, void or unknown status cannot be treated as a paid sale. Share only reviewed content in the same unexpired session. |
+| People, customers and statements | Select a customer, inspect amounts by currency and allocate a collection. | Separate invoice remainder, account balance and advance. Review the loaded statement before exporting. |
+| Suppliers and purchases | Open supplier bills, record an itemized purchase, receive part of an order or pay against selected obligations. | Reload failed pages. Resolve a previous request before starting a replacement. Use Account for returns. |
+| Products and stock | Management and a compatible backend allow creating an item with a public unit ID. Separate permissions govern costs and adjustments. Verify warehouse stock and movements. | New items start without stock. Retry a lost reply with the original details and key. After [verified rejection](../tools/paired/README.md#catalog-creation), review the correction and submit with a new key. Stock transfer preview cannot move goods. |
+| Expenses | View authorized expenses and record one with expense-management access. | Check category, account and amount. Retain failed input for correction. |
+| Financial reports and cash count | Review sales, cash activity, balances and treasury according to current permissions. Record a physical count explicitly. | A count leaves the shift open and posts no adjustment. See [cash-count limits](SHIFT_COUNT_CONTRACT_BLOCKER.md). |
+| Profile and business settings | Check account, language, business identity and authorized settings. | Local display preferences do not change posting currency. Demo role switching stays isolated. |
+| Staff workspace and recovery | Separate read workspace with a scoped outbox health check. | Never transfer pending work to another actor or company. |
+| Restricted offline screen | Approved pilot only. A valid lease and verified catalogue permit provisional full-cash capture. | Separate waiting to send, no reply, rejection and confirmed delivery. Preserve the queue through restart. |
 
-## 2. Core Merchant Commerce Surfaces (`AuthenticatedTraderApp` / `screens/`)
-
-| Surface | Production (`ProductionTraderRepository`) | Debug Demo (`OfflineDemoTraderRepository`) | Notes |
-|---|---|---|---|
-| **Home (`HomeScreen`)** | **Live-Wired** (`GET .../home`) | Working In-Memory Demo | Role-gated pulse, resume basket, authorized server shortage count. |
-| **Catalog & Search (`NewSaleScreen`, `ProductsCatalogScreen`)** | **Live-Wired** (`GET/POST/PUT .../products`, `/inventory/adjustments`) | Working In-Memory Demo | Arabic-normalized search (`ProductSearch`); stock transfer is shallow preview (`transfers/preview`). |
-| **Sale Review & Discounts (`InvoiceReviewScreen`)** | **Live-Wired (Discounts Blocked)** | Working In-Memory Demo | Nonzero discounts hidden/rejected in production; restored nonzero-discount drafts show `RestoredUnsupportedDiscountCard`. **Mobile document discount is a FUTURE PROPOSAL (not implemented).** |
-| **Cash / Credit Checkout (`CashPaymentScreen`, `ReceiptScreen`)** | **Live-Wired** (V2 `/sales/online-cash`, V1 `/sales/invoices*`) | Working In-Memory Demo | Online checkout includes partial cash for registered customers. The remainder stays due, and interrupted confirmations reuse the original event. V1 invoice paths remain available; offline capture held OFF. Local receipts keep the provisional warning and local reference in preview, Copy and Share. Confirmed sales use the server invoice number verified for the same delivery. If unavailable, the receipt says so. A local counter never substitutes for a live invoice number. Receipts freeze authoritative transaction currency (no mutable tenant currency or `₪` fallback), render exact `BigDecimal` values at human 2dp across screen/print/share/copy, keep missing legacy currency truthfully unavailable, and never infer tender/change when `hasLocalTenderDetails = false` (showing settled `Paid` in transaction currency with Tender/Change marked `Unavailable`). |
-| **Customers & Debt Ledger (`CustomersScreen`, `PeopleHubScreen`)** | **Live-Wired** (V1 `/customers*`, `/settlement-targets`, `/payments`) | Working In-Memory Demo | Separates AR receivables vs advances; explicit allocation targets; review a loaded statement for this customer, then copy or open the Android share sheet. Demo statements are labeled and copy-only. Live receipt and statement exports require the reviewed screen, the same authorized workspace and a session that has yet to expire. A blocked action leaves pending records intact. |
-| **Suppliers, Purchases & GRN** | **Live, scoped** | Separate demo flow | Itemized bills, supplier settlement, paged history and partial receipts with original-request recovery. Text-only bills are disabled in production. Use the web for returns and reconcile ambiguous legacy attempts before proceeding. |
-| **Expenses (`BusinessExtraScreens`)** | **Live-Wired** (V1 `/expenses*`) | Working In-Memory Demo | Role-gated (`money.expense.manage` / `canRecordExpenses`). |
-| **Cash count (`ShiftCloseDialog`)** | **Live observation** | Interactive simulation | Records a count without closing the shift or posting a variance. See [contract limits](SHIFT_COUNT_CONTRACT_BLOCKER.md). |
-| **Barcode Scanner & 58/80mm Printer** | **Manual barcode entry, share and copy** | Interactive Simulation | Live sessions verify full barcodes and offer a receipt preview. Camera scanning and Bluetooth printing are unavailable. The printer simulator is demo-only. |
-| **Sales/Purchase Returns & Multi-Currency Treasury** | **Shallow Preview / Partial** | Shallow Preview | Return preview/store routes exist on V1 backend; full Android merchant workflows & physical device checks remain deferred. |
+Manual barcode input, reviewed text, Copy and the Android share chooser are available where permitted. Camera scanning and Bluetooth printing are unavailable. A debug printer simulation cannot certify hardware. Test real upgrades, TalkBack, keyboard input and external devices under the [release procedure](RELEASING.md).

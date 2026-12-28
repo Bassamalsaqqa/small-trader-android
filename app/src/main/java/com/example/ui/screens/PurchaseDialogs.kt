@@ -2,15 +2,13 @@ package com.example.ui.screens
 
 import com.example.data.mobile.contract.toNullableString
 
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -23,22 +21,16 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Warning
 import com.example.data.ProductSearch
 import com.example.model.ProductCategory
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Checkbox
-import com.example.model.PaymentAllocationInput
-import com.example.model.SettlementTarget
-import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -56,12 +48,14 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.mapSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshots.SnapshotStateList
@@ -88,910 +82,14 @@ import com.example.ui.components.SelectAllNumericOutlinedTextField
 import com.example.ui.components.StitchBadge
 import com.example.ui.components.StitchBadgeTone
 import com.example.ui.components.StitchBidiUtils
+import com.example.ui.components.AmountLine
 import com.example.ui.theme.MonoFontFamily
 import com.example.ui.theme.TraderTheme
 import com.example.viewmodel.TraderUiState
+import com.example.viewmodel.purchaseNotice
 import java.math.BigDecimal
-import java.math.RoundingMode
 import com.example.data.mobile.contract.v2.PaymentDecimalConsistency
 import java.util.UUID
-
-/**
- * Cohesive Purchasing Dialogs and Document Presentation Components.
- *
- * Implements strict domain validation, multi-line structured purchasing,
- * idempotent GRN operation replay guards, and immediate typed Result error surfacing.
- */
-
-@Composable
-fun PaySupplierDialog(
-    supplier: Supplier,
-    lang: AppLanguage,
-    onDismiss: () -> Unit,
-    onPaySupplier: (supplier: Supplier, amount: Double, paymentId: String) -> Result<SupplierPayment>,
-    onPaySupplierWithResult: ((supplier: Supplier, amount: Double, paymentId: String, onComplete: (Result<SupplierPayment>) -> Unit) -> Unit)? = null,
-    onPaySupplierExactWithResult: ((supplier: Supplier, amount: BigDecimal, note: String, paymentId: String, allocations: List<PaymentAllocationInput>, onComplete: (Result<SupplierPayment>) -> Unit) -> Unit)? = null,
-    settlementTargets: List<SettlementTarget> = emptyList(),
-    isLoadingTargets: Boolean = false,
-    targetsError: String? = null,
-    targetsHasMore: Boolean = false,
-    onLoadMoreTargets: (() -> Unit)? = null,
-    onRetryTargets: (() -> Unit)? = null,
-    currency: String = "ILS",
-    minorUnits: Int = 2,
-    operationId: String? = null,
-    initialDraft: com.example.data.mobile.contract.StrictJsonObject? = null,
-    isRecovering: Boolean = false,
-    isSubmitting: Boolean = false,
-    inlineError: String? = null
-) {
-    val localSubmissionId by rememberSaveable(supplier.id) { mutableStateOf(UUID.randomUUID().toString()) }
-    val submissionId = if (!operationId.isNullOrBlank()) operationId else localSubmissionId
-    val initialPayStr = if ((supplier.balanceOwedExact ?: BigDecimal.ZERO) > BigDecimal.ZERO) {
-        PaymentDecimalConsistency.cashEntryText(supplier.balanceOwedExact!!, minorUnits).orEmpty()
-    } else {
-        ""
-    }
-    val draftSupplierId = initialDraft?.properties?.get("supplier_id").toNullableString()
-    val isBlockedByOtherDraft = isRecovering && !draftSupplierId.isNullOrBlank() && draftSupplierId != supplier.id
-    val isRecoveringCurrentSupplier = isRecovering && (draftSupplierId.isNullOrBlank() || draftSupplierId == supplier.id)
-    val restoredDraft = remember(initialDraft, isRecoveringCurrentSupplier, minorUnits) {
-        if (isRecoveringCurrentSupplier) extractDraftPaymentValues(initialDraft, minorUnits) else null
-    }
-
-    var payAmountText by rememberSaveable(supplier.id) { mutableStateOf(restoredDraft?.first ?: initialPayStr) }
-    var payNoteText by rememberSaveable(supplier.id) { mutableStateOf(restoredDraft?.second ?: "") }
-    var isSubmittingPay by rememberSaveable(supplier.id) { mutableStateOf(false) }
-    var payInlineError by rememberSaveable(supplier.id) { mutableStateOf<String?>(null) }
-    val effectiveSubmitting = isSubmitting || isSubmittingPay
-
-    LaunchedEffect(Unit) {
-        if (inlineError == null) {
-            payInlineError = null
-        }
-    }
-
-    LaunchedEffect(inlineError) {
-        if (inlineError != null) {
-            payInlineError = inlineError
-        }
-    }
-    val displayedInlineError = payInlineError ?: inlineError
-
-    // Map of targetKey ("${targetType}:${targetId}") -> allocation amount text
-    val selectedAllocations = remember {
-        mutableStateMapOf<String, String>().apply {
-            restoredDraft?.third?.let { putAll(it) }
-        }
-    }
-
-    LaunchedEffect(isRecoveringCurrentSupplier, restoredDraft) {
-        if (isRecoveringCurrentSupplier && restoredDraft != null) {
-            payAmountText = restoredDraft.first
-            payNoteText = restoredDraft.second
-            selectedAllocations.clear()
-            selectedAllocations.putAll(restoredDraft.third)
-        }
-    }
-
-    val totalAllocatedExact = remember(selectedAllocations.toMap()) {
-        selectedAllocations.values.fold(BigDecimal.ZERO) { acc, s ->
-            val bd = s.toBigDecimalOrNull() ?: BigDecimal.ZERO
-            acc.add(bd)
-        }
-    }
-
-    val enteredAmountExact = remember(payAmountText) {
-        payAmountText.toBigDecimalOrNull()
-    }
-    val validEnteredAmountExact = enteredAmountExact ?: BigDecimal.ZERO
-    val isAmountPrecisionValid = PaymentDecimalConsistency.fitsCashEntry(validEnteredAmountExact, minorUnits)
-    val areAllocationsValid = selectedAllocations.values.all {
-        val amount = it.toBigDecimalOrNull()
-        amount != null && amount > BigDecimal.ZERO && PaymentDecimalConsistency.fitsCashEntry(amount, minorUnits)
-    }
-    val currencySymbolOrCode = if (currency == "ILS") "₪" else currency
-
-    val projectedOwed: BigDecimal? = remember(supplier.balanceOwedExact, enteredAmountExact) {
-        if (supplier.balanceOwedExact == null) null
-        else supplier.balanceOwedExact.subtract(validEnteredAmountExact)
-    }
-
-    val hasAllocations = selectedAllocations.isNotEmpty()
-    val isOverAllocated = enteredAmountExact != null && totalAllocatedExact > enteredAmountExact
-    val unallocatedSurplus = if (enteredAmountExact != null && enteredAmountExact > totalAllocatedExact) {
-        enteredAmountExact.subtract(totalAllocatedExact)
-    } else {
-        BigDecimal.ZERO
-    }
-
-    LaunchedEffect(supplier.id) {
-        if (settlementTargets.isEmpty() && !isLoadingTargets && targetsError == null) {
-            onRetryTargets?.invoke()
-        }
-    }
-
-    AlertDialog(
-        onDismissRequest = {
-            if (!effectiveSubmitting) {
-                onDismiss()
-            }
-        },
-        shape = RoundedCornerShape(12.dp),
-        title = {
-            Text(
-                text = if (hasAllocations) {
-                    lang.tr("صرف دفعة نقدية مخصصة للمورد", "Pay Supplier (Allocated Settlement)")
-                } else {
-                    lang.tr("صرف دفعة نقدية للمورد (دفعة مقدمة غير مخصصة)", "Pay Supplier (Unapplied Advance)")
-                },
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
-            )
-        },
-        text = {
-            Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                if (isRecoveringCurrentSupplier) {
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = MaterialTheme.colorScheme.tertiaryContainer,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("supplier_pay_recovery_banner")
-                    ) {
-                        Text(
-                            text = lang.tr(
-                                "توجد عملية صرف غير مؤكدة بنفس المعرّف. تم استعادة البيانات الأصلية للتحقق من حالة الخادم دون تكرار القيد.",
-                                "Recovering unverified supplier payment with same operation key. Confirm to verify receipt status without duplicate posting."
-                            ),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onTertiaryContainer,
-                            modifier = Modifier.padding(8.dp)
-                        )
-                    }
-                } else if (isBlockedByOtherDraft) {
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = MaterialTheme.colorScheme.errorContainer,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("supplier_pay_blocked_banner")
-                    ) {
-                        Text(
-                            text = lang.tr(
-                                "توجد عملية صرف غير محسومة لمورد آخر. يجب إتمامها أو التحقق من حالتها أولاً قبل بدء دفعة جديدة.",
-                                "Another supplier payment has an unresolved status. Resolve or verify that payment before starting a new one."
-                            ),
-                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = MaterialTheme.colorScheme.onErrorContainer,
-                            modifier = Modifier.padding(8.dp)
-                        )
-                    }
-                }
-                if (!hasAllocations) {
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("supplier_unapplied_advance_notice")
-                    ) {
-                        Text(
-                            text = lang.tr(
-                                "سند صرف نقدي غير مخصص (دفعة مقدمة على الحساب). لا يقوم هذا السند بتسوية فواتير مشتريات أو ذمم محددة آلياً.",
-                                "Unapplied advance disbursement on account. This transaction does not automatically settle specific purchase bills or debts."
-                            ),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(10.dp)
-                        )
-                    }
-                } else {
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = if (isOverAllocated) MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f) else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
-                        border = BorderStroke(1.dp, if (isOverAllocated) MaterialTheme.colorScheme.error.copy(alpha = 0.5f) else MaterialTheme.colorScheme.primary.copy(alpha = 0.3f)),
-                        modifier = Modifier.fillMaxWidth().testTag("supplier_allocation_summary_card")
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Icon(
-                                    imageVector = if (isOverAllocated) Icons.Default.Warning else Icons.Default.CheckCircle,
-                                    contentDescription = null,
-                                    tint = if (isOverAllocated) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Text(
-                                    text = lang.tr(
-                                        "إجمالي المخصص للفواتير والذمم: ${StitchBidiUtils.formatHumanMoney2dp(totalAllocatedExact, currency, lang)}",
-                                        "Total allocated to targets: ${StitchBidiUtils.formatHumanMoney2dp(totalAllocatedExact, currency, lang)}"
-                                    ),
-                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                    color = if (isOverAllocated) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onPrimaryContainer
-                                )
-                            }
-                            if (unallocatedSurplus > BigDecimal.ZERO) {
-                                Text(
-                                    text = lang.tr(
-                                        "المتبقي كدفعة مقدمة غير مخصصة: ${StitchBidiUtils.formatHumanMoney2dp(unallocatedSurplus, currency, lang)}",
-                                        "Unallocated advance remainder: ${StitchBidiUtils.formatHumanMoney2dp(unallocatedSurplus, currency, lang)}"
-                                    ),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer
-                                )
-                            }
-                            if (isOverAllocated) {
-                                Text(
-                                    text = lang.tr(
-                                        "خطأ: مجموع المخصصات يتجاوز المبلغ المصروف نقداً!",
-                                        "Error: Total allocations exceed cash paid!"
-                                    ),
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                    color = MaterialTheme.colorScheme.error
-                                )
-                            }
-                        }
-                    }
-                }
-
-                if (displayedInlineError != null) {
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = MaterialTheme.colorScheme.errorContainer,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .semantics(mergeDescendants = true) { }
-                            .testTag("supplier_pay_inline_error")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Icon(
-                                Icons.Default.Warning,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.error,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Text(
-                                text = displayedInlineError,
-                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = MaterialTheme.colorScheme.onErrorContainer
-                            )
-                        }
-                    }
-                }
-
-                // Current Payable Status Card
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Text(
-                            text = supplier.name(lang),
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        val supAdvExact = when {
-                            supplier.advancesExact != null && supplier.advancesExact > BigDecimal.ZERO -> supplier.advancesExact
-                            supplier.balanceOwedExact != null && supplier.balanceOwedExact < BigDecimal.ZERO -> supplier.balanceOwedExact.abs()
-                            else -> null
-                        }
-                        Text(
-                            text = when {
-                                supAdvExact != null -> "${lang.tr("له رصيد مقدم حالياً:", "Advance credit balance:")} ${StitchBidiUtils.formatHumanMoney2dp(supAdvExact, currency, lang)}"
-                                supplier.balanceOwedExact == null -> lang.tr("الرصيد غير متاح", "Balance unavailable")
-                                supplier.balanceOwedExact > BigDecimal.ZERO -> "${lang.tr("الرصيد المستحق:", "Balance Due:")} ${StitchBidiUtils.formatHumanMoney2dp(supplier.balanceOwedExact, currency, lang)}"
-                                else -> {
-                                    val zeroStr = StitchBidiUtils.formatHumanMoney2dp(BigDecimal.ZERO, currency, lang)
-                                    lang.tr("الرصيد المستحق: خالص ($zeroStr)", "Balance Due: Settled ($zeroStr)")
-                                }
-                            },
-                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = when {
-                                supAdvExact != null -> TraderTheme.financial.income
-                                supplier.balanceOwedExact == null -> MaterialTheme.colorScheme.onSurfaceVariant
-                                supplier.balanceOwedExact > BigDecimal.ZERO -> TraderTheme.financial.debit
-                                else -> MaterialTheme.colorScheme.onSurfaceVariant
-                            }
-                        )
-                    }
-                }
-
-                // Open Settlement Targets Selection Section (displayed when targets exist, loading, error, or has more)
-                val showSupplierTargetsSection = settlementTargets.isNotEmpty() || targetsHasMore || isLoadingTargets || targetsError != null
-                if (showSupplierTargetsSection) {
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                        modifier = Modifier.fillMaxWidth().testTag("supplier_settlement_targets_section")
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = lang.tr("فواتير المشتريات والذمم المفتوحة (اختياري)", "Open Purchase Targets (Optional)"),
-                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
-                                )
-                                if (hasAllocations) {
-                                    TextButton(
-                                        onClick = { selectedAllocations.clear() },
-                                        enabled = !effectiveSubmitting && !isRecovering,
-                                        modifier = Modifier.heightIn(min = 32.dp).testTag("clear_supplier_allocations_button")
-                                    ) {
-                                        Text(
-                                            text = lang.tr("إلغاء التخصيص", "Clear"),
-                                            style = MaterialTheme.typography.labelSmall
-                                        )
-                                    }
-                                }
-                            }
-
-                            if (isLoadingTargets) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                                    horizontalArrangement = Arrangement.Center,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text(
-                                        text = lang.tr("جاري تحميل الذمم المفتوحة...", "Loading open targets..."),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
-
-                            if (targetsError != null) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = targetsError,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.error,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    TextButton(
-                                        onClick = { onRetryTargets?.invoke() },
-                                        modifier = Modifier.heightIn(min = 32.dp)
-                                    ) {
-                                        Text(lang.tr("إعادة المحاولة", "Retry"), style = MaterialTheme.typography.labelSmall)
-                                    }
-                                }
-                            }
-
-                            if (settlementTargets.isEmpty() && !isLoadingTargets && targetsError == null) {
-                                if (targetsHasMore) {
-                                    Surface(
-                                        shape = RoundedCornerShape(6.dp),
-                                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.4f),
-                                        modifier = Modifier.fillMaxWidth().testTag("supplier_targets_continuation_banner")
-                                    ) {
-                                        Column(
-                                            modifier = Modifier.padding(8.dp),
-                                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                                        ) {
-                                            Text(
-                                                text = lang.tr(
-                                                    "توجد سجلات إضافية في السجل التاريخي — اضغط لمتابعة فحص الذمم المفتوحة",
-                                                    "Historical records scan continuing — tap Load More to continue searching open targets"
-                                                ),
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSecondaryContainer
-                                            )
-                                            TextButton(
-                                                onClick = { onLoadMoreTargets?.invoke() },
-                                                modifier = Modifier.heightIn(min = 36.dp).testTag("load_more_supplier_targets_button")
-                                            ) {
-                                                Text(
-                                                    lang.tr("تحميل المزيد من الذمم", "Load More Targets"),
-                                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold)
-                                                )
-                                            }
-                                        }
-                                    }
-                                } else {
-                                    Text(
-                                        text = lang.tr(
-                                            "لا توجد فواتير مشتريات أو ذمم افتتاحية مفتوحة — تسجل الدفعة كدفعة مقدمة على الحساب.",
-                                            "No open purchase bills or opening trade targets found — payment will be recorded as unapplied advance."
-                                        ),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
-
-                            settlementTargets.forEach { target ->
-                                val key = "${target.targetType}:${target.targetId}"
-                                val isChecked = selectedAllocations.containsKey(key)
-                                Surface(
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = if (isChecked) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
-                                    border = BorderStroke(1.dp, if (isChecked) MaterialTheme.colorScheme.primary.copy(alpha = 0.5f) else MaterialTheme.colorScheme.outlineVariant),
-                                    modifier = Modifier.fillMaxWidth().testTag("target_card_$key")
-                                ) {
-                                    Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                                modifier = Modifier.weight(1f)
-                                            ) {
-                                                Checkbox(
-                                                    checked = isChecked,
-                                                    enabled = !effectiveSubmitting && !isRecovering,
-                                                    onCheckedChange = { checked ->
-                                                        payInlineError = null
-                                                        if (checked) {
-                                                            val targetStr = PaymentDecimalConsistency.cashEntryText(target.remainingAmountExact, minorUnits)
-                                                            selectedAllocations[key] = targetStr.orEmpty()
-                                                            if (targetStr != null && validEnteredAmountExact < target.remainingAmountExact) {
-                                                                payAmountText = targetStr
-                                                            }
-                                                        } else {
-                                                            selectedAllocations.remove(key)
-                                                        }
-                                                    },
-                                                    modifier = Modifier.testTag("target_checkbox_${target.targetType}_${target.targetId}")
-                                                )
-                                                Column {
-                                                    Row(
-                                                        verticalAlignment = Alignment.CenterVertically,
-                                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                                    ) {
-                                                        if (target.targetType == "purchase") {
-                                                            StitchBadge(
-                                                                text = lang.tr("شراء #${target.targetNumber}", "Purchase #${target.targetNumber}"),
-                                                                tone = StitchBadgeTone.PRIMARY
-                                                            )
-                                                        } else if (target.targetType == "opening_trade_item") {
-                                                            StitchBadge(
-                                                                text = lang.tr("رصيد افتتاحي #${target.targetNumber}", "Opening #${target.targetNumber}"),
-                                                                tone = StitchBadgeTone.WARNING
-                                                            )
-                                                        } else {
-                                                            StitchBadge(
-                                                                text = "${target.targetType} #${target.targetNumber}",
-                                                                tone = StitchBadgeTone.NEUTRAL
-                                                            )
-                                                        }
-                                                        Text(
-                                                            text = target.businessDate,
-                                                            style = MaterialTheme.typography.labelSmall,
-                                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                        )
-                                                    }
-                                                    Text(
-                                                        text = lang.tr(
-                                                            "المتبقي: ${StitchBidiUtils.formatHumanMoney2dp(target.remainingAmountExact, target.currency, lang)}",
-                                                            "Remaining: ${StitchBidiUtils.formatHumanMoney2dp(target.remainingAmountExact, target.currency, lang)}"
-                                                        ),
-                                                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold)
-                                                    )
-                                                }
-                                            }
-
-                                            if (isChecked) {
-                                                val targetCurrencyTag = WesternFormatters.formatReceiptCurrencyTag(target.currency, lang)
-                                                SelectAllNumericOutlinedTextField(
-                                                    value = selectedAllocations[key] ?: "",
-                                                    onValueChange = { newVal ->
-                                                        payInlineError = null
-                                                        val sanitized = WesternFormatters.sanitizeWesternDigits(newVal)
-                                                        selectedAllocations[key] = sanitized
-                                                    },
-                                                    enabled = !effectiveSubmitting && !isRecovering,
-                                                    label = { Text(lang.tr("المخصص $targetCurrencyTag", "Alloc $targetCurrencyTag"), style = MaterialTheme.typography.labelSmall) },
-                                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                                                    singleLine = true,
-                                                    shape = RoundedCornerShape(8.dp),
-                                                    textStyle = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold, textDirection = TextDirection.Ltr),
-                                                    modifier = Modifier.width(115.dp).testTag("target_allocation_input_${target.targetType}_${target.targetId}")
-                                                )
-                                            }
-                                        }
-                                        if (isChecked) {
-                                            val allocText = selectedAllocations[key].orEmpty()
-                                            val requiresManual2dp = PaymentDecimalConsistency.cashEntryText(target.remainingAmountExact, minorUnits) == null
-                                            val parsedAlloc = allocText.toBigDecimalOrNull()
-                                            val isAllocValid = parsedAlloc != null &&
-                                                parsedAlloc > BigDecimal.ZERO &&
-                                                PaymentDecimalConsistency.fitsCashEntry(parsedAlloc, minorUnits)
-                                            if (requiresManual2dp && !isAllocValid) {
-                                                Text(
-                                                    text = lang.tr(
-                                                        "أدخل مبلغ التخصيص بخانتين عشريتين (المتبقي الدقيق لا يُعبَّأ تلقائياً)",
-                                                        "Enter allocation at 2 decimals (exact remaining cannot auto-fill)"
-                                                    ),
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = TraderTheme.financial.warning,
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .padding(start = 12.dp)
-                                                        .testTag("target_2dp_hint_${target.targetType}_${target.targetId}")
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            if (targetsHasMore && settlementTargets.isNotEmpty()) {
-                                TextButton(
-                                    onClick = { onLoadMoreTargets?.invoke() },
-                                    modifier = Modifier.fillMaxWidth().testTag("load_more_supplier_targets_button")
-                                ) {
-                                    Text(
-                                        lang.tr("تحميل المزيد من الذمم المفتوحة", "Load More Open Targets"),
-                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold)
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                SelectAllNumericOutlinedTextField(
-                    value = payAmountText,
-                    onValueChange = {
-                        payAmountText = WesternFormatters.sanitizeWesternDigits(it)
-                        payInlineError = null
-                    },
-                    enabled = !effectiveSubmitting && !isRecovering,
-                    label = { Text(lang.tr("المبلغ المصروف نقداً ($currencySymbolOrCode) *", "Cash Amount ($currencySymbolOrCode) *")) },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    singleLine = true,
-                    shape = RoundedCornerShape(10.dp),
-                    textStyle = MaterialTheme.typography.titleMedium.copy(
-                        fontWeight = FontWeight.Bold,
-                        textDirection = TextDirection.Ltr
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("supplier_pay_amount_input")
-                )
-
-                if (validEnteredAmountExact > BigDecimal.ZERO && !isAmountPrecisionValid) {
-                    Text(
-                        text = lang.tr("دقة المبلغ غير مسموحة لهذه العملة", "Amount exceeds cash precision for this currency"),
-                        color = MaterialTheme.colorScheme.error,
-                        style = MaterialTheme.typography.labelSmall
-                    )
-                }
-
-                // Quick Presets
-                LazyRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    if (totalAllocatedExact > BigDecimal.ZERO) {
-                        val totalAllocatedStr = PaymentDecimalConsistency.cashEntryText(totalAllocatedExact, minorUnits)
-                        item {
-                            Box(contentAlignment = Alignment.Center, modifier = Modifier.heightIn(min = 48.dp)) {
-                                FilterChip(
-                                    selected = payAmountText == totalAllocatedStr,
-                                    enabled = !effectiveSubmitting && !isRecovering && totalAllocatedStr != null,
-                                    onClick = {
-                                        payInlineError = null
-                                        totalAllocatedStr?.let { payAmountText = it }
-                                    },
-                                    label = {
-                                        Text(
-                                            text = lang.tr(
-                                                "مجموع المخصص (${StitchBidiUtils.formatHumanMoney2dp(totalAllocatedExact, currency, lang)})",
-                                                "Total Alloc (${StitchBidiUtils.formatHumanMoney2dp(totalAllocatedExact, currency, lang)})"
-                                            ),
-                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
-                                        )
-                                    },
-                                    shape = RoundedCornerShape(10.dp),
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = MaterialTheme.colorScheme.secondary,
-                                        selectedLabelColor = MaterialTheme.colorScheme.onSecondary
-                                    ),
-                                    modifier = Modifier.testTag("pay_supplier_preset_total_allocated")
-                                )
-                            }
-                        }
-                    }
-                    if ((supplier.balanceOwedExact ?: BigDecimal.ZERO) > BigDecimal.ZERO) {
-                        val fullStr = PaymentDecimalConsistency.cashEntryText(supplier.balanceOwedExact!!, minorUnits)
-                        item {
-                            Box(contentAlignment = Alignment.Center, modifier = Modifier.heightIn(min = 48.dp)) {
-                                FilterChip(
-                                    selected = fullStr != null && payAmountText == fullStr,
-                                    enabled = !effectiveSubmitting && !isRecovering && fullStr != null,
-                                    onClick = {
-                                        payInlineError = null
-                                        fullStr?.let { payAmountText = it }
-                                    },
-                                    label = {
-                                        Text(
-                                            text = lang.tr(
-                                                "كامل الدين (${StitchBidiUtils.formatHumanMoney2dp(supplier.balanceOwedExact!!, currency, lang)})",
-                                                "Full Debt (${StitchBidiUtils.formatHumanMoney2dp(supplier.balanceOwedExact!!, currency, lang)})"
-                                            ),
-                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
-                                        )
-                                    },
-                                    shape = RoundedCornerShape(10.dp),
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = MaterialTheme.colorScheme.primary,
-                                        selectedLabelColor = MaterialTheme.colorScheme.onPrimary
-                                    ),
-                                    modifier = Modifier.testTag("pay_supplier_preset_full")
-                                )
-                            }
-                        }
-                    }
-                    items(listOf(50, 100, 200)) { preset ->
-                        Box(contentAlignment = Alignment.Center, modifier = Modifier.heightIn(min = 48.dp)) {
-                            FilterChip(
-                                selected = payAmountText == preset.toString(),
-                                enabled = !effectiveSubmitting && !isRecovering,
-                                onClick = {
-                                    payInlineError = null
-                                    payAmountText = preset.toString()
-                                },
-                                label = { Text("$preset $currencySymbolOrCode") },
-                                shape = RoundedCornerShape(10.dp),
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = MaterialTheme.colorScheme.primary,
-                                    selectedLabelColor = MaterialTheme.colorScheme.onPrimary
-                                )
-                            )
-                        }
-                    }
-                }
-
-                val supplierDebtExact = supplier.balanceOwedExact
-                if (supplierDebtExact != null && supplierDebtExact > BigDecimal.ZERO &&
-                    PaymentDecimalConsistency.cashEntryText(supplierDebtExact, minorUnits) == null
-                ) {
-                    Text(
-                        text = lang.tr(
-                            "خيار «كامل الدين» غير متاح لأن المستحق الدقيق (${StitchBidiUtils.formatHumanMoney2dp(supplierDebtExact, currency, lang)}) لا يُمثَّل بخانتين عشريتين للإدخال النقدي.",
-                            "Full Debt shortcut is unavailable because exact payable (${StitchBidiUtils.formatHumanMoney2dp(supplierDebtExact, currency, lang)}) cannot be entered at 2 decimals."
-                        ),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("supplier_full_debt_unrepresentable_note")
-                    )
-                }
-
-                // Live Settlement Projection Card
-                if (validEnteredAmountExact > BigDecimal.ZERO) {
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                        modifier = Modifier.fillMaxWidth().testTag("supplier_payment_projected_balance_banner")
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Text(
-                                text = when {
-                                    supplier.balanceOwedExact == null || projectedOwed == null -> lang.tr("الرصيد غير متاح", "Balance unavailable")
-                                    projectedOwed > BigDecimal.ZERO -> if (hasAllocations) {
-                                        lang.tr(
-                                            "الرصيد الدفتري المتبقي: ${StitchBidiUtils.formatHumanMoney2dp(projectedOwed, currency, lang)}",
-                                            "Remaining book balance: ${StitchBidiUtils.formatHumanMoney2dp(projectedOwed, currency, lang)}"
-                                        )
-                                    } else {
-                                        lang.tr(
-                                            "الرصيد الدفتري المتبقي: ${StitchBidiUtils.formatHumanMoney2dp(projectedOwed, currency, lang)} (دفعة غير مخصصة)",
-                                            "Remaining book balance: ${StitchBidiUtils.formatHumanMoney2dp(projectedOwed, currency, lang)} (Unapplied advance)"
-                                        )
-                                    }
-                                    projectedOwed < BigDecimal.ZERO -> lang.tr(
-                                        "دفعة مقدمة للمتجر (أمانة): ${StitchBidiUtils.formatHumanMoney2dp(projectedOwed.negate(), currency, lang)}",
-                                        "Store unapplied advance credit: ${StitchBidiUtils.formatHumanMoney2dp(projectedOwed.negate(), currency, lang)}"
-                                    )
-                                    else -> {
-                                        val zeroStr = StitchBidiUtils.formatHumanMoney2dp(BigDecimal.ZERO, currency, lang)
-                                        if (hasAllocations) {
-                                            lang.tr(
-                                                "الرصيد بعد الصرف: رصيد خالص ($zeroStr)",
-                                                "Balance after payment: Settled ($zeroStr)"
-                                            )
-                                        } else {
-                                            lang.tr(
-                                                "الرصيد بعد السند: دفعة مقدمة غير مخصصة ($zeroStr — لا تسوي الفواتير آلياً)",
-                                                "Balance after payment: Unapplied advance ($zeroStr — does not settle bills directly)"
-                                            )
-                                        }
-                                    }
-                                },
-                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
-                                color = when {
-                                    supplier.balanceOwedExact == null || projectedOwed == null -> MaterialTheme.colorScheme.onSurfaceVariant
-                                    projectedOwed > BigDecimal.ZERO -> TraderTheme.financial.debit
-                                    projectedOwed < BigDecimal.ZERO -> TraderTheme.financial.warning
-                                    else -> TraderTheme.financial.income
-                                }
-                            )
-                        }
-                    }
-                }
-
-                OutlinedTextField(
-                    value = payNoteText,
-                    onValueChange = { payNoteText = it },
-                    enabled = !effectiveSubmitting && !isRecovering,
-                    label = { Text(lang.tr("البيان / ملاحظة السند (اختياري)", "Note (Optional)")) },
-                    placeholder = { Text(lang.tr("مثال: صرف دفعة نقدية على الحساب", "e.g. Cash payment on account")) },
-                    singleLine = true,
-                    shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("supplier_pay_note_input")
-                )
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    if (!effectiveSubmitting && !isBlockedByOtherDraft && validEnteredAmountExact > BigDecimal.ZERO && !isOverAllocated && isAmountPrecisionValid && areAllocationsValid) {
-                        isSubmittingPay = true
-                        payInlineError = null
-
-                        val allocInputs = selectedAllocations.mapNotNull { (key, text) ->
-                            val amt = text.toBigDecimalOrNull() ?: return@mapNotNull null
-                            if (amt <= BigDecimal.ZERO) return@mapNotNull null
-                            val parts = key.split(":", limit = 2)
-                            if (parts.size == 2) {
-                                val scaledAmt = if (amt.scale() < minorUnits) {
-                                    amt.setScale(minorUnits, RoundingMode.UNNECESSARY)
-                                } else {
-                                    amt
-                                }
-                                PaymentAllocationInput(parts[0], parts[1], scaledAmt)
-                            } else null
-                        }
-
-                        val finalAmount = if (validEnteredAmountExact.scale() < minorUnits) {
-                            validEnteredAmountExact.setScale(minorUnits, RoundingMode.UNNECESSARY)
-                        } else {
-                            validEnteredAmountExact
-                        }
-                        if (onPaySupplierExactWithResult != null) {
-                            onPaySupplierExactWithResult(supplier, finalAmount, payNoteText, submissionId, allocInputs) { result ->
-                                isSubmittingPay = false
-                                if (result.isSuccess) {
-                                    onDismiss()
-                                } else {
-                                    val rawErr = result.exceptionOrNull()?.message ?: lang.tr(
-                                        "فشلت عملية صرف الدفعة للمورد، يُرجى المحاولة مرة أخرى",
-                                        "Supplier payment failed, please retry"
-                                    )
-                                    val parts = rawErr.split(" | ", limit = 2)
-                                    payInlineError = if (lang == AppLanguage.AR) {
-                                        parts.firstOrNull()?.trim() ?: rawErr
-                                    } else {
-                                        parts.getOrNull(1)?.trim() ?: parts.firstOrNull()?.trim() ?: rawErr
-                                    }
-                                }
-                            }
-                        } else if (onPaySupplierWithResult != null) {
-                            onPaySupplierWithResult(supplier, finalAmount.toDouble(), submissionId) { result ->
-                                isSubmittingPay = false
-                                if (result.isSuccess) {
-                                    onDismiss()
-                                } else {
-                                    val rawErr = result.exceptionOrNull()?.message ?: lang.tr(
-                                        "فشلت عملية صرف الدفعة للمورد، يُرجى المحاولة مرة أخرى",
-                                        "Supplier payment failed, please retry"
-                                    )
-                                    val parts = rawErr.split(" | ", limit = 2)
-                                    payInlineError = if (lang == AppLanguage.AR) {
-                                        parts.firstOrNull()?.trim() ?: rawErr
-                                    } else {
-                                        parts.getOrNull(1)?.trim() ?: parts.firstOrNull()?.trim() ?: rawErr
-                                    }
-                                }
-                            }
-                        } else {
-                            val result = onPaySupplier(supplier, finalAmount.toDouble(), submissionId)
-                            isSubmittingPay = false
-                            if (result.isSuccess) {
-                                onDismiss()
-                            } else {
-                                val rawErr = result.exceptionOrNull()?.message ?: lang.tr(
-                                    "فشلت عملية صرف الدفعة للمورد، يُرجى المحاولة مرة أخرى",
-                                    "Supplier payment failed, please retry"
-                                )
-                                val parts = rawErr.split(" | ", limit = 2)
-                                payInlineError = if (lang == AppLanguage.AR) {
-                                    parts.firstOrNull()?.trim() ?: rawErr
-                                } else {
-                                    parts.getOrNull(1)?.trim() ?: parts.firstOrNull()?.trim() ?: rawErr
-                                }
-                            }
-                        }
-                    }
-                },
-                enabled = !effectiveSubmitting && !isBlockedByOtherDraft && validEnteredAmountExact > BigDecimal.ZERO && !isOverAllocated && isAmountPrecisionValid && areAllocationsValid,
-                shape = RoundedCornerShape(10.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary
-                ),
-                modifier = Modifier
-                    .heightIn(min = 48.dp)
-                    .testTag("confirm_supplier_payment_button")
-            ) {
-                Text(
-                    text = when {
-                        isRecoveringCurrentSupplier -> lang.tr("التحقق من حالة السند", "Verify Status & Retry")
-                        validEnteredAmountExact > BigDecimal.ZERO -> if (hasAllocations) {
-                            lang.tr(
-                                "تأكيد صرف ${StitchBidiUtils.formatHumanMoney2dp(validEnteredAmountExact, currency, lang)} (مخصص ${StitchBidiUtils.formatHumanMoney2dp(totalAllocatedExact, currency, lang)})",
-                                "Confirm ${StitchBidiUtils.formatHumanMoney2dp(validEnteredAmountExact, currency, lang)} (${StitchBidiUtils.formatHumanMoney2dp(totalAllocatedExact, currency, lang)} allocated)"
-                            )
-                        } else {
-                            lang.tr(
-                                "تأكيد صرف ${StitchBidiUtils.formatHumanMoney2dp(validEnteredAmountExact, currency, lang)} للمورد",
-                                "Confirm ${StitchBidiUtils.formatHumanMoney2dp(validEnteredAmountExact, currency, lang)} Payment"
-                            )
-                        }
-                        else -> lang.tr("تأكيد الصرف", "Confirm Payment")
-                    },
-                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
-                )
-            }
-        },
-        dismissButton = {
-            TextButton(
-                onClick = {
-                    if (!effectiveSubmitting) {
-                        onDismiss()
-                    }
-                },
-                enabled = !effectiveSubmitting,
-                modifier = Modifier.heightIn(min = 48.dp)
-            ) {
-                Text(lang.tr("إلغاء", "Cancel"))
-            }
-        }
-    )
-}
 
 internal val LocalReceiptSession = androidx.compose.runtime.staticCompositionLocalOf<com.example.viewmodel.ReceiptSession?> { null }
 
@@ -1229,7 +327,6 @@ fun PhysicalGoodsReceiptDialog(
                     Surface(
                         shape = RoundedCornerShape(10.dp),
                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("grn_product_chip_${expectedProduct.id}")
@@ -1550,22 +647,10 @@ fun PhysicalGoodsReceiptDialog(
     )
 }
 
-// Validate grouping before the shared formatter removes separators.
-private val purchaseNumber = Regex(
-    """[0-9٠-٩۰-۹]+(?:[.٫][0-9٠-٩۰-۹]+|,[0-9٠-٩۰-۹]{1,2})?|[.٫][0-9٠-٩۰-۹]+""" +
-        """|[0-9٠-٩۰-۹]{1,3}(?:,[0-9٠-٩۰-۹]{3})+(?:[.][0-9٠-٩۰-۹]+)?""" +
-        """|[0-9٠-٩۰-۹]{1,3}(?:٬[0-9٠-٩۰-۹]{3})+(?:٫[0-9٠-٩۰-۹]+)?""" +
-        """|[0-9٠-٩۰-۹]{1,3}(?:[.][0-9٠-٩۰-۹]{3})+,[0-9٠-٩۰-۹]+"""
-)
-
-internal fun purchaseDecimal(input: String, scale: Int): BigDecimal? {
-    val text = input.trim()
-    if (!purchaseNumber.matches(text)) return null
-    if (text.count { it == ',' } == 1 && '.' !in text && text.substringAfter(',').length == 3) return null
-    return WesternFormatters.sanitizeWesternDigits(text).toBigDecimalOrNull()?.takeIf {
+internal fun purchaseDecimal(input: String, scale: Int): BigDecimal? =
+    WesternFormatters.enteredDecimal(input)?.takeIf {
         it <= purchaseMoneyMax && it.stripTrailingZeros().scale() <= scale
     }
-}
 
 internal fun purchasePayment(input: String, minorUnits: Int): BigDecimal? =
     purchaseDecimal(input.ifBlank { "0" }, 2)?.takeIf {
@@ -1611,6 +696,137 @@ val PurchaseLineListSaver: Saver<SnapshotStateList<PurchaseLineItem>, Any> = lis
     }
 )
 
+private data class BillSupplierChoice(
+    val id: String? = null,
+    val offPage: Supplier? = null,
+    val query: String = ""
+)
+
+// SaveableStateProvider can restore after the dialog left composition. rememberSaveable
+// inputs alone do not validate the scope of that restored value.
+private fun billSupplierSaver(state: TraderUiState, allowed: Boolean): Saver<BillSupplierChoice, Any> {
+    val session = state.currentSession
+    val scope = mapOf(
+        "form" to state.purchaseFormId, "opening" to state.purchaseFormSupplierId,
+        "actor" to session.id, "role" to session.role.name, "demo" to session.isDemoSession,
+        "company" to state.activeWarehouseScope?.companyId, "generation" to state.activeWarehouseScope?.generation,
+        "revision" to state.supplierDirectoryRevision
+    )
+    return mapSaver(
+        save = { choice ->
+            // Only the identity shown on an off-page chip. Never serialize a Supplier or its balances.
+            scope + mapOf(
+                "id" to choice.id, "query" to choice.query,
+                "ar" to choice.offPage?.nameAr, "en" to choice.offPage?.nameEn,
+                "code" to choice.offPage?.code, "phone" to choice.offPage?.phone
+            )
+        },
+        restore = { saved ->
+            if (!allowed || scope.any { (key, value) -> saved[key] != value }) {
+                BillSupplierChoice()
+            } else {
+                val id = saved["id"] as? String
+                val ar = saved["ar"] as? String
+                val en = saved["en"] as? String
+                val offPage = if (id != null && ar != null && en != null) {
+                    Supplier(id, ar, en, code = saved["code"] as? String, phone = saved["phone"] as? String)
+                } else null
+                BillSupplierChoice(id, offPage, (saved["query"] as? String).orEmpty())
+            }
+        }
+    )
+}
+
+@Composable
+private fun BillSupplierPicker(
+    state: TraderUiState,
+    selected: Supplier?,
+    query: String,
+    busy: Boolean,
+    search: ((String) -> Unit)?,
+    onQueryChange: (String) -> Unit,
+    onSelect: (Supplier) -> Unit
+) {
+    val lang = state.language
+    val filtering = search != null && query.isNotBlank()
+    val current = state.supplierSearchQuery.trim().equals(query.trim(), ignoreCase = true)
+    val loading = filtering && (state.isSearchingSuppliers || !current)
+    val failed = filtering && current && state.supplierSearchError != null
+    LaunchedEffect(state.purchaseFormId) {
+        if (filtering && !current) search?.invoke(query)
+    }
+    val matches = when {
+        loading || failed -> emptyList()
+        filtering -> state.supplierSearchResults.orEmpty()
+        selected != null -> listOf(selected) + state.suppliers.filterNot { it.id == selected.id }
+        else -> state.suppliers
+    }
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (search != null) {
+            OutlinedTextField(
+                value = query,
+                enabled = !busy,
+                onValueChange = {
+                    onQueryChange(it)
+                    search(it)
+                },
+                label = { Text(lang.tr("المورّد", "Supplier")) },
+                placeholder = { Text(lang.tr("الاسم أو الهاتف أو الرمز", "Name, phone or code")) },
+                singleLine = true,
+                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                modifier = Modifier.fillMaxWidth().testTag("purchase_supplier_search_input")
+            )
+        }
+        when {
+            loading -> androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth())
+            failed -> TextButton(onClick = { search?.invoke(query) }, enabled = !busy,
+                modifier = Modifier.heightIn(min = 48.dp).testTag("purchase_supplier_search_retry")) {
+                Text(lang.tr("تعذّر البحث. حاول مجددًا", "Search unavailable. Retry"))
+            }
+            matches.isEmpty() -> Text(
+                if (filtering) lang.tr("لا توجد نتائج مطابقة.", "No matches.")
+                else lang.tr("لا يوجد موردون بعد.", "No suppliers yet."),
+                style = MaterialTheme.typography.bodyMedium
+            )
+            else -> LazyRow(
+                Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (search == null) item {
+                    Text(lang.tr("المورّد", "Supplier"), style = MaterialTheme.typography.labelMedium)
+                }
+                items(matches, key = { it.id }) { supplier ->
+                    FilterChip(
+                        selected = supplier.id == selected?.id,
+                        enabled = !busy,
+                        onClick = { onSelect(supplier) },
+                        label = {
+                            Column {
+                                Text(supplier.name(lang), style = MaterialTheme.typography.labelLarge)
+                                Text(partyReference(supplier.id, supplier.code, supplier.phone),
+                                    style = MaterialTheme.typography.bodySmall)
+                            }
+                        },
+                        shape = RoundedCornerShape(8.dp),
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = MaterialTheme.colorScheme.primary,
+                            selectedLabelColor = MaterialTheme.colorScheme.onPrimary
+                        ),
+                        modifier = Modifier.heightIn(min = 48.dp).widthIn(max = 236.dp)
+                            .testTag("purchase_supplier_chip_${supplier.id}")
+                    )
+                }
+            }
+        }
+        if (filtering && !loading && !failed) {
+            PartySearchContinuation(state, false, null)
+        } else if (!filtering && state.suppliersHasMore && search != null) {
+            Text(lang.tr("هذه قائمة جزئية. ابحث للوصول لبقية المورّدين.",
+                "Partial list. Search to find more suppliers."), style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
+
 @Composable
 fun ReceivePurchaseBillDialog(
     state: TraderUiState,
@@ -1622,15 +838,31 @@ fun ReceivePurchaseBillDialog(
     onSearchSuppliers: ((String) -> Unit)? = null,
     onSearchProducts: ((String) -> Unit)? = null
 ) {
-    if (!state.currentSession.canRecordPurchase()) return
-    val lang = state.language
+    val allowed = state.currentSession.canRecordPurchase() && !state.isScopeInvalidated
     val suppliers = state.suppliers
-
     val supportsFinancialOnly = state.currentSession.isDemoSession
-    var billMode by rememberSaveable { mutableStateOf(PurchaseBillMode.STRUCTURED) }
-    var selectedSupplierId by rememberSaveable {
-        mutableStateOf(state.purchaseFormSupplierId ?: suppliers.firstOrNull()?.id ?: state.supplierSearchResults?.firstOrNull()?.id ?: "")
+    val openingId = state.purchaseFormSupplierId
+    val choiceSaver = remember(
+        state.purchaseFormId, openingId, state.currentSession, state.supplierDirectoryRevision, allowed,
+        state.activeWarehouseScope?.companyId, state.activeWarehouseScope?.generation
+    ) {
+        billSupplierSaver(state, allowed)
     }
+    // Consume and discard a restored choice even if access was lost while the dialog was closed.
+    var choice by rememberSaveable(choiceSaver, stateSaver = choiceSaver) {
+        val id = when {
+            !allowed -> null
+            openingId != null -> openingId
+            supportsFinancialOnly -> suppliers.firstOrNull()?.id
+            else -> null
+        }
+        val detail = state.selectedSupplierForDetail?.takeIf { it.id == id && suppliers.none { row -> row.id == id } }
+        mutableStateOf(BillSupplierChoice(id, detail))
+    }
+    if (!allowed) return
+    val lang = state.language
+    val supplierQuery = choice.query
+    var billMode by rememberSaveable { mutableStateOf(PurchaseBillMode.STRUCTURED) }
     var purchaseDesc by rememberSaveable { mutableStateOf("") }
     var freeformTotal by rememberSaveable { mutableStateOf("") }
     var purchasePaid by rememberSaveable { mutableStateOf("0") }
@@ -1682,17 +914,26 @@ fun ReceivePurchaseBillDialog(
         purchaseDesc.trim()
     }
 
-    val selectedSupplier = suppliers.firstOrNull { it.id == selectedSupplierId }
-        ?: state.supplierSearchResults?.firstOrNull { it.id == selectedSupplierId }
-    val isFormValid = selectedSupplier != null && selectedSupplier.id.isNotBlank() && (if (billMode == PurchaseBillMode.STRUCTURED) {
+    // A live search or detail choice can be newer than the directory, even before its first read.
+    // Once listed, only the directory can supply the row. Withdrawal requires a new choice.
+    val listedSupplier = suppliers.firstOrNull { it.id == choice.id }
+    val selectedSupplier = listedSupplier ?: choice.offPage
+    if (listedSupplier != null && choice.offPage != null) {
+        SideEffect { choice = choice.copy(offPage = null) }
+    } else if (selectedSupplier == null && choice.id != null) {
+        SideEffect { choice = choice.copy(id = null) }
+    }
+    val isFormValid = supplierQuery.isBlank() && selectedSupplier != null && selectedSupplier.id.isNotBlank() && (if (billMode == PurchaseBillMode.STRUCTURED) {
         structuredLines.isNotEmpty() && totalVal > BigDecimal.ZERO && isPaidValid && effectiveDesc.isNotBlank()
     } else {
         supportsFinancialOnly && effectiveDesc.isNotBlank() && totalVal > BigDecimal.ZERO && isPaidValid
     })
 
     val payableAdded = totalVal.subtract(paidVal)
-    val payableText = "\u2066${payableAdded.setScale(minorUnits).toPlainString()} $currencyLabel\u2069"
-    val paidText = "\u2066${paidVal.setScale(2).toPlainString()} $currencyLabel\u2069"
+    val currency = state.businessInfo.defaultCurrency
+    fun money(value: BigDecimal?) = StitchBidiUtils.reviewMoney(value, currency, lang)
+    val payableText = money(payableAdded)
+    val paidText = money(paidVal)
 
     AlertDialog(
         onDismissRequest = {
@@ -1705,7 +946,7 @@ fun ReceivePurchaseBillDialog(
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Text(
-                    text = lang.tr("فاتورة مشتريات وتوريد", "Purchase & Inward Bill"),
+                    text = lang.tr("فاتورة مشتريات", "Purchase bill"),
                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
                 )
 
@@ -1741,9 +982,9 @@ fun ReceivePurchaseBillDialog(
                         },
                         label = { Text(lang.tr("فاتورة أصناف مخزنية", "Itemized Stock Bill"), style = MaterialTheme.typography.labelSmall) },
                         shape = RoundedCornerShape(8.dp),
-                        modifier = Modifier.testTag("purchase_bill_mode_structured")
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("purchase_bill_mode_structured")
                     )
-                    FilterChip(
+                    if (supportsFinancialOnly || billMode == PurchaseBillMode.FINANCIAL_ONLY) FilterChip(
                         selected = billMode == PurchaseBillMode.FINANCIAL_ONLY,
                         enabled = supportsFinancialOnly && !isSubmitting,
                         onClick = {
@@ -1752,11 +993,11 @@ fun ReceivePurchaseBillDialog(
                         },
                         label = { Text(lang.tr("قيد مالي فقط", "Financial-Only Bill"), style = MaterialTheme.typography.labelSmall) },
                         shape = RoundedCornerShape(8.dp),
-                        modifier = Modifier.testTag("purchase_bill_mode_financial")
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("purchase_bill_mode_financial")
                     )
                 }
 
-                if (!supportsFinancialOnly) {
+                if (!supportsFinancialOnly && billMode == PurchaseBillMode.FINANCIAL_ONLY) {
                     Text(
                         lang.tr(
                             "القيد المالي فقط غير متاح. اختر فاتورة أصناف مخزنية وأضف الأصناف.",
@@ -1767,182 +1008,16 @@ fun ReceivePurchaseBillDialog(
                     )
                 }
 
-                // Supplier Picker with Search
-                var supplierPickerSearch by rememberSaveable { mutableStateOf("") }
-                val displayedSuppliers = remember(suppliers, state.supplierSearchResults, state.supplierSearchQuery, supplierPickerSearch) {
-                    if (supplierPickerSearch.isNotBlank()) {
-                        if (onSearchSuppliers != null) {
-                            if (state.supplierSearchQuery.trim().equals(supplierPickerSearch.trim(), ignoreCase = true)) {
-                                state.supplierSearchResults ?: emptyList()
-                            } else {
-                                emptyList()
-                            }
-                        } else {
-                            val q = supplierPickerSearch.trim().lowercase()
-                            suppliers.filter {
-                                it.name(lang).lowercase().contains(q) ||
-                                    it.company(lang).lowercase().contains(q) ||
-                                    (it.code ?: "").lowercase().contains(q) ||
-                                    (it.phone ?: "").contains(q)
-                            }
-                        }
-                    } else suppliers
-                }
-
-                val finalChips = if (selectedSupplier != null && displayedSuppliers.none { it.id == selectedSupplier.id }) {
-                    listOf(selectedSupplier) + displayedSuppliers
-                } else displayedSuppliers
-
-                if (onSearchSuppliers != null) {
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Text(
-                            text = lang.tr("المورد:", "Supplier:"),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        OutlinedTextField(
-                            value = supplierPickerSearch,
-                            enabled = !isSubmitting,
-                            onValueChange = {
-                                supplierPickerSearch = it
-                                onSearchSuppliers.invoke(it)
-                            },
-                            placeholder = { Text(lang.tr("بحث في الموردين بالاسم أو الهاتف...", "Search suppliers by name or phone..."), style = MaterialTheme.typography.labelSmall) },
-                            singleLine = true,
-                            shape = RoundedCornerShape(8.dp),
-                            textStyle = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("purchase_supplier_search_input")
-                        )
-
-                        val isDebouncingOrSearching = state.isSearchingSuppliers || (supplierPickerSearch.isNotBlank() && !state.supplierSearchQuery.trim().equals(supplierPickerSearch.trim(), ignoreCase = true))
-                        if (isDebouncingOrSearching) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 4.dp),
-                                horizontalArrangement = Arrangement.Center,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(lang.tr("جاري البحث في الموردين...", "Searching suppliers..."), style = MaterialTheme.typography.labelSmall)
-                            }
-                        } else if (state.supplierSearchError != null && supplierPickerSearch.isNotBlank()) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 4.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = state.supplierSearchError ?: "",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.error,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                TextButton(
-                                    onClick = { onSearchSuppliers.invoke(supplierPickerSearch) },
-                                    enabled = !isSubmitting,
-                                    modifier = Modifier.heightIn(min = 28.dp)
-                                ) {
-                                    Text(lang.tr("إعادة المحاولة", "Retry"), style = MaterialTheme.typography.labelSmall)
-                                }
-                            }
-                        } else if (supplierPickerSearch.isNotBlank() && displayedSuppliers.isEmpty()) {
-                            Text(
-                                text = lang.tr("لا توجد نتائج بحث للموردين", "No matching suppliers found"),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(vertical = 4.dp)
-                            )
-                        } else if (suppliers.isEmpty() && displayedSuppliers.isEmpty()) {
-                            Text(
-                                text = lang.tr("دليل الموردين فارغ، استخدم البحث أعلاه لاختيار مورد", "Supplier directory is empty, use search above to select a supplier"),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(vertical = 4.dp)
-                            )
-                        }
-
-                        if (finalChips.isNotEmpty()) {
-                            LazyRow(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                items(finalChips, key = { it.id }) { s ->
-                                    FilterChip(
-                                        selected = s.id == selectedSupplierId,
-                                        enabled = !isSubmitting,
-                                        onClick = { selectedSupplierId = s.id },
-                                        label = { Text(s.name(lang), style = MaterialTheme.typography.labelSmall) },
-                                        shape = RoundedCornerShape(8.dp),
-                                        colors = FilterChipDefaults.filterChipColors(
-                                            selectedContainerColor = MaterialTheme.colorScheme.primary,
-                                            selectedLabelColor = MaterialTheme.colorScheme.onPrimary
-                                        ),
-                                        modifier = Modifier.testTag("purchase_supplier_chip_${s.id}")
-                                    )
-                                }
-                                if (state.suppliersHasMore && supplierPickerSearch.isBlank()) {
-                                    item {
-                                        Text(
-                                            text = lang.tr("+ المزيد في الخادم", "+ More on server"),
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 6.dp)
-                                        )
-                                    }
-                                }
-                            }
-                        }
+                BillSupplierPicker(
+                    state, selectedSupplier, supplierQuery, isSubmitting, onSearchSuppliers,
+                    onQueryChange = { choice = choice.copy(query = it) },
+                    onSelect = { supplier ->
+                        val offPage = supplier.takeIf { row -> suppliers.none { it.id == row.id } }
+                        choice = BillSupplierChoice(supplier.id, offPage)
+                        if (supplierQuery.isNotEmpty()) onSearchSuppliers?.invoke("")
+                        inlineError = null
                     }
-                } else {
-                    if (finalChips.isEmpty()) {
-                        Text(
-                            text = lang.tr("لا يوجد موردين متاحين حالياً", "No suppliers available currently"),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(vertical = 4.dp)
-                        )
-                    } else {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = lang.tr("المورد:", "Supplier:"),
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            LazyRow(
-                                modifier = Modifier.weight(1f),
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                items(finalChips, key = { it.id }) { s ->
-                                    FilterChip(
-                                        selected = s.id == selectedSupplierId,
-                                        enabled = !isSubmitting,
-                                        onClick = { selectedSupplierId = s.id },
-                                        label = { Text(s.name(lang), style = MaterialTheme.typography.labelSmall) },
-                                        shape = RoundedCornerShape(8.dp),
-                                        colors = FilterChipDefaults.filterChipColors(
-                                            selectedContainerColor = MaterialTheme.colorScheme.primary,
-                                            selectedLabelColor = MaterialTheme.colorScheme.onPrimary
-                                        ),
-                                        modifier = Modifier.testTag("purchase_supplier_chip_${s.id}")
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
+                )
 
                 OutlinedTextField(
                     value = purchaseDesc,
@@ -2238,8 +1313,13 @@ fun ReceivePurchaseBillDialog(
                                                 style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold)
                                             )
                                             Text(
-                                                "${line.quantity} × ${(line.unitCostExact?.toPlainString() ?: "—")} = ${(line.totalAt(minorUnits)?.toPlainString() ?: "—")}",
-                                                style = MaterialTheme.typography.labelSmall,
+                                                "\u2066${line.quantity} ×\u2069 ${money(line.unitCostExact)}",
+                                                style = MaterialTheme.typography.bodyMedium.copy(textDirection = TextDirection.Ltr),
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                            Text(
+                                                lang.tr("إجمالي السطر", "Line total") + " · " + money(line.totalAt(minorUnits)),
+                                                style = MaterialTheme.typography.bodyMedium,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
                                         }
@@ -2266,55 +1346,34 @@ fun ReceivePurchaseBillDialog(
                     }
                 }
 
-                // Authoritative Total Field
-                SelectAllNumericOutlinedTextField(
-                    value = if (billMode == PurchaseBillMode.STRUCTURED) {
-                        if (structuredLines.isNotEmpty()) derivedTotal?.toPlainString() ?: "—" else ""
-                    } else {
-                        freeformTotal
-                    },
-                    onValueChange = {
-                        if (billMode == PurchaseBillMode.FINANCIAL_ONLY) {
-                            freeformTotal = it
-                            inlineError = null
-                        }
-                    },
-                    readOnly = (billMode == PurchaseBillMode.STRUCTURED),
-                    enabled = !isSubmitting,
-                    label = {
-                        Text(
-                            if (billMode == PurchaseBillMode.STRUCTURED) {
-                                lang.tr("إجمالي الفاتورة ($currencyLabel) [محسوب تلقائياً من الأصناف]", "Bill Total ($currencyLabel) [Calculated from Lines]")
-                            } else {
-                                lang.tr("إجمالي الفاتورة ($currencyLabel) *", "Bill Total ($currencyLabel) *")
-                            }
-                        )
-                    },
-                    supportingText = if (billMode == PurchaseBillMode.STRUCTURED) {
-                        {
-                            Text(
-                                if (derivedTotal == null) lang.tr("راجع كميات الأصناف وتكاليفها", "Check line quantities and costs")
-                                else lang.tr(
-                                    "القيمة محسوبة ومطابقة لبنود الأصناف لمنع أي تباين مالي",
-                                    "Authoritative total derived strictly from line items"
-                                ),
-                                style = MaterialTheme.typography.labelSmall
-                            )
-                        }
-                    } else if (freeformTotal.isNotBlank() && purchaseDecimal(freeformTotal, minOf(2, minorUnits)) == null) {
-                        { Text(numberHint) }
-                    } else null,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    singleLine = true,
-                    shape = RoundedCornerShape(10.dp),
-                    textStyle = MaterialTheme.typography.titleMedium.copy(
-                        fontWeight = FontWeight.Bold,
-                        textDirection = TextDirection.Ltr
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("purchase_bill_total_input")
-                )
+                if (billMode == PurchaseBillMode.STRUCTURED) {
+                    AmountLine(
+                        lang.tr("إجمالي الأصناف", "Items total"),
+                        if (structuredLines.isEmpty()) "—" else money(derivedTotal),
+                        Modifier.testTag("purchase_bill_total_input")
+                    )
+                    if (structuredLines.isNotEmpty() && derivedTotal == null) {
+                        Text(lang.tr("راجع كميات الأصناف وتكاليفها", "Check line quantities and costs"),
+                            color = MaterialTheme.colorScheme.error)
+                    }
+                } else {
+                    SelectAllNumericOutlinedTextField(
+                        value = freeformTotal,
+                        onValueChange = { freeformTotal = it; inlineError = null },
+                        enabled = !isSubmitting,
+                        label = { Text(lang.tr("إجمالي الفاتورة ($currencyLabel) *", "Bill Total ($currencyLabel) *")) },
+                        supportingText = if (freeformTotal.isNotBlank() && purchaseDecimal(freeformTotal, minOf(2, minorUnits)) == null) {
+                            { Text(numberHint) }
+                        } else null,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        shape = RoundedCornerShape(10.dp),
+                        textStyle = MaterialTheme.typography.titleMedium.copy(
+                            fontWeight = FontWeight.Bold, textDirection = TextDirection.Ltr
+                        ),
+                        modifier = Modifier.fillMaxWidth().testTag("purchase_bill_total_input")
+                    )
+                }
 
                 SelectAllNumericOutlinedTextField(
                     value = purchasePaid,
@@ -2389,7 +1448,7 @@ fun ReceivePurchaseBillDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    if (!isSubmitting && isFormValid && selectedSupplier != null) {
+                    if (!isSubmitting && isFormValid) {
                         // The structured callback acquires its ViewModel lock synchronously.
                         localSubmitting = billMode != PurchaseBillMode.STRUCTURED || onConfirmStructuredBillWithResult == null
                         inlineError = null
@@ -2434,7 +1493,7 @@ fun ReceivePurchaseBillDialog(
                                     if (success) {
                                         onDismiss()
                                     } else {
-                                        inlineError = state.supplierActionMessage(lang).ifBlank {
+                                        inlineError = state.purchaseNotice()?.takeIf { it.isError && it.supplierId == selectedSupplier.id }?.text(lang).orEmpty().ifBlank {
                                             lang.tr("فشل قيد الفاتورة، يُرجى المحاولة مرة أخرى", "Failed to record bill, please retry")
                                         }
                                     }
@@ -2452,7 +1511,7 @@ fun ReceivePurchaseBillDialog(
                                 if (success) {
                                     onDismiss()
                                 } else {
-                                    inlineError = state.supplierActionMessage(lang).ifBlank {
+                                    inlineError = state.purchaseNotice()?.takeIf { it.isError && it.supplierId == selectedSupplier.id }?.text(lang).orEmpty().ifBlank {
                                         lang.tr("فشل قيد الفاتورة، يُرجى المحاولة مرة أخرى", "Failed to record bill, please retry")
                                     }
                                 }
@@ -2524,7 +1583,7 @@ fun SupplierEditorDialog(
             )
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (isRecovering) {
                     Surface(
                         color = MaterialTheme.colorScheme.tertiaryContainer,
@@ -2532,7 +1591,7 @@ fun SupplierEditorDialog(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = lang.tr("جاري استعادة العملية السابقة والتحقق من حالتها...", "Recovering in-flight operation from local store..."),
+                            text = lang.tr("نتحقّق من طلب المورد السابق…", "Checking the previous supplier request…"),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onTertiaryContainer,
                             modifier = Modifier.padding(8.dp)
@@ -2628,12 +1687,12 @@ fun PurchaseReturnPreviewDialog(
         shape = RoundedCornerShape(12.dp),
         title = {
             Text(
-                text = lang.tr("سند مردودات مشتريات", "Purchase Return Note"),
+                text = lang.tr("معاينة إرجاع مشتريات", "Purchase return preview"),
                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
             )
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     text = lang.tr(
                         "مردودات المشتريات تخصم من ذمة المورد (${supplier.name(lang)}) وتعيد البضاعة من المخزون إلى المورد.",
@@ -2649,8 +1708,8 @@ fun PurchaseReturnPreviewDialog(
                 ) {
                     Text(
                         text = lang.tr(
-                            "مردود المشتريات مرتبط بالفاتورة الأصلية ورقم التشغيلة المعتمد.",
-                            "Purchase return is linked to original bill and verified batch number."
+                            "للمعاينة فقط. سجّل الإرجاع في نظام الحسابات على الفاتورة والتشغيلة الأصليتين.",
+                            "Preview only. Record the return in Account against the original bill and batch."
                         ),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -2671,6 +1730,34 @@ fun PurchaseReturnPreviewDialog(
     )
 }
 
+/** Both callers have passed the bill/cost read gate. Never reprice a posted line. */
+@Composable
+internal fun PostedBillAmounts(bill: PurchaseBill, lang: AppLanguage) {
+    if (!bill.isPosted) return
+    fun money(amount: BigDecimal?) = StitchBidiUtils.reviewMoney(amount, bill.currency, lang)
+    if (!bill.summaryOnly) {
+        bill.lines.forEach { line ->
+            val quantity = line.quantityExact.stripTrailingZeros().toPlainString()
+            val unit = line.documentUnitName.orEmpty().trim()
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(line.name(lang), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                Text(lang.tr("الكمية", "Quantity") + " \u2066$quantity\u2069" + if (unit.isEmpty()) "" else " $unit",
+                    style = MaterialTheme.typography.bodyMedium)
+                AmountLine(lang.tr("تكلفة الوحدة", "Unit cost"), money(line.unitCostExact))
+            }
+        }
+    }
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+    AmountLine(lang.tr("قيمة الفاتورة", "Total Bill"), money(bill.totalExact))
+    AmountLine(lang.tr("المبلغ المدفوع", "Amount paid"), money(bill.paidExact),
+        valueColor = if (bill.paidExact.signum() > 0) TraderTheme.financial.income else MaterialTheme.colorScheme.onSurface)
+    if (bill.returnedExact.signum() > 0) {
+        AmountLine(lang.tr("المرتجع", "Returned"), money(bill.returnedExact))
+    }
+    AmountLine(lang.tr("ذمة معلقة", "Remaining Due"), money(bill.remainingPayableExact),
+        valueColor = if (bill.remainingPayableExact.signum() > 0) TraderTheme.financial.debit else MaterialTheme.colorScheme.onSurface)
+}
+
 @Composable
 fun PurchaseBillRow(
     bill: PurchaseBill,
@@ -2680,7 +1767,6 @@ fun PurchaseBillRow(
     Card(
         shape = RoundedCornerShape(12.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier
             .fillMaxWidth()
             .testTag("purchase_bill_${bill.billNumber}")
@@ -2699,7 +1785,7 @@ fun PurchaseBillRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        text = StitchBidiUtils.formatBillCode(bill.billNumber),
+                        text = StitchBidiUtils.formatBillCode(bill.billNumber, lang.tr("شراء", "Bill")),
                         style = MaterialTheme.typography.labelLarge.copy(
                             fontFamily = MonoFontFamily,
                             fontWeight = FontWeight.Bold
@@ -2751,58 +1837,7 @@ fun PurchaseBillRow(
             )
 
             if (!bill.isPosted) return@Column
-            if (bill.lines.isNotEmpty()) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 2.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    bill.lines.forEach { line ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = "• ${line.name(lang)} (×${line.quantityExact.stripTrailingZeros().toPlainString()})",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Text(
-                                text = "${(line.unitCostExact?.toPlainString() ?: "—")}/${line.documentUnitName ?: lang.tr("وحدة", "unit")}",
-                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoFontFamily),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                }
-            }
-
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "${lang.tr("القيمة:", "Total:")} ${StitchBidiUtils.formatHumanMoney2dp(bill.totalExact, bill.currency, lang)}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Text(
-                    text = "${lang.tr("دُفع نقداً:", "Paid Cash:")} ${StitchBidiUtils.formatHumanMoney2dp(bill.paidExact, bill.currency, lang)}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (bill.paidExact > BigDecimal.ZERO) TraderTheme.financial.income else MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Text(
-                    text = "${lang.tr("ذمة للمورد:", "Payable:")} ${StitchBidiUtils.formatHumanMoney2dp(bill.remainingPayableExact, bill.currency, lang)}",
-                    style = MaterialTheme.typography.bodySmall.copy(
-                        fontWeight = FontWeight.Bold
-                    ),
-                    color = if (bill.remainingPayableExact > BigDecimal.ZERO) TraderTheme.financial.debit else TraderTheme.financial.income
-                )
-            }
+            PostedBillAmounts(bill, lang)
 
             OutlinedButton(
                 onClick = onOpenBill,
@@ -2823,7 +1858,6 @@ fun SupplierPaymentRow(
     Card(
         shape = RoundedCornerShape(12.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier
             .fillMaxWidth()
             .testTag("supplier_payment_${payment.id}")
@@ -2920,7 +1954,7 @@ internal fun PurchaseRecoveryDialog(
         onDismissRequest = { if (!state.checkingPurchase) dismiss() },
         title = { Text(lang.tr("الشراء السابق", "Previous purchase")) },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (review != null) {
                     if (review.requiresReentry) {
                         Text(lang.tr("لم يُرسل هذا الشراء. لم تُحفظ بيانات المورد والدفع. سنحتفظ بالبنود مشفّرة عند بدء إدخال جديد.",
@@ -2934,12 +1968,16 @@ internal fun PurchaseRecoveryDialog(
                         state.suppliers.find { it.id == supplier }?.let { Text(lang.tr(it.nameAr, it.nameEn)) }
                     }
                     Text(lang.tr("الصنف · الكمية × تكلفة الوحدة", "Product · quantity × unit cost"))
+                    // The saved request has no currency code. Never substitute today's shop currency.
+                    fun originalMoney(raw: String) = raw.toBigDecimalOrNull()?.let {
+                        StitchBidiUtils.reviewMoney(it, "", lang)
+                    } ?: lang.tr("غير متاح", "Unavailable")
                     val products = state.products.associateBy { it.id }
                     review.lines.forEach { line ->
                         products[line.product]?.let { Text(lang.tr(it.nameAr, it.nameEn)) }
-                        Text("\u2066${line.product} · ${line.quantity} × ${line.unitCost}\u2069")
+                        Text("\u2066${line.product} · ${line.quantity} × ${originalMoney(line.unitCost)}\u2069")
                     }
-                    review.paid?.let { Text(lang.tr("المدفوع", "Paid now") + " · " + it) }
+                    review.paid?.let { Text(lang.tr("المدفوع", "Paid now") + " · " + originalMoney(it)) }
                     review.account?.let { Text(lang.tr("الحساب", "Account") + " · " + it) }
                 }
                 Text(when {

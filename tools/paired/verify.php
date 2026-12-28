@@ -17,6 +17,8 @@ use App\Models\{
     InventoryBalance,
     InventoryCostState,
     MobileEventReceipt,
+    MobileShiftClosure,
+    NativeCommandReceipt,
     PostingBatch,
     Product,
     SalesInvoice,
@@ -1029,8 +1031,118 @@ CompanyScope::executeWithoutScope(function () use ($handoff, $fixtureSpecs, $ass
             ];
         }
         if (isset($fixture['purchase_product'])) {
+            $android = json_decode(file_get_contents(getenv('PAIRED_PRIVATE_DIR').'/product-android.json'), true, flags: JSON_THROW_ON_ERROR);
+            $actor = User::where('public_id', $android['actor'])->sole();
+            $unit = $db::table('units')->where('company_id', $company->id)->where('code', 'piece')->sole();
+            $receipts = NativeCommandReceipt::where('command_type', 'product_create')->get();
+            $products = Product::withTrashed()->where('company_id', $company->id)->whereNotIn('public_id', [
+                $fixture['product'], $fixture['low_stock_product'], $fixture['online_reject_product'],
+                $fixture['purchase_product'], $fixture['paid_purchase_product'],
+            ])->get();
+            if ($receipts->count() !== 3 || $products->count() !== 2
+                || count(array_unique([$android['original_key'], $android['rejected_key'], $android['corrected_key']])) !== 3) {
+                throw new RuntimeException('Expected three distinct product intents and exactly two new products.');
+            }
+            $receiptFor = static function (string $idempotencyKey, array $payload) use ($receipts, $company, $actor, $handoff): NativeCommandReceipt {
+                $receipt = $receipts->sole(fn ($row) => $row->idempotency_key === $idempotencyKey);
+                $hash = hash('sha256', json_encode($payload, JSON_THROW_ON_ERROR));
+                $stored = $receipt->payload;
+                ksort($stored);
+                ksort($payload);
+                if ((int) $receipt->company_id !== (int) $company->id || (int) $receipt->actor_id !== (int) $actor->id
+                    || $receipt->device_id !== $handoff['manager_device'] || $stored !== $payload || $receipt->request_hash !== $hash) {
+                    throw new RuntimeException('Unexpected product receipt scope or intent.');
+                }
+                return $receipt;
+            };
+
+            // Rejection binds the exact UTF-8 request bytes. Completed commands bind normalized input.
+            $duplicate = ['barcode' => '000417279', 'base_unit_id' => $unit->public_id, 'name_ar' => 'صنف تجربة',
+                'name_en' => 'Paired duplicate barcode', 'price_ils' => '12.35'];
+            $digest = hash('sha256', json_encode($duplicate, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR));
+            $rejected = $receiptFor($android['rejected_key'], ['request_sha256' => $digest]);
+            $rejectionProof = ['version' => 'v1', 'command_type' => 'product_create', 'status' => 'rejected',
+                'company_id' => $company->public_id, 'idempotency_key' => $android['rejected_key'], 'request_sha256' => $digest];
+            $snapshot = $rejected->response_snapshot;
+            ksort($snapshot);
+            ksort($rejectionProof);
+            if ($rejected->status !== 'rejected' || $rejected->entity_type !== null || $rejected->entity_id !== null
+                || $rejected->entity_public_id !== null || $snapshot !== $rejectionProof) {
+                throw new RuntimeException('Duplicate barcode rejection has an entity or invalid recovery proof.');
+            }
+
+            foreach ([
+                ['original', 'Paired catalog creation', $duplicate['barcode']],
+                ['corrected', $duplicate['name_en'], '000417280'],
+            ] as [$intent, $name, $code]) {
+                $created = $receiptFor($android[$intent.'_key'], [
+                    'name_ar' => $duplicate['name_ar'], 'name_en' => $name, 'sku' => null, 'barcode' => $code,
+                    'base_unit_id' => $unit->public_id, 'default_sale_price_base' => '12.350000',
+                ]);
+                $newProduct = $products->sole(fn ($row) => $row->name_en === $name);
+                $baseUnit = $db::table('product_units')->where('product_id', $newProduct->id)->sole();
+                $barcode = $db::table('product_barcodes')->where('product_id', $newProduct->id)->sole();
+                if ($created->status !== 'completed' || $created->entity_type !== 'product'
+                    || (int) $created->entity_id !== (int) $newProduct->id || $created->entity_public_id !== $newProduct->public_id
+                    || $newProduct->public_id !== $android[$intent.'_id'] || $newProduct->trashed()
+                    || $newProduct->name_ar !== $duplicate['name_ar'] || (int) $newProduct->created_by !== (int) $actor->id
+                    || $created->response_snapshot['id'] !== $newProduct->public_id
+                    || $created->response_snapshot['sku'] !== $newProduct->sku
+                    || ! in_array($created->response_snapshot['name'], [$newProduct->name_ar, $name], true)
+                    || $created->response_snapshot['price_ils'] !== '12.35' || $created->response_snapshot['stock_count'] !== '0.0000'
+                    || ! BigDecimal::of($newProduct->default_sale_price_base)->isEqualTo('12.35')
+                    || (int) $newProduct->base_unit_id !== (int) $unit->id || (int) $baseUnit->unit_id !== (int) $unit->id
+                    || (int) $baseUnit->company_id !== (int) $company->id || ! $baseUnit->is_base
+                    || (int) $barcode->company_id !== (int) $company->id || ! $barcode->is_primary
+                    || $barcode->barcode !== $code || (int) $barcode->unit_id !== (int) $unit->id
+                    || $db::table('stock_movements')->where('product_id', $newProduct->id)->exists()
+                    || $db::table('inventory_balances')->where('product_id', $newProduct->id)->exists()
+                    || $db::table('inventory_cost_states')->where('product_id', $newProduct->id)->exists()) {
+                    throw new RuntimeException("Unexpected {$intent} product receipt, unit, barcode or inventory.");
+                }
+            }
+            $summary['catalog_create_replayed_once'] = true;
             $vendor = $db::table('vendors')->where('company_id', $company->id)->where('public_id', $fixture['purchase_vendor'])->sole();
             $cash = CompanyMobileSetting::where('company_id', $company->id)->sole()->approved_cash_account_id;
+
+            // Match the lost reply, verification and fresh count to the two stored observations.
+            $dir = getenv('PAIRED_PRIVATE_DIR');
+            $shift = json_decode(file_get_contents($dir.'/shift-count-android.json'), true, flags: JSON_THROW_ON_ERROR);
+            $proofs = file($dir.'/shift-count-proof', FILE_IGNORE_NEW_LINES);
+            $rows = MobileShiftClosure::orderBy('id')->get();
+            $drawer = $db::table('money_accounts')->where('company_id', $company->id)->where('id', $cash)->sole();
+            if ($key !== 'ils_exclusive' || $rows->count() !== 2 || count($proofs) !== 3
+                || $shift['company'] !== $company->public_id || $shift['cash_account'] !== $drawer->public_id
+                || $shift['actor'] !== $handoff['manager_actor'] || $shift['actor'] !== $actor->public_id
+                || $shift['device'] !== $handoff['manager_device']
+                || $shift['first_key'] === $shift['second_key'] || $shift['first_id'] === $shift['second_id']) {
+                throw new RuntimeException('Unexpected cash count scope, observations or attempts.');
+            }
+            foreach (['first', 'first', 'second'] as $i => $which) {
+                $step = json_decode($proofs[$i], true, flags: JSON_THROW_ON_ERROR);
+                $ids = $i < 2 ? [$shift['first_id']] : [$shift['first_id'], $shift['second_id']];
+                if ($step['key'] !== $shift[$which.'_key'] || $step['ids'] !== $ids
+                    || !preg_match('/\A[a-f0-9]{64}\z/', $step['before']) || $step['before'] !== $step['after']) {
+                    throw new RuntimeException('Cash count retry, money or inventory effects mismatch.');
+                }
+            }
+            foreach (['first' => '12.50', 'second' => '13.75'] as $which => $amount) {
+                $row = $rows->shift();
+                $day = $row->closed_at->copy()->setTimezone($company->timezone ?? config('app.timezone', 'UTC'))->toDateString();
+                $expected = BigDecimal::of($row->expected_cash);
+                if ((int) $row->company_id !== (int) $company->id || (int) $row->cash_account_id !== (int) $cash
+                    || (int) $row->actor_id !== (int) $actor->id || $row->device_id !== $shift['device']
+                    || $row->idempotency_key !== $shift[$which.'_key'] || $row->public_id !== $shift[$which.'_id']
+                    || $row->shift_date->toDateString() !== $day || $day !== $shift['shift_date']
+                    || $row->currency_code !== $spec['currency'] || $row->currency_minor_units !== $spec['minor_units']
+                    || $row->notes !== 'Synthetic reviewed count'
+                    || (string) $expected->toScale($spec['minor_units'], RoundingMode::HALF_UP) !== $shift['expected_cash']
+                    || !BigDecimal::of($row->counted_cash)->isEqualTo($amount)
+                    || !BigDecimal::of($amount)->minus($expected)->isEqualTo($row->variance)) {
+                    throw new RuntimeException("Unexpected stored {$which} cash count.");
+                }
+            }
+
             foreach (['purchase_product', 'paid_purchase_product'] as $field) {
                 $product = Product::where('company_id', $company->id)->where('public_id', $fixture[$field])->sole();
                 $line = $db::table('purchase_lines')->where('product_id', $product->id)->sole();
@@ -1198,6 +1310,9 @@ CompanyScope::executeWithoutScope(function () use ($handoff, $fixtureSpecs, $ass
             }
             $summary['numbering'][$fixture['key']][$type] = $consumed;
         }
+    }
+    if (empty($summary['catalog_create_replayed_once'])) {
+        throw new RuntimeException('Missing product creation proof.');
     }
     if (empty($summary['partial_grn_replayed_once'])) {
         throw new RuntimeException('Missing partial GRN proof.');

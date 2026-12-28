@@ -1,6 +1,5 @@
 package com.example.ui.screens
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,6 +11,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -29,21 +29,7 @@ import androidx.compose.ui.unit.dp
 import com.example.viewmodel.TraderUiState
 import kotlinx.coroutines.launch
 
-/**
- * Compact People Hub Tab Switcher with Native Thumb Swipe (ST-32 & ST-33 Canonical Direction).
- *
- * Provides a tactile two-segment switcher between Customers (الزبائن) and Suppliers (الموردون),
- * synchronized with Compose Foundation HorizontalPager:
- * - 48dp minimum interactive touch target height
- * - 12dp outer container radius with subtle 1dp border (outlineVariant)
- * - 10dp inner active segment radius with primary container styling
- * - Full bidirectional synchronization between tap gestures and thumb swipe gestures
- * - Native RTL layout direction mirroring
- * - Proper accessibility semantics with Role.Tab and selected state
- * - Strict role-enforced privacy: Cashier role never composes Suppliers
- * - Role downgrade immediately resets pager to Customers (page 0)
- * - Retains child screen and query state across tab switches
- */
+/** Show tabs only when both directories are available. */
 @Composable
 fun PeopleHubScreen(
     state: TraderUiState,
@@ -51,7 +37,18 @@ fun PeopleHubScreen(
     suppliers: @Composable () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val canManageSuppliers = state.currentSession.canManageSuppliers()
+    val customersAllowed = !state.isScopeInvalidated && state.currentSession.canReadCustomers()
+    val canManageSuppliers = !state.isScopeInvalidated && state.currentSession.canManageSuppliers()
+    if (!customersAllowed) {
+        if (canManageSuppliers) {
+            Box(modifier.fillMaxSize()) { suppliers() }
+        } else {
+            Box(modifier.fillMaxSize().padding(24.dp).testTag("people_hub_restricted"), contentAlignment = Alignment.Center) {
+                Text(state.language.tr("لا تملك صلاحية عرض الزبائن أو الموردين.", "You don’t have access to customers or suppliers."))
+            }
+        }
+        return
+    }
     val pagerState = rememberPagerState(
         initialPage = 0,
         pageCount = { 2 }
@@ -79,11 +76,11 @@ fun PeopleHubScreen(
                     .testTag("people_hub_segmented_control"),
                 shape = RoundedCornerShape(12.dp),
                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .selectableGroup()
                         .padding(4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {

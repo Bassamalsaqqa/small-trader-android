@@ -33,13 +33,34 @@ object SalesLineCalculator {
         val lineTotal: MoneyAmount
     )
 
+    // A valid unit price and quantity can produce an oversized line. Keep that exact
+    // result editable and validate its magnitude before constructing wire amounts.
+    internal data class Preview(
+        val subtotal: BigDecimal,
+        val netBeforeTax: BigDecimal,
+        val taxAmount: BigDecimal,
+        val lineTotal: BigDecimal
+    ) {
+        fun toContract() = CalculationResult(
+            MoneyAmount(subtotal), MoneyAmount(netBeforeTax), MoneyAmount(taxAmount), MoneyAmount(lineTotal)
+        )
+    }
+
     fun calculate(
         quantity: DecimalQuantity,
         unitPrice: MoneyAmount,
         taxPercentage: TaxPercentage,
         taxInclusive: Boolean,
         minorUnits: Int
-    ): CalculationResult {
+    ): CalculationResult = preview(quantity, unitPrice, taxPercentage, taxInclusive, minorUnits).toContract()
+
+    internal fun preview(
+        quantity: DecimalQuantity,
+        unitPrice: MoneyAmount,
+        taxPercentage: TaxPercentage,
+        taxInclusive: Boolean,
+        minorUnits: Int
+    ): Preview {
         require(minorUnits in 0..6) {
             "minorUnits must be explicitly bounded between 0 and 6, got $minorUnits"
         }
@@ -73,11 +94,11 @@ object SalesLineCalculator {
         }
 
         // Step 3: Scale Normalization to 6 decimal places (DECIMAL(20,6))
-        return CalculationResult(
-            subtotal = MoneyAmount(subtotalMinor.setScale(ContractConstants.DECIMAL_SCALE, RoundingMode.UNNECESSARY).toPlainString()),
-            netBeforeTax = MoneyAmount(netBeforeTaxMinor.setScale(ContractConstants.DECIMAL_SCALE, RoundingMode.UNNECESSARY).toPlainString()),
-            taxAmount = MoneyAmount(taxAmountMinor.setScale(ContractConstants.DECIMAL_SCALE, RoundingMode.UNNECESSARY).toPlainString()),
-            lineTotal = MoneyAmount(lineTotalMinor.setScale(ContractConstants.DECIMAL_SCALE, RoundingMode.UNNECESSARY).toPlainString())
+        return Preview(
+            subtotal = subtotalMinor.setScale(ContractConstants.DECIMAL_SCALE, RoundingMode.UNNECESSARY),
+            netBeforeTax = netBeforeTaxMinor.setScale(ContractConstants.DECIMAL_SCALE, RoundingMode.UNNECESSARY),
+            taxAmount = taxAmountMinor.setScale(ContractConstants.DECIMAL_SCALE, RoundingMode.UNNECESSARY),
+            lineTotal = lineTotalMinor.setScale(ContractConstants.DECIMAL_SCALE, RoundingMode.UNNECESSARY)
         )
     }
 }

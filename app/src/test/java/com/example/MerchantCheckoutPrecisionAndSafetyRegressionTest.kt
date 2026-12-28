@@ -1,13 +1,31 @@
 package com.example
 
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.SemanticsMatcher
+import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.text.TextLayoutResult
 import com.example.data.OfflineDemoTraderRepository
 import com.example.data.ProductionTraderRepository
 import com.example.data.TraderRepository
@@ -23,6 +41,8 @@ import com.example.data.mobile.contract.StrictJsonString
 import com.example.data.mobile.contract.TaxPercentage
 import com.example.data.mobile.contract.v2.OnlineSaleIntentLine
 import com.example.data.mobile.readclient.BootstrapResponse
+import com.example.model.AppLanguage
+import com.example.model.BasketItem
 import com.example.model.BusinessInfo
 import com.example.model.Customer
 import com.example.model.InvoiceRecord
@@ -31,7 +51,12 @@ import com.example.model.TraderScreen
 import com.example.model.UserRole
 import com.example.model.UserSession
 import com.example.ui.screens.CashPaymentScreen
+import com.example.ui.screens.InvoiceReviewScreen
+import com.example.ui.theme.CardSurfaceLight
 import com.example.ui.theme.SmallTraderTheme
+import com.example.ui.theme.SurfaceVariantLight
+import com.example.ui.theme.TraderTheme
+import com.example.viewmodel.TraderUiState
 import com.example.viewmodel.TraderViewModel
 import java.io.File
 import kotlinx.coroutines.flow.Flow
@@ -55,6 +80,135 @@ class MerchantCheckoutPrecisionAndSafetyRegressionTest {
 
     @get:Rule
     val composeTestRule = createComposeRule()
+
+    private fun namesakeSale(language: AppLanguage): TraderUiState {
+        val first = Customer(
+            id = "01JCV8X9M2NQW3TYZ4R5S67891", nameAr = "ليلى", nameEn = "Layla",
+            phone = "0599000000", code = "C-100", balanceExact = BigDecimal.ZERO, isDetailLoaded = true
+        )
+        val second = first.copy(id = "01JCV8X9M2NQW3TYZ4R5S67892", code = if (language.isRtl) null else "C-200")
+        val product = OfflineDemoTraderRepository().getProducts().first().copy(
+            priceExact = BigDecimal("100.00"), saleCurrencyMinorUnits = 2, isStockTracked = false,
+            taxRateId = null, taxRateExact = BigDecimal.ZERO, isTaxInclusive = false
+        )
+        val state = TraderUiState(language = language)
+        return state.copy(
+            currentSession = state.currentSession.copy(isDemoSession = false, permissions = setOf("sales.invoice.create", "sales.invoice.post", "money.receipt.create", "money.receipt.allocate") + "customers.view"),
+            customers = listOf(first, second), selectedCustomerId = second.id,
+            basket = listOf(BasketItem(product, 1)), cashInputText = "40.25"
+        )
+    }
+
+    private fun assertContrast(foreground: Color, background: Color, minimum: Float) {
+        val fg = foreground.compositeOver(background).luminance()
+        val bg = background.luminance()
+        val ratio = (maxOf(fg, bg) + 0.05f) / (minOf(fg, bg) + 0.05f)
+        assertTrue("$foreground on $background has contrast $ratio, expected at least $minimum", ratio >= minimum)
+    }
+
+    @Test
+    fun enabledDialogControlsAndChangeTextMeetContrastInBothThemes() {
+        composeTestRule.setContent {
+            for (dark in listOf(false, true)) {
+                SmallTraderTheme(darkTheme = dark) {
+                    val colors = MaterialTheme.colorScheme
+                    val field = OutlinedTextFieldDefaults.colors().unfocusedIndicatorColor
+                    val unit = ButtonDefaults.outlinedButtonBorder(enabled = true).brush as SolidColor
+                    assertContrast(field, colors.surfaceContainerHigh, 3f)
+                    assertContrast(unit.value, colors.surfaceContainerHigh, 3f)
+                    assertContrast(field, colors.surface, 3f)
+                    val financial = TraderTheme.financial
+                    assertContrast(financial.income, financial.incomeContainer, 4.5f)
+                    assertContrast(financial.onIncomeContainer, financial.incomeContainer, 4.5f)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun enabledBillBelowTotalKeepsBothAmountAndCurrencyReadable() {
+        val state = namesakeSale(AppLanguage.EN)
+        composeTestRule.setContent {
+            SmallTraderTheme(darkTheme = false, isRtl = false) {
+                CashPaymentScreen(state, onSetExactAmount = {}, onSelectDenomination = {}, onCompleteSale = {})
+            }
+        }
+        composeTestRule.onNodeWithTag("cash_bill_10").assertIsEnabled()
+        val labels = composeTestRule.onAllNodes(
+            hasAnyAncestor(hasTestTag("cash_bill_10")) and SemanticsMatcher.keyIsDefined(SemanticsActions.GetTextLayoutResult),
+            useUnmergedTree = true
+        ).assertCountEquals(2)
+        val background = SurfaceVariantLight.copy(alpha = 0.4f).compositeOver(CardSurfaceLight)
+        for (index in 0..1) {
+            val layouts = mutableListOf<TextLayoutResult>()
+            labels[index].performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+            assertContrast(layouts.single().layoutInput.style.color, background, 4.5f)
+        }
+    }
+
+    @Test
+    fun invoiceReviewIdentifiesTheSelectedNamesake() {
+        val state = namesakeSale(AppLanguage.EN)
+        composeTestRule.setContent {
+            SmallTraderTheme(isRtl = false) {
+                InvoiceReviewScreen(
+                    state, onAddMoreItems = {}, onIncrementProduct = {}, onDecrementProduct = {},
+                    onRemoveProduct = {}, onSelectDiscountPreset = {}, onUpdateCustomDiscount = {},
+                    onUpdateCustomerNote = {}, onAssignCustomer = {}, onProceedToCashPayment = {}
+                )
+            }
+        }
+        composeTestRule.onNodeWithText("\u2066C-200\u2069 · \u20660599000000\u2069", substring = true)
+            .assertIsDisplayed()
+        composeTestRule.onNodeWithText("C-100", substring = true).assertDoesNotExist()
+    }
+
+    @Test
+    fun fullCreditIdentifiesNamesakesByCodeInEnglish() = checkFullCreditReference(AppLanguage.EN, "C-200")
+
+    @Test
+    fun fullCreditIdentifiesNamesakesByIdInArabic() = checkFullCreditReference(AppLanguage.AR, "#S67892")
+
+    private fun checkFullCreditReference(language: AppLanguage, reference: String) {
+        val state = mutableStateOf(namesakeSale(language).copy(cashInputText = ""))
+        composeTestRule.setContent {
+            SmallTraderTheme(isRtl = language.isRtl) {
+                CashPaymentScreen(state.value, onSetExactAmount = {}, onSelectDenomination = {},
+                    onCompleteSale = { fail("Unexpected cash sale") },
+                    onCompleteCreditSale = { fail("Unexpected credit sale") })
+            }
+        }
+        composeTestRule.onNodeWithTag("payment_mode_credit_tab").performScrollTo().performClick()
+        val selected = composeTestRule.onNodeWithText("\u2066$reference\u2069 · \u20660599000000\u2069")
+        val other = composeTestRule.onNodeWithText("\u2066C-100\u2069 · \u20660599000000\u2069")
+        selected.performScrollTo().assertIsDisplayed()
+        other.assertDoesNotExist()
+        composeTestRule.runOnIdle {
+            state.value = state.value.copy(selectedCustomerId = state.value.customers.first().id)
+        }
+        selected.assertDoesNotExist()
+        other.performScrollTo().assertIsDisplayed()
+        composeTestRule.runOnIdle {
+            state.value = state.value.copy(currentSession = state.value.currentSession.copy(permissions = emptySet()))
+        }
+        other.assertDoesNotExist()
+        composeTestRule.onNodeWithTag("complete_credit_sale_button").assertDoesNotExist()
+    }
+
+    @Test
+    fun arabicPartialConfirmationIdentifiesNamesakeWithoutACode() {
+        val state = namesakeSale(AppLanguage.AR)
+        composeTestRule.setContent {
+            SmallTraderTheme(isRtl = true) {
+                CashPaymentScreen(state, onSetExactAmount = {}, onSelectDenomination = {},
+                    onCompleteSale = {}, onCompletePartialSale = {})
+            }
+        }
+        composeTestRule.onNodeWithTag("review_partial_payment").assertIsEnabled().performScrollTo().performClick()
+        composeTestRule.onNodeWithTag("confirm_partial_payment").assertIsDisplayed()
+        composeTestRule.onNodeWithText("\u2066#S67892\u2069 · \u20660599000000\u2069").assertIsDisplayed()
+        composeTestRule.onNodeWithText("C-100", substring = true).assertDoesNotExist()
+    }
 
     @Test
     fun cashCollection_unrepresentableThreeDecimals_blockedBeforeTender_withClearMessage() {
@@ -146,6 +300,35 @@ class MerchantCheckoutPrecisionAndSafetyRegressionTest {
     }
 
     @Test
+    fun sharedWalkInCannotReceiveACreditSaleButCanStillPayCash() {
+        val namesakes = namesakeSale(AppLanguage.EN)
+        val shared = namesakes.copy(
+            customers = namesakes.customers.map { it.copy(isWalkIn = it.id == namesakes.selectedCustomerId) },
+            cashInputText = "100.00"
+        )
+        composeTestRule.setContent {
+            SmallTraderTheme(isRtl = false) {
+                CashPaymentScreen(shared, onSetExactAmount = {}, onSelectDenomination = {},
+                    onCompleteSale = {}, onCompleteCreditSale = { fail("Unexpected credit sale") })
+            }
+        }
+        composeTestRule.onNodeWithTag("complete_sale_button").assertIsEnabled()
+        composeTestRule.onNodeWithTag("payment_mode_credit_tab").performScrollTo().performClick()
+        composeTestRule.onNodeWithTag("complete_credit_sale_button").assertIsNotEnabled()
+
+        val repo = OfflineDemoTraderRepository()
+        val vm = TraderViewModel(repo)
+        vm.addCustomQuickItem("Soap", "10.00")
+        val customer = vm.uiState.value.customers.first { it.id == "cust_01" }
+        vm.assignCustomerToSale(customer.copy(isWalkIn = true))
+        assertTrue(vm.uiState.value.selectedCustomer?.isWalkIn == true)
+        val before = repo.getInvoices().size
+        vm.completeCashSale(asCreditDebt = true)
+        assertEquals(before, repo.getInvoices().size)
+        assertTrue(vm.uiState.value.basket.isNotEmpty())
+    }
+
+    @Test
     fun creditSale_exactEconomicAmount_postsWithoutArbitraryRounding() {
         val repo = OfflineDemoTraderRepository(
             initialBusinessInfo = BusinessInfo(
@@ -164,8 +347,22 @@ class MerchantCheckoutPrecisionAndSafetyRegressionTest {
 
         val initialInvoices = viewModel.uiState.value.invoices.size
 
-        // Complete credit sale
-        viewModel.completeCashSale(asCreditDebt = true)
+        val language = mutableStateOf(AppLanguage.EN)
+        composeTestRule.setContent {
+            SmallTraderTheme(isRtl = language.value.isRtl) {
+                CashPaymentScreen(
+                    viewModel.uiState.value.copy(language = language.value),
+                    onSetExactAmount = {}, onSelectDenomination = {}, onCompleteSale = { fail("Unexpected cash sale") },
+                    onCompleteCreditSale = { viewModel.completeCashSale(asCreditDebt = true) }
+                )
+            }
+        }
+        composeTestRule.onNodeWithTag("payment_mode_credit_tab").performScrollTo().performClick()
+        val confirm = composeTestRule.onNodeWithTag("complete_credit_sale_button")
+        confirm.assertIsEnabled().assertTextContains("\u20669.83 JOD\u2069 (exactly \u20669.833 JOD\u2069)", substring = true)
+        composeTestRule.runOnIdle { language.value = AppLanguage.AR }
+        confirm.assertIsEnabled().assertTextContains("\u20669.83 JOD\u2069 (بالضبط \u20669.833 JOD\u2069)", substring = true)
+            .performClick()
 
         assertEquals("Sale must be posted", initialInvoices + 1, viewModel.uiState.value.invoices.size)
         val receipt = checkNotNull(viewModel.uiState.value.activeReceipt)
@@ -176,6 +373,25 @@ class MerchantCheckoutPrecisionAndSafetyRegressionTest {
         // Verify customer balance updated with exact decimal arithmetic (185.00 + 9.833 = 194.833)
         val updatedCustomer = repo.getCustomers().first { it.id == "cust_01" }
         assertEquals(customer.balanceExact!!.add(BigDecimal("9.833")), updatedCustomer.balanceExact)
+    }
+
+    @Test
+    fun malformedCashReplacesTheOldTenderAndCannotCreateChangeOrPartialPayment() {
+        val vm = TraderViewModel(OfflineDemoTraderRepository())
+        vm.addCustomQuickItem("Item", "10.00")
+        for (value in listOf("0,005", "10,500", "١٬٢", "10.0.00", "1e3", "-20", "1,2,3", "1.0,0")) {
+            vm.updateCashInputText("20")
+            assertTrue(vm.uiState.value.isCashSufficient)
+            vm.updateCashInputText(value)
+            val state = vm.uiState.value
+            assertEquals(value, state.cashInputText)
+            assertTrue(value, state.hasInvalidTender)
+            assertFalse(value, state.isCashSufficient)
+            assertEquals(BigDecimal.ZERO, state.changeDueExact)
+        }
+        vm.updateCashInputText("١٢٫٥٠")
+        assertFalse(vm.uiState.value.hasInvalidTender)
+        assertEquals(BigDecimal("2.50"), vm.uiState.value.changeDueExact)
     }
 
     @Test

@@ -5,6 +5,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -13,8 +14,12 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextReplacement
+import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
+import androidx.lifecycle.viewModelScope
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.mobile.client.MobileMerchantApiClient
 import com.example.data.mobile.contract.CanonicalJsonSerializer
@@ -26,6 +31,9 @@ import com.example.data.mobile.contract.StrictJsonParser
 import com.example.data.mobile.contract.StrictJsonString
 import com.example.data.mobile.contract.toNullableString
 import com.example.data.mobile.outbox.CommandStatus
+import com.example.data.mobile.outbox.InMemoryMerchantCommandStore
+import com.example.data.mobile.outbox.MerchantCommandRecord
+import com.example.data.mobile.outbox.MerchantCommandStore
 import com.example.data.mobile.outbox.OutboxDatabase
 import com.example.data.mobile.outbox.RoomMerchantCommandStore
 import com.example.data.mobile.readclient.HttpMethod
@@ -37,9 +45,12 @@ import com.example.data.mobile.session.JvmAesGcmCryptoEngine
 import com.example.model.AppLanguage
 import com.example.model.Customer
 import com.example.model.CustomerTransaction
+import com.example.model.ExpenseCategory
 import com.example.model.PaymentAllocationInput
+import com.example.model.SettlementTarget
 import com.example.model.Supplier
 import com.example.model.SupplierPayment
+import com.example.model.TraderScreen
 import com.example.model.UserRole
 import com.example.model.UserSession
 import com.example.ui.screens.CustomerPaymentCollectionDialog
@@ -48,10 +59,13 @@ import com.example.ui.screens.SupplierEditorDialog
 import com.example.ui.theme.SmallTraderTheme
 import com.example.viewmodel.TraderViewModel
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
@@ -82,8 +96,10 @@ import java.math.RoundingMode
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.coroutines.CoroutineContext
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -126,6 +142,7 @@ class PaymentOperationDurabilityAndRecoveryTest {
             "money.receipt.create",
             "vendors.view",
             "money.vendor_payment.create",
+            "purchasing.cost.view",
             "purchases.manage",
             "expenses.manage",
             "reports.financial.view"
@@ -164,7 +181,7 @@ class PaymentOperationDurabilityAndRecoveryTest {
     }
 
     private fun newRepo(
-        store: RoomMerchantCommandStore,
+        store: MerchantCommandStore,
         transport: ReadClientTransport = newTransport(),
         scopeProvider: () -> CurrentAuthScope? = { validScope }
     ): ProductionTraderRepository {
@@ -180,6 +197,232 @@ class PaymentOperationDurabilityAndRecoveryTest {
             permissions = ownerSession.permissions.orEmpty(),
             authScopeProvider = scopeProvider
         )
+    }
+
+    @Test
+    fun initialExpenseConfirmationShowsTheSameExactDinarsItSubmits() {
+        val category = com.example.model.ServerExpenseCategory("01JMB000000000000000000011", "نقل", "Transport")
+        val state = com.example.viewmodel.TraderUiState(
+            currentSession = ownerSession, language = AppLanguage.EN,
+            businessInfo = com.example.model.BusinessInfo(defaultCurrency = "JOD", defaultCurrencyMinorUnits = 3),
+            serverExpenseCategories = listOf(category)
+        )
+        var sent: BigDecimal? = null
+        composeTestRule.setContent {
+            SmallTraderTheme(isRtl = false) {
+                com.example.ui.screens.AddExpenseDialog(state, onDismiss = {}) { _, _, amount, id ->
+                    assertEquals(category.id, id)
+                    sent = amount
+                }
+            }
+        }
+        composeTestRule.onNodeWithTag("expense_title_input").performScrollTo().performTextInput("Taxi")
+        composeTestRule.onNodeWithTag("expense_amount_input").performScrollTo().performTextInput("12.345")
+        composeTestRule.onNodeWithTag("expense_category_row").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("Transport").performScrollTo().assertIsDisplayed().performClick().assertIsSelected()
+        composeTestRule.onNodeWithTag("confirm_add_expense_button")
+            .assertTextContains("Confirm \u206612.35 JOD\u2069 (exactly \u206612.345 JOD\u2069)")
+            .assertIsEnabled().performClick()
+        assertEquals(BigDecimal("12.345"), sent)
+    }
+
+    @Test
+    fun expenseReviewDisplaysTheExactDinarAmountBeforeResend() {
+        val amount = BigDecimal("0.004000")
+        val category = com.example.model.ServerExpenseCategory("01JMB000000000000000000011", "نقل", "Transport")
+        val state = com.example.viewmodel.TraderUiState(
+            currentSession = ownerSession, language = AppLanguage.EN,
+            businessInfo = com.example.model.BusinessInfo(defaultCurrency = "JOD", defaultCurrencyMinorUnits = 3),
+            expenseRecovery = com.example.viewmodel.ExpenseRecovery.Retry("Taxi", amount, category)
+        )
+        var sent: BigDecimal? = null
+        composeTestRule.setContent {
+            SmallTraderTheme(darkTheme = false, isRtl = false) {
+                com.example.ui.screens.AddExpenseDialog(state, onDismiss = {}) { _, _, confirmed, id ->
+                    assertEquals(category.id, id)
+                    sent = confirmed
+                }
+            }
+        }
+        composeTestRule.onNodeWithText("\u2066< 0.01 JOD\u2069 (exactly \u20660.004 JOD\u2069)").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Resend expense").performClick()
+        assertEquals(amount, sent)
+    }
+
+    @Test
+    fun expenseStatusTimeoutBeforeDispatchDoesNotPreventFirstSubmissionCorrection() = runBlocking {
+        val store = InMemoryMerchantCommandStore()
+        val category = "01JMB000000000000000000011"
+        val requests = mutableListOf<HttpMethod>()
+        val repo = newRepo(store, object : ReadClientTransport {
+            override fun execute(request: TransportRequest): TransportResponse {
+                requests += request.method
+                return if (request.method == HttpMethod.GET) TransportResponse(503, body = "{}")
+                else TransportResponse(422, body = """{"error":{"code":"VALIDATION_FAILED","message":"Invalid"}}""")
+            }
+        })
+        try {
+            val draft = repo.getDraftOperationId("expense")
+            val bytes = CanonicalJsonSerializer.serializeToUtf8Bytes(StrictJsonObject(mapOf(
+                "amount" to StrictJsonString("4.250000"), "description" to StrictJsonString("Taxi"),
+                "expense_category_id" to StrictJsonString(category)
+            )))
+            store.recordPendingCommand(companyA.value, draft, actorA.value, deviceA.value, "expense.create",
+                "exp-$draft", sha256Digest(bytes), bytes)
+            assertTrue(repo.verifyPendingExpense(draft).isFailure)
+            assertEquals(CommandStatus.PENDING, repo.getActiveDraftRecord("expense")?.status)
+            val rejected = repo.recordExpense("Taxi", ExpenseCategory.TRANSPORT, BigDecimal("4.25"),
+                ownerSession, category, draft).exceptionOrNull()
+            assertTrue(rejected is ProductionTraderRepository.ExpenseRejected)
+            assertNotEquals(draft, repo.getDraftOperationId("expense"))
+            assertEquals(listOf(HttpMethod.GET, HttpMethod.POST), requests)
+        } finally {
+            repo.close()
+        }
+    }
+
+    @Test
+    fun expenseDescriptionLimitCountsUnicodeBeforeCreatingTheCommand() = runBlocking {
+        val store = InMemoryMerchantCommandStore()
+        val category = "01JMB000000000000000000011"
+        var sent = 0
+        val repo = newRepo(store, object : ReadClientTransport {
+            override fun execute(request: TransportRequest): TransportResponse {
+                sent++
+                return TransportResponse(422, body = """{"error":{"code":"VALIDATION_FAILED","message":"Invalid"}}""")
+            }
+        })
+        try {
+            val draft = repo.getDraftOperationId("expense")
+            val valid = "ن".repeat(1999) + "🚕"
+            suspend fun submit(description: String) = repo.recordExpense(description, ExpenseCategory.TRANSPORT,
+                BigDecimal("4.25"), ownerSession, category, draft)
+            assertTrue(submit(valid + "ن").isFailure)
+            assertEquals(0, sent)
+            assertNull(store.findCommand(companyA.value, actorA.value, deviceA.value, "exp-$draft"))
+            assertTrue(submit(valid).isFailure)
+            assertEquals(1, sent)
+        } finally {
+            repo.close()
+        }
+    }
+
+    @Test
+    fun expense_lostAckAndUnavailableStatus_reopenWithoutCategories_verifiesOriginalCommandOnce() = runBlocking {
+        val categoryId = "01JMB000000000000000000011"
+        val expenseId = "01JMB000000000000000000012"
+        val companyPath = "/api/mobile/v1/companies/${companyA.value}"
+        val post = HttpMethod.POST to "$companyPath/expenses"
+        val status = HttpMethod.GET to "$companyPath/receipts/status"
+        val history = HttpMethod.GET to "$companyPath/expenses"
+        val calls = CopyOnWriteArrayList<TransportRequest>()
+
+        fun expenseRepo(store: MerchantCommandStore, lookup: TransportResponse): ProductionTraderRepository {
+            val transport = object : ReadClientTransport {
+                override fun execute(request: TransportRequest): TransportResponse {
+                    calls.add(request)
+                    return when (request.method to request.path) {
+                        post -> throw java.net.SocketTimeoutException("Expense committed, acknowledgement lost")
+                        status -> lookup
+                        history -> TransportResponse(200, emptyMap(), """{"company_id":"${companyA.value}","shop_today":"2026-11-27","expenses":[]}""")
+                        else -> throw AssertionError("Unexpected ${request.method} ${request.path}")
+                    }
+                }
+            }
+            return ProductionTraderRepository.forTesting(
+                apiClient = MobileMerchantApiClient(transport, baseOrigin) { validScope.token },
+                companyId = companyA, actorId = actorA, deviceId = deviceA,
+                commandStore = store, authScopeProvider = { validScope },
+                permissions = setOf("money.expense.manage", "money.expense.view")
+            )
+        }
+
+        val db1 = OutboxDatabase.buildDatabase(context, dbFile.absolutePath, allowMainThreadQueries = true)
+        val pending = try {
+            val store = RoomMerchantCommandStore(db1, cryptoEngine)
+            val unavailable = TransportResponse(
+                503, emptyMap(), """{"error":{"code":"UNAVAILABLE","message":"Receipt lookup unavailable"}}"""
+            )
+            val repo = expenseRepo(store, unavailable)
+            val operationId = repo.getDraftOperationId("expense")
+            val key = "exp-$operationId"
+            val submission = repo.recordExpense(
+                "Shop rent", ExpenseCategory.RENT, BigDecimal("125.50"), ownerSession, categoryId, operationId
+            )
+            assertTrue(submission.isFailure)
+            assertEquals(listOf(post, status), calls.map { it.method to it.path })
+            assertEquals(key, calls.first().headers["Idempotency-Key"])
+            assertEquals(mapOf("idempotency_key" to key), calls.last().queryParams)
+            val body = StrictJsonParser.parseObject(checkNotNull(calls.first().body))
+            assertEquals(categoryId, body.require("expense_category_id").asString())
+            assertEquals("125.500000", body.require("amount").asString())
+            assertEquals(operationId, repo.getDraftOperationId("expense"))
+            val record = checkNotNull(store.findCommand(companyA.value, actorA.value, deviceA.value, key))
+            assertEquals(operationId, record.commandId)
+            assertEquals("expense.create", record.commandType)
+            assertEquals(CommandStatus.UNKNOWN_ACK, record.status)
+            record
+        } finally {
+            db1.close()
+        }
+
+        val snapshot = """
+            {
+              "id":"$expenseId","expense_number":"EXP-21","amount":"125.50","amount_ils":"125.50","currency":"ILS",
+              "expense_date":"2026-11-27","posted_at":"2026-11-27T00:00:00Z",
+              "category_id":"$categoryId","expense_category_id":"$categoryId",
+              "category_name":"Rent","category_name_en":"Rent","description":"Shop rent","success":true
+            }
+        """.trimIndent()
+        val completed = """
+            {
+              "idempotency_key":"${pending.idempotencyKey}","command_type":"expense","status":"completed",
+              "request_hash":"dc7e8ef59b3bc0cabccaf9e9440626dc225a6422fdceb198b30885ef8930c05d",
+              "entity_type":"expense","entity_public_id":"$expenseId","created_at":"2026-11-27T10:00:00Z",
+              "result":$snapshot,"outcome":"replay","response_snapshot":$snapshot
+            }
+        """.trimIndent()
+
+        val db2 = OutboxDatabase.buildDatabase(context, dbFile.absolutePath, allowMainThreadQueries = true)
+        try {
+            val store = RoomMerchantCommandStore(db2, cryptoEngine)
+            val repo = expenseRepo(store, TransportResponse(200, emptyMap(), completed))
+            assertTrue(repo.getServerExpenseCategories().isEmpty())
+            assertEquals(pending.commandId, repo.getDraftOperationId("expense"))
+            val restored = checkNotNull(repo.getActiveDraftRecord("expense"))
+            assertEquals(pending, restored)
+            val plaintext = store.decryptPayload(restored)
+            assertFalse(restored.payloadBytes.contentEquals(plaintext))
+            assertEquals(sha256Digest(plaintext), restored.payloadDigest)
+            val payload = StrictJsonParser.parseObject(plaintext.decodeToString())
+            assertEquals(categoryId, payload.require("expense_category_id").asString())
+            assertEquals("125.500000", payload.require("amount").asString())
+            assertEquals("Shop rent", payload.require("description").asString())
+            assertEquals(2, calls.size)
+
+            assertTrue(repo.verifyPendingExpense(pending.commandId).getOrThrow())
+            assertNull(repo.getActiveDraftRecord("expense"))
+            val nextId = repo.getDraftOperationId("expense")
+            assertNotEquals(pending.commandId, nextId)
+            assertEquals(nextId, repo.getDraftOperationId("expense"))
+
+            val routes = calls.map { it.method to it.path }
+            assertEquals(listOf(post, status, status), routes.take(3))
+            assertTrue(routes.drop(3).all { it == history })
+            assertEquals(mapOf("idempotency_key" to pending.idempotencyKey), calls[2].queryParams)
+            val confirmed = checkNotNull(
+                store.findCommand(companyA.value, actorA.value, deviceA.value, pending.idempotencyKey)
+            )
+            assertEquals(pending.commandId, confirmed.commandId)
+            assertEquals(CommandStatus.COMPLETED, confirmed.status)
+            val receipt = checkNotNull(store.decryptSnapshot(confirmed))
+            assertEquals(StrictJsonParser.parseObject(snapshot), StrictJsonParser.parseObject(receipt.decodeToString()))
+            db2.openHelper.readableDatabase.query("SELECT command_id FROM merchant_commands").use { rows ->
+                assertEquals(1, rows.count)
+            }
+        } finally {
+            db2.close()
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -224,11 +467,11 @@ class PaymentOperationDurabilityAndRecoveryTest {
                                 .setBody(
                                     """
                                     {
-                                      "status": "COMPLETED",
+                                      "status": "COMPLETED", "command_type": "customer_payment",
                                       "company_id": "${companyA.value}",
                                       "idempotency_key": "$key",
                                       "response_snapshot": {
-                                        "id": "01JCVPAYCUSTRECOVER000001",
+                                        "currency": "ILS", "id": "01JCVPAYCUSTRECOVER000001",
                                         "customer_id": "${customerA.value}",
                                         "amount": "125.50",
                                         "posted_at": "2026-11-27",
@@ -405,7 +648,7 @@ class PaymentOperationDurabilityAndRecoveryTest {
                                 .setBody(
                                     """
                                     {
-                                      "id": "01JCVPAYSUPRETRY00000001",
+                                      "currency": "ILS", "id": "01JCVPAYSUPRETRY00000001",
                                       "supplier_id": "${supplierA.value}",
                                       "amount": "300.00",
                                       "posted_at": "2026-11-27",
@@ -560,7 +803,7 @@ class PaymentOperationDurabilityAndRecoveryTest {
                     val path = request.path.orEmpty()
                     return if (request.method == "GET" && path.contains("/receipts/status")) {
                         MockResponse().setResponseCode(200).setBody(
-                            """{"status":"FOUND","response_snapshot":{"id":"01JCVPAYCUSTRECOVER000002","customer_id":"${customerA.value}","amount":"100.00","posted_at":"2026-11-26","balance":"0.00"}}"""
+                            """{"status":"FOUND","command_type":"customer_payment","idempotency_key":"${request.requestUrl!!.queryParameter("idempotency_key")}","response_snapshot":{"id":"01JCVPAYCUSTRECOVER000002","customer_id":"${customerA.value}","currency":"ILS","amount":"100.00","posted_at":"2026-11-26","balance":"0.00","allocations":[{"target_type":"invoice","target_id":"01JCVINV00000000000000001","amount":"60.00"}]}}"""
                         )
                     } else MockResponse().setResponseCode(500).setBody("{}")
                 }
@@ -640,7 +883,7 @@ class PaymentOperationDurabilityAndRecoveryTest {
                         postEntered.countDown()
                         releasePost.await(3, TimeUnit.SECONDS)
                         return MockResponse().setResponseCode(201).setHeader("Content-Type", "application/json")
-                            .setBody("""{"id":"01JCVPAYCONCURRENT000001","customer_id":"${customerA.value}","amount":"80.00","posted_at":"2026-11-27","balance":"120.00"}""")
+                            .setBody("""{"id":"01JCVPAYCONCURRENT000001","customer_id":"${customerA.value}","currency":"ILS","amount":"80.00","posted_at":"2026-11-27","balance":"120.00"}""")
                     }
                     return MockResponse().setResponseCode(200).setBody("{}")
                 }
@@ -779,6 +1022,955 @@ class PaymentOperationDurabilityAndRecoveryTest {
     // 7. Compose UI Guards & Recovery Banners (Customer Payment, Pay Supplier, Supplier Editor)
     // -------------------------------------------------------------------------
     @Test
+    fun rejectedCollectionKeepsTheEnteredAmountBillAndNoteOnTheNewKey() = rejectedDraft(false)
+
+    @Test
+    fun rejectedSupplierPaymentKeepsTheEnteredAmountBillAndNoteOnTheNewKey() = rejectedDraft(true)
+
+    private fun rejectedDraft(supplierSide: Boolean) {
+        val posts = AtomicInteger()
+        server!!.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                if (request.method != "POST") return MockResponse().setResponseCode(404).setBody("{}")
+                posts.incrementAndGet()
+                return MockResponse().setResponseCode(422).setHeader("Content-Type", "application/json")
+                    .setBody("""{"error":{"code":"VALIDATION_FAILED","message":"Insufficient cash in register"}}""")
+            }
+        }
+        val db = OutboxDatabase.buildDatabase(context, dbFile.absolutePath, allowMainThreadQueries = true)
+        val vm = TraderViewModel(newRepo(RoomMerchantCommandStore(db, cryptoEngine)))
+        val kind = if (supplierSide) "purchase" else "invoice"
+        val party = if (supplierSide) "supplier" else "customer"
+        val prefix = if (supplierSide) "supplier_pay" else "payment"
+        val document = SettlementTarget(
+            kind, "01JCVINV00000000000000001", "A-1", "2026-12-01", originalAmountExact = BigDecimal("50"),
+            allocatedAmountExact = BigDecimal.ZERO, remainingAmountExact = BigDecimal("50")
+        )
+        val customer = Customer(customerA.value, "زبون", "Customer", balanceExact = BigDecimal("300"))
+        val supplier = Supplier(supplierA.value, "مورد", "Supplier", balanceOwedExact = BigDecimal("300"))
+        fun operation() = vm.uiState.value.let { if (supplierSide) it.draftSupplierPaymentOperationId else it.draftCustomerPaymentOperationId }
+        try {
+            if (supplierSide) vm.prepareSupplierPaymentDraft() else vm.openPaymentCollectionForCustomer(customer)
+            val before = operation()
+            composeTestRule.setContent {
+                val state by vm.uiState.collectAsState()
+                SmallTraderTheme {
+                    if (supplierSide) {
+                        PaySupplierDialog(
+                            supplier = supplier, lang = AppLanguage.EN, onDismiss = {},
+                            onPaySupplier = { _, _, _ -> error("must use exact payment") },
+                            onPaySupplierExactWithResult = { party, total, note, operation, bills, done ->
+                                vm.paySupplierAmountExactResult(party.id, total, note, operation, allocations = bills, onComplete = done)
+                            },
+                            settlementTargets = listOf(document),
+                            operationId = state.draftSupplierPaymentOperationId,
+                            isSubmitting = state.isSupplierPaymentSubmitting,
+                            isRecovering = state.isSupplierPaymentRecovering,
+                            inlineError = state.supplierPaymentError
+                        )
+                    } else {
+                        CustomerPaymentCollectionDialog(
+                            customer = customer, lang = AppLanguage.EN, onDismiss = {},
+                            onConfirmPaymentExactWithResult = { id, total, note, operation, bills, done ->
+                                vm.confirmCustomerCollectionResult(id, total, note, operation, bills, done)
+                            },
+                            settlementTargets = listOf(document),
+                            operationId = state.draftCustomerPaymentOperationId,
+                            isSubmitting = state.isCustomerPaymentSubmitting,
+                            isRecovering = state.isCustomerPaymentRecovering,
+                            inlineError = state.customerPaymentError
+                        )
+                    }
+                }
+            }
+            val amount = composeTestRule.onNodeWithTag("${prefix}_amount_input")
+            val note = composeTestRule.onNodeWithTag("${prefix}_note_input")
+            val bill = composeTestRule.onNodeWithTag("target_checkbox_${kind}_${document.targetId}")
+            amount.performScrollTo().performTextReplacement("80")
+            bill.performScrollTo().performClick()
+            note.performScrollTo().performTextInput("partial")
+            composeTestRule.onNodeWithTag("confirm_${party}_payment_button").assertIsEnabled().performClick()
+            composeTestRule.waitUntil(5_000) {
+                org.robolectric.shadows.ShadowLooper.idleMainLooper()
+                posts.get() == 1 && operation() != before && operation().isNotBlank()
+            }
+            composeTestRule.waitForIdle()
+            amount.performScrollTo().assertTextContains("80")
+            note.performScrollTo().assertTextContains("partial")
+            bill.performScrollTo().assertIsOn()
+            assertEquals(1, posts.get())
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun directCollectionUsesOnlyCurrentFeedbackAfterReturningFromIo() {
+        for (change in DirectChange.values()) delayedDirectFeedback(false, change)
+    }
+
+    @Test
+    fun directSupplierPaymentUsesOnlyCurrentFeedbackAfterReturningFromIo() {
+        for (change in DirectChange.values()) delayedDirectFeedback(true, change)
+    }
+
+    private enum class DirectChange { DENIED, REOPENED, AMOUNT, REDACTED, OFF_PAGE_AMOUNT, OFF_PAGE_REDACTED }
+
+    private fun delayedDirectFeedback(supplier: Boolean, change: DirectChange) {
+        val party = if (supplier) "supplier" else "customer"
+        val id = if (supplier) supplierA.value else customerA.value
+        val form = "${party}_payment"
+        val denied = change == DirectChange.DENIED || change == DirectChange.REOPENED
+        val hidden = change == DirectChange.REDACTED || change == DirectChange.OFF_PAGE_REDACTED
+        val offPage = change == DirectChange.OFF_PAGE_AMOUNT || change == DirectChange.OFF_PAGE_REDACTED
+        val calls = AtomicInteger()
+        val posts = AtomicInteger()
+        val details = AtomicInteger()
+        val pages = AtomicInteger()
+        val submitSuspended = CountDownLatch(1)
+        val store = InMemoryMerchantCommandStore()
+        val repo = newRepo(store, object : ReadClientTransport {
+            override fun execute(request: TransportRequest): TransportResponse {
+                calls.incrementAndGet()
+                if (request.method == HttpMethod.POST && request.path.endsWith("/${party}s/$id/payments")) {
+                    // Force a real suspension before the in-memory response can complete inline.
+                    check(submitSuspended.await(5, TimeUnit.SECONDS)) { "$form $change submit did not suspend" }
+                    posts.incrementAndGet()
+                    val old = if (supplier) """"balance_owed":"235.00","advances":"15.00"""" else """"balance":"220.00""""
+                    return TransportResponse(201, emptyMap(),
+                        """{"id":"R-23","${party}_id":"$id","amount":"80.00","currency":"ILS","allocations":[],$old}""")
+                }
+                if (request.path.endsWith("/${party}s/$id")) {
+                    val subsequentRead = details.incrementAndGet() > 1
+                    val fields = when {
+                        hidden || subsequentRead -> """"balance":null,"balance_owed":null,"advances":null"""
+                        supplier -> """"balance_owed":"187.25","advances":"7.25""""
+                        else -> """"balance":"180.00""""
+                    }
+                    return TransportResponse(200, emptyMap(), """{"id":"$id","name":"Latest","currency":"ILS",$fields}""")
+                }
+                check(request.path.endsWith("/${party}s")) { request.path }
+                if (pages.incrementAndGet() == 1 && denied) return TransportResponse(403, emptyMap(),
+                    """{"error":{"code":"FORBIDDEN","message":"Denied"}}""")
+                return TransportResponse(200, emptyMap(),
+                    """{"company_id":"${companyA.value}","generated_at":"2026-11-28T10:00:00Z","has_more":false,"next_cursor":null,"${party}s":[]}""")
+            }
+        })
+
+        // Hold only the payment coroutine's return to Main. Let directory collectors
+        // and the newly selected detail finish first, without sleeps or network races.
+        val main = LinkedBlockingQueue<Pair<Job?, Runnable>>()
+        Dispatchers.setMain(object : CoroutineDispatcher() {
+            override fun dispatch(context: CoroutineContext, block: Runnable) {
+                main.add(context[Job] to block)
+            }
+        })
+        fun next() = checkNotNull(main.poll(5, TimeUnit.SECONDS)) { "$form $change timed out" }
+        fun drain() {
+            while (true) (main.poll() ?: return).second.run()
+        }
+        val vm = TraderViewModel(repo)
+        try {
+            drain()
+            fun draft() = vm.uiState.value.let {
+                if (supplier) it.draftSupplierPaymentOperationId else it.draftCustomerPaymentOperationId
+            }
+            val original = draft()
+            var completed = 0
+            if (supplier) vm.paySupplierAmountExactResult(id, BigDecimal("80"), "", original) {
+                it.getOrThrow()
+                completed++
+            } else vm.confirmCustomerCollectionResult(id, BigDecimal("80"), "", original) {
+                it.getOrThrow()
+                completed++
+            }
+            val (paymentJob, submit) = next()
+            try {
+                submit.run()
+            } finally {
+                submitSuspended.countDown()
+            }
+            var resume = next()
+            while (resume.first !== paymentJob) {
+                resume.second.run()
+                resume = next()
+            }
+            val key = if (supplier) "suppay-$original" else "custpay-$original"
+            assertEquals(CommandStatus.COMPLETED, store.findCommand(companyA.value, actorA.value, deviceA.value, key)?.status)
+            assertEquals(0, completed)
+            if (supplier) vm.selectSupplierForDetail(Supplier(id, "مورد", "Supplier"))
+            else vm.selectCustomerForDetail(Customer(id, "زبون", "Customer"))
+            fun selectedName() = vm.uiState.value.let {
+                if (supplier) it.selectedSupplierForDetail?.nameEn else it.selectedCustomerForDetail?.nameEn
+            }
+            while (selectedName() != "Latest" || vm.uiState.value.isLoadingCustomerStatement) next().second.run()
+            if (denied || offPage) runBlocking {
+                suspend fun refresh() = if (supplier) repo.refreshSuppliers() else repo.refreshCustomers()
+                if (denied) assertTrue(refresh().isFailure)
+                if (offPage || change == DirectChange.REOPENED) refresh().getOrThrow()
+            }
+            drain()
+            if (denied) assertNull(selectedName())
+            resume.second.run()
+            val state = vm.uiState.value
+            assertEquals(1, completed)
+            assertNotEquals(original, draft())
+            assertEquals(repo.getDraftOperationId(form), draft())
+            assertFalse(if (supplier) state.isSupplierPaymentSubmitting else state.isCustomerPaymentSubmitting)
+            assertFalse(if (supplier) state.isSupplierPaymentRecovering else state.isCustomerPaymentRecovering)
+            assertNull(if (supplier) state.activeSupplierPaymentDraft else state.activeCustomerPaymentDraft)
+            assertEquals(1, posts.get())
+            assertEquals(1, details.get())
+            assertEquals(if (change == DirectChange.REOPENED) 2 else if (denied || offPage) 1 else 0, pages.get())
+            assertEquals(2 + pages.get(), calls.get())
+            val en = if (supplier) state.supplierFeedback?.en else state.lastCustomerPaymentMessageEn
+            val ar = if (supplier) state.supplierFeedback?.ar else state.lastCustomerPaymentMessageAr
+            if (denied) {
+                assertNull(selectedName())
+                if (!supplier) assertNotEquals(TraderScreen.CUSTOMER_DETAIL, state.currentScreen)
+                assertNull("$form $change", en)
+                assertNull("$form $change", ar)
+                return
+            }
+            assertEquals("Latest", selectedName())
+            if (supplier) {
+                val selected = checkNotNull(state.selectedSupplierForDetail)
+                assertEquals(if (hidden) null else BigDecimal("187.25"), selected.balanceOwedExact)
+                assertEquals(if (hidden) null else BigDecimal("7.25"), selected.advancesExact)
+                assertEquals(!offPage, state.suppliers.any { it.id == id })
+            } else {
+                assertEquals(if (hidden) null else BigDecimal("180.00"), state.selectedCustomerForDetail?.balanceExact)
+                assertEquals(!offPage, state.customers.any { it.id == id })
+            }
+            requireNotNull(en)
+            requireNotNull(ar)
+            for (message in listOf(en, ar)) {
+                assertTrue(message, message.substringBefore(" · ").contains("80.00"))
+                assertFalse(message, message.contains("220.00"))
+            }
+            assertTrue(en.contains("Unapplied"))
+            assertTrue(ar.contains("غير مخصصة"))
+            assertTrue(en.contains(if (hidden) "Balance unavailable" else "180.00"))
+            assertTrue(ar.contains(if (hidden) "الرصيد غير متاح" else "180.00"))
+            if (change == DirectChange.OFF_PAGE_AMOUNT) {
+                // Feedback has already been rendered. Redact, then turn the page before Main.
+                runBlocking {
+                    if (supplier) {
+                        repo.getSupplierDetail(id).getOrThrow()
+                        repo.refreshSuppliers().getOrThrow()
+                    } else {
+                        repo.getCustomerDetail(id).getOrThrow()
+                        repo.refreshCustomers().getOrThrow()
+                    }
+                }
+                drain()
+                val redacted = vm.uiState.value
+                if (supplier) {
+                    assertNull(requireNotNull(redacted.selectedSupplierForDetail).balanceOwedExact)
+                    assertNull(requireNotNull(redacted.selectedSupplierForDetail).advancesExact)
+                    assertNull(redacted.supplierFeedback)
+                } else {
+                    assertNull(requireNotNull(redacted.selectedCustomerForDetail).balanceExact)
+                    assertNull(redacted.lastCustomerPaymentMessageEn)
+                    assertNull(redacted.lastCustomerPaymentMessageAr)
+                }
+                assertEquals(1, posts.get())
+            }
+        } finally {
+            vm.viewModelScope.cancel()
+            drain()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test
+    fun verifiedCollectionCannotReappearAsANewEditablePayment() = verifyFromDirectory(supplierSide = false)
+
+    @Test
+    fun verifiedSupplierPaymentCannotReappearAsANewEditablePayment() = verifyFromDirectory(supplierSide = true)
+
+    @Test
+    fun delayedConfirmationCannotAppearOnAnotherCustomer() = verifyFromDirectory(supplierSide = false, leaveForDetail = true)
+
+    @Test
+    fun delayedDenialCannotAppearOnAnotherSupplier() = verifyFromDirectory(supplierSide = true, leaveForDetail = true, deny = true)
+
+    @Test
+    fun rejectionForAnotherSupplierCannotRestoreAnAlreadyVerifiedPayment() =
+        verifyFromDirectory(supplierSide = true, rejectOther = true)
+
+    @Test
+    fun collectionVerificationKeepsLaterDetailDuringDraftLookup() =
+        verifyFromDirectory(false, balanceIncluded = true, laterDetail = LaterDetail.AMOUNT)
+
+    @Test
+    fun collectionVerificationKeepsOffPageRedactionDuringDraftLookup() =
+        verifyFromDirectory(false, balanceIncluded = true, laterDetail = LaterDetail.REDACTED)
+
+    @Test
+    fun supplierVerificationKeepsLaterDetailDuringDraftLookup() =
+        verifyFromDirectory(true, balanceIncluded = true, laterDetail = LaterDetail.AMOUNT)
+
+    @Test
+    fun supplierVerificationKeepsOffPageRedactionDuringDraftLookup() =
+        verifyFromDirectory(true, balanceIncluded = true, laterDetail = LaterDetail.REDACTED)
+
+    private enum class LaterDetail { AMOUNT, REDACTED }
+
+    @Test
+    fun customerDirectoryDenialRemovesPreviousBalanceMessage() =
+        verifyFromDirectory(supplierSide = false, balanceIncluded = true, retireDirectory = true)
+
+    @Test
+    fun supplierDirectoryDenialRemovesPreviousBalanceMessage() =
+        verifyFromDirectory(supplierSide = true, balanceIncluded = true, retireDirectory = true)
+
+    private fun verifyFromDirectory(
+        supplierSide: Boolean,
+        leaveForDetail: Boolean = false,
+        deny: Boolean = false,
+        rejectOther: Boolean = false,
+        inspectFeedback: Boolean = false,
+        saveDuringVerification: Boolean = false,
+        verifyWhileOpen: Boolean = false,
+        balanceIncluded: Boolean = false,
+        finishSaveLast: Boolean = false,
+        editCurrentCustomer: Boolean = false,
+        furtherPayment: Boolean = false,
+        unavailableDetail: Boolean = false,
+        reopenDuringBalanceRead: Boolean = false,
+        editCurrentSupplier: Boolean = false,
+        retireDirectory: Boolean = false,
+        laterDetail: LaterDetail? = null
+    ) {
+        val revoked = java.util.concurrent.atomic.AtomicBoolean(false)
+        val party = if (supplierSide) "supplier" else "customer"
+        val prefix = if (supplierSide) "supplier_pay" else "payment"
+        val directory = if (supplierSide) TraderScreen.SUPPLIERS else TraderScreen.CUSTOMERS
+        val id = if (supplierSide) supplierA.value else customerA.value
+        val customer = Customer(customerA.value, "زبون", "Customer A", balanceExact = BigDecimal("300"))
+        val supplier = Supplier(supplierA.value, "مورد", "Supplier A", balanceOwedExact = BigDecimal("300"))
+        val posts = AtomicInteger()
+        val gate = CountDownLatch(1)
+        val started = CountDownLatch(1)
+        val verify = java.util.concurrent.atomic.AtomicBoolean(false)
+        val saveStarted = CountDownLatch(1)
+        val saveGate = CountDownLatch(if (finishSaveLast) 1 else 0)
+        val draftStarted = CountDownLatch(1)
+        val releaseDraft = CountDownLatch(1)
+        val balanceStarted = CountDownLatch(1)
+        val balanceGate = CountDownLatch(if (reopenDuringBalanceRead) 1 else 0)
+        val balance = when {
+            !balanceIncluded -> ""
+            supplierSide -> ""","balance_owed":"235.00","advances":"15.00""""
+            else -> ""","balance":"220.00""""
+        }
+        val receipt = """{"id":"R-23","${party}_id":"$id","amount_exact":"80.000000","currency":"ILS","allocations":[]$balance}"""
+        val transport = object : ReadClientTransport {
+            override fun execute(request: TransportRequest): TransportResponse {
+                if (revoked.get() && request.path.endsWith("/${party}s")) {
+                    return TransportResponse(403, emptyMap(), """{"error":{"code":"FORBIDDEN","message":"Access unavailable"}}""")
+                }
+                if (request.method == HttpMethod.POST && request.path.endsWith("/payments")) {
+                    posts.incrementAndGet()
+                    if (rejectOther && request.path.endsWith("/suppliers/${supplierB.value}/payments")) {
+                        return TransportResponse(422, mapOf("Content-Type" to "application/json"),
+                            """{"error":{"code":"VALIDATION_FAILED","message":"Insufficient cash in register"}}""")
+                    }
+                    return TransportResponse(201, mapOf("Idempotency-Key" to "conflicting"), receipt)
+                }
+                if (request.method == HttpMethod.GET && request.path.endsWith("/${party}s/$id") && gate.count == 0L) {
+                    if (laterDetail != null && draftStarted.count == 0L) {
+                        val fields = when {
+                            laterDetail == LaterDetail.REDACTED -> """"balance":null,"balance_owed":null,"advances":null"""
+                            supplierSide -> """"balance_owed":"187.25","advances":"7.25""""
+                            else -> """"balance":"180.00""""
+                        }
+                        return TransportResponse(200, emptyMap(), """{"id":"$id","currency":"ILS","name":"Latest",$fields}""")
+                    }
+                    if (balanceStarted.count != 0L) {
+                        balanceStarted.countDown()
+                        check(balanceGate.await(15, TimeUnit.SECONDS))
+                    }
+                    if (unavailableDetail) return TransportResponse(403, emptyMap(), "{}")
+                    val current = if (!furtherPayment) balance else if (supplierSide)
+                        ""","balance_owed":"195.00","advances":"15.00"""" else ""","balance":"180.00""""
+                    return TransportResponse(200, emptyMap(), """{"id":"$id","currency":"ILS","name":"Party"$current}""")
+                }
+                if (editCurrentCustomer && request.path.endsWith("/customers/$id")) {
+                    if (request.method == HttpMethod.PUT) {
+                        saveStarted.countDown()
+                        check(saveGate.await(15, TimeUnit.SECONDS))
+                        return TransportResponse(200, emptyMap(), """{"id":"$id","name":"Updated contact"}""")
+                    }
+                    return TransportResponse(200, emptyMap(), """{"id":"$id","currency":"ILS","name":"Customer A","balance":"300.00"}""")
+                }
+                if ((editCurrentCustomer || laterDetail == LaterDetail.REDACTED) && request.path.endsWith("/customers") && gate.count == 0L) {
+                    return TransportResponse(200, emptyMap(),
+                        """{"company_id":"${companyA.value}","generated_at":"2026-11-28T10:00:00Z","has_more":false,"next_cursor":null,"customers":[]}""")
+                }
+                if (request.method == HttpMethod.POST && request.path.endsWith("/customers")) {
+                    saveStarted.countDown()
+                    check(saveGate.await(15, TimeUnit.SECONDS))
+                    return TransportResponse(201, emptyMap(), """{"id":"${customerB.value}","name":"New customer","code":"C-42"}""")
+                }
+                if ((editCurrentSupplier || laterDetail == LaterDetail.REDACTED) && request.method == HttpMethod.GET && request.path.endsWith("/suppliers")) {
+                    return TransportResponse(200, emptyMap(),
+                        """{"company_id":"${companyA.value}","has_more":false,"suppliers":[]}""")
+                }
+                if (request.method == HttpMethod.PUT && request.path.endsWith("/suppliers/$id")) {
+                    saveStarted.countDown()
+                    check(saveGate.await(15, TimeUnit.SECONDS))
+                    return TransportResponse(200, emptyMap(), """{"id":"$id","name":"Updated vendor"}""")
+                }
+                if (!request.path.endsWith("/receipts/status")) return TransportResponse(404, emptyMap(), "{}")
+                if (!verify.get()) return TransportResponse(503, emptyMap(), "{}")
+                started.countDown()
+                check(gate.await(10, TimeUnit.SECONDS))
+                if (deny) return TransportResponse(403, emptyMap(), """{"error":{"code":"FORBIDDEN","message":"Denied"}}""")
+                val key = request.queryParams.getValue("idempotency_key")
+                return TransportResponse(200, emptyMap(),
+                    """{"status":"completed","idempotency_key":"$key","command_type":"${party}_payment","result":$receipt}""")
+            }
+        }
+        val db = OutboxDatabase.buildDatabase(context, dbFile.absolutePath, allowMainThreadQueries = true)
+        try {
+            val delegate = RoomMerchantCommandStore(db, cryptoEngine)
+            val store = object : MerchantCommandStore by delegate {
+                override fun getDraftOperationId(
+                    companyId: String, actorId: String, deviceId: String, formType: String,
+                    validateCompletion: ((MerchantCommandRecord) -> String?)?
+                ): String {
+                    if (laterDetail != null && formType == "${party}_payment" &&
+                        balanceStarted.count == 0L && draftStarted.count != 0L) {
+                        draftStarted.countDown()
+                        check(releaseDraft.await(15, TimeUnit.SECONDS))
+                    }
+                    return delegate.getDraftOperationId(companyId, actorId, deviceId, formType, validateCompletion)
+                }
+            }
+            val repository = newRepo(if (laterDetail == null) delegate else store, transport)
+            if (editCurrentCustomer) runBlocking { repository.getCustomerDetail(id).getOrThrow() }
+            val vm = TraderViewModel(repository)
+            if (saveDuringVerification) {
+                vm.switchUserSession(ownerSession.copy(permissions = ownerSession.permissions.orEmpty() + setOf("vendors.manage", "customers.manage")))
+            }
+            vm.setLanguage(AppLanguage.EN)
+            fun open() {
+                if (supplierSide) vm.openSupplierPayment(supplier) else vm.openPaymentCollectionForCustomer(customer)
+            }
+            fun operation() = vm.uiState.value.let {
+                if (supplierSide) it.draftSupplierPaymentOperationId else it.draftCustomerPaymentOperationId
+            }
+            fun busy() = vm.uiState.value.let {
+                if (supplierSide) it.isSupplierPaymentSubmitting else it.isCustomerPaymentSubmitting
+            }
+            fun waitFor(condition: () -> Boolean) {
+                composeTestRule.waitUntil(7_000) {
+                    org.robolectric.shadows.ShadowLooper.idleMainLooper()
+                    condition()
+                }
+                composeTestRule.waitForIdle()
+            }
+            vm.navigateTo(directory)
+            open()
+            composeTestRule.setContent { com.example.SmallTraderApp(vm) }
+            val amount = composeTestRule.onNodeWithTag("${prefix}_amount_input")
+            val note = composeTestRule.onNodeWithTag("${prefix}_note_input")
+            val submit = composeTestRule.onNodeWithTag("confirm_${party}_payment_button")
+            amount.performScrollTo().performTextReplacement("80")
+            note.performScrollTo().performTextInput("one payment only")
+            val original = operation()
+            submit.assertIsEnabled().performClick()
+            waitFor { posts.get() == 1 && !busy() }
+            assertEquals(original, operation())
+            composeTestRule.onNodeWithText("Cancel").performClick()
+            composeTestRule.runOnIdle { vm.navigateTo(directory) }
+            composeTestRule.waitForIdle()
+            verify.set(true)
+            composeTestRule.onNodeWithTag("${party}_verify_pending").performClick()
+            waitFor { started.count == 0L }
+            fun saved() = if (supplierSide) vm.uiState.value.supplierFeedback?.en?.contains("Updated vendor") == true
+                else if (editCurrentCustomer) vm.uiState.value.lastCustomerPaymentMessageEn?.contains("Updated contact") == true
+                else vm.uiState.value.lastCustomerPaymentMessageEn?.contains("New customer") == true
+            if (saveDuringVerification) {
+                composeTestRule.runOnIdle {
+                    if (supplierSide) vm.saveSupplier(id, "Updated vendor", "", "")
+                    else if (editCurrentCustomer) vm.updateCustomer(id, "Updated contact", "", "", false, false, false, null)
+                    else vm.createCustomer("New customer", "", "")
+                }
+                if (finishSaveLast) waitFor { saveStarted.count == 0L }
+                else waitFor { saved() }
+            }
+            if (verifyWhileOpen) {
+                composeTestRule.runOnIdle { open() }
+                composeTestRule.waitForIdle()
+                amount.performScrollTo().assertTextContains("\u206680.00 ₪\u2069").assertIsNotEnabled()
+            }
+            if (leaveForDetail) {
+                composeTestRule.runOnIdle {
+                    if (supplierSide) vm.selectSupplierForDetail(supplier.copy(id = supplierB.value, nameEn = "Supplier B"))
+                    else vm.selectCustomerForDetail(customer.copy(id = customerB.value, nameEn = "Customer B"))
+                }
+                composeTestRule.waitForIdle()
+            }
+            gate.countDown()
+            if (laterDetail != null) {
+                waitFor { draftStarted.count == 0L }
+                composeTestRule.runOnIdle {
+                    if (supplierSide) vm.selectSupplierForDetail(supplier) else vm.selectCustomerForDetail(customer)
+                }
+                fun checkLatest() {
+                    val state = vm.uiState.value
+                    val hidden = laterDetail == LaterDetail.REDACTED
+                    if (supplierSide) {
+                        val selected = checkNotNull(state.selectedSupplierForDetail)
+                        assertEquals(id, selected.id)
+                        assertEquals(if (hidden) null else BigDecimal("187.25"), selected.balanceOwedExact)
+                        assertEquals(if (hidden) null else BigDecimal("7.25"), selected.advancesExact)
+                        if (!hidden) assertEquals(selected.netBalanceExact, state.suppliers.single().netBalanceExact)
+                    } else {
+                        val selected = checkNotNull(state.selectedCustomerForDetail)
+                        assertEquals(id, selected.id)
+                        assertEquals(if (hidden) null else BigDecimal("180.00"), selected.balanceExact)
+                        if (!hidden) assertEquals(selected.balanceExact, state.customers.single().balanceExact)
+                    }
+                }
+                waitFor {
+                    val state = vm.uiState.value
+                    if (supplierSide) state.selectedSupplierForDetail?.nameEn == "Latest" &&
+                        state.suppliers.singleOrNull()?.id == id
+                    else state.selectedCustomerForDetail?.nameEn == "Latest" && state.customers.singleOrNull()?.id == id
+                }
+                if (laterDetail == LaterDetail.REDACTED) {
+                    runBlocking {
+                        if (supplierSide) repository.refreshSuppliers().getOrThrow()
+                        else repository.refreshCustomers().getOrThrow()
+                    }
+                    waitFor { if (supplierSide) vm.uiState.value.suppliers.isEmpty() else vm.uiState.value.customers.isEmpty() }
+                }
+                checkLatest()
+                releaseDraft.countDown()
+                waitFor { !busy() && original != operation() }
+                checkLatest()
+                assertEquals(1, posts.get())
+                return
+            }
+            if (reopenDuringBalanceRead) {
+                waitFor { balanceStarted.count == 0L }
+                composeTestRule.runOnIdle { open() }
+                try {
+                    assertEquals(original, operation())
+                    assertTrue(busy())
+                    amount.performScrollTo().assertTextContains("\u206680.00 ₪\u2069").assertIsNotEnabled()
+                } finally {
+                    balanceGate.countDown()
+                }
+            }
+            waitFor { !busy() }
+            if (deny) assertEquals(original, operation()) else assertNotEquals(original, operation())
+            if (reopenDuringBalanceRead) {
+                val state = vm.uiState.value
+                assertNotNull(if (supplierSide) state.supplierPaymentCheck else state.customerPaymentCheck)
+                assertEquals(1, posts.get())
+                return
+            }
+            if (editCurrentSupplier) {
+                // A detail GET may seed the first page. Explicitly page away before the late PUT returns.
+                runBlocking { repository.refreshSuppliers().getOrThrow() }
+                assertTrue(repository.getSuppliers().none { it.id == id })
+                saveGate.countDown()
+                waitFor { saved() }
+                assertTrue(repository.getSuppliers().none { it.id == id })
+                val selected = checkNotNull(vm.uiState.value.selectedSupplierForDetail)
+                assertEquals(if (leaveForDetail) supplierB.value else id, selected.id)
+                if (!leaveForDetail) {
+                    assertEquals("Updated vendor", selected.nameEn)
+                    assertEquals(BigDecimal("235.00"), selected.balanceOwedExact)
+                    assertEquals(BigDecimal("15.00"), selected.advancesExact)
+                }
+                assertEquals(1, posts.get())
+                return
+            }
+            if (editCurrentCustomer) {
+                waitFor { repository.getCustomers().isEmpty() }
+                saveGate.countDown()
+                waitFor { saved() }
+                assertEquals("Updated contact", vm.uiState.value.selectedCustomerForDetail?.nameEn)
+            }
+            if (verifyWhileOpen) {
+                val state = vm.uiState.value
+                val due = if (supplierSide) state.selectedSupplierForDetail?.netBalanceExact
+                    else state.selectedCustomerForDetail?.balanceExact
+                when {
+                    unavailableDetail || !balanceIncluded -> assertNull(due)
+                    furtherPayment -> assertEquals(BigDecimal("180.00"), due)
+                    else -> assertEquals(BigDecimal("220.00"), due)
+                }
+                assertEquals(1, posts.get())
+                return
+            }
+            if (finishSaveLast) {
+                saveGate.countDown()
+                waitFor { saved() }
+            }
+            if (leaveForDetail) {
+                val banner = if (supplierSide) "supplier_detail_feedback_banner" else "customer_payment_feedback_banner"
+                composeTestRule.onNodeWithTag(banner).assertDoesNotExist()
+                composeTestRule.runOnIdle { vm.navigateTo(directory) }
+                composeTestRule.waitForIdle()
+            }
+            composeTestRule.onNodeWithTag("${party}_action_feedback_banner").assertExists()
+            if (retireDirectory) {
+                fun checkMessage() = vm.uiState.value.let {
+                    if (supplierSide) it.supplierPaymentCheck else it.customerPaymentCheck
+                }
+                assertNotNull(checkMessage())
+                revoked.set(true)
+                runBlocking {
+                    if (supplierSide) repository.refreshSuppliers() else repository.refreshCustomers()
+                }
+                waitFor {
+                    if (supplierSide) repository.supplierDirectoryAccess.value.denied
+                    else repository.customerDirectoryAccess.value.denied
+                }
+                assertNull(checkMessage())
+                composeTestRule.onNodeWithTag("${party}_action_feedback_banner").assertDoesNotExist()
+                assertEquals(1, posts.get())
+                return
+            }
+            if (saveDuringVerification) {
+                assertNotNull(if (supplierSide) vm.uiState.value.supplierPaymentCheck else vm.uiState.value.customerPaymentCheck)
+                assertTrue(saved())
+                val feedback = if (supplierSide) "Updated supplier Updated vendor" else "Added customer"
+                composeTestRule.onNodeWithText(feedback, substring = true).assertExists()
+                assertEquals(1, posts.get())
+                return
+            }
+            if (inspectFeedback) {
+                assertFalse(vm.uiState.value.isSupplierActionError)
+                assertNull(vm.uiState.value.supplierFeedback?.ar)
+                assertNull(vm.uiState.value.supplierFeedback?.en)
+            }
+            if (!deny) {
+                if (rejectOther) {
+                    val other = supplier.copy(id = supplierB.value, nameEn = "Supplier B")
+                    composeTestRule.runOnIdle { vm.openSupplierPayment(other) }
+                    composeTestRule.waitForIdle()
+                    amount.performScrollTo().performTextReplacement("44")
+                    val rejected = operation()
+                    submit.assertIsEnabled().performClick()
+                    waitFor { posts.get() == 2 && !busy() && rejected != operation() }
+                    amount.performScrollTo().assertTextContains("44")
+                    composeTestRule.onNodeWithText("Cancel").performClick()
+                    composeTestRule.runOnIdle { vm.navigateTo(directory) }
+                    composeTestRule.waitForIdle()
+                    composeTestRule.runOnIdle { vm.selectSupplierForDetail(supplier) }
+                    composeTestRule.waitForIdle()
+                    composeTestRule.onNodeWithTag("open_pay_supplier_dialog_button").performScrollTo().performClick()
+                } else {
+                    composeTestRule.runOnIdle { open() }
+                }
+                composeTestRule.waitForIdle()
+                amount.performScrollTo().assertTextContains("")
+                note.performScrollTo().assertTextContains("")
+                submit.assertIsNotEnabled()
+            }
+            assertEquals(if (rejectOther) 2 else 1, posts.get())
+        } finally {
+            gate.countDown()
+            balanceGate.countDown()
+            releaseDraft.countDown()
+            saveGate.countDown()
+            db.close()
+        }
+    }
+
+    @Test
+    fun customerReopenBetweenConfirmationAndBalanceKeepsOperation() =
+        verifyFromDirectory(supplierSide = false, balanceIncluded = true, reopenDuringBalanceRead = true)
+
+    @Test
+    fun supplierReopenBetweenConfirmationAndBalanceKeepsOperation() =
+        verifyFromDirectory(supplierSide = true, balanceIncluded = true, reopenDuringBalanceRead = true)
+
+    @Test
+    fun lateSupplierEditDoesNotClearAnOffPageVerificationOrItsAdvance() =
+        verifyFromDirectory(supplierSide = true, verifyWhileOpen = true, saveDuringVerification = true,
+            balanceIncluded = true, finishSaveLast = true, editCurrentSupplier = true)
+
+    @Test
+    fun lateSupplierEditDoesNotSelectThePreviousSupplier() =
+        verifyFromDirectory(supplierSide = true, leaveForDetail = true, saveDuringVerification = true,
+            balanceIncluded = true, finishSaveLast = true, editCurrentSupplier = true)
+
+    @Test
+    fun aLateCustomerEditCannotRestoreTheBalanceFromBeforeVerification() =
+        verifyFromDirectory(supplierSide = false, verifyWhileOpen = true, saveDuringVerification = true,
+            balanceIncluded = true, finishSaveLast = true, editCurrentCustomer = true)
+
+    @Test
+    fun aLateCustomerEditCannotInventABalanceOmittedByVerification() =
+        verifyFromDirectory(supplierSide = false, verifyWhileOpen = true, saveDuringVerification = true,
+            finishSaveLast = true, editCurrentCustomer = true)
+
+    @Test
+    fun verifyingAPriorReceiptUsesTodaysBalanceAfterAnotherCustomerCollection() =
+        verifyFromDirectory(supplierSide = false, verifyWhileOpen = true, balanceIncluded = true, furtherPayment = true)
+
+    @Test
+    fun verifyingAPriorSupplierPaymentUsesTheCurrentBalanceAndAdvances() =
+        verifyFromDirectory(supplierSide = true, verifyWhileOpen = true, balanceIncluded = true, furtherPayment = true)
+
+    @Test
+    fun aConfirmedHistoricalReceiptDoesNotAuthorizeACurrentBalanceAfterReadDenial() =
+        verifyFromDirectory(supplierSide = false, verifyWhileOpen = true, balanceIncluded = true, unavailableDetail = true)
+
+    @Test
+    fun verificationRefreshesAnOpenCustomerBalance() =
+        verifyFromDirectory(supplierSide = false, verifyWhileOpen = true, balanceIncluded = true)
+
+    @Test
+    fun verificationRefreshesAnOffPageSupplierBalance() =
+        verifyFromDirectory(supplierSide = true, verifyWhileOpen = true, balanceIncluded = true)
+
+    @Test
+    fun verificationWithoutAnAmountRetiresTheOldCustomerBalance() =
+        verifyFromDirectory(supplierSide = false, verifyWhileOpen = true)
+
+    @Test
+    fun verificationWithoutAnAmountRetiresTheOldSupplierBalance() =
+        verifyFromDirectory(supplierSide = true, verifyWhileOpen = true)
+
+    @Test
+    fun verificationSurvivesAContactSaveThatFinishesLast() =
+        verifyFromDirectory(supplierSide = true, saveDuringVerification = true, finishSaveLast = true)
+
+    @Test
+    fun verificationSurvivesACustomerCreationThatFinishesLast() =
+        verifyFromDirectory(supplierSide = false, saveDuringVerification = true, finishSaveLast = true)
+
+    @Test
+    fun verificationPreservesACustomerCreatedWhileTheCheckWasPending() =
+        verifyFromDirectory(supplierSide = false, saveDuringVerification = true)
+
+    @Test
+    fun verificationPreservesAContactSavedWhileTheCheckWasPending() =
+        verifyFromDirectory(supplierSide = true, saveDuringVerification = true)
+
+    @Test
+    fun verificationRetiresUnconfirmedSupplierFeedback() =
+        verifyFromDirectory(supplierSide = true, inspectFeedback = true)
+
+    @Test
+    fun untouchedFullBalanceFollowsRefreshButManualAmountDoesNot() {
+        var supplier by mutableStateOf(Supplier(supplierA.value, "مورد", "Supplier", balanceOwedExact = BigDecimal("120")))
+        composeTestRule.setContent {
+            SmallTraderTheme {
+                PaySupplierDialog(supplier, AppLanguage.EN, {}, onPaySupplier = { _, _, _ -> error("preview only") })
+            }
+        }
+        val field = composeTestRule.onNodeWithTag("supplier_pay_amount_input")
+        field.performScrollTo().assertTextContains("120.00")
+        composeTestRule.onNodeWithTag("supplier_pay_note_input").performScrollTo().performTextInput("review")
+        supplier = supplier.copy(balanceOwedExact = BigDecimal("20"))
+        field.performScrollTo().assertTextContains("20.00")
+        supplier = supplier.copy(balanceOwedExact = null)
+        field.assertTextContains("")
+        composeTestRule.onNodeWithTag("confirm_supplier_payment_button").assertIsNotEnabled()
+        supplier = supplier.copy(balanceOwedExact = BigDecimal("45"))
+        field.assertTextContains("45.00").performTextReplacement("16")
+        supplier = supplier.copy(balanceOwedExact = BigDecimal("10"))
+        field.assertTextContains("16")
+        composeTestRule.onNodeWithTag("supplier_pay_note_input").performScrollTo().assertTextContains("review")
+    }
+
+    @Test
+    fun quickPayUsesTheSelectedSearchResultWhileTheDirectoryStillHasAnOlderAmount() =
+        quickPayAfterRead(QuickPayRead.SEARCH)
+
+    @Test
+    fun quickPayStaleTapUsesTheRefreshedPayableWhenDetailFails() =
+        quickPayAfterRead(QuickPayRead.REFRESH)
+
+    @Test
+    fun quickPayStaleTapCannotRestoreARedactedPayable() =
+        quickPayAfterRead(QuickPayRead.REDACTED)
+
+    @Test
+    fun quickPayStaleTapCannotOpenADeniedSupplier() =
+        quickPayAfterRead(QuickPayRead.DENIED)
+
+    private enum class QuickPayRead { SEARCH, REFRESH, REDACTED, DENIED }
+
+    private fun quickPayAfterRead(read: QuickPayRead) {
+        val id = supplierA.value
+        var details = 0
+        var refreshed = false
+        val transport = object : ReadClientTransport {
+            override fun execute(request: TransportRequest): TransportResponse {
+                if (request.path.endsWith("/suppliers/$id")) {
+                    details++
+                    return TransportResponse(503, body = "{}")
+                }
+                if (!request.path.endsWith("/suppliers")) return TransportResponse(404, body = "{}")
+                if (refreshed && read == QuickPayRead.DENIED) return TransportResponse(403, body =
+                    """{"error":{"code":"FORBIDDEN","message":"Denied"}}""")
+                val fields = when {
+                    refreshed && read == QuickPayRead.REDACTED -> """"balance_owed":null,"advances":null"""
+                    refreshed || request.queryParams["search"] == "Supplier" -> """"balance_owed":"20.00","advances":"0.00""""
+                    else -> """"balance_owed":"120.00","advances":"0.00""""
+                }
+                return TransportResponse(200, body =
+                    """{"company_id":"${companyA.value}","has_more":false,"suppliers":[{"id":"$id","name":"Supplier","currency":"ILS",$fields}]}""")
+            }
+        }
+        val repo = ProductionTraderRepository.forTesting(
+            apiClient = MobileMerchantApiClient(transport, baseOrigin) { validToken },
+            companyId = companyA, actorId = actorA, deviceId = deviceA,
+            permissions = ownerSession.permissions.orEmpty(), authScopeProvider = { validScope },
+            ioDispatcher = Dispatchers.Unconfined
+        )
+        val vm = TraderViewModel(repo)
+        try {
+            composeTestRule.setContent { com.example.SmallTraderApp(vm) }
+            composeTestRule.runOnIdle { vm.openMerchantAction(com.example.ui.navigation.MerchantAction.PAY) }
+            val option = composeTestRule.onNodeWithTag("quick_party_option_$id")
+            option.assertIsDisplayed()
+            val captured = vm.uiState.value.suppliers.single()
+            assertEquals(BigDecimal("120.00"), captured.netBalanceExact)
+            if (read == QuickPayRead.SEARCH) {
+                composeTestRule.onNodeWithTag("quick_party_search_input").performTextInput("Supplier")
+                composeTestRule.waitUntil(5_000) {
+                    org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(300, TimeUnit.MILLISECONDS)
+                    vm.uiState.value.supplierSearchResults != null
+                }
+                val hit = requireNotNull(vm.uiState.value.supplierSearchResults).single()
+                assertEquals(BigDecimal("20.00"), hit.netBalanceExact)
+                assertEquals(hit, repo.getSuppliers().single())
+                option.performClick()
+            } else {
+                refreshed = true
+                val result = runBlocking { repo.refreshSuppliers() }
+                composeTestRule.waitForIdle()
+                if (read == QuickPayRead.DENIED) {
+                    assertTrue(result.isFailure)
+                    assertTrue(repo.supplierDirectoryAccess.value.denied)
+                    composeTestRule.runOnIdle { vm.openSupplierPayment(captured) }
+                    assertNull(vm.uiState.value.selectedSupplierForDetail)
+                    assertEquals(0, details)
+                    composeTestRule.onNodeWithTag("supplier_pay_amount_input").assertDoesNotExist()
+                    return
+                }
+                result.getOrThrow()
+                val current = repo.getSuppliers().single()
+                assertEquals(current, vm.uiState.value.suppliers.single())
+                assertEquals(0L, repo.supplierDirectoryAccess.value.revision)
+                assertNull(vm.uiState.value.supplierSearchResults)
+                assertNull(vm.uiState.value.selectedSupplierForDetail)
+                assertEquals(if (read == QuickPayRead.REDACTED) null else BigDecimal("20.00"), current.netBalanceExact)
+                // Reproduce the old row callback after both directory observers have caught up.
+                composeTestRule.runOnIdle { vm.openSupplierPayment(captured) }
+            }
+            composeTestRule.waitForIdle()
+            assertEquals(1, details)
+            val selected = requireNotNull(vm.uiState.value.selectedSupplierForDetail)
+            assertEquals(id, selected.id)
+            val field = composeTestRule.onNodeWithTag("supplier_pay_amount_input").performScrollTo()
+            if (read == QuickPayRead.REDACTED) {
+                assertNull(selected.balanceOwedExact)
+                assertNull(selected.advancesExact)
+                field.assertTextContains("")
+                composeTestRule.onNodeWithTag("confirm_supplier_payment_button").assertIsNotEnabled()
+            } else {
+                assertEquals(BigDecimal("20.00"), selected.netBalanceExact)
+                field.assertTextContains("20.00")
+            }
+        } finally {
+            vm.viewModelScope.cancel()
+            repo.close()
+        }
+    }
+
+    @Test
+    fun delayedStatementCannotReplaceTheAmountInTheAppCollectionDialog() {
+        server!!.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest) = MockResponse().setResponseCode(404).setBody("{}")
+        }
+        val db = OutboxDatabase.buildDatabase(context, dbFile.absolutePath, allowMainThreadQueries = true)
+        try {
+            val repo = newRepo(RoomMerchantCommandStore(db, cryptoEngine))
+            val vm = TraderViewModel(repo)
+            val party = Customer(customerA.value, "زبون", "Customer", balanceExact = BigDecimal("300"))
+            vm.openPaymentCollectionForCustomer(party)
+            composeTestRule.setContent { com.example.SmallTraderApp(vm) }
+            val amount = composeTestRule.onNodeWithTag("payment_amount_input")
+            amount.performScrollTo().performTextReplacement("80")
+            val field = ProductionTraderRepository::class.java.getDeclaredField("_customerTransactionsFlow")
+            field.isAccessible = true
+            @Suppress("UNCHECKED_CAST")
+            val history = field.get(repo) as kotlinx.coroutines.flow.MutableStateFlow<List<CustomerTransaction>>
+            history.value = listOf(CustomerTransaction("txn", party.id, "2026-11-01", "فاتورة", "Invoice",
+                debitExact = BigDecimal("300"), creditExact = BigDecimal.ZERO, runningBalanceExact = BigDecimal("300"), note = ""))
+            composeTestRule.waitUntil(5_000) {
+                org.robolectric.shadows.ShadowLooper.idleMainLooper()
+                vm.uiState.value.customerTransactions.isNotEmpty()
+            }
+            composeTestRule.waitForIdle()
+            amount.assertTextContains("80")
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun supplierCreditIsIncludedInTheResultOfAnAdditionalPayment() {
+        var supplier by mutableStateOf(Supplier(supplierA.value, "مورد", "Supplier",
+            balanceOwedExact = BigDecimal.ZERO, advancesExact = BigDecimal("50.00")))
+        composeTestRule.setContent {
+            SmallTraderTheme {
+                PaySupplierDialog(supplier, AppLanguage.EN, {}, onPaySupplier = { _, _, _ -> error("preview only") })
+            }
+        }
+        composeTestRule.onNodeWithTag("supplier_pay_amount_input").performScrollTo().performTextReplacement("20")
+        val banner = composeTestRule.onNodeWithTag("supplier_payment_projected_balance_banner")
+        banner.performScrollTo().assertTextContains("70.00 ₪", substring = true)
+        supplier = supplier.copy(balanceOwedExact = BigDecimal("-50.00"))
+        banner.assertTextContains("70.00 ₪", substring = true)
+        supplier = supplier.copy(balanceOwedExact = null, advancesExact = null)
+        banner.assertDoesNotExist()
+        supplier = supplier.copy(balanceOwedExact = BigDecimal("50.00"))
+        banner.assertTextContains("30.00 ₪", substring = true)
+    }
+
+    @Test
+    fun pendingPaymentCanRetryExactLegacyValuesWithoutConvertingThemIntoNewCashInput() {
+        val draft = StrictJsonParser.parseObject(
+            """{"customer_id":"${customerA.value}","amount":"1.234000","currency":"JOD","allocations":[{"target_type":"invoice","target_id":"A1","amount":"0.234567"}]}"""
+        )
+        var submitted = false
+        composeTestRule.setContent {
+            SmallTraderTheme {
+                CustomerPaymentCollectionDialog(
+                    Customer(customerA.value, "زبون", "Customer"), AppLanguage.EN, {},
+                    onConfirmPaymentExactWithResult = { _, total, _, key, links, _ ->
+                        assertTrue(total.compareTo(BigDecimal("1.234")) == 0)
+                        assertTrue(links.single().amountExact.compareTo(BigDecimal("0.234567")) == 0)
+                        assertEquals("legacy-jod", key)
+                        submitted = true
+                    }, isRecovering = true, initialDraft = draft, operationId = "legacy-jod", currency = "JOD", minorUnits = 3
+                )
+            }
+        }
+        composeTestRule.onNodeWithTag("payment_amount_input").assertIsNotEnabled()
+            .assertTextContains("\u20661.23 JOD\u2069 (exactly \u20661.234 JOD\u2069)")
+        composeTestRule.onNodeWithTag("confirm_customer_payment_button")
+            .assertTextContains("1.23 JOD", substring = true).assertTextContains("exactly \u20661.234 JOD\u2069", substring = true).assertTextContains("Retry", substring = true)
+            .assertIsEnabled().performClick()
+        assertTrue(submitted)
+    }
+
+    @Test
     fun composeDialogs_recoveryLocksFieldsKeepRetryEnabled_blocksOtherParty_andGuardsDoubleSubmit() {
         val recoveryDraft = StrictJsonObject(
             mapOf(
@@ -814,7 +2006,8 @@ class PaymentOperationDurabilityAndRecoveryTest {
         composeTestRule.onNodeWithTag("customer_pay_recovery_banner").assertIsDisplayed()
         composeTestRule.onNodeWithTag("payment_amount_input").assertIsNotEnabled()
         composeTestRule.onNodeWithTag("payment_note_input").assertIsNotEnabled()
-        composeTestRule.onNodeWithTag("confirm_customer_payment_button").assertIsEnabled()
+        composeTestRule.onNodeWithTag("confirm_customer_payment_button")
+            .assertIsEnabled().assertTextContains("Retry", substring = true).assertTextContains("175.00 ₪", substring = true)
 
         // Rapid double click during in-flight callback must only dispatch ONCE
         composeTestRule.onNodeWithTag("confirm_customer_payment_button").performClick()
@@ -926,7 +2119,7 @@ class PaymentOperationDurabilityAndRecoveryTest {
                         postEntered.countDown()
                         releasePost.await(3, TimeUnit.SECONDS)
                         return MockResponse().setResponseCode(201).setHeader("Content-Type", "application/json")
-                            .setBody("""{"id":"01JCVPAYSUPCONCURRENT001","supplier_id":"${supplierA.value}","amount":"95.00","posted_at":"2026-11-27","balance_owed":"105.00"}""")
+                            .setBody("""{"id":"01JCVPAYSUPCONCURRENT001","supplier_id":"${supplierA.value}","currency":"ILS","amount":"95.00","posted_at":"2026-11-27","balance_owed":"105.00"}""")
                     }
                     return MockResponse().setResponseCode(200).setBody("{}")
                 }
@@ -982,7 +2175,7 @@ class PaymentOperationDurabilityAndRecoveryTest {
                         } else if (committed) {
                             MockResponse().setResponseCode(200).setHeader("Content-Type", "application/json")
                                 .setBody(
-                                    """{"status":"FOUND","company_id":"${companyA.value}","idempotency_key":"${keys.first()}","response_snapshot":{"id":"01JCVPAYUIVERT000001","customer_id":"${customerA.value}","amount":"120.00","posted_at":"2026-11-27","balance":"80.00"}}"""
+                                    """{"status":"FOUND","command_type":"customer_payment","company_id":"${companyA.value}","idempotency_key":"${keys.first()}","response_snapshot":{"id":"01JCVPAYUIVERT000001","customer_id":"${customerA.value}","currency":"ILS","amount":"120.00","posted_at":"2026-11-27","balance":"80.00"}}"""
                                 )
                         } else {
                             MockResponse().setResponseCode(404).setBody("{}")
@@ -1129,7 +2322,7 @@ class PaymentOperationDurabilityAndRecoveryTest {
                             } else {
                                 MockResponse().setResponseCode(200)
                                     .setHeader("Content-Type", "application/json")
-                                    .setBody("""{"status":"FOUND","company_id":"${companyA.value}","idempotency_key":"$keyParam","response_snapshot":{"id":"01JCVPAYHTML403RECOV01","customer_id":"${customerA.value}","amount":"40.00","posted_at":"2026-11-27","balance":"60.00"}}""")
+                                    .setBody("""{"status":"FOUND","command_type":"customer_payment","company_id":"${companyA.value}","idempotency_key":"$keyParam","response_snapshot":{"id":"01JCVPAYHTML403RECOV01","customer_id":"${customerA.value}","currency":"ILS","amount":"40.00","posted_at":"2026-11-27","balance":"60.00"}}""")
                             }
                         } else {
                             supStatusCount.incrementAndGet()
@@ -1137,9 +2330,13 @@ class PaymentOperationDurabilityAndRecoveryTest {
                                 MockResponse().setResponseCode(503)
                                     .setBody("""{"error":{"code":"TEMPORARY_UNAVAILABLE","message":"Retry"}}""")
                             } else {
+                                val second = supStatusMode == "found-second"
+                                val receiptId = if (second) "01JCVSUPPAYUNSTRUCT02" else "01JCVSUPPAYUNSTRUCT01"
+                                val paid = if (second) "15.00" else "55.00"
+                                val remaining = if (second) "10.00" else "25.00"
                                 MockResponse().setResponseCode(200)
                                     .setHeader("Content-Type", "application/json")
-                                    .setBody("""{"status":"FOUND","company_id":"${companyA.value}","idempotency_key":"$keyParam","response_snapshot":{"id":"01JCVSUPPAYUNSTRUCT01","supplier_id":"${supplierA.value}","amount":"55.00","posted_at":"2026-11-27","balance_owed":"25.00"}}""")
+                                    .setBody("""{"status":"FOUND","command_type":"supplier_payment","company_id":"${companyA.value}","idempotency_key":"$keyParam","response_snapshot":{"id":"$receiptId","supplier_id":"${supplierA.value}","currency":"ILS","amount":"$paid","posted_at":"2026-11-27","balance_owed":"$remaining"}}""")
                             }
                         }
                     }
@@ -1206,6 +2403,10 @@ class PaymentOperationDurabilityAndRecoveryTest {
             assertEquals(CommandStatus.UNKNOWN_ACK, store.findCommand(companyA.value, actorA.value, deviceA.value, "suppay-$supOp2")?.status)
 
             supStatusMode = "found"
+            // The prior receipt is for 55, not this 15 payment. It cannot settle this operation.
+            assertTrue(repo.recordSupplierPayment(supplierA.value, BigDecimal("15.00"), "WAF 422", ownerSession, supOp2, cashAccountA.value, "2026-11-27").isFailure)
+            assertEquals(supOp2, repo.getDraftOperationId("supplier_payment"))
+            supStatusMode = "found-second"
             assertTrue(repo.recordSupplierPayment(supplierA.value, BigDecimal("15.00"), "WAF 422", ownerSession, supOp2, cashAccountA.value, "2026-11-27").isSuccess)
             assertNotEquals(supOp2, repo.getDraftOperationId("supplier_payment"))
 
@@ -1394,14 +2595,14 @@ class PaymentOperationDurabilityAndRecoveryTest {
                         request.getHeader("Idempotency-Key")?.let { custPostKeys.add(it) }
                         custPostBodies.add(request.body.readUtf8())
                         MockResponse().setResponseCode(201).setHeader("Content-Type", "application/json")
-                            .setBody("""{"id":"01JCVPAYPENDINGCUST01","customer_id":"${customerA.value}","amount":"50.00","posted_at":"2026-11-27","balance":"70.00"}""")
+                            .setBody("""{"id":"01JCVPAYPENDINGCUST01","customer_id":"${customerA.value}","currency":"ILS","amount":"50.00","posted_at":"2026-11-27","balance":"70.00"}""")
                     }
                     request.method == "POST" && path.endsWith("/suppliers/${supplierA.value}/payments") -> {
                         supPostCalls.incrementAndGet()
                         request.getHeader("Idempotency-Key")?.let { supPostKeys.add(it) }
                         supPostBodies.add(request.body.readUtf8())
                         MockResponse().setResponseCode(201).setHeader("Content-Type", "application/json")
-                            .setBody("""{"id":"01JCVPAYPENDINGSUPP01","supplier_id":"${supplierA.value}","amount":"75.00","posted_at":"2026-11-27","balance_owed":"125.00"}""")
+                            .setBody("""{"id":"01JCVPAYPENDINGSUPP01","supplier_id":"${supplierA.value}","currency":"ILS","amount":"75.00","posted_at":"2026-11-27","balance_owed":"125.00"}""")
                     }
                     else -> MockResponse().setResponseCode(200).setBody("{}")
                 }
@@ -1568,7 +2769,7 @@ class PaymentOperationDurabilityAndRecoveryTest {
                     request.method == "POST" && path.endsWith("/customers/${customerA.value}/payments") -> {
                         postCalls.incrementAndGet()
                         MockResponse().setResponseCode(201).setHeader("Content-Type", "application/json")
-                            .setBody("""{"id":"01JCVTWODBCONN0001","customer_id":"${customerA.value}","amount":"60.00","posted_at":"2026-11-27","balance":"40.00"}""")
+                            .setBody("""{"id":"01JCVTWODBCONN0001","customer_id":"${customerA.value}","currency":"ILS","amount":"60.00","posted_at":"2026-11-27","balance":"40.00"}""")
                     }
                     request.method == "GET" && path.contains("/receipts/status") ->
                         MockResponse().setResponseCode(404).setHeader("Content-Type", "application/json")

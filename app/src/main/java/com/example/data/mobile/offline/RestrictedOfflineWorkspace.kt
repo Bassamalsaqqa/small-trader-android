@@ -14,10 +14,24 @@ import kotlinx.coroutines.withContext
 internal class RestrictedOfflineWorkspace private constructor(
     private val repository: ProductionTraderRepository,
     private val validate: () -> Unit,
+    private val onlineHold: () -> Boolean,
     val lease: com.example.data.mobile.contract.v2.OfflineSaleLease
 ) : AutoCloseable {
     val products = repository.productsFlow
     fun checkValid() = validate()
+
+    // Do not decrypt or expose an online sale in this restricted workspace.
+    suspend fun needsPaymentCheck(): Boolean = withContext(Dispatchers.IO) {
+        validate()
+        onlineHold()
+    }
+    suspend fun tenderLease(): ProductionTraderRepository.TenderLease? {
+        if (needsPaymentCheck()) return null
+        val tender = repository.tenderLease() ?: return null
+        if (tender.lease != lease || needsPaymentCheck()) return null
+        return tender
+    }
+
     suspend fun capture(invoice: InvoiceRecord): Result<InvoiceRecord> = repository.recordOfflineSale(invoice)
     suspend fun pending() = repository.offlineQueueSummary()
     override fun close() = repository.close()
@@ -66,7 +80,11 @@ internal class RestrictedOfflineWorkspace private constructor(
                     autoRefresh = false, onClose = { db.close() })
                 repository.isOfflineSalesCapabilityEnabled = true
                 repository.isNetworkOffline = true
-                RestrictedOfflineWorkspace(repository, validate, lease)
+                RestrictedOfflineWorkspace(repository, validate, {
+                    db.outboxDao().oldestHeldOnlineSaleId(
+                        lease.companyId.value, lease.actorId.value, lease.deviceId.value
+                    ) != null
+                }, lease)
             } catch (_: Exception) { db.close(); null }
         }
     }

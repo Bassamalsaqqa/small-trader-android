@@ -132,7 +132,8 @@ interface OutboxRepository {
         deviceId: ClientUuid,
         batchSize: Int = 10,
         leaseDurationMillis: Long = 30_000L,
-        onlyEventId: ClientUuid? = null
+        onlyEventId: ClientUuid? = null,
+        offlineOnly: Boolean = false
     ): ClaimedBatch
 
     /**
@@ -837,6 +838,11 @@ class OutboxRepositoryImpl(
                 // New event insertion.
                 // Check if queue is locked due to auth denial:
                 val isLocked = database.outboxDao().isScopeLocked(companyIdStr, actorIdStr, deviceIdStr)
+                // Online checkout cannot start under a durable lock, even with no held rows.
+                // Preserve duplicate reads above and the storage-only offline capture policy.
+                if (isLocked && deviceLeaseIdStr == null) {
+                    return@runInTransaction CaptureResult.ScopeRejected(clientEventIdStr, "Sale queue locked")
+                }
                 val initialStatus = if (isLocked) {
                     OutboxStatus.AUTH_BLOCKED.wireValue
                 } else {
@@ -888,7 +894,8 @@ class OutboxRepositoryImpl(
         deviceId: ClientUuid,
         batchSize: Int,
         leaseDurationMillis: Long,
-        onlyEventId: ClientUuid?
+        onlyEventId: ClientUuid?,
+        offlineOnly: Boolean
     ): ClaimedBatch {
         require(batchSize in 1..OutboxRepository.MAX_BATCH_SIZE) {
             "batchSize must be between 1 and ${OutboxRepository.MAX_BATCH_SIZE} (was $batchSize)"
@@ -916,7 +923,8 @@ class OutboxRepositoryImpl(
                 deviceId = deviceId.value,
                 nowMillis = now,
                 limit = batchSize,
-                onlyEventId = onlyEventId?.value
+                onlyEventId = onlyEventId?.value,
+                offlineOnly = offlineOnly
             )
 
             val claimedRecords = mutableListOf<OutboxRecord>()
@@ -1385,13 +1393,21 @@ class OutboxRepositoryImpl(
         val state = record.deliveryState
         if (record.status == OutboxStatus.REJECTED || record.status == OutboxStatus.REJECTION_ACKNOWLEDGED) return@runInTransaction claimToken == null
         if (state.invoiceUlid != null || state.paymentUlid != null || state.serverUlid != null || state.serverAcknowledgedAt != null) return@runInTransaction false
+        val now = clock()
         if (claimToken != null) {
             if (record.status != OutboxStatus.IN_FLIGHT || state.claimToken != claimToken ||
-                (state.claimExpiresAt ?: 0L) <= clock()) return@runInTransaction false
-        } else if (record.status !in setOf(OutboxStatus.PENDING, OutboxStatus.UNKNOWN_ACK, OutboxStatus.CONFLICT)) return@runInTransaction false
+                (state.claimExpiresAt ?: 0L) <= now) return@runInTransaction false
+        } else if (record.status == OutboxStatus.IN_FLIGHT) {
+            // A status check after process death may retire an expired online claim.
+            // It cannot take ownership from a live sender, or post the sale again.
+            val expiry = state.claimExpiresAt ?: return@runInTransaction false
+            if (state.claimToken == null || expiry > now) return@runInTransaction false
+        } else if (record.status !in setOf(OutboxStatus.PENDING, OutboxStatus.UNKNOWN_ACK, OutboxStatus.CONFLICT)) {
+            return@runInTransaction false
+        }
         database.openHelper.writableDatabase.execSQL(
             "UPDATE outbox_delivery_states SET status='rejected', claim_token=NULL, claim_expires_at=NULL, error_message='ONLINE_SALE_REJECTED', updated_at=? WHERE company_id=? AND actor_id=? AND device_id=? AND client_event_id=?",
-            arrayOf<Any>(clock(), companyId.value, actorId.value, deviceId.value, receipt.clientEventId.value))
+            arrayOf<Any>(now, companyId.value, actorId.value, deviceId.value, receipt.clientEventId.value))
         true
     }
 
@@ -1553,6 +1569,12 @@ class OutboxRepositoryImpl(
             require(!requireLeaseAuthorization || leaseAuthority?.invoke(lease, event) == true) { "Offline lease authority changed during capture" }
             return@runInTransaction duplicate
         }
+        // A disconnected restart cannot clear an unanswered online checkout.
+        // Check inside the same transaction as numbering. A duplicate above
+        // remains readable without spending any more of the lease.
+        check(database.outboxDao().oldestHeldOnlineSaleId(
+            lease.companyId.value, lease.actorId.value, lease.deviceId.value
+        ) == null) { "Check the previous online payment before starting a new sale" }
         val (count, total) = getPendingOfflineSalesBudget(lease.companyId, lease.actorId, lease.deviceId, lease.leaseId)
         // Local immutable history includes confirmed and rejected cash. Sync never replenishes it.
         require(lease.postedSalesCount.toLong() + count + 1 <= lease.maxOfflineSalesCount) { "Offline sale count exhausted" }

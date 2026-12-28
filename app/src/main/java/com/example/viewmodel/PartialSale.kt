@@ -16,7 +16,8 @@ data class PartialSaleReview(
 )
 
 internal val TraderUiState.hasPartialTender: Boolean
-    get() = !currentSession.isDemoSession && !isNetworkOffline && !isCashCollectionUnrepresentable &&
+    get() = !currentSession.isDemoSession && !isNetworkOffline && currentSession.canReadCustomers() &&
+        saleBlock(paid = true) == null && cashTotalFitsEntry && !hasInvalidTender &&
         cashTenderedExact.signum() > 0 && remainingUnpaidExact.signum() > 0
 
 internal val TraderUiState.partialExceedsLimit: Boolean
@@ -31,7 +32,7 @@ internal fun TraderUiState.partialSaleReview(): PartialSaleReview? {
     if (!hasPartialTender || customer.isWalkIn || !ServerUlid.isValid(customer.id) || !customer.isDetailLoaded ||
         isCreditSaleBlockedByUnknownBalance || partialExceedsLimit || hasRecoveryScopeMismatch ||
         hasInsufficientBasketStock || hasUnresolvedSaleTax || hasUnsupportedProductionDiscount ||
-        isSubmittingSale || isActionBusy || isPaymentUnverifiedHold || isResumingDraft
+        isSubmittingSale || isActionBusy || isPaymentUnverifiedHold || isSaleQueueLocked || isResumingDraft
     ) return null
     return PartialSaleReview(currentSaleClientEventId, customer, basket, businessInfo.defaultCurrency,
         cashTenderedExact, remainingUnpaidExact)

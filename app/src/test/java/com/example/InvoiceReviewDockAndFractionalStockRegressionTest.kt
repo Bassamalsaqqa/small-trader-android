@@ -54,6 +54,51 @@ class InvoiceReviewDockAndFractionalStockRegressionTest {
         TraderViewModel::class.java.getDeclaredField("_uiState").apply { isAccessible = true }
             .get(vm) as MutableStateFlow<TraderUiState>
 
+    @Test
+    fun catalogDecrementRequiresOneCompatibleLineButLineEditsRemainAvailable() {
+        val kg = sumacKgProduct()
+        val pc = kg.copy(unitAr = "قطعة", unitEn = "pc")
+        val identified = kg.copy(productUnitId = "kg")
+        val vm = TraderViewModel(OfflineDemoTraderRepository())
+        val flow = stateFlow(vm)
+        fun blocked(catalog: Product, vararg lines: BasketItem) {
+            flow.value = flow.value.copy(products = listOf(catalog), basket = lines.toList())
+            vm.decrementProductInBasket(catalog.id)
+            assertEquals(lines.toList(), flow.value.basket)
+        }
+        blocked(kg, BasketItem(kg, 2), BasketItem(pc, 3))
+        blocked(kg, BasketItem(pc, 3))
+        blocked(identified, BasketItem(kg, 2))
+        blocked(identified, BasketItem(identified.copy(productUnitId = "box"), 2))
+        blocked(identified, BasketItem(identified.copy(conversionToBaseExact = BigDecimal("6")), 2))
+        val regular = BasketItem(identified, 2)
+        val tier = BasketItem(identified, BigDecimal("7"), unitPriceExact = BigDecimal("35.00"))
+        blocked(identified, regular, tier)
+        vm.decrementBasketLine(tier.lineId)
+        assertEquals(listOf(regular, tier.copy(quantity = BigDecimal("6"))), flow.value.basket)
+
+        flow.value = flow.value.copy(products = listOf(kg), basket = listOf(BasketItem(kg, 2)))
+        vm.decrementProductInBasket(kg.id)
+        assertEquals(BigDecimal.ONE, flow.value.basket.single().quantity)
+    }
+
+    @Test
+    fun scanDoesNotAnnounceAnUnchangedDuplicateLineQuantity() {
+        val product = sumacKgProduct(stock = BigDecimal("20")).copy(productUnitId = "kg")
+        val vm = TraderViewModel(OfflineDemoTraderRepository(initialProducts = listOf(product)))
+        val flow = stateFlow(vm)
+        val other = BasketItem(product, 7)
+        flow.value = flow.value.copy(basket = listOf(BasketItem(product, 2), other))
+        vm.simulateBarcodeScan(product)
+        val after = flow.value
+        assertEquals(BigDecimal("3"), after.basket.first().quantity)
+        assertEquals(other, after.basket.last())
+        assertEquals(1, after.scanCountSession)
+        assertFalse(after.isBannerError)
+        assertFalse(requireNotNull(after.lastScannedBannerAr).contains("×"))
+        assertFalse(requireNotNull(after.lastScannedBannerEn).contains("×"))
+    }
+
     private fun setupScreen(vm: TraderViewModel) {
         composeTestRule.setContent {
             val st by vm.uiState.collectAsState()
@@ -162,7 +207,7 @@ class InvoiceReviewDockAndFractionalStockRegressionTest {
         // AR (RTL) at 393dp: full stock deduction number preserved, separated from bounded customer text with accessible full name
         composeTestRule.onNodeWithTag("dock_stock_impact_text", useUnmergedTree = true)
             .assertIsDisplayed()
-            .assertTextContains("0.75", substring = true)
+            .assertTextContains("0.75 كغم", substring = true)
         val arStockLayout = assertNoVisualOverflow("dock_stock_impact_text")
         assertEquals(1, arStockLayout.lineCount)
 
@@ -185,7 +230,7 @@ class InvoiceReviewDockAndFractionalStockRegressionTest {
 
         composeTestRule.onNodeWithTag("dock_stock_impact_text", useUnmergedTree = true)
             .assertIsDisplayed()
-            .assertTextContains("-0.75", substring = true)
+            .assertTextContains("-0.75 KG", substring = true)
         val enStockLayout = assertNoVisualOverflow("dock_stock_impact_text")
         assertEquals(1, enStockLayout.lineCount)
 
@@ -223,7 +268,7 @@ class InvoiceReviewDockAndFractionalStockRegressionTest {
         // AR (RTL) at 320dp: stacks cleanly with zero truncation of stock number and full accessible customer name
         composeTestRule.onNodeWithTag("dock_stock_impact_text", useUnmergedTree = true)
             .assertIsDisplayed()
-            .assertTextContains("0.75", substring = true)
+            .assertTextContains("0.75 كغم", substring = true)
         assertNoVisualOverflow("dock_stock_impact_text")
 
         val arAccountNode = composeTestRule.onNodeWithTag("dock_account_impact_text", useUnmergedTree = true)
@@ -245,7 +290,7 @@ class InvoiceReviewDockAndFractionalStockRegressionTest {
 
         composeTestRule.onNodeWithTag("dock_stock_impact_text", useUnmergedTree = true)
             .assertIsDisplayed()
-            .assertTextContains("-0.75", substring = true)
+            .assertTextContains("-0.75 KG", substring = true)
         assertNoVisualOverflow("dock_stock_impact_text")
 
         val enAccountNode = composeTestRule.onNodeWithTag("dock_account_impact_text", useUnmergedTree = true)

@@ -20,6 +20,8 @@ import com.example.model.Supplier
 import com.example.model.SupplierPayment
 import com.example.model.UserSession
 import com.example.model.WesternFormatters
+import com.example.data.mobile.merchantread.LiveShiftSummary
+import com.example.data.mobile.merchantread.MerchantReadAdapter
 import com.example.data.mobile.merchantread.ShiftCloseResponse
 import com.example.data.mobile.contract.ServerUlid
 import com.example.data.mobile.merchantread.CustomerStatementResponse
@@ -37,6 +39,32 @@ import kotlinx.coroutines.flow.asStateFlow
 import java.math.BigDecimal
 import java.math.RoundingMode
 import java.util.UUID
+
+// Match Laravel Str::trim by code point, including supplementary invisible characters.
+// Interior formatting marks are part of the original notes and must remain unchanged.
+internal fun cashCountNotes(value: String?): String? {
+    if (value == null) return null
+    fun edge(code: Int) = when (code) {
+        0x0000, in 0x0009..0x000D, 0x0020, 0x0085, 0x00A0, 0x00AD, 0x034F, 0x061C,
+        in 0x115F..0x1160, 0x1680, in 0x17B4..0x17B5, 0x180E, in 0x2000..0x200F,
+        in 0x2028..0x2029, 0x202F, in 0x205F..0x2065, in 0x206A..0x206F, 0x2800,
+        0x3000, 0x3164, 0xFEFF, 0xFFA0, 0x1D159, in 0x1D173..0x1D17A, 0xE0020 -> true
+        else -> false
+    }
+    var start = 0
+    var end = value.length
+    while (start < end) {
+        val code = value.codePointAt(start)
+        if (!edge(code)) break
+        start += Character.charCount(code)
+    }
+    while (end > start) {
+        val code = value.codePointBefore(end)
+        if (!edge(code)) break
+        end -= Character.charCount(code)
+    }
+    return if (start == end) null else value.substring(start, end)
+}
 
 /**
  * Bounded domain repository contract for Small Trader (التاجر الصغير).
@@ -138,11 +166,10 @@ interface TraderRepository {
         limit: Int = 50,
         cursor: String? = null
     ): Result<SettlementTargetsResponse> = Result.failure(UnsupportedOperationException("getCustomerSettlementTargets not implemented"))
-    suspend fun createCustomer(name: String, phone: String, address: String, creditLimitIls: Double = 1000.0, operationId: String = ""): Result<Customer>
-    suspend fun createCustomer(name: String, phone: String, address: String, creditLimitIls: Double = 1000.0): Result<Customer> =
+    suspend fun createCustomer(name: String, phone: String, address: String, creditLimitIls: Double, operationId: String): Result<Customer>
+    suspend fun createCustomer(name: String, phone: String, address: String, creditLimitIls: Double): Result<Customer> =
         createCustomer(name, phone, address, creditLimitIls, "")
-    suspend fun createCustomer(name: String, phone: String, address: String, operationId: String): Result<Customer> =
-        createCustomer(name, phone, address, 1000.0, operationId)
+    suspend fun createCustomer(name: String, phone: String, address: String, operationId: String = ""): Result<Customer>
     suspend fun updateCustomer(
         customerId: String,
         name: String,
@@ -154,17 +181,11 @@ interface TraderRepository {
         updateCreditLimit: Boolean = false
     ): Result<Customer>
     suspend fun updateCustomer(customerId: String, name: String, phone: String, address: String, creditLimitIls: Double): Result<Customer>
-    suspend fun searchCustomers(query: String): Result<List<Customer>> {
-        val q = ProductSearch.normalize(query)
-        if (q.isEmpty()) return Result.success(getCustomers())
-        return Result.success(getCustomers().filter {
-            ProductSearch.normalize(it.nameAr).contains(q) ||
-                ProductSearch.normalize(it.nameEn).contains(q) ||
-                (it.code?.lowercase()?.contains(q) ?: false) ||
-                (it.phone?.replace("-", "")?.contains(q.replace("-", "")) ?: false) ||
-                (it.phone?.contains(q) ?: false)
-        })
+    suspend fun searchCustomers(query: String, cursor: String? = null): Result<PartyPage<Customer>> {
+        val search = PartySearch(query)
+        return Result.success(PartyPage(getCustomers().filter(search::matches)))
     }
+
     suspend fun getCustomerDetail(customerId: String): Result<Customer> =
         getCustomers().firstOrNull { it.id == customerId }?.let { Result.success(it) }
             ?: Result.failure(NoSuchElementException("Customer not found: "))
@@ -172,7 +193,7 @@ interface TraderRepository {
     // Suppliers & Disbursements
     suspend fun refreshSuppliers(search: String? = null): Result<Unit> = Result.success(Unit)
     suspend fun refreshSuppliers(): Result<Unit> = refreshSuppliers(null)
-    suspend fun searchSuppliers(query: String): Result<List<Supplier>> = refreshSuppliers(query).map { getSuppliers() }
+    suspend fun searchSuppliers(query: String): Result<PartyPage<Supplier>> = refreshSuppliers(query).map { PartyPage(getSuppliers()) }
     suspend fun getSupplierDetail(supplierId: String): Result<Supplier> =
         getSuppliers().firstOrNull { it.id == supplierId }?.let { Result.success(it) }
             ?: Result.failure(NoSuchElementException("Supplier not found: $supplierId"))
@@ -300,6 +321,10 @@ interface TraderRepository {
     suspend fun recoverPurchase(operationId: String, confirmed: PurchaseReview? = null): Result<PurchaseBill> =
         Result.failure(IllegalStateException("Purchase recovery unavailable"))
 
+    // Check the original payment without needing an active directory entry. Never submit a payment here.
+    suspend fun verifyPendingPayment(formType: String, operationId: String): Result<VerifiedPayment?> =
+        Result.failure(IllegalStateException("Payment verification unavailable"))
+
     fun isDraftRecovering(formType: String): Boolean = false
     suspend fun loadCustomerDetail(customerId: String): Result<Customer> = getCustomerDetail(customerId)
 
@@ -316,7 +341,6 @@ interface TraderRepository {
     val invoicesHasMoreFlow: StateFlow<Boolean> get() = MutableStateFlow(false)
     val invoicesNextCursorFlow: StateFlow<String?> get() = MutableStateFlow(null)
     val isInvoicesLoadingFlow: StateFlow<Boolean> get() = MutableStateFlow(false)
-    val invoicesHasMoreGapFlow: StateFlow<Boolean> get() = invoicesHasMoreFlow
     suspend fun refreshProducts(): Result<Unit> = Result.success(Unit)
     suspend fun refreshCustomers(): Result<Unit> = Result.success(Unit)
     suspend fun refreshHomeMetrics(): Result<HomeResponse?> = Result.success(null)
@@ -329,7 +353,8 @@ interface TraderRepository {
         countedCash: BigDecimal,
         notes: String? = null,
         cashAccountId: String? = null,
-        commandId: String = java.util.UUID.randomUUID().toString()
+        commandId: String = java.util.UUID.randomUUID().toString(),
+        reviewedShift: LiveShiftSummary? = shiftSummaryFlow.value?.let(MerchantReadAdapter::toLiveShiftSummary)
     ): Result<ShiftCloseResponse> =
         Result.failure(UnsupportedOperationException("Shift close not supported in this repository mode"))
 
@@ -973,23 +998,26 @@ class OfflineDemoTraderRepository(
     ): Result<Customer> = createCustomer(name, phone, address, creditLimitIls)
 
     override suspend fun createCustomer(name: String, phone: String, address: String, operationId: String): Result<Customer> =
-        createCustomer(name, phone, address, 1000.0, operationId)
+        addDemoCustomer(name, phone, address, null)
 
     override suspend fun createCustomer(name: String, phone: String, address: String, creditLimitIls: Double): Result<Customer> {
+        if (!creditLimitIls.isFinite()) return Result.failure(IllegalArgumentException("Invalid customer limit"))
+        return addDemoCustomer(name, phone, address, BigDecimal.valueOf(creditLimitIls).takeIf { it.signum() >= 0 })
+    }
+
+    private fun addDemoCustomer(name: String, phone: String, address: String, limit: BigDecimal?): Result<Customer> {
         if (name.isBlank()) return Result.failure(IllegalArgumentException("Customer name cannot be empty."))
-        val safeLimit = if (creditLimitIls > 0.0) {
-            BigDecimal(creditLimitIls.toString()).setScale(2, RoundingMode.HALF_UP).toDouble()
-        } else 1000.0
         val newCust = Customer(
             id = "cust_${System.currentTimeMillis()}",
             nameAr = name.trim(),
             nameEn = name.trim(),
-            phone = phone.trim().ifEmpty { "0599-000000" },
-            addressAr = address.trim().ifEmpty { "نابلس" },
-            addressEn = address.trim().ifEmpty { "Nablus" },
-            balanceIls = 0.0,
-            creditLimitIls = safeLimit,
-            totalPurchasesIls = 0.0
+            phone = phone.trim().ifBlank { null },
+            addressAr = address.trim().ifBlank { null },
+            addressEn = address.trim().ifBlank { null },
+            balanceExact = BigDecimal.ZERO,
+            creditLimitExact = limit,
+            totalPurchasesExact = BigDecimal.ZERO,
+            isDetailLoaded = true
         )
         customers.add(0, newCust)
         _customersFlow.value = customers.toList()
@@ -999,20 +1027,9 @@ class OfflineDemoTraderRepository(
     override suspend fun refreshSuppliers(search: String?): Result<Unit> = Result.success(Unit)
     override suspend fun refreshSuppliers(): Result<Unit> = Result.success(Unit)
 
-    override suspend fun searchSuppliers(query: String): Result<List<Supplier>> {
-        val q = ProductSearch.normalize(query)
-        return Result.success(
-            if (q.isEmpty()) suppliers.toList()
-            else suppliers.filter {
-                ProductSearch.normalize(it.nameAr).contains(q) ||
-                ProductSearch.normalize(it.nameEn).contains(q) ||
-                ProductSearch.normalize(it.companyAr ?: "").contains(q) ||
-                ProductSearch.normalize(it.companyEn ?: "").contains(q) ||
-                (it.code?.lowercase()?.contains(q) ?: false) ||
-                (it.phone?.replace("-", "")?.contains(q.replace("-", "")) ?: false) ||
-                (it.phone?.contains(q) ?: false)
-            }
-        )
+    override suspend fun searchSuppliers(query: String): Result<PartyPage<Supplier>> {
+        val search = PartySearch(query)
+        return Result.success(PartyPage(suppliers.filter(search::matches)))
     }
 
     override suspend fun createSupplier(
@@ -1700,7 +1717,8 @@ class OfflineDemoTraderRepository(
         countedCash: BigDecimal,
         notes: String?,
         cashAccountId: String?,
-        commandId: String
+        commandId: String,
+        reviewedShift: LiveShiftSummary?
     ): Result<ShiftCloseResponse> {
         if (countedCash.signum() < 0) {
             return Result.failure(IllegalArgumentException("Counted physical cash must be non-negative"))

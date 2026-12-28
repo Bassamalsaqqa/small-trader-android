@@ -68,13 +68,10 @@ class MerchantHomeTest {
                     state = state,
                     onStartNewSale = { viewModel.navigateTo(TraderScreen.NEW_SALE) },
                     onOpenScanner = { viewModel.setScannerSheetOpen(true) },
-                    onOpenPrinter = { viewModel.setPrinterSheetOpen(true) },
                     onOpenCustomItem = { viewModel.openCustomItemDialog(true) },
                     onReviewBasket = { viewModel.navigateTo(TraderScreen.INVOICE_REVIEW) },
                     onOpenInvoice = { invoice -> viewModel.openInvoiceReceipt(invoice) },
                     onViewAllInvoices = { viewModel.navigateTo(TraderScreen.INVOICES_HISTORY) },
-                    onRestockProduct = { viewModel.navigateTo(TraderScreen.PRODUCTS_CATALOG) },
-                    onAddProductToSale = { product -> viewModel.addProductToBasket(product, 1) },
                     onNavigateToCatalog = { viewModel.navigateTo(TraderScreen.PRODUCTS_CATALOG) },
                     onNavigateToCustomers = { viewModel.navigateTo(TraderScreen.CUSTOMERS) },
                     onNavigateToSuppliers = { viewModel.navigateTo(TraderScreen.SUPPLIERS) },
@@ -122,13 +119,10 @@ class MerchantHomeTest {
                     state = state,
                     onStartNewSale = { viewModel.navigateTo(TraderScreen.NEW_SALE) },
                     onOpenScanner = { viewModel.setScannerSheetOpen(true) },
-                    onOpenPrinter = { viewModel.setPrinterSheetOpen(true) },
                     onOpenCustomItem = { viewModel.openCustomItemDialog(true) },
                     onReviewBasket = { viewModel.navigateTo(TraderScreen.INVOICE_REVIEW) },
                     onOpenInvoice = { invoice -> viewModel.openInvoiceReceipt(invoice) },
                     onViewAllInvoices = { viewModel.navigateTo(TraderScreen.INVOICES_HISTORY) },
-                    onRestockProduct = { viewModel.navigateTo(TraderScreen.PRODUCTS_CATALOG) },
-                    onAddProductToSale = { product -> viewModel.addProductToBasket(product, 1) },
                     onNavigateToCatalog = { viewModel.navigateTo(TraderScreen.PRODUCTS_CATALOG) },
                     onNavigateToCustomers = { viewModel.navigateTo(TraderScreen.CUSTOMERS) },
                     onNavigateToSuppliers = { viewModel.navigateTo(TraderScreen.SUPPLIERS) },
@@ -164,7 +158,7 @@ class MerchantHomeTest {
         // Snapshot initial stock counts to verify NO repository stock was mutated
         val initialStockMap = repo.getProducts().associate { it.id to it.stockCount }
 
-        var restockProductCallbackInvoked = false
+        val initialBasket = viewModel.uiState.value.basket.toList()
 
         composeTestRule.setContent {
             val state by viewModel.uiState.collectAsState()
@@ -176,13 +170,10 @@ class MerchantHomeTest {
                     state = state,
                     onStartNewSale = { viewModel.navigateTo(TraderScreen.NEW_SALE) },
                     onOpenScanner = { viewModel.setScannerSheetOpen(true) },
-                    onOpenPrinter = { viewModel.setPrinterSheetOpen(true) },
                     onOpenCustomItem = { viewModel.openCustomItemDialog(true) },
                     onReviewBasket = { viewModel.navigateTo(TraderScreen.INVOICE_REVIEW) },
                     onOpenInvoice = { invoice -> viewModel.openInvoiceReceipt(invoice) },
                     onViewAllInvoices = { viewModel.navigateTo(TraderScreen.INVOICES_HISTORY) },
-                    onRestockProduct = { restockProductCallbackInvoked = true },
-                    onAddProductToSale = { product -> viewModel.addProductToBasket(product, 1) },
                     onNavigateToCatalog = { viewModel.navigateTo(TraderScreen.PRODUCTS_CATALOG) },
                     onNavigateToCustomers = { viewModel.navigateTo(TraderScreen.CUSTOMERS) },
                     onNavigateToSuppliers = { viewModel.navigateTo(TraderScreen.SUPPLIERS) },
@@ -212,8 +203,8 @@ class MerchantHomeTest {
         // 3. Assert navigation succeeded
         assertEquals(TraderScreen.PRODUCTS_CATALOG, viewModel.uiState.value.currentScreen)
 
-        // 4. Assert onRestockProduct callback was NEVER invoked
-        assertEquals(false, restockProductCallbackInvoked)
+        // The catalogue link cannot add merchandise to an open sale.
+        assertEquals(initialBasket, viewModel.uiState.value.basket)
 
         // 5. Assert repository stock remained strictly unchanged
         val afterStockMap = repo.getProducts().associate { it.id to it.stockCount }
@@ -239,13 +230,10 @@ class MerchantHomeTest {
                     state = state,
                     onStartNewSale = { viewModel.navigateTo(TraderScreen.NEW_SALE) },
                     onOpenScanner = { viewModel.setScannerSheetOpen(true) },
-                    onOpenPrinter = { viewModel.setPrinterSheetOpen(true) },
                     onOpenCustomItem = { viewModel.openCustomItemDialog(true) },
                     onReviewBasket = { viewModel.navigateTo(TraderScreen.INVOICE_REVIEW) },
                     onOpenInvoice = { invoice -> viewModel.openInvoiceReceipt(invoice) },
                     onViewAllInvoices = { viewModel.navigateTo(TraderScreen.INVOICES_HISTORY) },
-                    onRestockProduct = { viewModel.navigateTo(TraderScreen.PRODUCTS_CATALOG) },
-                    onAddProductToSale = { product -> viewModel.addProductToBasket(product, 1) },
                     onNavigateToCatalog = { viewModel.navigateTo(TraderScreen.PRODUCTS_CATALOG) },
                     onNavigateToCustomers = { viewModel.navigateTo(TraderScreen.CUSTOMERS) },
                     onNavigateToSuppliers = { viewModel.navigateTo(TraderScreen.SUPPLIERS) },
@@ -307,13 +295,10 @@ class MerchantHomeTest {
                     state = state,
                     onStartNewSale = { viewModel.navigateTo(TraderScreen.NEW_SALE) },
                     onOpenScanner = { viewModel.setScannerSheetOpen(true) },
-                    onOpenPrinter = { viewModel.setPrinterSheetOpen(true) },
                     onOpenCustomItem = { viewModel.openCustomItemDialog(true) },
                     onReviewBasket = { viewModel.navigateTo(TraderScreen.INVOICE_REVIEW) },
                     onOpenInvoice = { invoice -> viewModel.openInvoiceReceipt(invoice) },
                     onViewAllInvoices = { viewModel.navigateTo(TraderScreen.INVOICES_HISTORY) },
-                    onRestockProduct = { viewModel.navigateTo(TraderScreen.PRODUCTS_CATALOG) },
-                    onAddProductToSale = { product -> viewModel.addProductToBasket(product, 1) },
                     onNavigateToCatalog = { viewModel.navigateTo(TraderScreen.PRODUCTS_CATALOG) },
                     onNavigateToCustomers = { viewModel.navigateTo(TraderScreen.CUSTOMERS) },
                     onNavigateToSuppliers = { viewModel.navigateTo(TraderScreen.SUPPLIERS) },
@@ -371,13 +356,10 @@ class MerchantHomeTest {
                     state = state,
                     onStartNewSale = {},
                     onOpenScanner = {},
-                    onOpenPrinter = {},
                     onOpenCustomItem = {},
                     onReviewBasket = {},
                     onOpenInvoice = {},
                     onViewAllInvoices = {},
-                    onRestockProduct = {},
-                    onAddProductToSale = {},
                     onNavigateToCatalog = {},
                     onNavigateToCustomers = {},
                     onNavigateToSuppliers = {},
@@ -390,13 +372,13 @@ class MerchantHomeTest {
         composeTestRule.waitForIdle()
 
         composeTestRule.onNodeWithTag("home_resume_review_button").assertIsDisplayed().assertIsEnabled()
-        composeTestRule.onNodeWithText("متابعة البيع (0.75)").assertIsDisplayed()
+        composeTestRule.onNodeWithText("متابعة البيع (0.75 كغم)").assertIsDisplayed()
         composeTestRule.onNodeWithText("\u206615.00 ₪\u2069").assertIsDisplayed()
         composeTestRule.onNodeWithText("متابعة البيع (0)").assertDoesNotExist()
 
         stateFlow.value = stateFlow.value.copy(language = AppLanguage.EN)
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText("Resume Sale (0.75)").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Resume Sale (0.75 KG)").assertIsDisplayed()
         composeTestRule.onNodeWithText("\u206615.00 ₪\u2069").assertIsDisplayed()
         composeTestRule.onNodeWithText("Resume Sale (0)").assertDoesNotExist()
     }

@@ -16,6 +16,7 @@ $app = require __DIR__.'/boot.php';
 // Hash the owned disposable database around the actual recovery request.
 $lookup = $_SERVER['REQUEST_METHOD'] === 'POST' && str_ends_with($path, '/purchases/recovery');
 $grn = $_SERVER['REQUEST_METHOD'] === 'POST' && str_ends_with($path, '/grn');
+$count = $_SERVER['REQUEST_METHOD'] === 'POST' && str_ends_with($path, '/reports/shift-close');
 $financial = ['purchases', 'purchase_lines', 'vendor_payments', 'vendor_payment_allocations',
     'posting_batches', 'posting_lines'];
 $economic = [...$financial, 'stock_movements', 'inventory_balances', 'inventory_cost_states',
@@ -27,7 +28,11 @@ $fingerprint = static function (array $tables): string {
     }
     return hash('sha256', serialize($rows));
 };
-if ($lookup || $grn) {
+if ($count) {
+    $economic = [...$economic, 'money_accounts', 'money_transfers', 'expenses', 'customer_payments',
+        'customer_payment_allocations', 'native_command_receipts'];
+}
+if ($lookup || $grn || $count) {
     $before = $fingerprint($economic);
 }
 if ($grn) {
@@ -42,6 +47,14 @@ if ($grn) {
     $payables = $fingerprint($financial);
 }
 $app->handleRequest(Illuminate\Http\Request::capture());
+if ($count) {
+    $proof = [
+        'key' => $_SERVER['HTTP_IDEMPOTENCY_KEY'] ?? null,
+        'before' => $before, 'after' => $fingerprint($economic),
+        'ids' => Illuminate\Support\Facades\DB::table('mobile_shift_closures')->orderBy('id')->pluck('public_id'),
+    ];
+    file_put_contents(getenv('PAIRED_PRIVATE_DIR').'/shift-count-proof', json_encode($proof, JSON_THROW_ON_ERROR).PHP_EOL, FILE_APPEND | LOCK_EX);
+}
 if ($lookup) {
     file_put_contents(getenv('PAIRED_PRIVATE_DIR').'/purchase-proof', $before.' '.$fingerprint($economic).PHP_EOL, FILE_APPEND);
 }

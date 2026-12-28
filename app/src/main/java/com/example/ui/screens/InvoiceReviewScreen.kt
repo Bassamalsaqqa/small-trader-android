@@ -76,6 +76,16 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+import com.example.data.PartySearch
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -102,7 +112,6 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.example.model.AppLanguage
 import com.example.model.BasketItem
 import com.example.model.Customer
@@ -115,8 +124,8 @@ import com.example.ui.components.StitchBadge
 import com.example.ui.components.StitchBadgeTone
 import com.example.ui.components.StitchBidiUtils
 import com.example.ui.components.StitchCard
-import com.example.ui.components.StitchPrimaryButton
-import com.example.ui.components.StitchTonalButton
+import com.example.ui.components.basketSummary
+import com.example.ui.components.stockDeductionSummary
 import com.example.ui.theme.MonoFontFamily
 import com.example.ui.theme.TraderTheme
 import com.example.viewmodel.TraderUiState
@@ -127,6 +136,36 @@ import com.example.viewmodel.isValidPositiveQuantityScaleAndMagnitude
 import com.example.viewmodel.maxUnitQuantityForBaseStock
 import com.example.viewmodel.normalizedConversionToBase
 import java.math.BigDecimal
+
+internal fun SaleDraft.displayTotal(currency: String, lang: AppLanguage): String {
+    netTotalExact?.let { return StitchBidiUtils.formatHumanMoney2dp(it, currency, lang) }
+    // Legacy values may already be rounded. Never derive a discount or a precise zero from them.
+    val saved = netTotalIls.takeIf { it.isFinite() }?.let { BigDecimal.valueOf(it) }
+    val display = StitchBidiUtils.formatHumanMoney2dp(saved, currency, lang)
+    return if (saved?.signum() == 0) lang.tr("المحفوظ بعد التقريب $display", "Saved rounded total $display")
+        else display
+}
+
+// Display copies only. Resume, recovery and deletion still address the original draft by ID.
+private fun TraderUiState.draftsForReview(): List<SaleDraft> {
+    if (savedDrafts.none { it.customerId != null }) return savedDrafts
+    val allowed = currentSession.canReadCustomers() && !isScopeInvalidated
+    if (allowed && currentSession.isDemoSession) return savedDrafts
+    val directory = if (allowed) customers.associateBy { it.id } else emptyMap()
+    return savedDrafts.map { draft ->
+        val id = draft.customerId ?: return@map draft
+        val customer = directory[id]
+        when {
+            customer == null -> draft.copy(
+                titleAr = "مسودة بيع — الزبون غير متاح",
+                titleEn = "Sale draft — Customer unavailable"
+            )
+            // A custom title is saved verbatim in both languages. Never reuse a generated name.
+            draft.titleAr == draft.titleEn -> draft
+            else -> draft.copy(titleAr = "مسودة: ${customer.nameAr}", titleEn = "Draft: ${customer.nameEn}")
+        }
+    }
+}
 
 /**
  * Rebuilt Native Invoice Review Screen for Small Trader (التاجر الصغير).
@@ -166,13 +205,26 @@ fun InvoiceReviewScreen(
     onRemoveLine: ((String) -> Unit)? = null,
     onSelectBasketLineTax: ((String, String?) -> Unit)? = null,
     onCancelDraftRecovery: (() -> Unit)? = null,
-    onUpdateLineQuantity: ((String, BigDecimal) -> Unit)? = null
+    onUpdateLineQuantity: ((String, BigDecimal) -> Unit)? = null,
+    onLoadMoreCustomers: (() -> Unit)? = null,
+    verifyQuotationExport: suspend (TraderUiState) -> Boolean = { false }
 ) {
     val lang = state.language
     var isCustomerPickerOpen by rememberSaveable { mutableStateOf(false) }
-    var isQuotationDialogOpen by rememberSaveable { mutableStateOf(false) }
+    // Retire the reviewed state even if denial and reauthorization arrive in the same frame.
+    val party = state.selectedCustomer
+    var quotation by remember(
+        state.currentSession, state.isScopeInvalidated, state.selectedCustomerId,
+        party?.name(lang), state.customerDirectoryRevision,
+        state.offlineRefreshRevision, state.checkingOfflineTender
+    ) {
+        mutableStateOf<Pair<TraderUiState, String>?>(null)
+    }
     var pendingReplaceDraftId by rememberSaveable { mutableStateOf<String?>(null) }
-    val activePendingDraft = pendingReplaceDraftId?.let { id -> state.savedDrafts.firstOrNull { it.id == id } }
+    val reviewDrafts = remember(state.savedDrafts, state.customers, state.currentSession, state.isScopeInvalidated) {
+        state.draftsForReview()
+    }
+    val activePendingDraft = pendingReplaceDraftId?.let { id -> reviewDrafts.firstOrNull { it.id == id } }
     if (pendingReplaceDraftId != null && (
             activePendingDraft == null ||
                 state.basket.isEmpty() ||
@@ -202,7 +254,7 @@ fun InvoiceReviewScreen(
             EmptyReviewBasketState(
                 lang = lang,
                 currency = state.businessInfo.defaultCurrency,
-                savedDrafts = state.savedDrafts,
+                savedDrafts = reviewDrafts,
                 isResumingDraft = state.isResumingDraft,
                 resumingDraftId = state.resumingDraftId,
                 activeRecoveryDraftId = state.activeRecoveryDraftId,
@@ -222,7 +274,13 @@ fun InvoiceReviewScreen(
             ) {
                 // 1. Customer Account Selector Card (ST-09 Section 2)
                 item(key = "customer_impact_card") {
-                    CustomerAndAccountImpactCard(
+                    if (state.needsCustomerDecision) {
+                        UnavailableSaleCustomer(
+                            lang = lang,
+                            onClear = { onAssignCustomer(null) },
+                            onChoose = if (state.currentSession.canReadCustomers()) ({ isCustomerPickerOpen = true }) else null
+                        )
+                    } else CustomerAndAccountImpactCard(
                         selectedCustomer = state.selectedCustomer,
                         projectedBalanceIfCreditExact = state.projectedCustomerBalanceIfCreditExact,
                         wouldCreditExceedLimit = state.wouldCreditExceedCustomerLimit,
@@ -303,14 +361,15 @@ fun InvoiceReviewScreen(
                 // 4. Drafts & Quotation Action Bar + Collapsed Saved Drafts Group (ST-09 Section 5)
                 item(key = "drafts_and_quotation_bar") {
                     DraftsAndQuotationBar(
-                        savedDrafts = state.savedDrafts,
+                        savedDrafts = reviewDrafts,
                         isResumingDraft = state.isResumingDraft,
                         resumingDraftId = state.resumingDraftId,
                         activeRecoveryDraftId = state.activeRecoveryDraftId,
                         lang = lang,
                         currency = state.businessInfo.defaultCurrency,
                         onSaveDraft = onSaveDraft,
-                        onOpenQuotation = { isQuotationDialogOpen = true },
+                        canOpenQuotation = !state.needsCustomerDecision,
+                        onOpenQuotation = { quotation = state to onFormatQuotation?.invoke().orEmpty() },
                         onResumeDraft = onResumeDraft?.let { _ ->
                             { draftId ->
                                 if (!state.isResumingDraft && draftId != state.activeRecoveryDraftId) {
@@ -408,7 +467,7 @@ fun InvoiceReviewScreen(
     if (isCustomerPickerOpen) {
         CustomerPickerModalSheet(
             customers = state.customers,
-            selectedCustomerId = state.selectedCustomer?.id,
+            selectedCustomerId = if (state.needsCustomerDecision) state.selectedCustomerId else party?.id,
             basketNetTotalIls = state.basketNetTotalIls,
             lang = lang,
             onDismiss = { isCustomerPickerOpen = false },
@@ -417,18 +476,19 @@ fun InvoiceReviewScreen(
                 isCustomerPickerOpen = false
             },
             state = state,
-            onSearchCustomers = onSearchCustomers
+            onSearchCustomers = onSearchCustomers,
+            onLoadMoreCustomers = onLoadMoreCustomers
         )
     }
 
     // Non-Posting Quotation Preview Dialog
-    if (isQuotationDialogOpen) {
-        val quotationText = onFormatQuotation?.invoke() ?: ""
+    quotation?.let { (reviewed, text) ->
         QuotationPreviewDialog(
-            state = state,
-            quotationText = quotationText,
-            lang = lang,
-            onDismiss = { isQuotationDialogOpen = false }
+            state = reviewed,
+            quotationText = text,
+            lang = reviewed.language,
+            verify = { verifyQuotationExport(reviewed) },
+            onDismiss = { quotation = null }
         )
     }
 }
@@ -632,7 +692,8 @@ private fun CustomerAndAccountImpactCard(
                                 lang.tr("بيع نقدي مباشر", "Direct cash sale")
                             } else {
                                 val balanceText = StitchBidiUtils.formatHumanMoney2dp(selectedCustomer.balanceExact, currency, lang)
-                                "$balanceText • ${selectedCustomer.phone ?: "--"}"
+                                val reference = partyReference(selectedCustomer.id, selectedCustomer.code, selectedCustomer.phone)
+                                "$balanceText • $reference"
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = if (selectedCustomer != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
@@ -696,7 +757,6 @@ private fun CustomerAndAccountImpactCard(
                         Surface(
                             shape = RoundedCornerShape(10.dp),
                             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Column(
@@ -821,7 +881,7 @@ private fun LazyListScope.editableInvoiceLinesItems(
     onUpdateLineQuantity: ((String, BigDecimal) -> Unit)?
 ) {
     val basket = state.basket
-    val totalUnitsExact = state.basketItemCountExact
+    val summary = basket.basketSummary(lang)
     val subtotal = state.basketSubtotalExact.takeUnless { state.hasUnresolvedSaleTax }
     val isInteractionLocked = state.isResumingDraft
     val insufficientStockProductIds = state.insufficientStockProductIds
@@ -869,8 +929,8 @@ private fun LazyListScope.editableInvoiceLinesItems(
                     )
                     Text(
                         text = lang.tr(
-                            "${WesternFormatters.formatInt(basket.size)} أصناف • ${WesternFormatters.formatQuantity(totalUnitsExact)} قطع • المجموع ${StitchBidiUtils.formatHumanMoney2dp(subtotal, currency, lang)}",
-                            "${WesternFormatters.formatInt(basket.size)} items • ${WesternFormatters.formatQuantity(totalUnitsExact)} units • Total ${StitchBidiUtils.formatHumanMoney2dp(subtotal, currency, lang)}"
+                            "$summary • المجموع ${StitchBidiUtils.formatHumanMoney2dp(subtotal, currency, lang)}",
+                            "$summary • Total ${StitchBidiUtils.formatHumanMoney2dp(subtotal, currency, lang)}"
                         ),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1061,11 +1121,10 @@ private fun LazyListScope.editableInvoiceLinesItems(
                             // Bottom Row: Unit Price & Stock Note | Stepper Controls
                             val unitPriceExact = if (product.priceExact != null) item.unitPriceExact else null
                             val unitPriceDisplay = StitchBidiUtils.formatHumanMoney2dp(unitPriceExact, currency, lang)
-                            val unitDisplay = product.unit(lang).trim()
-                            val unitSuffix = if (unitDisplay.isNotEmpty()) " ($unitDisplay)" else ""
+                            val quantity = formatQuantityWithUnit(item.quantity, product, lang)
                             val qtyAndPriceText = lang.tr(
-                                "الكمية: ${WesternFormatters.formatQuantity(item.quantity)} • سعر القطعة: $unitPriceDisplay$unitSuffix",
-                                "Qty: ${WesternFormatters.formatQuantity(item.quantity)} • Unit: $unitPriceDisplay$unitSuffix"
+                                "الكمية: $quantity • سعر الوحدة: $unitPriceDisplay",
+                                "Qty: $quantity • Unit price: $unitPriceDisplay"
                             )
                             val availInLineUnit = if (availability.isStockTracked) {
                                 maxUnitQuantityForBaseStock(availability.availableQuantityExact, itemConv)
@@ -1206,7 +1265,6 @@ private fun LazyListScope.editableInvoiceLinesItems(
                                     Surface(
                                         shape = RoundedCornerShape(10.dp),
                                         color = MaterialTheme.colorScheme.surfaceVariant,
-                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                                     ) {
                                         Row(verticalAlignment = Alignment.CenterVertically) {
                                             IconButton(
@@ -1378,7 +1436,7 @@ private fun EditLineQuantityDialog(
             )
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 SelectAllNumericOutlinedTextField(
                     value = editingQuantityText,
                     onValueChange = onTextChange,
@@ -1599,7 +1657,6 @@ private fun DiscountAndRoundingCard(
     Surface(
         shape = RoundedCornerShape(12.dp),
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(
@@ -1830,6 +1887,7 @@ private fun DraftsAndQuotationBar(
     lang: AppLanguage,
     currency: String = "ILS",
     onSaveDraft: (() -> Unit)?,
+    canOpenQuotation: Boolean,
     onOpenQuotation: () -> Unit,
     onResumeDraft: ((String) -> Unit)?,
     onDeleteDraft: ((String) -> Unit)?
@@ -1846,7 +1904,6 @@ private fun DraftsAndQuotationBar(
                     onClick = onSaveDraft,
                     enabled = !isResumingDraft,
                     shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     colors = ButtonDefaults.outlinedButtonColors(
                         contentColor = MaterialTheme.colorScheme.onSurface
                     ),
@@ -1874,8 +1931,8 @@ private fun DraftsAndQuotationBar(
             }
             OutlinedButton(
                 onClick = onOpenQuotation,
+                enabled = canOpenQuotation,
                 shape = RoundedCornerShape(10.dp),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 colors = ButtonDefaults.outlinedButtonColors(
                     contentColor = MaterialTheme.colorScheme.onSurface
                 ),
@@ -1902,7 +1959,6 @@ private fun DraftsAndQuotationBar(
             Surface(
                 shape = RoundedCornerShape(10.dp),
                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 modifier = Modifier
                     .fillMaxWidth()
                     .clickable { isDraftsExpanded = !isDraftsExpanded }
@@ -1980,7 +2036,6 @@ private fun SavedSaleDraftsCard(
     Surface(
         shape = RoundedCornerShape(12.dp),
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier
             .fillMaxWidth()
             .testTag("saved_sale_drafts_card")
@@ -2001,7 +2056,6 @@ private fun SavedSaleDraftsCard(
                 Surface(
                     shape = RoundedCornerShape(10.dp),
                     color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -2018,19 +2072,14 @@ private fun SavedSaleDraftsCard(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            val draftTotalDisplay = currency.trim().takeIf { it.isNotEmpty() }?.let { cleanCurrency ->
-                                StitchBidiUtils.formatCurrency(draft.netTotalIls, cleanCurrency)
-                            } ?: StitchBidiUtils.formatCurrency(
-                                draft.netTotalIls,
-                                "(${lang.tr("العملة غير متاحة", "Currency unavailable")})"
-                            )
+                            val draftTotalDisplay = draft.displayTotal(currency, lang)
                             val editingSuffix = if (draft.id == activeRecoveryDraftId) {
                                 lang.tr(" • قيد التعديل", " • Editing")
                             } else {
                                 ""
                             }
                             Text(
-                                text = "${WesternFormatters.formatQuantity(draft.totalQuantityDecimal)} ${lang.tr("وحدات", "units")} • $draftTotalDisplay • ${draft.timestamp}$editingSuffix",
+                                text = "${draft.items.basketSummary(lang)} • $draftTotalDisplay • ${draft.timestamp}$editingSuffix",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = if (draft.id == activeRecoveryDraftId) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -2098,10 +2147,45 @@ private fun QuotationPreviewDialog(
     state: TraderUiState,
     quotationText: String,
     lang: AppLanguage,
+    verify: suspend () -> Boolean,
     onDismiss: () -> Unit
 ) {
     val clipboard = LocalClipboardManager.current
-    var copiedFeedback by rememberSaveable { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    var checking by remember { mutableStateOf(false) }
+    var dismissed by remember { mutableStateOf(false) }
+    var focusLost by remember { mutableStateOf(false) }
+    var copied by remember { mutableStateOf<Boolean?>(null) }
+
+    fun dismiss() {
+        dismissed = true
+        onDismiss()
+    }
+
+    fun copyReviewed() {
+        if (checking || dismissed) return
+        checking = true
+        focusLost = false
+        copied = null
+        scope.launch {
+            try {
+                val allowed = lifecycle.verifyForHandoff(verify)
+                if (dismissed) return@launch
+                copied = if (allowed && !focusLost && quotationText.isNotBlank()) {
+                    clipboard.setText(AnnotatedString(quotationText))
+                    true
+                } else false
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                copied = false
+            } finally {
+                checking = false
+            }
+        }
+    }
+
     val displayDoc = quotationText.ifBlank {
         buildString {
             appendLine(lang.tr("عرض سعر مرجعي (غير مرحّل)", "Price Quotation (Non-Posting)"))
@@ -2118,7 +2202,7 @@ private fun QuotationPreviewDialog(
     }
 
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = ::dismiss,
         shape = RoundedCornerShape(12.dp),
         title = {
             Text(
@@ -2128,6 +2212,20 @@ private fun QuotationPreviewDialog(
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (checking || copied != null) {
+                    Text(
+                        text = when {
+                            checking -> lang.tr("جارٍ التحقق من عرض السعر…", "Checking quotation…")
+                            copied == true -> lang.tr("تم نسخ نص عرض السعر للحافظة", "Quotation copied to clipboard")
+                            else -> lang.tr(
+                                "تعذّر النسخ. تحقق من الاتصال والصلاحيات، ثم افتح عرض السعر وراجعه من جديد.",
+                                "Couldn’t copy. Check your connection and access, then reopen and review the quotation."
+                            )
+                        },
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                        color = if (copied == false) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
+                    )
+                }
                 Surface(
                     shape = RoundedCornerShape(8.dp),
                     color = TraderTheme.financial.warningContainer.copy(alpha = 0.6f),
@@ -2159,32 +2257,33 @@ private fun QuotationPreviewDialog(
                 Surface(
                     shape = RoundedCornerShape(10.dp),
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
                         text = displayDoc,
                         style = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoFontFamily),
                         modifier = Modifier
+                            .verticalScroll(rememberScrollState())
                             .padding(12.dp)
                             .testTag("quotation_preview_text")
-                    )
-                }
-                if (copiedFeedback) {
-                    Text(
-                        text = lang.tr("تم نسخ نص عرض السعر للحافظة", "Quotation copied to clipboard"),
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                        color = TraderTheme.financial.income
                     )
                 }
             }
         },
         confirmButton = {
+            // Observe the dialog window itself. Opening it takes focus away from the activity.
+            val view = LocalView.current
+            DisposableEffect(view) {
+                val observer = view.viewTreeObserver
+                val listener = android.view.ViewTreeObserver.OnWindowFocusChangeListener { focused ->
+                    if (checking && !focused) focusLost = true
+                }
+                observer.addOnWindowFocusChangeListener(listener)
+                onDispose { if (observer.isAlive) observer.removeOnWindowFocusChangeListener(listener) }
+            }
             Button(
-                onClick = {
-                    clipboard.setText(AnnotatedString(displayDoc))
-                    copiedFeedback = true
-                },
+                enabled = !checking && !dismissed && quotationText.isNotBlank(),
+                onClick = ::copyReviewed,
                 shape = RoundedCornerShape(10.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = MaterialTheme.colorScheme.primary,
@@ -2195,14 +2294,15 @@ private fun QuotationPreviewDialog(
                     .testTag("copy_quotation_button")
             ) {
                 Text(
-                    text = lang.tr("نسخ عرض السعر", "Copy Quotation"),
+                    text = if (copied == false) lang.tr("إعادة المحاولة", "Retry")
+                        else lang.tr("نسخ عرض السعر", "Copy Quotation"),
                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
                 )
             }
         },
         dismissButton = {
             TextButton(
-                onClick = onDismiss,
+                onClick = ::dismiss,
                 modifier = Modifier.heightIn(min = 48.dp)
             ) {
                 Text(lang.tr("إغلاق", "Close"))
@@ -2229,10 +2329,8 @@ private fun ReviewCheckoutDock(
 
     Surface(
         color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 4.dp,
-        shadowElevation = 8.dp,
+        shadowElevation = 2.dp,
         shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(
@@ -2276,12 +2374,7 @@ private fun ReviewCheckoutDock(
 
             // Transaction Consequence Strip (Stock & Account Debt Impact)
             val stockText = buildString {
-                append(
-                    lang.tr(
-                        "خصم مخزون: ${WesternFormatters.formatQuantity(state.stockUnitsToDeductExact)} قطع",
-                        "Stock: -${WesternFormatters.formatQuantity(state.stockUnitsToDeductExact)} units"
-                    )
-                )
+                append(state.stockDeductionSummary())
                 if (state.customLinesCount > 0) {
                     append(
                         lang.tr(
@@ -2291,7 +2384,9 @@ private fun ReviewCheckoutDock(
                     )
                 }
             }
-            val accountText = if (linkedCustomer != null) {
+            val accountText = if (state.needsCustomerDecision) {
+                lang.tr("راجع الزبون المحدّد", "Review the selected customer")
+            } else if (linkedCustomer != null) {
                 lang.tr(
                     "الحساب: ${linkedCustomer.name(lang)}",
                     "Account: ${linkedCustomer.name(lang)}"
@@ -2382,9 +2477,22 @@ private fun ReviewCheckoutDock(
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
+            if (state.isSaleQueueLocked) {
+                Text(state.saleLockMessage(lang), color = MaterialTheme.colorScheme.error)
+            }
+            val checkoutBlock = state.checkoutBlock
+            if (state.basket.isNotEmpty() && !state.isSaleQueueLocked && !state.hasUnsupportedProductionDiscount &&
+                !state.hasUnresolvedSaleTax && !state.hasInsufficientBasketStock && !state.hasRecoveryScopeMismatch
+            ) {
+                if (checkoutBlock != null) {
+                    Text(lang.tr(checkoutBlock.ar, checkoutBlock.en), color = MaterialTheme.colorScheme.error)
+                } else if (state.saleBlock(paid = true) != null) {
+                    Text(lang.tr("البيع الآجل فقط. لا تقبض نقدًا.", "Credit sale only. Do not collect cash."))
+                }
+            }
             val offlineCustomerUnsupported = state.isNetworkOffline && state.selectedCustomerId != null &&
                 state.selectedCustomerId != state.activeOfflineSaleLease?.walkInCustomerId?.value
-            if (offlineCustomerUnsupported) Text(lang.tr(
+            if (offlineCustomerUnsupported && checkoutBlock == null) Text(lang.tr(
                 "البيع دون اتصال متاح للزبون النقدي فقط. اختيارك محفوظ؛ اتصل للمتابعة أو اختر الزبون النقدي.",
                 "Offline capture supports walk-in sales only. Your customer is retained; reconnect or choose walk-in to continue."))
             val hasUnsupportedDiscount = state.hasUnsupportedProductionDiscount
@@ -2484,6 +2592,9 @@ private fun ReviewCheckoutDock(
                         }
                     },
                     enabled = state.basket.isNotEmpty() &&
+                        checkoutBlock == null &&
+                        !state.isSaleQueueLocked &&
+                        !state.needsCustomerDecision &&
                         !offlineCustomerUnsupported &&
                         !hasUnsupportedDiscount &&
                         !state.hasRecoveryScopeMismatch &&
@@ -2496,7 +2607,7 @@ private fun ReviewCheckoutDock(
                         contentColor = MaterialTheme.colorScheme.onPrimary
                     ),
                     modifier = Modifier
-                        .height(52.dp)
+                        .heightIn(min = 52.dp)
                         .testTag("proceed_to_cash_payment_button")
                 ) {
                     Text(
@@ -2531,39 +2642,30 @@ internal fun CustomerPickerModalSheet(
     onSelectCustomer: (Customer?) -> Unit,
     state: TraderUiState? = null,
     onSearchCustomers: ((String) -> Unit)? = null,
-    partialDue: BigDecimal? = null
+    partialDue: BigDecimal? = null,
+    onLoadMoreCustomers: (() -> Unit)? = null
 ) {
     val financial = TraderTheme.financial
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var searchQuery by rememberSaveable(state?.currentSession?.id) { mutableStateOf("") }
     val currency = state?.businessInfo?.defaultCurrency ?: "ILS"
     val netTotalExact = partialDue ?: state?.basketNetTotalExact ?: BigDecimal(basketNetTotalIls.toString())
 
-    val normalizedQuery = TraderUiState.normalizeForSearch(
-        WesternFormatters.sanitizeWesternDigits(searchQuery.trim())
-    )
-    val sourceList = if (searchQuery.isNotBlank() &&
-        state != null &&
-        state.customerSearchQuery.trim().equals(searchQuery.trim(), ignoreCase = true) &&
-        state.customerSearchResults != null
-    ) {
-        state.customerSearchResults!!
-    } else {
-        customers
+    val allowed = state == null || (state.currentSession.canReadCustomers() && !state.isScopeInvalidated)
+    val remote = allowed && state != null && onSearchCustomers != null && searchQuery.isNotBlank()
+    val current = state?.customerSearchQuery?.trim().equals(searchQuery.trim(), ignoreCase = true)
+    val searching = remote && (!current || state?.isSearchingCustomers == true)
+    val failed = remote && current && state?.customerSearchError != null
+    LaunchedEffect(state?.currentSession?.id) {
+        if (remote && !current) onSearchCustomers?.invoke(searchQuery)
     }
-    val eligible = if (partialDue == null) sourceList else sourceList.filterNot { it.isWalkIn }
-    val filteredCustomers = if (normalizedQuery.isEmpty()) {
-        eligible
-    } else {
-        eligible.filter { cust ->
-            TraderUiState.normalizeForSearch(cust.nameAr).contains(normalizedQuery) ||
-                TraderUiState.normalizeForSearch(cust.nameEn).contains(normalizedQuery) ||
-                (cust.phone?.contains(normalizedQuery) ?: false) ||
-                TraderUiState.normalizeForSearch(cust.addressAr ?: "").contains(normalizedQuery) ||
-                TraderUiState.normalizeForSearch(cust.addressEn ?: "").contains(normalizedQuery) ||
-                (cust.code ?: "").lowercase().contains(normalizedQuery)
-        }
+    val matches = when {
+        !allowed || failed || searching -> emptyList()
+        remote -> state?.customerSearchResults.orEmpty()
+        searchQuery.isBlank() -> customers
+        else -> customers.filter(PartySearch(searchQuery)::matches)
     }
+    val filteredCustomers = if (partialDue == null) matches else matches.filterNot { it.isWalkIn }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -2591,8 +2693,8 @@ internal fun CustomerPickerModalSheet(
                     )
                     Text(
                         text = lang.tr(
-                            "ابحث بالاسم أو رقم الهاتف أو المنطقة (${WesternFormatters.formatInt(customers.size)} زبون مسجل)",
-                            "Search by name, phone, or area (${WesternFormatters.formatInt(customers.size)} registered)"
+                            "ابحث بالاسم أو الهاتف أو الرمز",
+                            "Search by name, phone or code"
                         ),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -2609,7 +2711,9 @@ internal fun CustomerPickerModalSheet(
                 }
             }
 
-            OutlinedTextField(
+            if (!allowed) {
+                Text(lang.tr("لا تملك صلاحية عرض الزبائن.", "You don’t have access to customers."))
+            } else OutlinedTextField(
                 value = searchQuery,
                 onValueChange = {
                     searchQuery = it
@@ -2634,7 +2738,7 @@ internal fun CustomerPickerModalSheet(
                     )
                 },
                 trailingIcon = {
-                    if (state?.isSearchingCustomers == true) {
+                    if (searching) {
                         CircularProgressIndicator(
                             modifier = Modifier.size(18.dp),
                             strokeWidth = 2.dp,
@@ -2711,7 +2815,15 @@ internal fun CustomerPickerModalSheet(
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
-            // Searchable Registered Customers List
+            if (failed) {
+                Text(lang.tr("تعذّر البحث.", "Search unavailable."), color = MaterialTheme.colorScheme.error)
+                TextButton(onClick = { onSearchCustomers?.invoke(searchQuery) },
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("customer_picker_retry")) {
+                    Text(lang.tr("إعادة المحاولة", "Retry"))
+                }
+            } else if (allowed && !searching && searchQuery.isNotBlank() && filteredCustomers.isEmpty()) {
+                Text(lang.tr("لا توجد نتائج مطابقة.", "No matches."))
+            }
             LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -2761,7 +2873,10 @@ internal fun CustomerPickerModalSheet(
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
                                 Text(
-                                    text = "${cust.phone ?: "--"} • ${cust.address(lang)}",
+                                    text = listOfNotNull(
+                                        partyReference(cust.id, cust.code, cust.phone),
+                                        cust.address(lang).takeIf { it.isNotBlank() }
+                                    ).joinToString(" · "),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -2786,7 +2901,35 @@ internal fun CustomerPickerModalSheet(
                         }
                     }
                 }
+                if (remote && !searching && !failed) item {
+                    PartySearchContinuation(state, true, onLoadMoreCustomers)
+                }
             }
+        }
+    }
+}
+
+@Composable
+internal fun UnavailableSaleCustomer(
+    lang: AppLanguage,
+    onClear: () -> Unit,
+    onChoose: (() -> Unit)? = null
+) {
+    Column(
+        modifier = Modifier.fillMaxWidth().testTag("sale_customer_review_required"),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Text(
+            lang.tr("الزبون المحدّد غير متاح. أصناف الفاتورة محفوظة.", "The selected customer is unavailable. Your items are still here."),
+            style = MaterialTheme.typography.titleMedium
+        )
+        if (onChoose != null) {
+            Button(onClick = onChoose, modifier = Modifier.heightIn(min = 48.dp)) {
+                Text(lang.tr("اختيار زبون", "Choose a customer"))
+            }
+        }
+        OutlinedButton(onClick = onClear, modifier = Modifier.heightIn(min = 48.dp).testTag("sale_use_walk_in")) {
+            Text(lang.tr("متابعة البيع لزبون نقدي", "Continue as a walk-in sale"))
         }
     }
 }

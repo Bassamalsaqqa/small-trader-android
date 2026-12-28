@@ -363,7 +363,7 @@ class SettlementTargetsRealOkHttpSecurityTest {
         val ackResponse = """
             {
                 "success": true,
-                "id": "01JCV8X9M2PAYACK0000000099",
+                "id": "01JCV8X9M2PAYACK0000000099", "customer_id": "${targetCustomerId.value}", "currency": "ILS",
                 "amount_exact": "100.000000",
                 "balance": "400.000000",
                 "is_advance": true,
@@ -523,7 +523,7 @@ class SettlementTargetsRealOkHttpSecurityTest {
 
         // 1. PENDING state in store with original amount 50.00
         val paymentId1 = "01JCV8X9M2PAYCONF000000001"
-        val ackJson = """{"success":true,"id":"ack_1","balance":"100.000000","amount_exact":"50.000000","allocations":[]}"""
+        val ackJson = """{"success":true,"id":"ack_1","currency":"ILS","customer_id":"${targetCustomerId.value}","balance":"100.000000","amount_exact":"50.000000","allocations":[]}"""
         server!!.enqueue(MockResponse().setResponseCode(201).setHeader("Content-Type", "application/json").setBody(ackJson))
 
         val resOk = repo.recordCustomerPayment(
@@ -604,7 +604,7 @@ class SettlementTargetsRealOkHttpSecurityTest {
 
         // Supplier conflicting retry rejection
         val supPaymentId = "01JCV8X9M2SUPCONF000000001"
-        val supAckJson = """{"success":true,"id":"ack_sup_1","balance_owed":"200.000000","amount_exact":"60.000000","allocations":[]}"""
+        val supAckJson = """{"success":true,"id":"ack_sup_1","currency":"ILS","supplier_id":"${targetSupplierId.value}","balance_owed":"200.000000","amount_exact":"60.000000","allocations":[]}"""
         server!!.enqueue(MockResponse().setResponseCode(201).setHeader("Content-Type", "application/json").setBody(supAckJson))
 
         val session = UserSession(
@@ -686,7 +686,7 @@ class SettlementTargetsRealOkHttpSecurityTest {
         )
 
         // 1.005 JOD is VALID (exactly 3 decimal places)
-        val jodAckJson = """{"success":true,"id":"ack_jod_1","balance":"50.000","amount_exact":"1.005000","allocations":[]}"""
+        val jodAckJson = """{"success":true,"id":"ack_jod_1","currency":"JOD","customer_id":"${targetCustomerId.value}","balance":"50.000","amount_exact":"1.005000","allocations":[]}"""
         server!!.enqueue(MockResponse().setResponseCode(201).setHeader("Content-Type", "application/json").setBody(jodAckJson))
 
         val resJodValid = repoJod.recordCustomerPayment(

@@ -48,6 +48,19 @@ class NewSaleScreenDesignTest {
     val composeTestRule = createComposeRule()
 
     @Test
+    fun mixedUnitsGiveAnUnnamedDraftANeutralTitle() {
+        val vm = TraderViewModel(OfflineDemoTraderRepository())
+        val products = vm.uiState.value.products
+        vm.addProductToBasket(products.first { it.id == "p_olive_oil" }, 2)
+        vm.addProductToBasket(products.first { it.id == "p_zaatar_jenin" }, 3)
+        assertTrue(vm.saveCurrentBasketAsDraft())
+        val draft = vm.uiState.value.savedDrafts.first()
+        assertEquals("مسودة بيع", draft.titleAr)
+        assertEquals("Sale Draft", draft.titleEn)
+        assertEquals(listOf("2", "3"), draft.items.map { it.quantity.stripTrailingZeros().toPlainString() })
+    }
+
+    @Test
     fun exactSkuEnterAndImeSubmitOnceInArabic() = checkSearchDispatch(AppLanguage.AR)
 
     @Test
@@ -279,9 +292,9 @@ class NewSaleScreenDesignTest {
         composeTestRule.onNodeWithTag("basket_subtotal_text", useUnmergedTree = true)
             .assertIsDisplayed()
             .assertTextContains("\u206615.00 ₪\u2069")
-        composeTestRule.onNodeWithText("0.75 قطع في السلة").assertIsDisplayed()
+        composeTestRule.onNodeWithText("0.75 كغم في السلة").assertIsDisplayed()
         composeTestRule.onNodeWithText("0").assertDoesNotExist()
-        composeTestRule.onNodeWithText("0 قطع في السلة").assertDoesNotExist()
+        composeTestRule.onNodeWithText("0 كغم في السلة").assertDoesNotExist()
 
         stateHolder.value = stateHolder.value.copy(language = AppLanguage.EN)
         composeTestRule.waitForIdle()
@@ -291,9 +304,9 @@ class NewSaleScreenDesignTest {
         composeTestRule.onNodeWithTag("basket_subtotal_text", useUnmergedTree = true)
             .assertIsDisplayed()
             .assertTextContains("\u206615.00 ₪\u2069")
-        composeTestRule.onNodeWithText("0.75 units in basket").assertIsDisplayed()
+        composeTestRule.onNodeWithText("0.75 KG in basket").assertIsDisplayed()
         composeTestRule.onNodeWithText("0").assertDoesNotExist()
-        composeTestRule.onNodeWithText("0 units in basket").assertDoesNotExist()
+        composeTestRule.onNodeWithText("0 KG in basket").assertDoesNotExist()
     }
 
     @Test
@@ -331,18 +344,25 @@ class NewSaleScreenDesignTest {
         }
         composeTestRule.waitForIdle()
 
-        composeTestRule.onNodeWithText("Active Cart (1 items • 0.75 units)").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Active Cart (1 items • 0 units)").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Active Cart (0.75 KG)").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Active Cart (0 KG)").assertDoesNotExist()
         composeTestRule.onNodeWithTag("basket_subtotal_text", useUnmergedTree = true)
             .assertIsDisplayed()
             .assertTextContains("\u206615.00 ₪\u2069")
 
         stateHolder.value = stateHolder.value.copy(language = AppLanguage.AR)
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText("سلة البيع (1 أصناف • 0.75 وحدات)").assertIsDisplayed()
-        composeTestRule.onNodeWithText("سلة البيع (1 أصناف • 0 وحدات)").assertDoesNotExist()
+        composeTestRule.onNodeWithText("سلة البيع (0.75 كغم)").assertIsDisplayed()
+        composeTestRule.onNodeWithText("سلة البيع (0 كغم)").assertDoesNotExist()
         composeTestRule.onNodeWithTag("basket_subtotal_text", useUnmergedTree = true)
             .assertIsDisplayed()
             .assertTextContains("\u206615.00 ₪\u2069")
+
+        val kg = stateHolder.value.products.single()
+        val pc = kg.copy(id = "other", unitAr = "قطعة", unitEn = "pc")
+        stateHolder.value = stateHolder.value.copy(basket = listOf(BasketItem(kg, 2), BasketItem(pc, 3)))
+        composeTestRule.onNodeWithText("سلة البيع (سطران)").assertIsDisplayed()
+        stateHolder.value = stateHolder.value.copy(language = AppLanguage.EN)
+        composeTestRule.onNodeWithText("Active Cart (2 lines)").assertIsDisplayed()
     }
 }
