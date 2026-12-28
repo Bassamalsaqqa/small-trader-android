@@ -71,6 +71,7 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import java.io.File
 import java.io.FileOutputStream
+import java.math.BigDecimal
 
 /**
  * Genuine Native Compose-Rendered Visual Evidence Test Suite.
@@ -258,7 +259,7 @@ class NativeVisualEvidenceTest {
     fun creditLabel_en_scale2_0() = checkCreditLabel(AppLanguage.EN, 2.0f)
 
     private fun checkCreditLabel(lang: AppLanguage, scale: Float) {
-        renderCashPayment(lang, scale)
+        val viewModel = renderCashPayment(lang, scale)
         val label = composeTestRule.onNode(
             hasAnyAncestor(hasTestTag("convert_to_credit_sale_button")) and
                 SemanticsMatcher.keyIsDefined(SemanticsActions.GetTextLayoutResult),
@@ -271,14 +272,35 @@ class NativeVisualEvidenceTest {
         assertFalse(layout.isLineEllipsized(layout.lineCount - 1))
         assertEquals(label.getUnclippedBoundsInRoot(), label.getBoundsInRoot())
 
+        checkExactAmount("76.00")
+        composeTestRule.runOnIdle {
+            val item = viewModel.uiState.value.products.first { it.id == "p_olive_oil" }
+            viewModel.clearBasket()
+            viewModel.addProductToBasket(item.copy(id = "large_total", priceExact = BigDecimal("12345.67")))
+        }
+        checkExactAmount("12,345.67")
+    }
+
+    private fun checkExactAmount(amount: String) {
+        val expected = "\u2066$amount ₪\u2069"
         val exact = composeTestRule.onNode(
-            hasAnyAncestor(hasTestTag("cash_exact_button")) and hasText("\u206676.00 ₪\u2069"),
+            hasAnyAncestor(hasTestTag("cash_exact_button")) and hasText(expected),
             useUnmergedTree = true
         ).performScrollTo().assertIsDisplayed()
         val amounts = mutableListOf<TextLayoutResult>()
         exact.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(amounts) }
         val total = amounts.single()
         assertEquals("Keep the exact amount and currency together", 1, total.lineCount)
+        assertFalse(total.didOverflowHeight)
+        val width = total.size.width
+        val first = total.getBoundingBox(expected.indexOfFirst { it.isDigit() })
+        val currency = total.getBoundingBox(expected.indexOf('₪'))
+        assertTrue("Line starts outside $amount", total.getLineLeft(0) >= -1f)
+        assertTrue("Line ends outside $amount", total.getLineRight(0) <= width + 1f)
+        for (glyph in listOf(first, currency)) {
+            assertTrue("$amount glyph $glyph outside $width px", glyph.width > 0f &&
+                glyph.left >= -1f && glyph.right <= width + 1f)
+        }
         assertFalse(total.isLineEllipsized(0))
         assertEquals(exact.getUnclippedBoundsInRoot(), exact.getBoundsInRoot())
     }
