@@ -1501,7 +1501,7 @@ class BalanceAndCurrencyPresentationRegressionTest {
             composeTestRule.onNodeWithTag("recover_exact_cash_button").assertDoesNotExist()
             composeTestRule.onNodeWithTag("payment_change_due_text").assertDoesNotExist()
             composeTestRule.onNodeWithText("Short").assertDoesNotExist()
-            composeTestRule.onNodeWithTag("complete_sale_button").assertIsNotEnabled().assertTextContains("10.00 JOD", substring = true)
+            composeTestRule.onNodeWithTag("complete_sale_button").assertIsNotEnabled().assertTextContains("\u206610.00\u00A0JOD\u2069", substring = true)
         }
     }
 
