@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CloudOff
@@ -45,7 +46,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.model.AppLanguage
-import com.example.ui.theme.PrimaryBlueLight
 
 /**
  * Screen presented when session is revoked or locked (HTTP 401 Auth Denial, Keystore invalidated).
@@ -60,22 +60,24 @@ fun StaffLockedScreen(
     Box(
         modifier = modifier
             .fillMaxSize()
+            .windowInsetsPadding(WindowInsets.safeDrawing)
             .background(MaterialTheme.colorScheme.background)
             .testTag("staff_locked_screen"),
         contentAlignment = Alignment.Center
     ) {
         Card(
             modifier = Modifier
+                .widthIn(max = 560.dp)
                 .fillMaxWidth()
-                .padding(24.dp),
+                .padding(16.dp),
             shape = RoundedCornerShape(16.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(24.dp),
+                    .verticalScroll(rememberScrollState())
+                    .padding(20.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Icon(
@@ -145,7 +147,7 @@ fun StaffLockedScreen(
                         .heightIn(min = 48.dp)
                         .testTag("staff_locked_reauth_button"),
                     shape = RoundedCornerShape(10.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = PrimaryBlueLight)
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
                 ) {
                     Text(
                         text = lang.tr("تسجيل الدخول مجدداً", "Re-authenticate"),
@@ -172,22 +174,24 @@ fun StaffStorageFailedScreen(
     Box(
         modifier = modifier
             .fillMaxSize()
+            .windowInsetsPadding(WindowInsets.safeDrawing)
             .background(MaterialTheme.colorScheme.background)
             .testTag("staff_storage_failed_screen"),
         contentAlignment = Alignment.Center
     ) {
         Card(
             modifier = Modifier
+                .widthIn(max = 560.dp)
                 .fillMaxWidth()
-                .padding(24.dp),
+                .padding(16.dp),
             shape = RoundedCornerShape(16.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(24.dp),
+                    .verticalScroll(rememberScrollState())
+                    .padding(20.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Icon(
@@ -223,7 +227,7 @@ fun StaffStorageFailedScreen(
                         .heightIn(min = 48.dp)
                         .testTag("staff_storage_retry_button"),
                     shape = RoundedCornerShape(10.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = PrimaryBlueLight)
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
                 ) {
                     Text(
                         text = lang.tr("إعادة المحاولة", "Retry"),
@@ -266,22 +270,24 @@ fun StaffOfflineScreen(
     Box(
         modifier = modifier
             .fillMaxSize()
+            .windowInsetsPadding(WindowInsets.safeDrawing)
             .background(MaterialTheme.colorScheme.background)
             .testTag("staff_offline_screen"),
         contentAlignment = Alignment.Center
     ) {
         Card(
             modifier = Modifier
+                .widthIn(max = 560.dp)
                 .fillMaxWidth()
-                .padding(24.dp),
+                .padding(16.dp),
             shape = RoundedCornerShape(16.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(24.dp),
+                    .verticalScroll(rememberScrollState())
+                    .padding(20.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Icon(
@@ -300,8 +306,8 @@ fun StaffOfflineScreen(
                 Spacer(modifier = Modifier.height(8.dp))
                 Text(
                     text = lang.tr(
-                        "تعذر إكمال طلب الاستعلام بسبب انقطاع الشبكة أو تعذر الوصول إلى الخادم. يرجى التحقق من اتصال الإنترنت وإعادة المحاولة.",
-                        "Read query could not complete due to network interruption or unreachable server. Please check your internet connection and try again."
+                        "تحقّق من اتصال الإنترنت وحاول مجدداً.",
+                        "Check your internet connection and try again."
                     ),
                     fontSize = 13.sp,
                     textAlign = TextAlign.Center,
@@ -317,7 +323,7 @@ fun StaffOfflineScreen(
                         .heightIn(min = 48.dp)
                         .testTag("staff_offline_retry_button"),
                     shape = RoundedCornerShape(10.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = PrimaryBlueLight)
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
                 ) {
                     Text(
                         text = lang.tr("إعادة المحاولة", "Retry"),
@@ -341,22 +347,24 @@ fun StaffUnconfiguredScreen(
     Box(
         modifier = modifier
             .fillMaxSize()
+            .windowInsetsPadding(WindowInsets.safeDrawing)
             .background(MaterialTheme.colorScheme.background)
             .testTag("staff_unconfigured_screen"),
         contentAlignment = Alignment.Center
     ) {
         Card(
             modifier = Modifier
+                .widthIn(max = 560.dp)
                 .fillMaxWidth()
-                .padding(24.dp),
+                .padding(16.dp),
             shape = RoundedCornerShape(16.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(24.dp),
+                    .verticalScroll(rememberScrollState())
+                    .padding(20.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Icon(
@@ -376,8 +384,8 @@ fun StaffUnconfiguredScreen(
                 Spacer(modifier = Modifier.height(10.dp))
                 Text(
                     text = lang.tr(
-                        "لم يتم تحديد عنوان الخادم لمساحة استعلام الموظفين. يرجى مراجعة مسؤول النظام لتهيئة إعدادات الخادم.",
-                        "Staff workspace server origin is not configured. Please contact your system administrator to configure the server origin."
+                        "اطلب من مسؤول النظام ضبط عنوان الخادم.",
+                        "Ask your administrator to set the server address."
                     ),
                     fontSize = 13.sp,
                     textAlign = TextAlign.Center,
@@ -465,22 +473,24 @@ fun StaffOutboxRecoveryScreen(
     Box(
         modifier = modifier
             .fillMaxSize()
+            .windowInsetsPadding(WindowInsets.safeDrawing)
             .background(MaterialTheme.colorScheme.background)
             .testTag("outbox_recovery_gate_screen"),
         contentAlignment = Alignment.Center
     ) {
         Card(
             modifier = Modifier
+                .widthIn(max = 560.dp)
                 .fillMaxWidth()
-                .padding(24.dp),
+                .padding(16.dp),
             shape = RoundedCornerShape(16.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(24.dp),
+                    .verticalScroll(rememberScrollState())
+                    .padding(20.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Icon(
@@ -509,27 +519,17 @@ fun StaffOutboxRecoveryScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
-                // Preserved data banner
                 Spacer(modifier = Modifier.height(14.dp))
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(8.dp),
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceVariant
-                    )
-                ) {
-                    Text(
-                        text = lang.tr(
-                            "لم نقم بتعديل المبيعات المحفوظة. بعض السجلات تحتاج إلى مساعدة قبل المزامنة.",
-                            "We have not changed stored sales. Some records need help before syncing."
-                        ),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium,
-                        modifier = Modifier.padding(10.dp),
-                        textAlign = TextAlign.Center
-                    )
-                }
+                Text(
+                    text = lang.tr(
+                        "لم نقم بتعديل المبيعات المحفوظة. بعض السجلات تحتاج إلى مساعدة قبل المزامنة.",
+                        "We have not changed stored sales. Some records need help before syncing."
+                    ),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.Medium,
+                    textAlign = TextAlign.Center
+                )
 
                 // Recovery guidance
                 Spacer(modifier = Modifier.height(6.dp))
@@ -576,7 +576,7 @@ fun StaffOutboxRecoveryScreen(
                             .heightIn(min = 48.dp)
                             .testTag("outbox_health_retry_button"),
                         shape = RoundedCornerShape(10.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = PrimaryBlueLight)
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
                     ) {
                         if (isRetrying) {
                             CircularProgressIndicator(
@@ -633,11 +633,11 @@ fun TraderRepositoryLoadFailedScreen(
     ) {
         Card(
             modifier = Modifier
+                .widthIn(max = 560.dp)
                 .fillMaxWidth()
-                .padding(24.dp),
+                .padding(16.dp),
             shape = RoundedCornerShape(16.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
         ) {
             Column(
                 modifier = Modifier
@@ -674,7 +674,7 @@ fun TraderRepositoryLoadFailedScreen(
                         .heightIn(min = 48.dp)
                         .testTag("trader_load_retry_button"),
                     shape = RoundedCornerShape(10.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = PrimaryBlueLight)
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
                 ) {
                     Text(
                         text = lang.tr("إعادة المحاولة", "Retry"),

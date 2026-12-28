@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -64,7 +65,6 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.model.AppLanguage
-import com.example.ui.theme.PrimaryBlueLight
 
 /**
  * Sign-in screen for Staff Read Workspace.
@@ -109,6 +109,7 @@ fun StaffSignInScreen(
     ) {
         Column(
             modifier = Modifier
+                .widthIn(max = 560.dp)
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 24.dp, vertical = 16.dp),
@@ -158,8 +159,7 @@ fun StaffSignInScreen(
                 shape = RoundedCornerShape(16.dp),
                 colors = CardDefaults.cardColors(
                     containerColor = MaterialTheme.colorScheme.surface
-                ),
-                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+                )
             ) {
                 Column(
                     modifier = Modifier
@@ -249,7 +249,8 @@ fun StaffSignInScreen(
                             ) {
                                 Icon(
                                     imageVector = if (isPasswordVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                    contentDescription = lang.tr("إظهار كلمة المرور", "Toggle password visibility")
+                                    contentDescription = if (isPasswordVisible) lang.tr("إخفاء كلمة المرور", "Hide password")
+                                        else lang.tr("إظهار كلمة المرور", "Show password")
                                 )
                             }
                         },
@@ -313,7 +314,7 @@ fun StaffSignInScreen(
                         enabled = !uiState.isSubmitting && email.isNotBlank() && password.isNotBlank(),
                         shape = RoundedCornerShape(10.dp),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = PrimaryBlueLight
+                            containerColor = MaterialTheme.colorScheme.primary
                         )
                     ) {
                         if (uiState.isSubmitting) {

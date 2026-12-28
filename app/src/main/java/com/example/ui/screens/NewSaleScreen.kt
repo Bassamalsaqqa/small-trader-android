@@ -98,7 +98,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.example.model.AppLanguage
 import com.example.model.BasketItem
 import com.example.model.Product
@@ -310,7 +309,6 @@ private fun PosCatalogResultsBody(
             guardState = guardState,
             lang = lang,
             searchQuery = state.searchQuery,
-            searchError = state.productSearchError,
             onRetrySearch = onSearchQueryChange,
             modifier = modifier
         )
@@ -412,8 +410,6 @@ private fun PosSearchAndCategoryHeader(
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        shadowElevation = 1.dp,
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 8.dp)
@@ -608,20 +604,8 @@ private fun PosSearchAndCategoryHeader(
                             .size(48.dp)
                             .testTag("clear_search_button")
                     ) {
-                        Surface(
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.outlineVariant,
-                            modifier = Modifier.size(22.dp)
-                        ) {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Default.Clear,
-                                    contentDescription = lang.tr("مسح البحث", "Clear search"),
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                            }
-                        }
+                        Icon(Icons.Default.Clear, contentDescription = lang.tr("مسح البحث", "Clear search"),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
                     }
                 }
 
@@ -661,7 +645,6 @@ private fun PosSearchAndCategoryHeader(
                         onClick = onOpenCustomItem,
                         shape = RoundedCornerShape(9999.dp),
                         color = MaterialTheme.colorScheme.surfaceVariant,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                         modifier = Modifier
                             .heightIn(min = 48.dp)
                             .testTag("sale_custom_item_chip")
@@ -899,7 +882,7 @@ private fun ZeroResultCatalogState(
 
 /**
  * Compact Dense Retail POS Product Row (ST-06 / ST-07 / ST-53):
- * - Standard StitchCard (12dp radius, 1dp subtle border) matching Google Stitch design.
+ * - Neutral surface with an outline on selected items.
  * - Arabic title wraps cleanly over 2 lines without clipping on narrow 360dp screens.
  * - Unselected: Tabular price + quiet 48dp (+) add button. Stock shown strictly by exception.
  * - Selected: Exact selected-line total (including saved units/prices/tax) +
@@ -938,9 +921,7 @@ private fun ProductSaleCatalogRow(
 
     val cardBorder = if (isSelected) {
         BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f))
-    } else {
-        BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-    }
+    } else null
 
     val cardBg = if (isSelected) {
         MaterialTheme.colorScheme.primaryContainer.copy(alpha = if (isDarkTheme) 0.22f else 0.35f)
@@ -1148,7 +1129,6 @@ private fun ProductSaleCatalogRow(
                 Surface(
                     shape = RoundedCornerShape(10.dp),
                     color = MaterialTheme.colorScheme.surface,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically
@@ -1260,7 +1240,6 @@ private fun BasketStickyBottomSheet(
         // Quiet, flat 48dp status bar when basket is empty (ST-06)
         Surface(
             color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
@@ -1367,10 +1346,8 @@ private fun BasketStickyBottomSheet(
     }
     Surface(
         color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 3.dp,
-        shadowElevation = 8.dp,
+        shadowElevation = 2.dp,
         shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(
@@ -1995,18 +1972,14 @@ private fun WidePersistentCartPane(
                     Surface(
                         shape = RoundedCornerShape(10.dp),
                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 10.dp, vertical = 8.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Column(
-                                modifier = Modifier.weight(1f),
+                                modifier = Modifier.fillMaxWidth(),
                                 verticalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
                                 Text(
@@ -2036,13 +2009,14 @@ private fun WidePersistentCartPane(
                             }
 
                             Row(
+                                modifier = Modifier.align(Alignment.End),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 IconButton(
                                     onClick = { onRemoveLine?.invoke(item.lineId) ?: onRemove(item.product.id) },
                                     modifier = Modifier
-                                        .size(36.dp)
+                                        .size(48.dp)
                                         .testTag("basket_remove_$tagKey")
                                 ) {
                                     Icon(
@@ -2055,7 +2029,7 @@ private fun WidePersistentCartPane(
                                 IconButton(
                                     onClick = { onDecrementLine?.invoke(item.lineId) ?: onDecrement(item.product.id) },
                                     modifier = Modifier
-                                        .size(36.dp)
+                                        .size(48.dp)
                                         .testTag("basket_dec_$tagKey")
                                 ) {
                                     Icon(
@@ -2074,7 +2048,7 @@ private fun WidePersistentCartPane(
                                     onClick = { onIncrementLine?.invoke(item.lineId) ?: onIncrement(item.product) },
                                     enabled = !atMaxStock,
                                     modifier = Modifier
-                                        .size(36.dp)
+                                        .size(48.dp)
                                         .testTag("basket_inc_$tagKey")
                                 ) {
                                     Icon(
@@ -2164,7 +2138,7 @@ private fun WidePersistentCartPane(
                 enabled = hasItems,
                 modifier = Modifier
                     .weight(1f)
-                    .height(48.dp)
+                    .heightIn(min = 48.dp)
                     .testTag("open_sale_options_button")
             ) {
                 Icon(
@@ -2189,7 +2163,7 @@ private fun WidePersistentCartPane(
                 ),
                 modifier = Modifier
                     .weight(1.5f)
-                    .height(48.dp)
+                    .heightIn(min = 48.dp)
                     .testTag("review_invoice_button")
             ) {
                 Text(

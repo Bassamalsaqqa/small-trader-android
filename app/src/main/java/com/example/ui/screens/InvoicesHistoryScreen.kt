@@ -26,6 +26,7 @@ import com.example.model.TraderScreen
 import com.example.model.WesternFormatters
 import com.example.ui.navigation.MerchantAction
 import com.example.ui.navigation.allowed
+import com.example.ui.components.AmountLine
 import com.example.viewmodel.ReadStatus
 import com.example.viewmodel.TraderUiState
 import java.math.BigDecimal
@@ -203,9 +204,9 @@ private fun PostedTotals(invoices: List<InvoiceRecord>, lang: AppLanguage) {
         Text(lang.tr("إجمالي الفواتير المرحّلة المعروضة", "Posted invoices in view"), style = MaterialTheme.typography.bodyMedium)
         Text(money(totals.gross), modifier = Modifier.testTag("invoice_history_posted_total"),
             style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-        Text(lang.tr("المسدّد", "Paid in View") + ": " + money(totals.paid))
-        totals.due.takeIf { it.signum() > 0 }?.let { Text(lang.tr("المتبقي", "Unpaid in View") + ": " + money(it)) }
-        totals.returned?.takeIf { it.signum() > 0 }?.let { Text(lang.tr("المرتجع", "Returned in View") + ": " + money(it)) }
+        AmountLine(lang.tr("المسدّد:", "Paid in View:"), money(totals.paid))
+        totals.due.takeIf { it.signum() > 0 }?.let { AmountLine(lang.tr("المتبقي:", "Unpaid in View:"), money(it)) }
+        totals.returned?.takeIf { it.signum() > 0 }?.let { AmountLine(lang.tr("المرتجع:", "Returned in View:"), money(it)) }
     }
 }
 

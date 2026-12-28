@@ -50,6 +50,7 @@ import com.example.model.TraderScreen
 import com.example.model.UserRole
 import com.example.model.UserSession
 import com.example.ui.navigation.MerchantAction
+import com.example.ui.navigation.canOpen
 import com.example.ui.screens.CashPaymentScreen
 import com.example.ui.screens.CustomerDetailScreen
 import com.example.ui.screens.CustomerPickerModalSheet
@@ -710,6 +711,57 @@ class EverydayUsabilityFixesRegressionTest {
     // 5. Unauthorized Quick Collect & Quick Pay Gating (UI + ViewModel)
     // -------------------------------------------------------------------------
     @Test
+    fun shortcutsRequireBothTheActionAndItsDestination() {
+        val manage = setOf("vendors.manage", "customers.manage", "money.receipt.create")
+        val view = setOf("vendors.view", "customers.view")
+        val session = mutableStateOf(productionSession(permissions = manage))
+        val actions = mutableListOf<MerchantAction>()
+        composeTestRule.setContent {
+            SmallTraderTheme {
+                QuickActionSheet(TraderUiState(currentSession = session.value), {}, { actions.add(it) })
+            }
+        }
+        for (grants in listOf(manage, view)) {
+            composeTestRule.runOnIdle { session.value = productionSession(permissions = grants) }
+            for (tag in listOf("quick_supplier", "quick_customer", "quick_collect")) {
+                composeTestRule.onNodeWithTag(tag).assertDoesNotExist()
+            }
+        }
+        composeTestRule.runOnIdle { session.value = productionSession(permissions = manage + view) }
+        composeTestRule.onNodeWithTag("quick_supplier").performScrollTo().performClick()
+        composeTestRule.runOnIdle { assertEquals(listOf(MerchantAction.SUPPLIER), actions) }
+
+        val vm = TraderViewModel(ControllableLiveRepo())
+        vm.switchUserSession(productionSession(permissions = manage))
+        val before = vm.uiState.value.currentScreen
+        for (action in listOf(MerchantAction.SUPPLIER, MerchantAction.CUSTOMER, MerchantAction.COLLECT)) {
+            assertFalse(action.canOpen(vm.uiState.value.currentSession))
+            vm.openMerchantAction(action)
+            assertEquals(before, vm.uiState.value.currentScreen)
+            assertNull(vm.uiState.value.pendingAction)
+            assertFalse(vm.uiState.value.isAddCustomerDialogOpen)
+        }
+    }
+
+    @Test
+    fun quickSheetOpensThePermittedCreationActionDirectlyInArabic() {
+        val state = TraderUiState(
+            currentSession = productionSession(permissions = setOf("customers.manage", "customers.view")),
+            language = AppLanguage.AR
+        )
+        val actions = mutableListOf<MerchantAction>()
+        composeTestRule.setContent {
+            SmallTraderTheme(isRtl = true) {
+                QuickActionSheet(state, onDismiss = {}, onAction = { actions.add(it) })
+            }
+        }
+        composeTestRule.onNodeWithTag("quick_sale").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("quick_supplier").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("quick_customer").assertIsDisplayed().performClick()
+        composeTestRule.runOnIdle { assertEquals(listOf(MerchantAction.CUSTOMER), actions) }
+    }
+
+    @Test
     fun testQuickCollectAndPay_policyGating_hidesUnauthorizedButtonsAndBlocksVmActions() {
         val cashierNoReceiptOrPay = productionSession(
             role = UserRole.CASHIER,
@@ -740,6 +792,8 @@ class EverydayUsabilityFixesRegressionTest {
             }
         }
         composeTestRule.onNodeWithTag("quick_sale").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("quick_customer").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("quick_product").assertDoesNotExist()
         composeTestRule.onNodeWithTag("quick_collect").assertDoesNotExist()
         composeTestRule.onNodeWithTag("quick_pay").assertDoesNotExist()
 

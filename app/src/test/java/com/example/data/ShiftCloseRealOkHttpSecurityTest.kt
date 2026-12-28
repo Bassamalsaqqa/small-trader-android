@@ -267,8 +267,9 @@ class ShiftCloseRealOkHttpSecurityTest {
         composeTestRule.onNodeWithTag("shift_close_notes_input").assertDoesNotExist()
         composeTestRule.onNodeWithText(language.tr("النقد المعدود", "Counted cash")).assertExists()
         composeTestRule.onNodeWithText(language.tr("ملاحظات العدّ", "Count notes")).assertExists()
+        val digits = count.substringBefore('.').reversed().chunked(3).joinToString(",").reversed()
         for ((tag, text) in listOf(
-            "shift_close_saved_cash" to "\u2066$count ILS\u2069",
+            "shift_close_saved_cash" to "\u2066$digits.${count.substringAfter('.')} ₪\u2069",
             "shift_close_saved_notes" to notes
         )) {
             val node = composeTestRule.onNodeWithTag(tag).performScrollTo()
@@ -1427,8 +1428,8 @@ class ShiftCloseRealOkHttpSecurityTest {
         val testUiState = mutableStateOf(state)
 
         composeTestRule.setContent {
-            SmallTraderTheme(darkTheme = false, isRtl = true) {
-                val currentState = testUiState.value
+            val currentState = testUiState.value
+            SmallTraderTheme(darkTheme = false, isRtl = currentState.language.isRtl) {
                 if (currentState.isShiftCloseDialogOpen) {
                     ShiftCloseDialog(
                         state = currentState,
@@ -1451,7 +1452,7 @@ class ShiftCloseRealOkHttpSecurityTest {
 
         // Dialog rendered with expected book cash
         composeTestRule.onNodeWithTag("shift_close_dialog_expected_cash").assertIsDisplayed()
-        composeTestRule.onNodeWithText("850.00 ILS", substring = true).assertIsDisplayed()
+        composeTestRule.onNodeWithText("\u2066850.00 ₪\u2069").assertIsDisplayed()
 
         // Production mode: Match Book button must NOT exist (merchants must physically count and enter cash)
         composeTestRule.onNodeWithTag("shift_close_match_book_button").assertDoesNotExist()
@@ -1506,6 +1507,27 @@ class ShiftCloseRealOkHttpSecurityTest {
         composeTestRule.onNodeWithText("Count saved. The shift is still open.").assertExists()
         composeTestRule.onNodeWithText("A count doesn’t change the drawer balance.").assertExists()
         composeTestRule.onNodeWithText("shift close recorded", substring = true).assertDoesNotExist()
+
+        for (lang in AppLanguage.entries) {
+            fun checkVariance(raw: String, status: String, message: String) {
+                val variance = BigDecimal(raw)
+                val snapshot = closedSnapshot.copy(
+                    currency = "JOD", currencyMinorUnits = 3, countedCash = closedSnapshot.expectedCash + variance,
+                    variance = variance, varianceStatus = status
+                )
+                testUiState.value = closedState.copy(
+                    language = lang, liveShiftSummary = liveShift.copy(currency = "JOD", currencyMinorUnits = 3),
+                    shiftCloseSuccessSnapshot = snapshot
+                )
+                composeTestRule.onNodeWithTag("shift_cash_variance_text").assertTextEquals(message)
+            }
+            val cent = "\u20660.01 JOD\u2069"
+            checkVariance("-0.004", "SHORTAGE", lang.tr("نقص أقل من $cent", "Short by less than $cent"))
+            checkVariance("0.004", "OVERAGE", lang.tr("زيادة أقل من $cent", "Over by less than $cent"))
+            checkVariance("0.000", "EXACT",
+                lang.tr("مطابق للرصيد الدفتري", "Matches the book balance") + " · \u20660.00 JOD\u2069")
+            checkVariance("-0.010", "SHORTAGE", lang.tr("نقص $cent", "Short by $cent"))
+        }
 
         // Local fake toggle button must NOT exist in live mode
         composeTestRule.onNodeWithTag("toggle_shift_close_button").assertDoesNotExist()

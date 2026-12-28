@@ -59,10 +59,12 @@ import com.example.data.mobile.merchantread.SalesInvoiceListItem
 import com.example.model.AppLanguage
 import com.example.model.PrinterStatus
 import com.example.model.WesternFormatters
+import com.example.model.BasketItem
 import com.example.ui.screens.InvoicesHistoryScreen
 import com.example.ui.screens.ReceiptScreen
 import com.example.ui.screens.RecentInvoiceRow
 import com.example.ui.screens.resolveReceiptAmounts
+import com.example.ui.screens.ReviewedReceipt
 import com.example.ui.theme.SmallTraderTheme
 import com.example.viewmodel.ReadStatus
 import com.example.viewmodel.TraderUiState
@@ -209,8 +211,12 @@ class InvoiceDraftPresentationTest {
                     assertFalse(text.contains(if (ar) "مبيعات نقدية" else "Cash Sales Invoice"))
                 }
                 assertFalse(unknown.contains(if (ar) "عند الإصدار" else "at Issue"))
-                assertTrue(retained.contains(if (ar) "المقبوض نقداً عند الإصدار: 120.00" else "Cash Tendered at Issue: 120.00"))
-                assertTrue(retained.contains(if (ar) "الباقي للزبون عند الإصدار: 20.00" else "Change Returned at Issue: 20.00"))
+                assertTrue(retained.lines().contains(language.tr(
+                    "المقبوض نقداً عند الإصدار: \u2066120.00 JOD\u2069", "Cash Tendered at Issue: 120.00 JOD"
+                )))
+                assertTrue(retained.lines().contains(language.tr(
+                    "الباقي للزبون عند الإصدار: \u206620.00 JOD\u2069", "Change Returned at Issue: 20.00 JOD"
+                )))
             }
             val returned = paper(checkout, detail.copy(paidExact = BigDecimal("90"), returnedExact = BigDecimal.TEN))
             assertTrue(returned.contains(if (ar) "مدفوع ومرتجع" else "Paid & Returned"))
@@ -256,6 +262,32 @@ class InvoiceDraftPresentationTest {
     }
 
     @Test
+    fun tinyPostedAndHeldSalesNeverReadAsZero() {
+        val sale = MerchantReadAdapter.toDomainInvoiceRecord(item("0.001", "posted"))
+        val seed = TraderUiState(language = AppLanguage.EN)
+        val state = seed.copy(
+            currentSession = seed.currentSession.copy(isDemoSession = false,
+                permissions = setOf("sales.invoice.view", "reports.financial.view")),
+            invoices = listOf(sale), readStatus = mapOf(TraderScreen.INVOICES_HISTORY to ReadStatus.READY)
+        )
+        val held = mutableStateOf(false)
+        compose.setContent {
+            SmallTraderTheme(isRtl = held.value) {
+                if (!held.value) InvoicesHistoryScreen(state, {}, {})
+                else com.example.ui.screens.SaleRecoveryScreen(
+                    state.copy(language = AppLanguage.AR, isPaymentUnverifiedHold = true,
+                        activeReceipt = sale.copy(outboxStatus = "unknown_ack", serverLifecycleStatus = null,
+                            serverInvoiceUlid = null, serverInvoiceNumber = null)), {}, {}
+                )
+            }
+        }
+        compose.onNodeWithTag("invoice_history_posted_total").assertTextEquals("\u2066< 0.01 JOD\u2069")
+        compose.runOnIdle { held.value = true }
+        compose.onNodeWithTag("held_sale_amount").assertTextEquals(
+            "\u2066< 0.01 JOD\u2069 (بالضبط \u20660.001 JOD\u2069)")
+    }
+
+    @Test
     fun pendingVoidAndDraftAmountsStayOutOfPostedHistoryTotals() {
         val seed = TraderUiState(language = AppLanguage.EN)
         val session = seed.currentSession.copy(isDemoSession = false, permissions = setOf("sales.invoice.view", "reports.financial.view"))
@@ -290,6 +322,53 @@ class InvoiceDraftPresentationTest {
         assertFalse(vm.uiState.value.isPrinterSheetOpen)
         assertEquals(receipt, vm.uiState.value.activeReceipt)
         assertNotEquals(PrinterStatus.PRINTED_SUCCESS, vm.uiState.value.printerStatus)
+    }
+
+    @Test fun arabicCopyAndShareKeepSubCentExpressionsAndDiscountDirection() {
+        val product = OfflineDemoTraderRepository().getProducts().first().copy(saleCurrencyMinorUnits = 3)
+        val tiny = BigDecimal("0.001")
+        fun row(price: BigDecimal) = BasketItem(
+            product, BigDecimal.ONE, unitPriceExact = price, precomputedLineTotalExact = price
+        )
+        val receipt = InvoiceRecord(
+            id = "tiny", invoiceNumber = 7, timestamp = "2026-12-20", items = listOf(row(tiny), row(BigDecimal.ONE)),
+            subtotalExact = BigDecimal("1.001"), discountExact = BigDecimal.ONE, netTotalExact = tiny,
+            cashReceivedExact = BigDecimal.ZERO, changeReturnedExact = BigDecimal.ZERO, customerNote = "",
+            cashierNameAr = "", cashierNameEn = "", isPaidInFull = false, remainingDebitExact = tiny,
+            currency = "JOD", currencyMinorUnits = 3
+        )
+        val state = TraderUiState(activeReceipt = receipt, language = AppLanguage.AR, isNewlyCompletedSale = true)
+        val en = ReviewedReceipt(receipt, null, state.businessInfo, AppLanguage.EN, true).text
+        assertTrue(en.contains("(1 × < 0.01 JOD) = < 0.01 JOD"))
+        assertTrue(en.contains("Discount: -1.00 JOD"))
+        assertTrue(en.contains("Net Total: < 0.01 JOD"))
+        assertFalse(en.contains('\u2066') || en.contains('\u2069'))
+        val ar = ReviewedReceipt(receipt, null, state.businessInfo, AppLanguage.AR, true)
+        assertTrue(ar.text.contains("\u2066(1 × < 0.01 JOD) = < 0.01 JOD\u2069"))
+        assertTrue(ar.footer.contains("المجموع الفرعي: \u20661.00 JOD\u2069"))
+        assertTrue(ar.footer.contains("الخصم: \u2066-1.00 JOD\u2069"))
+        assertTrue(ar.footer.contains("الصافي المطلوب: \u2066< 0.01 JOD\u2069"))
+        assertTrue(ar.footer.contains("المتبقي بالذمة: \u2066< 0.01 JOD\u2069"))
+        assertTrue(ar.text.endsWith(ar.footer.trim()))
+        val tinyDiscount = receipt.copy(discountExact = tiny, netTotalExact = BigDecimal.ONE,
+            remainingDebitExact = BigDecimal.ONE)
+        val footer = ReviewedReceipt(tinyDiscount, null, state.businessInfo, AppLanguage.AR, true).footer
+        assertTrue(footer.contains("الخصم: \u2066سالب (أقل من \u20660.01 JOD\u2069)\u2069"))
+        compose.setContent {
+            SmallTraderTheme(isRtl = true) {
+                ReceiptScreen(state, onPrintReceipt = {}, onStartNewSale = {}, onBackToHome = {})
+            }
+        }
+        val app = org.robolectric.RuntimeEnvironment.getApplication()
+        compose.onNodeWithTag("copy_receipt_text_button").performScrollTo().performClick()
+        compose.waitForIdle()
+        val clipboard = app.getSystemService(ClipboardManager::class.java)!!
+        assertEquals(ar.text, clipboard.primaryClip!!.getItemAt(0).text.toString())
+        compose.onNodeWithTag("share_receipt_button").performScrollTo().performClick()
+        compose.waitForIdle()
+        val chooser = org.robolectric.Shadows.shadowOf(app).nextStartedActivity
+        val send = chooser.getParcelableExtra(Intent.EXTRA_INTENT, Intent::class.java)!!
+        assertEquals(ar.text, send.getStringExtra(Intent.EXTRA_TEXT))
     }
 
     @Test fun receiptShare_failureRetryAndCopyEnglish() = checkSharing(AppLanguage.EN)

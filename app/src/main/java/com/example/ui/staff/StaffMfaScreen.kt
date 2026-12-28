@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -51,7 +52,6 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.model.AppLanguage
-import com.example.ui.theme.PrimaryBlueLight
 
 /**
  * Screen for secondary authentication (MFA / Recovery Code).
@@ -84,6 +84,7 @@ fun StaffMfaScreen(
     ) {
         Column(
             modifier = Modifier
+                .widthIn(max = 560.dp)
                 .fillMaxWidth()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 24.dp, vertical = 16.dp),
@@ -97,8 +98,7 @@ fun StaffMfaScreen(
                 shape = RoundedCornerShape(16.dp),
                 colors = CardDefaults.cardColors(
                     containerColor = MaterialTheme.colorScheme.surface
-                ),
-                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+                )
             ) {
                 Column(
                     modifier = Modifier
@@ -119,16 +119,6 @@ fun StaffMfaScreen(
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurface
                     )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = lang.tr(
-                            "أدخل الرمز لتأكيد هويتك وتسجيل الدخول",
-                            "Enter your verification code to sign in"
-                        ),
-                        fontSize = 13.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-
                     Spacer(modifier = Modifier.height(20.dp))
 
                     // Mutually exclusive mode chips
@@ -141,7 +131,7 @@ fun StaffMfaScreen(
                             selected = uiState.mfaMode == MfaMode.TOTP,
                             onClick = { onSetMfaMode(MfaMode.TOTP) },
                             label = { Text(lang.tr("رمز تطبيق المصادقة", "Authenticator Code")) },
-                            modifier = Modifier
+                            modifier = Modifier.weight(1f)
                                 .heightIn(min = 48.dp)
                                 .testTag("staff_mfa_chip_totp"),
                             colors = FilterChipDefaults.filterChipColors()
@@ -152,7 +142,7 @@ fun StaffMfaScreen(
                             selected = uiState.mfaMode == MfaMode.RECOVERY_CODE,
                             onClick = { onSetMfaMode(MfaMode.RECOVERY_CODE) },
                             label = { Text(lang.tr("رمز الاسترداد", "Recovery Code")) },
-                            modifier = Modifier
+                            modifier = Modifier.weight(1f)
                                 .heightIn(min = 48.dp)
                                 .testTag("staff_mfa_chip_recovery"),
                             colors = FilterChipDefaults.filterChipColors()
@@ -218,7 +208,7 @@ fun StaffMfaScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("staff_recovery_code_input"),
-                            label = { Text(lang.tr("رمز استرداد الحساب", "Fortify Recovery Code")) },
+                            label = { Text(lang.tr("رمز استرداد الحساب", "Account recovery code")) },
                             leadingIcon = {
                                 Icon(Icons.Default.Key, contentDescription = null)
                             },
@@ -257,7 +247,7 @@ fun StaffMfaScreen(
                             .testTag("staff_mfa_submit_button"),
                         enabled = !uiState.isSubmitting && codeInput.isNotBlank(),
                         shape = RoundedCornerShape(10.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = PrimaryBlueLight)
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
                     ) {
                         if (uiState.isSubmitting) {
                             CircularProgressIndicator(

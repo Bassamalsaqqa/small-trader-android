@@ -22,6 +22,7 @@ import com.example.model.*
 import com.example.ui.components.basketPreview
 import com.example.ui.components.basketSummary
 import com.example.ui.components.pendingAmount
+import com.example.ui.components.AmountLine
 import com.example.ui.navigation.MerchantAction
 import com.example.ui.navigation.allowed
 import com.example.viewmodel.ReadStatus
@@ -143,18 +144,18 @@ fun HomeScreen(
                         if (expanded) {
                             HorizontalDivider()
                             if (demo) {
-                                HomeAmount(lang.tr("مبيعات نقدية", "Cash sales"), WesternFormatters.formatIls(state.shiftCashSalesIls))
-                                HomeAmount(lang.tr("مبيعات آجلة", "Credit sales"), WesternFormatters.formatIls(state.shiftCreditSalesIls))
+                                AmountLine(lang.tr("مبيعات نقدية", "Cash sales"), WesternFormatters.formatIls(state.shiftCashSalesIls))
+                                AmountLine(lang.tr("مبيعات آجلة", "Credit sales"), WesternFormatters.formatIls(state.shiftCreditSalesIls))
                             } else {
                                 val canViewCash = "money.cash.view" in session.permissions.orEmpty()
                                 val dues = live?.totalReceivables?.takeIf { "customers.view" in session.permissions.orEmpty() }
                                 if (canViewCash) {
                                     val cash = live?.cashInDrawer
                                     if (cash == null) Text(lang.tr("الرصيد النقدي غير متاح.", "Cash balance unavailable."))
-                                    else HomeAmount(lang.tr("الرصيد النقدي", "Cash balance"),
+                                    else AmountLine(lang.tr("الرصيد النقدي", "Cash balance"),
                                         WesternFormatters.formatReceiptMoneyBidi(cash, currency, lang))
                                 }
-                                if (dues != null) HomeAmount(lang.tr("على الزبائن", "Customers owe"),
+                                if (dues != null) AmountLine(lang.tr("على الزبائن", "Customers owe"),
                                     WesternFormatters.formatReceiptMoneyBidi(dues, currency, lang))
                                 if (!canViewCash && dues == null) Text(lang.tr("لا توجد أرصدة متاحة للعرض.", "Balances unavailable."))
                             }
@@ -251,19 +252,6 @@ private fun TodayHeader(title: String, date: String?) {
 }
 
 @Composable
-private fun HomeAmount(label: String, amount: String) {
-    if (LocalDensity.current.fontScale > 1.25f || amount.length > 16) {
-        Text(label)
-        Text(amount, fontWeight = FontWeight.SemiBold)
-    } else {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(label, Modifier.weight(1f))
-            Text(amount, fontWeight = FontWeight.SemiBold)
-        }
-    }
-}
-
-@Composable
 internal fun RecentInvoiceRow(invoice: InvoiceRecord, lang: AppLanguage, onClick: () -> Unit, demo: Boolean = true) {
     val amounts = resolveReceiptAmounts(invoice, null)
     val status = amounts.unissuedLabel(lang)
@@ -285,15 +273,15 @@ internal fun RecentInvoiceRow(invoice: InvoiceRecord, lang: AppLanguage, onClick
             .padding(vertical = 10.dp).testTag("recent_invoice_${invoice.invoiceNumber}"),
         verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        HomeAmount(invoice.customerNote.ifBlank { reference }, money(invoice.netTotalExact))
+        AmountLine(invoice.customerNote.ifBlank { reference }, money(invoice.netTotalExact))
         val info = listOfNotNull(reference.takeIf { invoice.customerNote.isNotBlank() }, date.takeIf { it.isNotBlank() })
         if (info.isNotEmpty()) Text(info.joinToString(" · ") { "\u2066$it\u2069" }, style = MaterialTheme.typography.bodyMedium)
         Text(status, style = MaterialTheme.typography.bodyMedium)
         if (amounts.documentLifecycle == ReceiptDocumentLifecycle.POSTED || demo && invoice.outboxStatus == null && amounts.canIssueDocument) {
             if (!amounts.isVoid && (amounts.isPartial || amounts.hasReturns || amounts.remainingDueExact.signum() > 0)) {
-                if (amounts.paidExact.signum() > 0) HomeAmount(lang.tr("المسدّد", "Paid"), money(amounts.paidExact))
-                if (amounts.hasReturns) HomeAmount(lang.tr("المرتجع", "Returned"), money(requireNotNull(amounts.returnedExact)))
-                if (amounts.remainingDueExact.signum() > 0) HomeAmount(lang.tr("المتبقي", "Due"), money(amounts.remainingDueExact))
+                if (amounts.paidExact.signum() > 0) AmountLine(lang.tr("المسدّد", "Paid"), money(amounts.paidExact))
+                if (amounts.hasReturns) AmountLine(lang.tr("المرتجع", "Returned"), money(requireNotNull(amounts.returnedExact)))
+                if (amounts.remainingDueExact.signum() > 0) AmountLine(lang.tr("المتبقي", "Due"), money(amounts.remainingDueExact))
             }
         }
     }

@@ -27,6 +27,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Check
@@ -68,7 +69,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.example.model.AppLanguage
 import com.example.model.PurchaseBill
 import com.example.model.StockMovement
@@ -77,9 +77,7 @@ import com.example.model.WesternFormatters
 import com.example.ui.components.StitchBadge
 import com.example.ui.components.StitchBadgeTone
 import com.example.ui.components.StitchBidiUtils
-import com.example.ui.components.StitchCard
-import com.example.ui.components.StitchPrimaryButton
-import com.example.ui.components.StitchTonalButton
+import com.example.ui.components.ListControls
 import com.example.ui.theme.MonoFontFamily
 import com.example.ui.theme.TraderTheme
 import com.example.viewmodel.SupplierFeedback
@@ -207,14 +205,15 @@ private fun PurchasesListView(
         openPayablesByCurrency(state.purchaseBills).ifEmpty { mapOf(state.businessInfo.defaultCurrency to BigDecimal.ZERO) }
     }
 
-    // Active filtering & search logic
-    val displayedBills = remember(state.purchaseBills, state.suppliers, searchQuery, selectedFilter) {
+    // Preserve the first match if supplier pages overlap.
+    val suppliersById = remember(state.suppliers) { state.suppliers.asReversed().associateBy { it.id } }
+    val displayedBills = remember(state.purchaseBills, suppliersById, searchQuery, selectedFilter) {
         val query = searchQuery.trim()
         state.purchaseBills.filter { bill ->
             if (!selectedFilter.matches(bill)) return@filter false
             if (query.isEmpty()) return@filter true
 
-            val supplier = state.suppliers.firstOrNull { it.id == bill.supplierId }
+            val supplier = suppliersById[bill.supplierId]
             bill.itemsSummary.contains(query, ignoreCase = true) ||
                 bill.billNumber.toString().contains(query) ||
                 bill.date.contains(query) ||
@@ -231,18 +230,7 @@ private fun PurchasesListView(
             .background(MaterialTheme.colorScheme.background)
             .testTag("purchases_screen")
     ) {
-        // Sticky Header with Title, Action & Metric Strip
-        Surface(
-            color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 0.dp,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
+        ListControls {
                 state.purchaseNotice()?.let { notice ->
                     Text(
                         notice.text(lang),
@@ -257,14 +245,9 @@ private fun PurchasesListView(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = lang.tr("فواتير المشتريات والتوريد", "Purchases & Inward Bills"),
+                            text = lang.tr("فواتير الموردين", "Supplier bills"),
                             style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                             color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Text(
-                            text = lang.tr("سجل فواتير الموردين ومتابعة استلام البضائع", "Supplier bills and physical stock receiving"),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
 
@@ -300,7 +283,7 @@ private fun PurchasesListView(
                     Surface(
                         shape = RoundedCornerShape(10.dp),
                         color = if (countAwaitingReceipt > 0) TraderTheme.financial.warningContainer.copy(alpha = 0.5f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                        border = BorderStroke(1.dp, if (countAwaitingReceipt > 0) TraderTheme.financial.warning.copy(alpha = 0.3f) else MaterialTheme.colorScheme.outlineVariant),
+                        border = if (countAwaitingReceipt > 0) BorderStroke(1.dp, TraderTheme.financial.warning.copy(alpha = 0.3f)) else null,
                         modifier = Modifier
                             .weight(1f)
                             .clickable { selectedFilter = PurchasesFilter.AWAITING_RECEIPT }
@@ -329,7 +312,7 @@ private fun PurchasesListView(
                     Surface(
                         shape = RoundedCornerShape(10.dp),
                         color = if (selectedFilter == PurchasesFilter.OPEN_PAYABLES) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                        border = BorderStroke(1.dp, if (selectedFilter == PurchasesFilter.OPEN_PAYABLES) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant),
+                        border = if (selectedFilter == PurchasesFilter.OPEN_PAYABLES) BorderStroke(1.dp, MaterialTheme.colorScheme.primary) else null,
                         modifier = Modifier
                             .weight(1f)
                             .clickable { selectedFilter = PurchasesFilter.OPEN_PAYABLES }
@@ -401,7 +384,7 @@ private fun PurchasesListView(
                             selected = selectedFilter == PurchasesFilter.ALL,
                             onClick = { selectedFilter = PurchasesFilter.ALL },
                             label = { Text(lang.tr("الكل", "All") + countSuffix(PurchasesFilter.ALL)) },
-                            modifier = Modifier.testTag("purchases_filter_ALL")
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("purchases_filter_ALL")
                         )
                     }
                     item {
@@ -409,7 +392,7 @@ private fun PurchasesListView(
                             selected = selectedFilter == PurchasesFilter.AWAITING_RECEIPT,
                             onClick = { selectedFilter = PurchasesFilter.AWAITING_RECEIPT },
                             label = { Text(lang.tr("بانتظار الاستلام", "Awaiting Receipt") + countSuffix(PurchasesFilter.AWAITING_RECEIPT)) },
-                            modifier = Modifier.testTag("purchases_filter_AWAITING_RECEIPT")
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("purchases_filter_AWAITING_RECEIPT")
                         )
                     }
                     item {
@@ -417,7 +400,7 @@ private fun PurchasesListView(
                             selected = selectedFilter == PurchasesFilter.OPEN_PAYABLES,
                             onClick = { selectedFilter = PurchasesFilter.OPEN_PAYABLES },
                             label = { Text(lang.tr("ذمم معلقة", "Open Payables") + countSuffix(PurchasesFilter.OPEN_PAYABLES)) },
-                            modifier = Modifier.testTag("purchases_filter_OPEN_PAYABLES")
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("purchases_filter_OPEN_PAYABLES")
                         )
                     }
                     item {
@@ -425,7 +408,7 @@ private fun PurchasesListView(
                             selected = selectedFilter == PurchasesFilter.UNPAID,
                             onClick = { selectedFilter = PurchasesFilter.UNPAID },
                             label = { Text(lang.tr("غير مدفوعة", "Unpaid") + countSuffix(PurchasesFilter.UNPAID)) },
-                            modifier = Modifier.testTag("purchases_filter_UNPAID")
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("purchases_filter_UNPAID")
                         )
                     }
                     item {
@@ -433,7 +416,7 @@ private fun PurchasesListView(
                             selected = selectedFilter == PurchasesFilter.PARTIALLY_PAID,
                             onClick = { selectedFilter = PurchasesFilter.PARTIALLY_PAID },
                             label = { Text(lang.tr("سداد جزئي", "Partially Paid") + countSuffix(PurchasesFilter.PARTIALLY_PAID)) },
-                            modifier = Modifier.testTag("purchases_filter_PARTIALLY_PAID")
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("purchases_filter_PARTIALLY_PAID")
                         )
                     }
                     item {
@@ -441,7 +424,7 @@ private fun PurchasesListView(
                             selected = selectedFilter == PurchasesFilter.RECEIVED,
                             onClick = { selectedFilter = PurchasesFilter.RECEIVED },
                             label = { Text(lang.tr("مستلمة بالكامل", "Received") + countSuffix(PurchasesFilter.RECEIVED)) },
-                            modifier = Modifier.testTag("purchases_filter_RECEIVED")
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("purchases_filter_RECEIVED")
                         )
                     }
                     if (countTextOnly > 0) {
@@ -450,15 +433,13 @@ private fun PurchasesListView(
                                 selected = selectedFilter == PurchasesFilter.TEXT_ONLY,
                                 onClick = { selectedFilter = PurchasesFilter.TEXT_ONLY },
                                 label = { Text(lang.tr("فواتير نصية", "Text-Only") + countSuffix(PurchasesFilter.TEXT_ONLY)) },
-                                modifier = Modifier.testTag("purchases_filter_TEXT_ONLY")
+                                modifier = Modifier.heightIn(min = 48.dp).testTag("purchases_filter_TEXT_ONLY")
                             )
                         }
                     }
                 }
-            }
         }
 
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
 
         // Scannable Bill Ledger List
         if (displayedBills.isEmpty()) {
@@ -502,9 +483,7 @@ private fun PurchasesListView(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 items(displayedBills, key = { it.id }) { bill ->
-                    val supplier = remember(state.suppliers, bill.supplierId) {
-                        state.suppliers.firstOrNull { it.id == bill.supplierId }
-                    }
+                    val supplier = suppliersById[bill.supplierId]
                     PurchaseBillLedgerCard(
                         bill = bill,
                         supplier = supplier,
@@ -536,7 +515,6 @@ private fun PurchaseBillLedgerCard(
         enabled = bill.isPosted,
         shape = RoundedCornerShape(12.dp),
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier
             .fillMaxWidth()
             .testTag("purchase_bill_${bill.id}")
@@ -621,7 +599,7 @@ private fun PurchaseBillLedgerCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Text(
-                        text = StitchBidiUtils.formatBillCode(bill.billNumber),
+                        text = StitchBidiUtils.formatBillCode(bill.billNumber, lang.tr("شراء", "Bill")),
                         style = MaterialTheme.typography.labelMedium.copy(
                             fontWeight = FontWeight.Bold,
                             fontFamily = MonoFontFamily
@@ -706,24 +684,14 @@ private fun PurchaseBillLedgerCard(
                 }
             }
 
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-
-            // Footer navigation hint
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = lang.tr("اضغط لعرض السند وحركة الاستلام", "Tap to view bill & stock receiving"),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Text(
-                    text = lang.tr("تفاصيل الفاتورة ←", "Bill Details →"),
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                    color = MaterialTheme.colorScheme.primary
-                )
+            if (bill.isPosted) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
+                    Text(lang.tr("تفاصيل الفاتورة", "Bill details"), style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary)
+                    Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                }
             }
         }
     }
@@ -735,7 +703,7 @@ private fun PurchaseBillLedgerCard(
  * Provides deep operational inspection for a specific bill:
  * - Dynamic derivation from current state.purchaseBills (no stale snapshot).
  * - Supplier contact and balance context.
- * - 3-column financial ledger grid.
+ * - Aligned financial summary with large-text stacking.
  * - Single-SKU physical receipt status (or concise financial badge for text-only bills).
  * - Direct PhysicalGoodsReceiptDialog reuse.
  */
@@ -751,6 +719,7 @@ internal fun PurchaseBillDetailView(
     onConfirmPhysicalGoodsReceiptResult: ((billId: String, productId: String, receivedQty: Int, batchNote: String, operationId: String, lineId: String?) -> Result<StockMovement>)? = null,
     onConfirmPhysicalGoodsReceiptWithResult: ((String, String, BigDecimal, String, String, String?, (Result<StockMovement>) -> Unit) -> Unit)? = null
 ) {
+    if (!state.canViewPurchaseHistory || !bill.isPosted) return
     val party = supplier?.takeIf { it.id == bill.supplierId && state.currentSession.canManageSuppliers() }
     val canReadAccount = state.currentSession.canReadVendorBalances()
     val notice = state.purchaseNotice(bill.id)
@@ -841,7 +810,6 @@ internal fun PurchaseBillDetailView(
             Surface(
                 shape = RoundedCornerShape(12.dp),
                 color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
@@ -882,7 +850,6 @@ internal fun PurchaseBillDetailView(
                                 },
                                 shape = RoundedCornerShape(10.dp),
                                 color = MaterialTheme.colorScheme.surfaceVariant,
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                                 modifier = Modifier.size(48.dp)
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
@@ -929,7 +896,6 @@ internal fun PurchaseBillDetailView(
             Surface(
                 shape = RoundedCornerShape(12.dp),
                 color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
@@ -955,86 +921,7 @@ internal fun PurchaseBillDetailView(
                         StitchBadge(text = pillText, tone = pillTone)
                     }
 
-                    // 3-Column Bento Grid
-                    Column(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        // Total
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(10.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Text(
-                                    text = lang.tr("قيمة الفاتورة", "Total Bill"),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Text(
-                                    text = StitchBidiUtils.formatHumanMoney2dp(bill.totalExact, bill.currency, lang),
-                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                            }
-                        }
-
-                        // Paid
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(10.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Text(
-                                    text = lang.tr("المدفوع حالياً", "Paid Now"),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Text(
-                                    text = StitchBidiUtils.formatHumanMoney2dp(bill.paidExact, bill.currency, lang),
-                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                    color = if (bill.paidExact > BigDecimal.ZERO) TraderTheme.financial.income else MaterialTheme.colorScheme.onSurface
-                                )
-                            }
-                        }
-
-                        // Remaining
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = if (bill.remainingPayableExact > BigDecimal.ZERO) TraderTheme.financial.debitContainer.copy(alpha = 0.4f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                            border = BorderStroke(1.dp, if (bill.remainingPayableExact > BigDecimal.ZERO) TraderTheme.financial.debit.copy(alpha = 0.3f) else MaterialTheme.colorScheme.outlineVariant),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(10.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Text(
-                                    text = lang.tr("ذمة معلقة", "Remaining Due"),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = if (bill.remainingPayableExact > BigDecimal.ZERO) TraderTheme.financial.debit else MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Text(
-                                    text = StitchBidiUtils.formatHumanMoney2dp(bill.remainingPayableExact, bill.currency, lang),
-                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                    color = if (bill.remainingPayableExact > BigDecimal.ZERO) TraderTheme.financial.debit else MaterialTheme.colorScheme.onSurface
-                                )
-                            }
-                        }
-                    }
+                    PostedBillAmounts(bill, lang)
 
                     // Account type footer
                     Surface(
@@ -1072,7 +959,6 @@ internal fun PurchaseBillDetailView(
             Surface(
                 shape = RoundedCornerShape(12.dp),
                 color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(
@@ -1128,7 +1014,6 @@ internal fun PurchaseBillDetailView(
                         Surface(
                             shape = RoundedCornerShape(8.dp),
                             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Column(
@@ -1148,21 +1033,6 @@ internal fun PurchaseBillDetailView(
                                         text = "$pendingDisplay",
                                         style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
                                         color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                }
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Text(
-                                        text = lang.tr("إجمالي تكلفة الشحنة:", "Total Bill Cost:"),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    Text(
-                                        text = StitchBidiUtils.formatHumanMoney2dp(bill.totalExact, bill.currency, lang),
-                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
-                                        color = MaterialTheme.colorScheme.primary
                                     )
                                 }
                             }
@@ -1239,8 +1109,6 @@ internal fun PurchaseBillDetailView(
         // Fixed Mobile Action Dock
         Surface(
             color = MaterialTheme.colorScheme.surface,
-            tonalElevation = 2.dp,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
             modifier = Modifier.fillMaxWidth()
         ) {
             Column(

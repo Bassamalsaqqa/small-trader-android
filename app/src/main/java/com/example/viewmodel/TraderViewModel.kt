@@ -6,6 +6,7 @@ import com.example.ui.navigation.TraderNavigationPolicy
 import com.example.ui.navigation.MerchantAction
 import com.example.ui.navigation.allowed
 import com.example.ui.navigation.canVerifyPayment
+import com.example.ui.navigation.canOpen
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.CurrentAuthScope
@@ -1030,7 +1031,7 @@ class TraderViewModel(
 
     fun openMerchantAction(action: MerchantAction) {
         if (!ensureActiveScope()) return
-        if (!action.allowed(_uiState.value.currentSession)) return
+        if (!action.canOpen(_uiState.value.currentSession)) return
         _uiState.update { it.copy(pendingAction = null, isQuickActionOpen = false) }
         when (action) {
             MerchantAction.SALE -> navigateTo(TraderScreen.NEW_SALE)
@@ -5417,6 +5418,7 @@ class TraderViewModel(
             customDiscountText = state.customDiscountText,
             subtotalIls = state.basketSubtotalIls,
             netTotalIls = state.basketNetTotalIls,
+            netTotalExact = state.basketNetTotalExact,
             hasExplicitDiscountIntent = true,
             warehouseId = authoritativeWarehouseId
         )

@@ -22,6 +22,18 @@ internal fun UserSession.canVerifyPayment(supplier: Boolean): Boolean {
 }
 
 enum class MerchantAction { SALE, PURCHASE, COLLECT, PAY, PRODUCT, CUSTOMER, SUPPLIER, EXPENSE }
+internal fun MerchantAction.canOpen(user: UserSession): Boolean {
+    val destination = when (this) {
+        MerchantAction.SALE -> TraderScreen.NEW_SALE
+        MerchantAction.PURCHASE -> TraderScreen.PURCHASES
+        MerchantAction.COLLECT, MerchantAction.CUSTOMER -> TraderScreen.CUSTOMERS
+        MerchantAction.PAY, MerchantAction.SUPPLIER -> TraderScreen.SUPPLIERS
+        MerchantAction.PRODUCT -> TraderScreen.PRODUCTS_CATALOG
+        MerchantAction.EXPENSE -> TraderScreen.EXPENSES
+    }
+    return allowed(user) && TraderNavigationPolicy.allows(user, destination)
+}
+
 fun MerchantAction.allowed(user: UserSession): Boolean {
     user.permissions?.let { permissions ->
         val permission = when (this) {

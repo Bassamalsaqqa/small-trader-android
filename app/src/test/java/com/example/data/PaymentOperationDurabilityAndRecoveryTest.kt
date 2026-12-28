@@ -199,6 +199,32 @@ class PaymentOperationDurabilityAndRecoveryTest {
     }
 
     @Test
+    fun initialExpenseConfirmationShowsTheSameExactDinarsItSubmits() {
+        val category = com.example.model.ServerExpenseCategory("01JMB000000000000000000011", "نقل", "Transport")
+        val state = com.example.viewmodel.TraderUiState(
+            currentSession = ownerSession, language = AppLanguage.EN,
+            businessInfo = com.example.model.BusinessInfo(defaultCurrency = "JOD", defaultCurrencyMinorUnits = 3),
+            serverExpenseCategories = listOf(category)
+        )
+        var sent: BigDecimal? = null
+        composeTestRule.setContent {
+            SmallTraderTheme(isRtl = false) {
+                com.example.ui.screens.AddExpenseDialog(state, onDismiss = {}) { _, _, amount, id ->
+                    assertEquals(category.id, id)
+                    sent = amount
+                }
+            }
+        }
+        composeTestRule.onNodeWithTag("expense_title_input").performScrollTo().performTextInput("Taxi")
+        composeTestRule.onNodeWithTag("expense_amount_input").performScrollTo().performTextInput("12.345")
+        composeTestRule.onNodeWithText("Transport").performScrollTo().performClick()
+        composeTestRule.onNodeWithTag("confirm_add_expense_button")
+            .assertTextContains("Confirm \u206612.35 JOD\u2069 (exactly \u206612.345 JOD\u2069)")
+            .assertIsEnabled().performClick()
+        assertEquals(BigDecimal("12.345"), sent)
+    }
+
+    @Test
     fun expenseReviewDisplaysTheExactDinarAmountBeforeResend() {
         val amount = BigDecimal("0.004000")
         val category = com.example.model.ServerExpenseCategory("01JMB000000000000000000011", "نقل", "Transport")
@@ -216,7 +242,7 @@ class PaymentOperationDurabilityAndRecoveryTest {
                 }
             }
         }
-        composeTestRule.onNodeWithText("0.004 JOD", substring = true).assertIsDisplayed()
+        composeTestRule.onNodeWithText("\u2066< 0.01 JOD\u2069 (exactly \u20660.004 JOD\u2069)").assertIsDisplayed()
         composeTestRule.onNodeWithText("Resend expense").performClick()
         assertEquals(amount, sent)
     }
@@ -1934,9 +1960,10 @@ class PaymentOperationDurabilityAndRecoveryTest {
                 )
             }
         }
-        composeTestRule.onNodeWithTag("payment_amount_input").assertIsNotEnabled().assertTextContains("1.234")
+        composeTestRule.onNodeWithTag("payment_amount_input").assertIsNotEnabled()
+            .assertTextContains("\u20661.23 JOD\u2069 (exactly \u20661.234 JOD\u2069)")
         composeTestRule.onNodeWithTag("confirm_customer_payment_button")
-            .assertTextContains("1.234 JOD", substring = true).assertTextContains("Retry", substring = true)
+            .assertTextContains("1.23 JOD", substring = true).assertTextContains("exactly \u20661.234 JOD\u2069", substring = true).assertTextContains("Retry", substring = true)
             .assertIsEnabled().performClick()
         assertTrue(submitted)
     }

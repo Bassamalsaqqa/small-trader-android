@@ -472,7 +472,8 @@ class MerchantPurchaseAccountingRegressionTest {
             node("purchase_supplier_chip_${supplier.id}").assertIsSelected()
             node("purchase_bill_summary_input").assertTextContains("Order 47")
             node("purchase_bill_paid_input").assertTextContains("10.00")
-            node("purchase_bill_total_input").assertTextContains("25.00", substring = true)
+            val total = node("purchase_bill_total_input").assertTextContains("25.00", substring = true)
+            assertFalse(total.fetchSemanticsNode().config.contains(androidx.compose.ui.semantics.SemanticsActions.SetText))
             node("structured_purchase_line_${submissions.first().single().id}").assertExists()
         }
         assertEditor()
@@ -661,6 +662,42 @@ class MerchantPurchaseAccountingRegressionTest {
         composeTestRule.runOnIdle { vm.switchUserSession(vm.uiState.value.availableUsers[1]) }
         composeTestRule.runOnIdle { vm.openReceivePurchaseDialog(true) }
         note.assertTextContains("")
+    }
+
+    @Test
+    fun clearedPurchaseEditorKeepsExactCostAndTheCurrencyRoundedLineTotal() {
+        val repo = OfflineDemoTraderRepository()
+        val product = repo.getProducts().first { it.isStockTracked }
+        val seed = TraderUiState(language = AppLanguage.EN, products = listOf(product), suppliers = repo.getSuppliers())
+        val state = seed.copy(businessInfo = seed.businessInfo.copy(defaultCurrency = "JOD", defaultCurrencyMinorUnits = 3))
+        var submitted: PurchaseLineItem? = null
+        composeTestRule.setContent {
+            SmallTraderTheme(isRtl = false) {
+                ReceivePurchaseBillDialog(state, onDismiss = {}, onConfirmStructuredBillWithResult = { _, lines, _, _, _ ->
+                    submitted = lines.single()
+                })
+            }
+        }
+        fun node(tag: String) = composeTestRule.onNodeWithTag(tag)
+        node("chip_product_${product.id}").performScrollTo().performClick()
+        fun enter(tag: String, text: String) {
+            node(tag).performScrollTo().performTextClearance()
+            node(tag).performTextInput(text)
+        }
+        enter("purchase_bill_linked_qty_input", "100")
+        enter("purchase_bill_unit_cost_input", "1.234567")
+        node("add_purchase_bill_line_button").performScrollTo().assertIsEnabled().performClick()
+        node("purchase_bill_unit_cost_input").assertDoesNotExist()
+        composeTestRule.onNodeWithText("\u2066100 ×\u2069 \u20661.23 JOD\u2069 (exactly \u20661.234567 JOD\u2069)")
+            .performScrollTo().assertIsDisplayed()
+        val total = "\u2066123.46 JOD\u2069 (exactly \u2066123.457 JOD\u2069)"
+        composeTestRule.onNodeWithText("Line total · $total").performScrollTo().assertIsDisplayed()
+        node("purchase_bill_total_input").assertTextContains(total)
+        node("confirm_purchase_bill_button").assertIsEnabled().performClick()
+        val line = requireNotNull(submitted)
+        assertEquals(100, line.quantity)
+        assertEquals(BigDecimal("1.234567"), line.unitCostExact)
+        assertEquals(BigDecimal("123.457"), line.totalAt(3))
     }
 
     /**

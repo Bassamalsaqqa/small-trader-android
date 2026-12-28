@@ -222,7 +222,6 @@ fun CustomerDetailScreen(
         // Sticky Header with Back Button & Customer Context
         Surface(
             color = MaterialTheme.colorScheme.surface,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
             modifier = Modifier.fillMaxWidth()
         ) {
             Row(
@@ -344,7 +343,6 @@ fun CustomerDetailScreen(
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("customer_statement_loading")
@@ -428,7 +426,6 @@ fun CustomerDetailScreen(
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
                                 color = MaterialTheme.colorScheme.surface,
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .testTag("customer_currency_statement_$currCode")
@@ -504,7 +501,6 @@ fun CustomerDetailScreen(
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(
@@ -528,41 +524,33 @@ fun CustomerDetailScreen(
                                 )
                             }
 
-                            // Advance Highlight Box (#EEF4FF Container)
-                            Surface(
-                                shape = RoundedCornerShape(12.dp),
-                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.15f),
-                                border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary),
-                                modifier = Modifier.fillMaxWidth()
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Column(
-                                    modifier = Modifier.padding(16.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Text(
-                                        text = lang.tr("له رصيد مقدم (دائن لصالح الزبون)", "Advance Credit Balance (Customer Credit)"),
-                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                        color = MaterialTheme.colorScheme.primary
-                                    )
-                                    val advanceStr = StitchBidiUtils.formatHumanMoney2dp(balExact!!.abs(), currency, lang)
-                                    Text(
-                                        text = advanceStr,
-                                        style = MaterialTheme.typography.displayLarge.copy(
-                                            fontWeight = FontWeight.ExtraBold
-                                        ),
-                                        color = financial.income,
-                                        modifier = Modifier.testTag("customer_detail_balance_value")
-                                    )
-                                    Text(
-                                        text = lang.tr(
-                                            "له بذمتنا $advanceStr",
-                                            "Store holds $advanceStr (prepaid credit balance)"
-                                        ),
-                                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                }
+                                Text(
+                                    text = lang.tr("له رصيد مقدم (دائن لصالح الزبون)", "Advance Credit Balance (Customer Credit)"),
+                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                val advanceStr = StitchBidiUtils.formatHumanMoney2dp(balExact!!.abs(), currency, lang)
+                                Text(
+                                    text = advanceStr,
+                                    style = MaterialTheme.typography.displayLarge.copy(
+                                        fontWeight = FontWeight.ExtraBold
+                                    ),
+                                    color = financial.income,
+                                    modifier = Modifier.testTag("customer_detail_balance_value")
+                                )
+                                Text(
+                                    text = lang.tr(
+                                        "له بذمتنا $advanceStr",
+                                        "Store holds $advanceStr (prepaid credit balance)"
+                                    ),
+                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
                             }
                         }
                     }
@@ -571,7 +559,6 @@ fun CustomerDetailScreen(
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Column(
@@ -695,7 +682,6 @@ fun CustomerDetailScreen(
                     if (MerchantAction.SALE.allowed(state.currentSession)) OutlinedButton(
                         onClick = { onStartSaleForCustomer(customer) },
                         shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 48.dp)
@@ -722,7 +708,6 @@ fun CustomerDetailScreen(
                         OutlinedButton(
                             onClick = { isEditCustomerOpen = true },
                             shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                             modifier = Modifier
                                 .weight(1f)
                                 .heightIn(min = 48.dp)
@@ -740,7 +725,6 @@ fun CustomerDetailScreen(
                         onClick = { isStatementPreviewOpen = exportAllowed() },
                         enabled = canPreviewStatement,
                         shape = RoundedCornerShape(10.dp),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                         modifier = Modifier
                             .weight(1f)
                             .heightIn(min = 48.dp)
@@ -858,7 +842,6 @@ fun CustomerDetailScreen(
                         Surface(
                             shape = RoundedCornerShape(12.dp),
                             color = MaterialTheme.colorScheme.surface,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
@@ -877,7 +860,6 @@ fun CustomerDetailScreen(
                         Surface(
                             shape = RoundedCornerShape(10.dp),
                             color = MaterialTheme.colorScheme.surface,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Row(
@@ -937,7 +919,6 @@ fun CustomerDetailScreen(
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
@@ -1322,7 +1303,6 @@ private fun CustomerStatementRow(
     Surface(
         shape = RoundedCornerShape(12.dp),
         color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier
             .fillMaxWidth()
             .testTag("customer_tx_${tx.id}")

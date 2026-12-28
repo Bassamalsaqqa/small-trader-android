@@ -1,6 +1,5 @@
 package com.example.ui.screens
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -177,7 +176,7 @@ internal fun <T> PartyDirectory(
                     }
                     FilterChip(
                         selected = group == filter, label = { Text(label) },
-                        modifier = Modifier.testTag("${tag}_filter_$suffix"),
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("${tag}_filter_$suffix"),
                         onClick = { selected = group; list.requestScrollToItem(0) }
                     )
                 }
@@ -325,7 +324,7 @@ private fun <T> ContactRow(
         contact.detail?.takeIf(String::isNotBlank)
     ).joinToString(" · ")
     Surface(onClick = { onOpen(contact.party) }, color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant), shape = MaterialTheme.shapes.medium,
+        shape = MaterialTheme.shapes.medium,
         modifier = Modifier.fillMaxWidth().testTag("${party.tag}_row_${contact.id}")) {
         val identity: @Composable (Modifier) -> Unit = { width ->
             Column(width, verticalArrangement = Arrangement.spacedBy(3.dp)) {

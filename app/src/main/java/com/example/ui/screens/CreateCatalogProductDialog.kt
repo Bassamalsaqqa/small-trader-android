@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
@@ -10,7 +11,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.data.CatalogCreation
@@ -124,7 +124,11 @@ internal fun CreateCatalogProductDialog(
                         isError = validate && missingName
                     )
                     if (validate && missingName) Text(lang.tr("أدخل اسماً", "Enter a name"), color = MaterialTheme.colorScheme.error)
-                    Box {
+                    if (units.size == 1 && selected != null && pending == null) {
+                        Text(lang.tr("وحدة البيع", "Sale unit") + " · ${selected.name} · \u2066${selected.code}\u2069",
+                            Modifier.testTag("catalog_create_unit"),
+                            style = MaterialTheme.typography.bodyLarge)
+                    } else Box {
                         OutlinedButton(onClick = { picker = true }, enabled = editable && (units.size > 1 || selected == null),
                             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("catalog_create_unit")) {
                             Text(selected?.let { it.name + " · \u2066" + it.code + "\u2069" }

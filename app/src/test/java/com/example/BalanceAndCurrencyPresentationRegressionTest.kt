@@ -23,6 +23,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.unit.LayoutDirection
 import com.example.data.mobile.client.MobileMerchantApiClient
 import com.example.data.mobile.contract.ClientUuid
@@ -44,6 +45,8 @@ import com.example.model.BasketItem
 import com.example.model.BusinessInfo
 import com.example.model.Customer
 import com.example.model.CustomerTransaction
+import com.example.model.ExpenseCategory
+import com.example.model.ExpenseEntry
 import com.example.model.Product
 import com.example.model.ProductCategory
 import com.example.model.Supplier
@@ -51,10 +54,12 @@ import com.example.model.UserRole
 import com.example.model.UserSession
 import com.example.model.WesternFormatters
 import com.example.ui.components.StitchBidiUtils
+import com.example.ui.screens.AddExpenseDialog
 import com.example.ui.screens.CashPaymentScreen
 import com.example.ui.screens.CustomerDetailScreen
 import com.example.ui.screens.CustomerPaymentCollectionDialog
 import com.example.ui.screens.CustomersScreen
+import com.example.ui.screens.ExpensesScreen
 import com.example.ui.screens.PaySupplierDialog
 import com.example.ui.screens.SupplierDetailScreen
 import com.example.ui.screens.SuppliersScreen
@@ -319,11 +324,117 @@ class BalanceAndCurrencyPresentationRegressionTest {
     }
 
     @Test
+    fun reviewKeepsTheOriginalFractionAndCurrencySeparateFromThePreview() {
+        val original = BigDecimal("0.234567")
+        assertEquals("\u20660.23 JOD\u2069 (exactly \u20660.234567 JOD\u2069)",
+            StitchBidiUtils.reviewMoney(original, "JOD", AppLanguage.EN))
+        assertEquals("\u20660.23 (العملة غير متاحة)\u2069 (بالضبط \u20660.234567\u2069)",
+            StitchBidiUtils.reviewMoney(original, "", AppLanguage.AR))
+        assertEquals("\u206610.00 ₪\u2069", StitchBidiUtils.reviewMoney(BigDecimal("10.000000"), "ILS", AppLanguage.AR))
+        assertEquals("\u206612.35 JOD\u2069",
+            BusinessInfo(defaultCurrency = "JOD", defaultCurrencyMinorUnits = 3)
+                .expenseMoney(BigDecimal("12.345")))
+        assertEquals("\u20660.00 JPY\u2069",
+            BusinessInfo(defaultCurrency = "JPY", defaultCurrencyMinorUnits = 0)
+                .expenseMoney(BigDecimal.ZERO))
+    }
+
+    @Test
+    fun expenseRowsDistinguishDeductionsReversalsAndSignedAmounts() {
+        val entry = ExpenseEntry("e1", "2026-12-20", "نقل", "Transport", ExpenseCategory.TRANSPORT,
+            amountExact = BigDecimal("0.004"), currency = "JOD", voucherNumber = "EXP-7")
+        var state by androidx.compose.runtime.mutableStateOf(TraderUiState(
+            currentSession = ownerSession, expenses = listOf(entry),
+            readStatus = mapOf(com.example.model.TraderScreen.EXPENSES to com.example.viewmodel.ReadStatus.READY),
+            businessInfo = BusinessInfo(defaultCurrency = "JOD", defaultCurrencyMinorUnits = 3)
+        ))
+        composeTestRule.setContent {
+            SmallTraderTheme(isRtl = state.language.isRtl) {
+                ExpensesScreen(state, onOpenAddExpenseDialog = {})
+            }
+        }
+        val inRow = hasAnyAncestor(hasTestTag("expense_row_e1"))
+        fun rowText(text: String) = composeTestRule.onNode(inRow and hasText(text))
+        for (lang in AppLanguage.entries) {
+            val deduction = lang.tr("المبلغ المخصوم", "Amount deducted")
+            val reversed = lang.tr("تم العكس", "Reversed")
+            for ((raw, display) in listOf("0.004" to "< 0.01", "12.50" to "12.50")) {
+                val active = entry.copy(amountExact = BigDecimal(raw))
+                composeTestRule.runOnIdle { state = state.copy(language = lang, expenses = listOf(active)) }
+                rowText(deduction).assertExists()
+                rowText("\u2066$display JOD\u2069").assertExists()
+                rowText("EXP-7").assertExists()
+                rowText(reversed).assertDoesNotExist()
+                composeTestRule.runOnIdle { state = state.copy(expenses = listOf(active.copy(reversed = true))) }
+                rowText(reversed).assertExists()
+                rowText("EXP-7").assertDoesNotExist()
+                rowText("\u2066$display JOD\u2069").assertExists()
+                rowText(deduction).assertDoesNotExist()
+            }
+            composeTestRule.runOnIdle {
+                state = state.copy(expenses = listOf(entry.copy(amountExact = BigDecimal("-0.004"))))
+            }
+            val signed = lang.tr("سالب (أقل من \u20660.01 JOD\u2069)", "Negative (less than 0.01 JOD)")
+            rowText("\u2066$signed\u2069").assertExists()
+            rowText(deduction).assertDoesNotExist()
+        }
+    }
+
+    @Test
+    fun demoExpenseReviewShowsIsolatedDeductionAndSubmitsTheOriginalAmount() {
+        var state by androidx.compose.runtime.mutableStateOf(TraderUiState(
+            businessInfo = BusinessInfo(defaultCurrency = "JOD", defaultCurrencyMinorUnits = 3)
+        ))
+        var sent: BigDecimal? = null
+        composeTestRule.setContent {
+            SmallTraderTheme(isRtl = state.language.isRtl) {
+                AddExpenseDialog(state, onDismiss = {}) { _, _, amount, _ -> sent = amount }
+            }
+        }
+        composeTestRule.onNodeWithTag("expense_title_input").performScrollTo().performTextInput("Taxi")
+        val input = composeTestRule.onNodeWithTag("expense_amount_input")
+        for (lang in AppLanguage.entries) {
+            composeTestRule.runOnIdle { state = state.copy(language = lang) }
+            val exact = lang.tr("بالضبط", "exactly")
+            for ((raw, review) in listOf(
+                "0.004" to "\u2066< 0.01 JOD\u2069 ($exact \u20660.004 JOD\u2069)",
+                "12.50" to "\u206612.50 JOD\u2069"
+            )) {
+                input.performScrollTo().performTextReplacement(raw)
+                composeTestRule.onNodeWithText(lang.tr("المبلغ المخصوم", "Amount deducted")).assertExists()
+                composeTestRule.onNodeWithText(review).performScrollTo().assertIsDisplayed()
+                composeTestRule.onNodeWithText(lang.tr("الرصيد الدفتري بعد الصرف", "Drawer cash after deduction")).assertDoesNotExist()
+                composeTestRule.onNodeWithTag("confirm_add_expense_button").performClick()
+                composeTestRule.runOnIdle { assertEquals(BigDecimal(raw), sent) }
+            }
+        }
+        composeTestRule.runOnIdle { state = state.copy(language = AppLanguage.EN, businessInfo = BusinessInfo()) }
+        composeTestRule.onNodeWithText("Drawer cash after deduction").assertExists()
+        composeTestRule.onNodeWithText("\u206612.50 ₪\u2069").assertExists()
+        composeTestRule.onNodeWithText("\u2066337.50 ₪\u2069").assertExists()
+    }
+
+    @Test
+    fun receiptsAndCashVarianceDistinguishEitherSignFromZero() {
+        for (lang in AppLanguage.entries) {
+            fun money(raw: String) = WesternFormatters.formatReceiptMoneyBidi(BigDecimal(raw), "jod", lang)
+            assertEquals("\u2066< 0.01 JOD\u2069", money("0.001"))
+            val negative = lang.tr("سالب (أقل من \u20660.01 JOD\u2069)", "Negative (less than 0.01 JOD)")
+            assertEquals("\u2066$negative\u2069", money("-0.004"))
+            assertEquals("\u20660.00 JOD\u2069", money("0.000"))
+            assertEquals("\u2066-0.01 JOD\u2069", money("-0.01"))
+            assertEquals("\u20669.83 JOD\u2069", money("9.833"))
+        }
+        assertEquals("-- ₪", WesternFormatters.formatReceiptMoney(null, "ILS"))
+        assertEquals("< 0.01 (Currency unavailable)", WesternFormatters.formatReceiptMoney(BigDecimal("0.001"), null))
+    }
+
+    @Test
     fun formatHumanMoney2dp_handlesSubCentZeroOneCentNullAndCurrencyIsolation() {
         assertEquals("< 0.01 JOD", WesternFormatters.formatHumanMoney2dp(BigDecimal("0.001"), "JOD", AppLanguage.EN))
-        assertEquals("-< 0.01 JOD", WesternFormatters.formatHumanMoney2dp(BigDecimal("-0.001"), "JOD", AppLanguage.EN))
+        assertEquals("Negative (less than 0.01 JOD)", WesternFormatters.formatHumanMoney2dp(BigDecimal("-0.001"), "JOD", AppLanguage.EN))
         assertEquals("< 0.01 ₪", WesternFormatters.formatHumanMoney2dp(BigDecimal("0.005"), "ILS", AppLanguage.EN))
-        assertEquals("-< 0.01 ₪", WesternFormatters.formatHumanMoney2dp(BigDecimal("-0.005"), "ILS", AppLanguage.EN))
+        assertEquals("Negative (less than 0.01 ₪)", WesternFormatters.formatHumanMoney2dp(BigDecimal("-0.005"), "ILS", AppLanguage.EN))
         assertEquals("0.00 JOD", WesternFormatters.formatHumanMoney2dp(BigDecimal.ZERO, "JOD", AppLanguage.EN))
         assertEquals("0.01 JOD", WesternFormatters.formatHumanMoney2dp(BigDecimal("0.01"), "JOD", AppLanguage.EN))
         assertEquals("-0.01 JOD", WesternFormatters.formatHumanMoney2dp(BigDecimal("-0.01"), "JOD", AppLanguage.EN))

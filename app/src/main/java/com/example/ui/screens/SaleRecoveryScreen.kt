@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import com.example.ui.components.StitchBidiUtils
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -12,7 +13,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.model.AppLanguage
-import com.example.model.WesternFormatters
 import com.example.viewmodel.TraderUiState
 
 /** A local receipt and an unanswered online request have different next steps. */
@@ -67,14 +67,14 @@ internal fun SaleRecoveryScreen(
                 val currency = receipt.normalizedCurrency
                 Text(lang.tr("إجمالي البيع", "Sale total"), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text(
-                    WesternFormatters.formatReceiptMoneyBidi(receipt.netTotalExact, currency, lang),
+                    StitchBidiUtils.reviewMoney(receipt.netTotalExact, currency, lang),
                     style = MaterialTheme.typography.headlineLarge.copy(fontFeatureSettings = "tnum"),
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.testTag("held_sale_amount")
                 )
                 if (receipt.hasLocalTenderDetails) {
-                    val received = WesternFormatters.formatReceiptMoneyBidi(receipt.cashReceivedExact, currency, lang)
-                    val change = WesternFormatters.formatReceiptMoneyBidi(receipt.changeReturnedExact, currency, lang)
+                    val received = StitchBidiUtils.reviewMoney(receipt.cashReceivedExact, currency, lang)
+                    val change = StitchBidiUtils.reviewMoney(receipt.changeReturnedExact, currency, lang)
                     Text(lang.tr("المستلم $received · الباقي $change", "Received $received · Change $change"))
                 } else if (rejected) {
                     Text(lang.tr("تحقّق من النقد المستلم والباقي. التفاصيل غير متاحة.",

@@ -36,6 +36,56 @@ class BillDetailUiTest {
         purchaseBills = listOf(summary), currentSession = repo.getCurrentSession().copy(isDemoSession = false,
             permissions = setOf("vendors.view", "purchasing.cost.view", "purchasing.purchase.view", "inventory.stock.transfer")))
 
+    @Test fun postedSupplierCostsAndAuthoritativeTotalsSurviveReopeningUntilAccessEnds() {
+        val supplier = repo.getSuppliers().first()
+        val posted = summary.copy(
+            supplierId = supplier.id, currency = "JOD", currencyMinorUnits = 3, summaryOnly = false,
+            totalExact = BigDecimal("123.457"), paidExact = BigDecimal("23.001"),
+            returnedExact = BigDecimal("0.002"), serverOutstandingExact = BigDecimal("100.454"),
+            lines = listOf(line.copy(
+                productNameEn = "Rice", productNameAr = "أرز", documentUnitName = "kg",
+                quantity = 100, quantityExact = BigDecimal("100.000000"), receivedQuantityExact = BigDecimal("100"),
+                unitCostExact = BigDecimal("1.234567")
+            ))
+        )
+        val current = mutableStateOf(state.copy(suppliers = listOf(supplier), selectedSupplierForDetail = supplier,
+            purchaseBills = listOf(posted)))
+        var reads = 0
+        val reader: suspend (PurchaseBill) -> PurchaseBill = { reads++; posted }
+        ui.setContent {
+            SmallTraderTheme(darkTheme = false, isRtl = current.value.language.isRtl) {
+                CompositionLocalProvider(LocalBillReader provides reader) {
+                    SupplierDetailScreen(current.value, onBack = {}, onOpenReceivePurchaseDialog = {})
+                }
+            }
+        }
+        val cost = "\u20661.23 JOD\u2069 (exactly \u20661.234567 JOD\u2069)"
+        ui.onNode(hasScrollAction()).performScrollToNode(hasTestTag("open_bill_bill"))
+        ui.onNodeWithText("Quantity \u2066100\u2069 kg").assertExists()
+        ui.onNodeWithText(cost).performScrollTo().assertIsDisplayed()
+        val inDetail = hasAnyAncestor(hasTestTag("purchase_bill_detail_bill"))
+        repeat(2) { index ->
+            ui.onNodeWithTag("open_bill_bill").performScrollTo().performClick()
+            ui.onNode(inDetail and hasText(cost)).performScrollTo().assertIsDisplayed()
+            ui.onNode(inDetail and hasText("\u2066123.46 JOD\u2069 (exactly \u2066123.457 JOD\u2069)")).assertExists()
+            for (raw in listOf("23.001", "0.002", "100.454")) {
+                ui.onNode(inDetail and hasText("exactly \u2066$raw JOD\u2069", substring = true)).assertExists()
+            }
+            if (index == 0) ui.onNodeWithTag("back_from_bill_detail_button").performClick()
+        }
+        ui.runOnIdle {
+            assertEquals(2, reads)
+            current.value = current.value.copy(language = AppLanguage.AR)
+        }
+        ui.onNode(inDetail and hasText("\u20661.23 JOD\u2069 (بالضبط \u20661.234567 JOD\u2069)")).assertExists()
+        ui.runOnIdle {
+            val session = current.value.currentSession
+            current.value = current.value.copy(currentSession = session.copy(permissions = session.permissions.orEmpty() - "purchasing.cost.view"))
+        }
+        ui.onNodeWithTag("purchase_bill_detail_bill").assertDoesNotExist()
+        ui.onAllNodesWithText("1.234567", substring = true).assertCountEquals(0)
+    }
+
     @Test fun supplierManagerCanSeeSavesWithoutPaymentAccessInBothLanguages() {
         val vm = TraderViewModel(repo)
         assertTrue(vm.saveSupplier(null, "Sana", "Grocery", "0598445566"))

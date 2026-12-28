@@ -2,7 +2,6 @@ package com.example.ui.screens
 
 import com.example.data.mobile.contract.toNullableString
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -83,6 +82,7 @@ import com.example.ui.components.SelectAllNumericOutlinedTextField
 import com.example.ui.components.StitchBadge
 import com.example.ui.components.StitchBadgeTone
 import com.example.ui.components.StitchBidiUtils
+import com.example.ui.components.AmountLine
 import com.example.ui.theme.MonoFontFamily
 import com.example.ui.theme.TraderTheme
 import com.example.viewmodel.TraderUiState
@@ -327,7 +327,6 @@ fun PhysicalGoodsReceiptDialog(
                     Surface(
                         shape = RoundedCornerShape(10.dp),
                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("grn_product_chip_${expectedProduct.id}")
@@ -931,8 +930,10 @@ fun ReceivePurchaseBillDialog(
     })
 
     val payableAdded = totalVal.subtract(paidVal)
-    val payableText = "\u2066${payableAdded.setScale(minorUnits).toPlainString()} $currencyLabel\u2069"
-    val paidText = "\u2066${paidVal.setScale(2).toPlainString()} $currencyLabel\u2069"
+    val currency = state.businessInfo.defaultCurrency
+    fun money(value: BigDecimal?) = StitchBidiUtils.reviewMoney(value, currency, lang)
+    val payableText = money(payableAdded)
+    val paidText = money(paidVal)
 
     AlertDialog(
         onDismissRequest = {
@@ -945,7 +946,7 @@ fun ReceivePurchaseBillDialog(
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Text(
-                    text = lang.tr("فاتورة مشتريات وتوريد", "Purchase & Inward Bill"),
+                    text = lang.tr("فاتورة مشتريات", "Purchase bill"),
                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
                 )
 
@@ -981,9 +982,9 @@ fun ReceivePurchaseBillDialog(
                         },
                         label = { Text(lang.tr("فاتورة أصناف مخزنية", "Itemized Stock Bill"), style = MaterialTheme.typography.labelSmall) },
                         shape = RoundedCornerShape(8.dp),
-                        modifier = Modifier.testTag("purchase_bill_mode_structured")
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("purchase_bill_mode_structured")
                     )
-                    FilterChip(
+                    if (supportsFinancialOnly || billMode == PurchaseBillMode.FINANCIAL_ONLY) FilterChip(
                         selected = billMode == PurchaseBillMode.FINANCIAL_ONLY,
                         enabled = supportsFinancialOnly && !isSubmitting,
                         onClick = {
@@ -992,11 +993,11 @@ fun ReceivePurchaseBillDialog(
                         },
                         label = { Text(lang.tr("قيد مالي فقط", "Financial-Only Bill"), style = MaterialTheme.typography.labelSmall) },
                         shape = RoundedCornerShape(8.dp),
-                        modifier = Modifier.testTag("purchase_bill_mode_financial")
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("purchase_bill_mode_financial")
                     )
                 }
 
-                if (!supportsFinancialOnly) {
+                if (!supportsFinancialOnly && billMode == PurchaseBillMode.FINANCIAL_ONLY) {
                     Text(
                         lang.tr(
                             "القيد المالي فقط غير متاح. اختر فاتورة أصناف مخزنية وأضف الأصناف.",
@@ -1312,8 +1313,13 @@ fun ReceivePurchaseBillDialog(
                                                 style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold)
                                             )
                                             Text(
-                                                "${line.quantity} × ${(line.unitCostExact?.toPlainString() ?: "—")} = ${(line.totalAt(minorUnits)?.toPlainString() ?: "—")}",
-                                                style = MaterialTheme.typography.labelSmall,
+                                                "\u2066${line.quantity} ×\u2069 ${money(line.unitCostExact)}",
+                                                style = MaterialTheme.typography.bodyMedium.copy(textDirection = TextDirection.Ltr),
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                            Text(
+                                                lang.tr("إجمالي السطر", "Line total") + " · " + money(line.totalAt(minorUnits)),
+                                                style = MaterialTheme.typography.bodyMedium,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
                                         }
@@ -1340,55 +1346,34 @@ fun ReceivePurchaseBillDialog(
                     }
                 }
 
-                // Authoritative Total Field
-                SelectAllNumericOutlinedTextField(
-                    value = if (billMode == PurchaseBillMode.STRUCTURED) {
-                        if (structuredLines.isNotEmpty()) derivedTotal?.toPlainString() ?: "—" else ""
-                    } else {
-                        freeformTotal
-                    },
-                    onValueChange = {
-                        if (billMode == PurchaseBillMode.FINANCIAL_ONLY) {
-                            freeformTotal = it
-                            inlineError = null
-                        }
-                    },
-                    readOnly = (billMode == PurchaseBillMode.STRUCTURED),
-                    enabled = !isSubmitting,
-                    label = {
-                        Text(
-                            if (billMode == PurchaseBillMode.STRUCTURED) {
-                                lang.tr("إجمالي الفاتورة ($currencyLabel) [محسوب تلقائياً من الأصناف]", "Bill Total ($currencyLabel) [Calculated from Lines]")
-                            } else {
-                                lang.tr("إجمالي الفاتورة ($currencyLabel) *", "Bill Total ($currencyLabel) *")
-                            }
-                        )
-                    },
-                    supportingText = if (billMode == PurchaseBillMode.STRUCTURED) {
-                        {
-                            Text(
-                                if (derivedTotal == null) lang.tr("راجع كميات الأصناف وتكاليفها", "Check line quantities and costs")
-                                else lang.tr(
-                                    "القيمة محسوبة ومطابقة لبنود الأصناف لمنع أي تباين مالي",
-                                    "Authoritative total derived strictly from line items"
-                                ),
-                                style = MaterialTheme.typography.labelSmall
-                            )
-                        }
-                    } else if (freeformTotal.isNotBlank() && purchaseDecimal(freeformTotal, minOf(2, minorUnits)) == null) {
-                        { Text(numberHint) }
-                    } else null,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    singleLine = true,
-                    shape = RoundedCornerShape(10.dp),
-                    textStyle = MaterialTheme.typography.titleMedium.copy(
-                        fontWeight = FontWeight.Bold,
-                        textDirection = TextDirection.Ltr
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("purchase_bill_total_input")
-                )
+                if (billMode == PurchaseBillMode.STRUCTURED) {
+                    AmountLine(
+                        lang.tr("إجمالي الأصناف", "Items total"),
+                        if (structuredLines.isEmpty()) "—" else money(derivedTotal),
+                        Modifier.testTag("purchase_bill_total_input")
+                    )
+                    if (structuredLines.isNotEmpty() && derivedTotal == null) {
+                        Text(lang.tr("راجع كميات الأصناف وتكاليفها", "Check line quantities and costs"),
+                            color = MaterialTheme.colorScheme.error)
+                    }
+                } else {
+                    SelectAllNumericOutlinedTextField(
+                        value = freeformTotal,
+                        onValueChange = { freeformTotal = it; inlineError = null },
+                        enabled = !isSubmitting,
+                        label = { Text(lang.tr("إجمالي الفاتورة ($currencyLabel) *", "Bill Total ($currencyLabel) *")) },
+                        supportingText = if (freeformTotal.isNotBlank() && purchaseDecimal(freeformTotal, minOf(2, minorUnits)) == null) {
+                            { Text(numberHint) }
+                        } else null,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        shape = RoundedCornerShape(10.dp),
+                        textStyle = MaterialTheme.typography.titleMedium.copy(
+                            fontWeight = FontWeight.Bold, textDirection = TextDirection.Ltr
+                        ),
+                        modifier = Modifier.fillMaxWidth().testTag("purchase_bill_total_input")
+                    )
+                }
 
                 SelectAllNumericOutlinedTextField(
                     value = purchasePaid,
@@ -1598,7 +1583,7 @@ fun SupplierEditorDialog(
             )
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (isRecovering) {
                     Surface(
                         color = MaterialTheme.colorScheme.tertiaryContainer,
@@ -1606,7 +1591,7 @@ fun SupplierEditorDialog(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = lang.tr("جاري استعادة العملية السابقة والتحقق من حالتها...", "Recovering in-flight operation from local store..."),
+                            text = lang.tr("نتحقّق من طلب المورد السابق…", "Checking the previous supplier request…"),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onTertiaryContainer,
                             modifier = Modifier.padding(8.dp)
@@ -1702,12 +1687,12 @@ fun PurchaseReturnPreviewDialog(
         shape = RoundedCornerShape(12.dp),
         title = {
             Text(
-                text = lang.tr("سند مردودات مشتريات", "Purchase Return Note"),
+                text = lang.tr("معاينة إرجاع مشتريات", "Purchase return preview"),
                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
             )
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     text = lang.tr(
                         "مردودات المشتريات تخصم من ذمة المورد (${supplier.name(lang)}) وتعيد البضاعة من المخزون إلى المورد.",
@@ -1723,8 +1708,8 @@ fun PurchaseReturnPreviewDialog(
                 ) {
                     Text(
                         text = lang.tr(
-                            "مردود المشتريات مرتبط بالفاتورة الأصلية ورقم التشغيلة المعتمد.",
-                            "Purchase return is linked to original bill and verified batch number."
+                            "للمعاينة فقط. سجّل الإرجاع في نظام الحسابات على الفاتورة والتشغيلة الأصليتين.",
+                            "Preview only. Record the return in Account against the original bill and batch."
                         ),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1745,6 +1730,34 @@ fun PurchaseReturnPreviewDialog(
     )
 }
 
+/** Both callers have passed the bill/cost read gate. Never reprice a posted line. */
+@Composable
+internal fun PostedBillAmounts(bill: PurchaseBill, lang: AppLanguage) {
+    if (!bill.isPosted) return
+    fun money(amount: BigDecimal?) = StitchBidiUtils.reviewMoney(amount, bill.currency, lang)
+    if (!bill.summaryOnly) {
+        bill.lines.forEach { line ->
+            val quantity = line.quantityExact.stripTrailingZeros().toPlainString()
+            val unit = line.documentUnitName.orEmpty().trim()
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(line.name(lang), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                Text(lang.tr("الكمية", "Quantity") + " \u2066$quantity\u2069" + if (unit.isEmpty()) "" else " $unit",
+                    style = MaterialTheme.typography.bodyMedium)
+                AmountLine(lang.tr("تكلفة الوحدة", "Unit cost"), money(line.unitCostExact))
+            }
+        }
+    }
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+    AmountLine(lang.tr("قيمة الفاتورة", "Total Bill"), money(bill.totalExact))
+    AmountLine(lang.tr("المبلغ المدفوع", "Amount paid"), money(bill.paidExact),
+        valueColor = if (bill.paidExact.signum() > 0) TraderTheme.financial.income else MaterialTheme.colorScheme.onSurface)
+    if (bill.returnedExact.signum() > 0) {
+        AmountLine(lang.tr("المرتجع", "Returned"), money(bill.returnedExact))
+    }
+    AmountLine(lang.tr("ذمة معلقة", "Remaining Due"), money(bill.remainingPayableExact),
+        valueColor = if (bill.remainingPayableExact.signum() > 0) TraderTheme.financial.debit else MaterialTheme.colorScheme.onSurface)
+}
+
 @Composable
 fun PurchaseBillRow(
     bill: PurchaseBill,
@@ -1754,7 +1767,6 @@ fun PurchaseBillRow(
     Card(
         shape = RoundedCornerShape(12.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier
             .fillMaxWidth()
             .testTag("purchase_bill_${bill.billNumber}")
@@ -1773,7 +1785,7 @@ fun PurchaseBillRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        text = StitchBidiUtils.formatBillCode(bill.billNumber),
+                        text = StitchBidiUtils.formatBillCode(bill.billNumber, lang.tr("شراء", "Bill")),
                         style = MaterialTheme.typography.labelLarge.copy(
                             fontFamily = MonoFontFamily,
                             fontWeight = FontWeight.Bold
@@ -1825,58 +1837,7 @@ fun PurchaseBillRow(
             )
 
             if (!bill.isPosted) return@Column
-            if (bill.lines.isNotEmpty()) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 2.dp),
-                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    bill.lines.forEach { line ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = "• ${line.name(lang)} (×${line.quantityExact.stripTrailingZeros().toPlainString()})",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Text(
-                                text = "${(line.unitCostExact?.toPlainString() ?: "—")}/${line.documentUnitName ?: lang.tr("وحدة", "unit")}",
-                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoFontFamily),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                }
-            }
-
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "${lang.tr("القيمة:", "Total:")} ${StitchBidiUtils.formatHumanMoney2dp(bill.totalExact, bill.currency, lang)}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Text(
-                    text = "${lang.tr("دُفع نقداً:", "Paid Cash:")} ${StitchBidiUtils.formatHumanMoney2dp(bill.paidExact, bill.currency, lang)}",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (bill.paidExact > BigDecimal.ZERO) TraderTheme.financial.income else MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Text(
-                    text = "${lang.tr("ذمة للمورد:", "Payable:")} ${StitchBidiUtils.formatHumanMoney2dp(bill.remainingPayableExact, bill.currency, lang)}",
-                    style = MaterialTheme.typography.bodySmall.copy(
-                        fontWeight = FontWeight.Bold
-                    ),
-                    color = if (bill.remainingPayableExact > BigDecimal.ZERO) TraderTheme.financial.debit else TraderTheme.financial.income
-                )
-            }
+            PostedBillAmounts(bill, lang)
 
             OutlinedButton(
                 onClick = onOpenBill,
@@ -1897,7 +1858,6 @@ fun SupplierPaymentRow(
     Card(
         shape = RoundedCornerShape(12.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier
             .fillMaxWidth()
             .testTag("supplier_payment_${payment.id}")
@@ -1994,7 +1954,7 @@ internal fun PurchaseRecoveryDialog(
         onDismissRequest = { if (!state.checkingPurchase) dismiss() },
         title = { Text(lang.tr("الشراء السابق", "Previous purchase")) },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (review != null) {
                     if (review.requiresReentry) {
                         Text(lang.tr("لم يُرسل هذا الشراء. لم تُحفظ بيانات المورد والدفع. سنحتفظ بالبنود مشفّرة عند بدء إدخال جديد.",
@@ -2008,12 +1968,16 @@ internal fun PurchaseRecoveryDialog(
                         state.suppliers.find { it.id == supplier }?.let { Text(lang.tr(it.nameAr, it.nameEn)) }
                     }
                     Text(lang.tr("الصنف · الكمية × تكلفة الوحدة", "Product · quantity × unit cost"))
+                    // The saved request has no currency code. Never substitute today's shop currency.
+                    fun originalMoney(raw: String) = raw.toBigDecimalOrNull()?.let {
+                        StitchBidiUtils.reviewMoney(it, "", lang)
+                    } ?: lang.tr("غير متاح", "Unavailable")
                     val products = state.products.associateBy { it.id }
                     review.lines.forEach { line ->
                         products[line.product]?.let { Text(lang.tr(it.nameAr, it.nameEn)) }
-                        Text("\u2066${line.product} · ${line.quantity} × ${line.unitCost}\u2069")
+                        Text("\u2066${line.product} · ${line.quantity} × ${originalMoney(line.unitCost)}\u2069")
                     }
-                    review.paid?.let { Text(lang.tr("المدفوع", "Paid now") + " · " + it) }
+                    review.paid?.let { Text(lang.tr("المدفوع", "Paid now") + " · " + originalMoney(it)) }
                     review.account?.let { Text(lang.tr("الحساب", "Account") + " · " + it) }
                 }
                 Text(when {

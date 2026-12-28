@@ -639,10 +639,10 @@ private fun TraderContent(traderViewModel: TraderViewModel, onSignOut: (() -> Un
                 if (state.isQuickActionOpen) QuickActionSheet(state,
                     { traderViewModel.setQuickActionOpen(false) }, traderViewModel::openMerchantAction)
                 val showQuickCollectPicker = state.pendingAction == MerchantAction.COLLECT &&
-                    MerchantAction.COLLECT.allowed(state.currentSession)
+                    MerchantAction.COLLECT.canOpen(state.currentSession)
                 val showQuickPayPicker = state.pendingAction == MerchantAction.PAY &&
                     state.currentScreen != TraderScreen.SUPPLIER_DETAIL &&
-                    MerchantAction.PAY.allowed(state.currentSession)
+                    MerchantAction.PAY.canOpen(state.currentSession)
                 if (showQuickCollectPicker || showQuickPayPicker) {
                     val pickerAction = if (showQuickCollectPicker) MerchantAction.COLLECT else MerchantAction.PAY
                     QuickPartyPickerDialog(
@@ -659,13 +659,13 @@ private fun TraderContent(traderViewModel: TraderViewModel, onSignOut: (() -> Un
                         onSelectSupplier = { supplier ->
                             traderViewModel.openSupplierPayment(supplier)
                         },
-                        onCreateCustomer = if (MerchantAction.CUSTOMER.allowed(state.currentSession)) {
+                        onCreateCustomer = if (MerchantAction.CUSTOMER.canOpen(state.currentSession)) {
                             {
                                 traderViewModel.consumeAction()
                                 traderViewModel.openMerchantAction(MerchantAction.CUSTOMER)
                             }
                         } else null,
-                        onCreateSupplier = if (MerchantAction.SUPPLIER.allowed(state.currentSession)) {
+                        onCreateSupplier = if (MerchantAction.SUPPLIER.canOpen(state.currentSession)) {
                             {
                                 traderViewModel.consumeAction()
                                 traderViewModel.openMerchantAction(MerchantAction.SUPPLIER)

@@ -962,7 +962,7 @@ class StaffWorkspaceViewModel(
         val serverUlid = try {
             ServerUlid.parse(companyId)
         } catch (_: Exception) {
-            _uiState.update { it.copy(errorMessage = "Invalid company identifier") }
+            _uiState.update { it.copy(errorMessage = it.language.tr("تعذّر تحديد المنشأة. اخترها مجددًا.", "Could not identify the company. Select it again.")) }
             return
         }
 
@@ -1080,7 +1080,7 @@ class StaffWorkspaceViewModel(
         val serverUlid = try {
             ServerUlid.parse(newCompanyId)
         } catch (_: Exception) {
-            _uiState.update { it.copy(errorMessage = "Invalid company identifier") }
+            _uiState.update { it.copy(errorMessage = it.language.tr("تعذّر تحديد المنشأة. اخترها مجددًا.", "Could not identify the company. Select it again.")) }
             return
         }
 

@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -142,16 +143,12 @@ fun SmallTraderTopBar(
             parts.size >= 2 -> "${parts[0].first()}${parts[1].first()}"
             parts.isNotEmpty() && parts[0].length >= 2 -> parts[0].take(2)
             parts.isNotEmpty() -> parts[0].take(1)
-            else -> "أك"
+            else -> "—"
         }
     }
 
     Surface(
         color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 2.dp,
-        shadowElevation = 2.dp,
-        shape = RoundedCornerShape(bottomStart = 16.dp, bottomEnd = 16.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
         modifier = Modifier
             .fillMaxWidth()
             .testTag("small_trader_top_bar")
@@ -190,21 +187,6 @@ fun SmallTraderTopBar(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 if (state.currentScreen == TraderScreen.HOME) {
-                    Surface(
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
-                        modifier = Modifier.size(38.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Default.Store,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                    }
                     Column(
                         modifier = Modifier.weight(1f, fill = false),
                         verticalArrangement = Arrangement.spacedBy(1.dp)
@@ -292,7 +274,6 @@ fun SmallTraderTopBar(
                     onClick = onToggleLanguage,
                     shape = RoundedCornerShape(12.dp),
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
                     modifier = Modifier
                         .size(48.dp)
                         .semantics {
@@ -320,7 +301,6 @@ fun SmallTraderTopBar(
                     onClick = { accountOpen = true },
                     shape = CircleShape,
                     color = MaterialTheme.colorScheme.primaryContainer,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     modifier = Modifier
                         .size(48.dp)
                         .semantics {
@@ -474,16 +454,16 @@ fun SmallTraderBottomBar(
 
     Surface(
         color = MaterialTheme.colorScheme.surface,
-        tonalElevation = 3.dp,
-        shadowElevation = 4.dp,
+        shadowElevation = 2.dp,
         modifier = Modifier
             .fillMaxWidth()
-            .height(navBarHeight)
+            .windowInsetsPadding(WindowInsets.navigationBars)
     ) {
         Row(
             modifier = Modifier
-                .fillMaxSize()
-                .windowInsetsPadding(WindowInsets.navigationBars)
+                .fillMaxWidth()
+                .heightIn(min = navBarHeight)
+                .height(IntrinsicSize.Min)
                 .selectableGroup(),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -516,7 +496,7 @@ fun SmallTraderBottomBar(
             // Slot 3: Quick Action [+] Center Elevated Button (Stitch ST-01 / ST-03)
             Box(
                 modifier = Modifier
-                    .weight(0.65f)
+                    .width(56.dp)
                     .fillMaxHeight()
                     .testTag("nav_quick_add_container"),
                 contentAlignment = Alignment.Center
@@ -525,7 +505,7 @@ fun SmallTraderBottomBar(
                     onClick = onOpenQuickActions,
                     shape = CircleShape,
                     color = MaterialTheme.colorScheme.primary,
-                    shadowElevation = 4.dp,
+                    shadowElevation = 2.dp,
                     modifier = Modifier
                         .size(48.dp)
                         .testTag("nav_quick_add")
@@ -624,11 +604,9 @@ private fun SmallTraderNavSlot(
                 style = MaterialTheme.typography.labelSmall,
                 color = color,
                 textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-                maxLines = 1,
-                softWrap = false,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag(labelTestTag)
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.fillMaxWidth().testTag(labelTestTag)
             )
         }
     }
@@ -649,6 +627,7 @@ fun SimulatedBarcodeScannerSheet(
     val financial = TraderTheme.financial
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val basketLines = lang.basketLineCount(state.basket.size)
+    val linesByProduct = remember(state.basket) { state.basket.groupBy { it.product.id } }
     val basketSubtotal = state.basketPreview(state.basketSubtotalExact, state.basket.pendingAmount())
     val bannerText = if (lang == AppLanguage.AR) state.lastScannedBannerAr else state.lastScannedBannerEn
 
@@ -660,8 +639,8 @@ fun SimulatedBarcodeScannerSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 16.dp),
+                .verticalScroll(rememberScrollState())
+                .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             // Header: Truthful simulation disclosure
@@ -759,7 +738,7 @@ fun SimulatedBarcodeScannerSheet(
                     onClick = onSubmitManual,
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
-                        .height(54.dp)
+                        .heightIn(min = 54.dp)
                         .testTag("submit_manual_barcode_button")
                 ) {
                     Text(
@@ -880,7 +859,6 @@ fun SimulatedBarcodeScannerSheet(
             Surface(
                 shape = RoundedCornerShape(12.dp),
                 color = MaterialTheme.colorScheme.surface,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 160.dp, max = 250.dp)
@@ -889,7 +867,7 @@ fun SimulatedBarcodeScannerSheet(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     items(state.products, key = { it.id }) { product ->
-                        val selectedLines = state.basket.filter { it.product.id == product.id }
+                        val selectedLines = linesByProduct[product.id].orEmpty()
                         val avail = state.scopedAvailabilityFor(product)
                         val unitConv = product.conversionToBaseExact.takeIf { it > java.math.BigDecimal.ZERO } ?: java.math.BigDecimal.ONE
                         val baseDemand = state.basketBaseDemandExact(product.id)
@@ -1348,7 +1326,7 @@ fun BluetoothPrinterModalSheet(
                     enabled = state.connectedPrinter != null && state.connectedPrinter.isPaired,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(48.dp)
+                        .heightIn(min = 48.dp)
                         .testTag("sheet_print_receipt_button"),
                     contentPadding = PaddingValues(horizontal = 16.dp)
                 ) {

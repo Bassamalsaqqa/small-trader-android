@@ -1231,7 +1231,7 @@ class SearchableSelectorTest {
 
     // 15. Exact prices continue to work in selector
     @Test
-    fun exactPrices_continueToWorkInSelector() = runTest {
+    fun selectorDisplaysTwoPlacesAndSelectsOriginalExactPrice() = runTest {
         val testDispatcher = StandardTestDispatcher(testScheduler)
         val customScope = TestScope(testDispatcher)
         var selectedProduct: ProductCatalogItem? = null
@@ -1268,7 +1268,8 @@ class SearchableSelectorTest {
         customScope.advanceUntilIdle()
         composeTestRule.waitForIdle()
 
-        composeTestRule.onNodeWithText("123.456000 ILS", substring = true).assertIsDisplayed()
+        composeTestRule.onNodeWithText("\u2066123.46 ₪\u2069", substring = true).assertIsDisplayed()
+        composeTestRule.onNodeWithText("123.456", substring = true).assertDoesNotExist()
 
         composeTestRule.onNodeWithTag("exact_price_selector_item_01JCV8X9M2NQW3TYZ4R5S6789P").performClick()
         customScope.advanceUntilIdle()

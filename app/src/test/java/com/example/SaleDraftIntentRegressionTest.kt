@@ -1,5 +1,6 @@
 package com.example
 
+import com.example.ui.screens.displayTotal
 import com.example.data.CurrentAuthScope
 import com.example.data.OfflineDemoTraderRepository
 import com.example.data.TraderRepository
@@ -167,6 +168,11 @@ class SaleDraftIntentRegressionTest {
             }
             assertTrue(h.vm.saveCurrentBasketAsDraft())
             val draft = h.vm.uiState.value.savedDrafts.first()
+            assertEquals(before.basketNetTotalExact, draft.netTotalExact)
+            if (quantity == "0.0001") {
+                assertEquals(0.0, draft.netTotalIls, 0.0)
+                assertEquals("\u2066< 0.01 JOD\u2069", draft.displayTotal("JOD", AppLanguage.AR))
+            }
             h.vm.clearBasket()
             assertTrue(runBlocking { h.vm.resumeSaleDraftAsync(draft.id).isSuccess })
             val after = h.vm.uiState.value
@@ -278,8 +284,12 @@ class SaleDraftIntentRegressionTest {
             seed(h)
             val flow = state(h.vm)
             flow.value = flow.value.copy(discountPreset = preset, customDiscountText = "0.001")
+            val expected = flow.value.basketNetTotalExact
             assertTrue(h.vm.saveCurrentBasketAsDraft())
-            val draftId = h.vm.uiState.value.savedDrafts.first().id
+            val saved = h.vm.uiState.value.savedDrafts.first()
+            assertEquals(expected, saved.netTotalExact)
+            assertTrue(saved.hasExplicitDiscountIntent)
+            val draftId = saved.id
             h.vm.clearBasket()
             assertTrue(runBlocking { h.vm.resumeSaleDraftAsync(draftId).isSuccess })
             assertEquals(preset, h.vm.uiState.value.discountPreset)
@@ -332,6 +342,16 @@ class SaleDraftIntentRegressionTest {
         prodFlow.value = prodFlow.value.copy(savedDrafts = listOf(withWhDraft))
         assertTrue(runBlocking { prodH.vm.resumeSaleDraftAsync(withWhDraft.id).isSuccess })
         assertEquals(DiscountPreset.NONE, prodH.vm.uiState.value.discountPreset)
+    }
+
+    @Test fun legacyZeroHasNoExactSnapshotAndNoInferredDigits() {
+        val h = harness()
+        seed(h, "0.0001")
+        val draft = SaleDraft("old", "قديم", "Old", "", state(h.vm).value.basket, netTotalIls = 0.0)
+        assertNull(draft.netTotalExact)
+        assertEquals("Saved rounded total \u20660.00 JOD\u2069", draft.displayTotal("JOD", AppLanguage.EN))
+        val discounted = draft.copy(netTotalExact = BigDecimal.ZERO, hasExplicitDiscountIntent = true)
+        assertEquals("\u20660.00 JOD\u2069", discounted.displayTotal("JOD", AppLanguage.EN))
     }
 
     @Test fun newlySavedDemoDraftDoesNotInventDiscountFromDisplayRounding() {

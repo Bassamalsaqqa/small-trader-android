@@ -74,9 +74,14 @@ internal class ReviewedReceipt(
     val text by lazy { buildText() }
     val footer by lazy { buildFooter() }
 
-    private fun fmtMoney(amount: BigDecimal?): String = WesternFormatters.formatReceiptMoney(
-        amount, amounts.txCurrency, lang.tr("العملة غير متاحة", "Currency unavailable")
+    private fun moneyText(amount: BigDecimal?) = WesternFormatters.formatReceiptMoney(
+        amount, amounts.txCurrency, lang.tr("العملة غير متاحة", "Currency unavailable"), lang
     )
+
+    // Plain text leaves the app. Keep signs, comparisons and arithmetic in the same LTR run.
+    private fun expression(text: String) = if (lang.isRtl) "\u2066$text\u2069" else text
+
+    private fun fmtMoney(amount: BigDecimal?) = expression(moneyText(amount))
 
     private fun buildText(): String {
         if (!amounts.canIssueDocument) return ""
@@ -93,7 +98,8 @@ internal class ReviewedReceipt(
         if (cashier.isNotBlank()) sb.appendLine("${lang.tr("الكاشير", "Cashier")}: $cashier")
         sb.appendLine("--------------------------------")
         lines.forEachIndexed { index, line ->
-            sb.appendLine("${index + 1}. ${line.productName} (${WesternFormatters.formatQuantity(line.quantity)} × ${fmtMoney(line.unitPrice)}) = ${fmtMoney(line.lineTotal)}${line.unitSuffix}")
+            val calculation = "(${WesternFormatters.formatQuantity(line.quantity)} × ${moneyText(line.unitPrice)}) = ${moneyText(line.lineTotal)}"
+            sb.appendLine("${index + 1}. ${line.productName} ${expression(calculation)}${line.unitSuffix}")
         }
         if (lines.isNotEmpty()) sb.appendLine("--------------------------------")
         sb.append(footer)
@@ -124,7 +130,7 @@ internal class ReviewedReceipt(
                 sb.appendLine("${lang.tr("الضريبة", "Tax")}: ${fmtMoney(tax)}")
             }
             if (hasDiscount) {
-                sb.appendLine("${lang.tr("الخصم", "Discount")}: -${fmtMoney(discount)}")
+                sb.appendLine("${lang.tr("الخصم", "Discount")}: ${fmtMoney(discount.negate())}")
             }
         }
         sb.appendLine("${lang.tr("الصافي المطلوب", "Net Total")}: ${fmtMoney(netTotal)}")
