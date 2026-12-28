@@ -26,7 +26,9 @@ internal fun MerchantAction.canOpen(user: UserSession): Boolean {
     val destination = when (this) {
         MerchantAction.SALE -> TraderScreen.NEW_SALE
         MerchantAction.PURCHASE -> TraderScreen.PURCHASES
-        MerchantAction.COLLECT, MerchantAction.CUSTOMER -> TraderScreen.CUSTOMERS
+        MerchantAction.COLLECT -> TraderScreen.CUSTOMERS
+        // Creating a customer uses a standalone form and requires no directory read.
+        MerchantAction.CUSTOMER -> return allowed(user)
         MerchantAction.PAY, MerchantAction.SUPPLIER -> TraderScreen.SUPPLIERS
         MerchantAction.PRODUCT -> TraderScreen.PRODUCTS_CATALOG
         MerchantAction.EXPENSE -> TraderScreen.EXPENSES
@@ -49,7 +51,7 @@ fun MerchantAction.allowed(user: UserSession): Boolean {
         return permission in permissions
     }
     return when (this) {
-    MerchantAction.SALE -> user.isDemoSession
+    MerchantAction.SALE, MerchantAction.CUSTOMER -> user.isDemoSession
     MerchantAction.PURCHASE -> user.canRecordPurchase()
     MerchantAction.PAY, MerchantAction.SUPPLIER -> user.canManageSuppliers()
     MerchantAction.PRODUCT -> user.canManageInventory()

@@ -318,6 +318,9 @@ class ProductionTraderRepository(
     internal class ExpenseRejected(val operationId: String, cause: Throwable) :
         RuntimeException(cause.message, cause)
 
+    internal class CustomerCreationRejected(val operationId: String, cause: Throwable) :
+        RuntimeException(cause.message, cause)
+
     internal class PaymentRejected(val operationId: String, cause: Throwable) :
         RuntimeException(cause.message, cause)
 
@@ -362,7 +365,7 @@ class ProductionTraderRepository(
                 reviewedReceipts = reviewedReceipts
             )
 
-            if (singleGroup == "shift_close") {
+            if (singleGroup == "shift_close" || singleGroup == "customer_create") {
                 check(record.commandType == commandType && record.status != CommandStatus.FAILED)
             }
             if (commandType == CatalogCreation.TYPE) {
@@ -492,6 +495,9 @@ class ProductionTraderRepository(
             val expenseDenied = commandType == "expense.create" && httpErr?.httpStatusCode == 403
             if (isDefinitiveFailure && !expenseDenied) {
                 val failed = commandStore.markFailed(scopeAfter.companyId.value, commandId, errMsg)
+                if (failed && commandType == "customer_create") {
+                    return Result.failure(CustomerCreationRejected(commandId, checkNotNull(err)))
+                }
                 if (failed && paymentFormType(commandType) != null) {
                     return Result.failure(PaymentRejected(commandId, checkNotNull(err)))
                 }
@@ -933,7 +939,7 @@ class ProductionTraderRepository(
     fun refreshFromBackend() {
         scope.launch {
             refreshProducts()
-            refreshCustomers()
+            if (currentSession.canReadCustomers()) refreshCustomers()
             refreshSuppliers()
             refreshPurchases()
             refreshExpenses()
@@ -3847,6 +3853,10 @@ class ProductionTraderRepository(
         address: String,
         creditLimitIls: Double,
         operationId: String
+    ): Result<Customer> = submitCustomer(name, phone, address, creditLimitIls, operationId)
+
+    private suspend fun submitCustomer(
+        name: String, phone: String, address: String, requestedLimit: Double?, operationId: String
     ): Result<Customer> = withContext(ioDispatcher) {
         val currentScope = authScopeProvider?.invoke()
         if (authScopeProvider != null && (currentScope == null || currentScope.companyId != companyId || currentScope.actorId != actorId || currentScope.deviceId != deviceId)) {
@@ -3858,71 +3868,54 @@ class ProductionTraderRepository(
         }
         val cleanPhone = phone.trim().ifBlank { null }
         val cleanAddress = address.trim().ifBlank { null }
-        val creditLimitExact = if (creditLimitIls >= 0.0) {
-            BigDecimal(creditLimitIls.toString()).setScale(currencyMinorUnits, RoundingMode.HALF_UP)
-        } else null
-
         val directoryRevision = customerReads.start()
-        val commandId = if (operationId.isNotBlank()) operationId else getDraftOperationId("customer_create")
+        val commandId = operationId.ifBlank { getDraftOperationId("customer_create") }
         val idempotencyKey = "custcreate-$commandId"
 
-        val payloadMap = mutableMapOf<String, com.example.data.mobile.contract.StrictJsonElement>(
-            "name_ar" to com.example.data.mobile.contract.StrictJsonString(cleanName)
-        )
-        if (cleanPhone != null) payloadMap["phone"] = com.example.data.mobile.contract.StrictJsonString(cleanPhone)
-        if (cleanAddress != null) payloadMap["address_ar"] = com.example.data.mobile.contract.StrictJsonString(cleanAddress)
-        if (creditLimitExact != null) payloadMap["credit_limit"] = com.example.data.mobile.contract.StrictJsonString(creditLimitExact.toPlainString())
-        val payloadObj = com.example.data.mobile.contract.StrictJsonObject(payloadMap)
-        val payloadBytes = com.example.data.mobile.contract.CanonicalJsonSerializer.serializeToUtf8Bytes(payloadObj)
-
-        val scope = requireActiveScope()
-        val activeDraft = commandStore.getActiveDraftRecord(scope.companyId.value, scope.actorId.value, scope.deviceId.value, "customer_create")
-        val effectivePayloadBytes = if (activeDraft != null && activeDraft.commandId == commandId) {
-            commandStore.decryptPayload(activeDraft)
-        } else {
-            payloadBytes
-        }
-
-        val validateCustomer: (StrictJsonObject) -> Result<StrictJsonObject> = { obj ->
-            val rawId = obj.properties["id"].toNullableString()
-            if (rawId == null) {
-                Result.failure(IllegalStateException("Server response missing customer ID"))
-            } else if (!ServerUlid.isValid(rawId)) {
-                Result.failure(IllegalStateException("Server returned invalid customer ULID: '$rawId'"))
-            } else {
-                Result.success(obj)
-            }
-        }
-
-        val postCall: suspend (String) -> Result<com.example.data.mobile.contract.StrictJsonObject> = { key ->
-            val effectiveObj = if (activeDraft != null && activeDraft.commandId == commandId) {
-                try {
-                    StrictJsonParser.parse(String(effectivePayloadBytes, StandardCharsets.UTF_8)).asObject()
-                } catch (_: Exception) { payloadObj }
-            } else payloadObj
-            val effName = effectiveObj.properties["name_ar"]?.asString() ?: cleanName
-            val effPhone = effectiveObj.properties["phone"]?.asString() ?: cleanPhone
-            val effAddress = effectiveObj.properties["address_ar"]?.asString() ?: cleanAddress
-            val effLimit = effectiveObj.properties["credit_limit"]?.asString()?.let { BigDecimal(it) } ?: creditLimitExact
-            apiClient.createCustomer(
-                companyId = companyId,
-                nameAr = effName,
-                phone = effPhone,
-                creditLimit = effLimit,
-                address = effAddress,
-                idempotencyKey = key
-            )
-        }
-
         try {
+            val scope = requireActiveScope()
+            val active = commandStore.getActiveDraftRecord(
+                scope.companyId.value, scope.actorId.value, scope.deviceId.value, "customer_create"
+            )
+            check(active == null || active.commandId == commandId)
+            val original = active?.let { commandStore.decryptPayload(it) }
+            val saved = original?.let { StrictJsonParser.parseObject(String(it, StandardCharsets.UTF_8)).properties }
+            // The contact-only form never edits credit. Preserve even an omitted legacy limit.
+            val creditLimitExact = when {
+                requestedLimit != null -> requestedLimit.takeIf { it >= 0.0 }?.let {
+                    BigDecimal.valueOf(it).setScale(currencyMinorUnits, RoundingMode.HALF_UP)
+                }
+                saved != null -> saved["credit_limit"]?.asString()?.let { BigDecimal(it) }
+                else -> BigDecimal("1000").setScale(currencyMinorUnits)
+            }
+            val fields = mutableMapOf("name_ar" to StrictJsonString(cleanName))
+            if (cleanPhone != null) fields["phone"] = StrictJsonString(cleanPhone)
+            if (cleanAddress != null) fields["address_ar"] = StrictJsonString(cleanAddress)
+            if (creditLimitExact != null) fields["credit_limit"] = StrictJsonString(creditLimitExact.toPlainString())
+            check(saved == null || saved == fields) { "Review the original customer request before retrying" }
+            val payloadBytes = original ?: CanonicalJsonSerializer.serializeToUtf8Bytes(StrictJsonObject(fields))
+
+            val validateCustomer: (StrictJsonObject) -> Result<StrictJsonObject> = { obj ->
+                val rawId = obj.properties["id"].toNullableString()
+                if (rawId == null) {
+                    Result.failure(IllegalStateException("Server response missing customer ID"))
+                } else if (!ServerUlid.isValid(rawId)) {
+                    Result.failure(IllegalStateException("Server returned invalid customer ULID: '$rawId'"))
+                } else {
+                    Result.success(obj)
+                }
+            }
+
             val durableRes = executeDurableCommand(
                 commandType = "customer_create",
                 commandId = commandId,
                 idempotencyKey = idempotencyKey,
-                canonicalPayloadBytes = effectivePayloadBytes,
+                canonicalPayloadBytes = payloadBytes,
                 isReceiptStatusChecked = true,
                 validateResponse = validateCustomer,
-                postAction = postCall
+                postAction = { key ->
+                    apiClient.createCustomer(companyId, cleanName, cleanPhone, creditLimitExact, cleanAddress, key)
+                }
             )
 
             if (durableRes.isFailure) {
@@ -3968,7 +3961,7 @@ class ProductionTraderRepository(
                 creditLimitExact = authCreditLimit,
                 totalPurchasesExact = null
             )
-            customerReads.ifCurrent(directoryRevision) {
+            if (currentSession.canReadCustomers()) customerReads.ifCurrent(directoryRevision) {
                 _customersFlow.update { rows -> listOf(created) + rows.filterNot { it.id == created.id } }
             }
             Result.success(created)
@@ -3983,7 +3976,7 @@ class ProductionTraderRepository(
         createCustomer(name, phone, address, creditLimitIls, "")
 
     override suspend fun createCustomer(name: String, phone: String, address: String, operationId: String): Result<Customer> =
-        createCustomer(name, phone, address, 1000.0, operationId)
+        submitCustomer(name, phone, address, null, operationId)
 
     override suspend fun updateCustomer(
         customerId: String,

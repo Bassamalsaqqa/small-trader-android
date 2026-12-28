@@ -126,6 +126,7 @@ private fun TraderContent(traderViewModel: TraderViewModel, onSignOut: (() -> Un
         com.example.ui.screens.InvoiceHistoryControls()
     }
     val screenStates = rememberSaveableStateHolder()
+    val customerStates = key(state.customerCreateFormId) { rememberSaveableStateHolder() }
     val purchaseStates = key(state.purchaseFormId) { rememberSaveableStateHolder() }
     val saleScreenStates = key(state.saleSessionId) { rememberSaveableStateHolder() }
     val canNavigateBack = state.isQuickActionOpen || state.pendingAction != null || state.currentScreen != TraderScreen.HOME ||
@@ -774,18 +775,34 @@ private fun TraderContent(traderViewModel: TraderViewModel, onSignOut: (() -> Un
                 }
 
                 // Add Customer Dialog
-                if (state.isAddCustomerDialogOpen) {
-                    screenStates.SaveableStateProvider("form_customer_${state.customers.size}") {
+                if (state.isAddCustomerDialogOpen && !state.isScopeInvalidated &&
+                    MerchantAction.CUSTOMER.canOpen(state.currentSession)) {
+                    val context = androidx.compose.ui.platform.LocalContext.current
+                    customerStates.SaveableStateProvider(state.customerCreateFormId) {
                     AddCustomerDialog(
                         lang = state.language,
                         onDismiss = { traderViewModel.openAddCustomerDialog(false) },
                         initialDraft = state.activeCustomerCreateDraft,
                         isRecovering = state.isCustomerCreateRecovering,
+                        busy = state.isActionBusy,
                         onConfirm = { name, phone, address ->
                             traderViewModel.createCustomer(name, phone, address)
                         },
                         onConfirmWithResult = { name, phone, address, onComplete ->
-                            traderViewModel.createCustomer(name, phone, address, onComplete)
+                            traderViewModel.createCustomer(name, phone, address) { saved ->
+                                val current = traderViewModel.uiState.value
+                                val message = when {
+                                    saved && !current.currentSession.canReadCustomers() ->
+                                        current.language.tr("تم حفظ الزبون", "Customer saved")
+                                    !saved && !current.isCustomerCreateRecovering ->
+                                        current.language.tr("تعذّر الحفظ. راجع البيانات وحاول مجددًا.", "Couldn’t save. Check the details and try again.")
+                                    else -> null
+                                }
+                                if (message != null) android.widget.Toast.makeText(
+                                    context, message, android.widget.Toast.LENGTH_SHORT
+                                ).show()
+                                onComplete(saved)
+                            }
                         }
                     )
                     }

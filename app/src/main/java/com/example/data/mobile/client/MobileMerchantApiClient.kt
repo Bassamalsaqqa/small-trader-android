@@ -98,7 +98,8 @@ class MobileMerchantApiClient(
         return try {
             val response = transport.execute(request)
             val shiftCount = path.endsWith("/reports/shift-close")
-            val conflictingReceipt = idempotencyKey != null && (shiftCount || path.endsWith("/payments") || path.endsWith("/expenses")) &&
+            val conflictingReceipt = idempotencyKey != null &&
+                (shiftCount || path.endsWith("/payments") || path.endsWith("/expenses") || path.endsWith("/customers")) &&
                 response.hasReceiptConflict(idempotencyKey, extractCompanyIdFromPath(path))
             if (response.statusCode in 200..299) {
                 if (shiftCount && (response.statusCode != 200 || !isJsonMediaType(headerIgnoreCase(response.headers, "Content-Type")))) {

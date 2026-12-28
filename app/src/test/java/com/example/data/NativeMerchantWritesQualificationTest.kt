@@ -2935,6 +2935,7 @@ class NativeMerchantWritesQualificationTest {
             companyId = companyId,
             actorId = actorId,
             deviceId = deviceId,
+            permissions = setOf("customers.view", "customers.manage"),
             warehouseId = warehouseId
         )
 

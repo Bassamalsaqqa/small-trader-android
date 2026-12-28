@@ -91,6 +91,7 @@ class CustomerSupplierDirectoryWireTest {
 
     private fun createRepository(
         transport: ReadClientTransport,
+        customerView: Boolean = true,
         generationProvider: () -> Long = { 1L }
     ): ProductionTraderRepository {
         val tokenProvider = MerchantReadTokenProvider { reqComp, reqGen ->
@@ -120,6 +121,8 @@ class CustomerSupplierDirectoryWireTest {
                     generation = generationProvider()
                 )
             },
+            permissions = if (customerView) setOf("customers.view", "customers.manage", "vendors.view")
+                else setOf("customers.manage"),
             merchantReadClient = readClient
         )
     }
@@ -916,6 +919,15 @@ class CustomerSupplierDirectoryWireTest {
         assertNotNull("Restored draft payload must be available", restoredPayload)
         assertEquals("عميل تجربة", restoredPayload?.properties?.get("name_ar").toNullableString())
 
+        // Reject changed contact or credit terms before even checking the prior receipt.
+        val before = transport.requests.size
+        assertTrue(restoredRepo.createCustomer("Changed", "0599-111111", "نابلس", originalDraftId).isFailure)
+        assertTrue(restoredRepo.createCustomer("عميل تجربة", "", "نابلس", originalDraftId).isFailure)
+        assertTrue(restoredRepo.createCustomer("عميل تجربة", "0599-111111", "", originalDraftId).isFailure)
+        assertTrue(restoredRepo.createCustomer("عميل تجربة", "0599-111111", "نابلس", 1.0, originalDraftId).isFailure)
+        assertEquals(before, transport.requests.size)
+        assertEquals(originalDraftId, restoredRepo.getDraftOperationId("customer_create"))
+
         // 4. Same payload retry succeeds with valid ULID
         val validUlid = "01JCV8X9M2NQW3TYZ4R5S6789Z"
         transport.responseQueue.add(
@@ -1082,7 +1094,7 @@ class CustomerSupplierDirectoryWireTest {
     @Test
     fun testCustomerCreate_ExplicitJsonNullBalanceAndLimit_ParsesWithoutCrash() = runBlocking {
         val transport = RecordingTransport()
-        val repo = createRepository(transport)
+        val repo = createRepository(transport, customerView = false)
 
         val customerId = "01JCV8X9M2NQW3TYZ4R5S6789K"
         transport.responseQueue.add(
@@ -1105,6 +1117,8 @@ class CustomerSupplierDirectoryWireTest {
         val createRes = repo.createCustomer("أبو كمال الزبون", "0599-123456", "", "test-op-create-1")
         assertTrue("Customer creation with null balance must succeed", createRes.isSuccess)
 
+        assertTrue(repo.getCustomers().isEmpty())
+        assertEquals(listOf(HttpMethod.POST), transport.requests.map { it.method })
         val customer = createRes.getOrNull()
         assertNotNull(customer)
         assertEquals(customerId, customer!!.id)
@@ -1197,6 +1211,23 @@ class CustomerSupplierDirectoryWireTest {
         val s3 = suppliers.first { it.id == "01JCV8X9M2NQW3TYZ4R5S67893" }
         assertNull("s3 balanceOwedExact must be null", s3.balanceOwedExact)
         assertNull("s3 advancesExact must be null", s3.advancesExact)
+    }
+
+    @Test
+    fun conflictingRejectionCannotRetireCustomerCreation() = runBlocking {
+        val transport = RecordingTransport()
+        val repo = createRepository(transport, customerView = false)
+        val id = repo.getDraftOperationId("customer_create")
+        transport.responseQueue.add(TransportResponse(
+            422, mapOf("Idempotency-Key" to "custcreate-$id", "X-Idempotency-Key" to "different"),
+            """{"error":{"code":"VALIDATION_FAILED","message":"Invalid"}}"""
+        ))
+        assertTrue(repo.createCustomer("Original", "", "", id).isFailure)
+        assertTrue(repo.isDraftRecovering("customer_create"))
+        assertEquals(id, repo.getDraftOperationId("customer_create"))
+        val count = transport.requests.size
+        assertTrue(repo.createCustomer("Changed", "", "", id).isFailure)
+        assertEquals(count, transport.requests.size)
     }
 
     @Test

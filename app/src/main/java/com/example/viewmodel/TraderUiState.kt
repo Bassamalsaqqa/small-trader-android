@@ -237,6 +237,8 @@ data class TraderUiState(
     val draftCustomerPaymentOperationId: String = java.util.UUID.randomUUID().toString(),
     val draftGrnOperationId: String = java.util.UUID.randomUUID().toString(),
     val draftCustomerCreateOperationId: String = "",
+    // A workspace owns its editor. A rejected request changes only the command ID.
+    val customerCreateFormId: String = java.util.UUID.randomUUID().toString(),
     val draftSupplierCreateOperationId: String = "",
     val draftShiftCloseOperationId: String = "",
     val isShiftCloseRecovering: Boolean = false,

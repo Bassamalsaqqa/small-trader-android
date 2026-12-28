@@ -1544,12 +1544,16 @@ class StaffWorkspaceViewModel(
         }
     }
 
+    private fun canReadCustomers(): Boolean =
+        getReadReadyState()?.bootstrap?.staff?.permissions?.contains("customers.view") == true
+
     /**
      * Fetches bounded customer directory for the selected company.
      * Enforces ownership guard before processing any result branch, resets pagination safely on refresh,
      * and deduplicates item IDs before exposing to Compose.
      */
     fun loadCustomers(refresh: Boolean = false, loadMore: Boolean = false) {
+        if (!canReadCustomers()) return
         val activeCompany = _uiState.value.activeCompany ?: return
         val companyUlid = try {
             ServerUlid.parse(activeCompany.companyId)
@@ -1695,6 +1699,7 @@ class StaffWorkspaceViewModel(
      * Updates customer directory search query with 250ms debounce (max) and rapid-typing cancellation.
      */
     fun updateCustomerSearchQuery(query: String, debounceMs: Long = 250L) {
+        if (!canReadCustomers()) return
         _uiState.update {
             it.copy(
                 customerSearchQuery = query,
@@ -1918,6 +1923,7 @@ class StaffWorkspaceViewModel(
             companyScopeProvider = { _uiState.value.activeCompany?.companyId },
             sessionGenerationProvider = { coordinator?.currentGeneration ?: 0L },
             onFetchCandidates = { q, cursor, limit ->
+                if (!canReadCustomers()) return@SearchableSelectorState SelectorFetchResult(emptyList(), hasMore = false)
                 val coord = coordinator ?: return@SearchableSelectorState SelectorFetchResult(emptyList(), hasMore = false)
                 val activeCompany = _uiState.value.activeCompany ?: return@SearchableSelectorState SelectorFetchResult(emptyList(), hasMore = false)
                 val capturedCompanyId = activeCompany.companyId

@@ -1459,18 +1459,20 @@ fun AddCustomerDialog(
     onConfirm: (name: String, phone: String, address: String) -> Unit,
     onConfirmWithResult: ((name: String, phone: String, address: String, onComplete: (Boolean) -> Unit) -> Unit)? = null,
     initialDraft: com.example.data.mobile.contract.StrictJsonObject? = null,
-    isRecovering: Boolean = false
+    isRecovering: Boolean = false,
+    busy: Boolean = false
 ) {
-    var newCustName by rememberSaveable {
-        mutableStateOf(initialDraft?.properties?.get("name_ar").toNullableString() ?: "")
-    }
-    var newCustPhone by rememberSaveable {
-        mutableStateOf(initialDraft?.properties?.get("phone").toNullableString() ?: "")
-    }
-    var newCustAddr by rememberSaveable {
-        mutableStateOf(initialDraft?.properties?.get("address_ar").toNullableString() ?: "")
-    }
-    var isSubmitting by rememberSaveable { mutableStateOf(false) }
+    var name by rememberSaveable { mutableStateOf("") }
+    var phone by rememberSaveable { mutableStateOf("") }
+    var address by rememberSaveable { mutableStateOf("") }
+    // A restored editor must never override a durable request, even after rotation.
+    fun saved(field: String) = initialDraft?.properties?.get(field).toNullableString().orEmpty()
+    val newCustName = if (isRecovering) saved("name_ar") else name
+    val newCustPhone = if (isRecovering) saved("phone") else phone
+    val newCustAddr = if (isRecovering) saved("address_ar") else address
+    var submitting by remember { mutableStateOf(false) }
+    val isSubmitting = busy || submitting
+    val canSubmit = !isSubmitting && newCustName.isNotBlank()
 
     AlertDialog(
         onDismissRequest = { if (!isSubmitting) onDismiss() },
@@ -1493,7 +1495,9 @@ fun AddCustomerDialog(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = lang.tr("جاري استعادة العملية السابقة والتحقق من حالتها...", "Recovering in-flight operation from local store..."),
+                            text = if (newCustName.isBlank()) lang.tr("تعذّرت قراءة الطلب المحفوظ.", "Couldn’t read the saved request.")
+                            else lang.tr("لم نتأكد من الحفظ. راجع الطلب الأصلي قبل إعادة المحاولة.",
+                                "Save unconfirmed. Review the original request before retrying."),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onTertiaryContainer,
                             modifier = Modifier.padding(8.dp)
@@ -1502,7 +1506,7 @@ fun AddCustomerDialog(
                 }
                 OutlinedTextField(
                     value = newCustName,
-                    onValueChange = { newCustName = it },
+                    onValueChange = { name = it },
                     enabled = !isSubmitting && !isRecovering,
                     label = { Text(lang.tr("اسم الزبون أو المنشأة *", "Customer Name *")) },
                     placeholder = { Text(lang.tr("مثال: خليل شاهين", "e.g. Khalil Shaheen")) },
@@ -1515,9 +1519,9 @@ fun AddCustomerDialog(
                 )
                 OutlinedTextField(
                     value = newCustPhone,
-                    onValueChange = { newCustPhone = WesternFormatters.sanitizeWesternDigits(it) },
+                    onValueChange = { phone = WesternFormatters.sanitizeWesternDigits(it) },
                     enabled = !isSubmitting && !isRecovering,
-                    label = { Text(lang.tr("رقم الجوال (05X...) *", "Phone Number (05X...) *")) },
+                    label = { Text(lang.tr("رقم الجوال (اختياري)", "Phone number (optional)")) },
                     placeholder = { Text("059X-XXXXXX") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
                     singleLine = true,
@@ -1532,7 +1536,7 @@ fun AddCustomerDialog(
                 )
                 OutlinedTextField(
                     value = newCustAddr,
-                    onValueChange = { newCustAddr = it },
+                    onValueChange = { address = it },
                     enabled = !isSubmitting && !isRecovering,
                     label = { Text(lang.tr("العنوان أو الحي (اختياري)", "Address / Area (Optional)")) },
                     placeholder = { Text(lang.tr("نابلس — رفيديا", "Nablus - Rafidia")) },
@@ -1547,16 +1551,22 @@ fun AddCustomerDialog(
         },
         confirmButton = {
             Button(
-                enabled = !isSubmitting && (isRecovering || newCustName.isNotBlank()),
+                enabled = canSubmit,
                 onClick = {
-                    if (!isSubmitting && (isRecovering || newCustName.isNotBlank())) {
+                    if (canSubmit && !submitting) {
+                        // Seed corrections from the locked request, even after process restoration.
+                        if (isRecovering) {
+                            name = newCustName
+                            phone = newCustPhone
+                            address = newCustAddr
+                        }
                         val trimmedName = newCustName.trim()
                         val trimmedPhone = newCustPhone.trim()
                         val trimmedAddr = newCustAddr.trim()
                         if (onConfirmWithResult != null) {
-                            isSubmitting = true
+                            submitting = true
                             onConfirmWithResult(trimmedName, trimmedPhone, trimmedAddr) { success ->
-                                isSubmitting = false
+                                submitting = false
                                 if (success) {
                                     onDismiss()
                                 }
@@ -1576,7 +1586,8 @@ fun AddCustomerDialog(
                     .testTag("confirm_add_customer_button")
             ) {
                 Text(
-                    text = lang.tr("حفظ الزبون", "Save Customer"),
+                    text = if (isRecovering) lang.tr("إعادة محاولة الطلب نفسه", "Retry same request")
+                        else lang.tr("حفظ الزبون", "Save Customer"),
                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
                 )
             }
