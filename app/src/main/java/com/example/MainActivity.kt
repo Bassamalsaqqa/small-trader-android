@@ -264,6 +264,7 @@ private fun TraderContent(traderViewModel: TraderViewModel, onSignOut: (() -> Un
                             }
                             NewSaleScreen(
                                 state = state,
+                                showTitle = false,
                                 onRetryCatalog = { traderViewModel.loadScreen(TraderScreen.PRODUCTS_CATALOG, retry = true) },
                                 onSearchQueryChange = traderViewModel::updateSearchQuery,
                                 onSelectCategory = traderViewModel::selectCategory,

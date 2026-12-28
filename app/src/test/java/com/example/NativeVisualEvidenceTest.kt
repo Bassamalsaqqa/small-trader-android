@@ -523,6 +523,7 @@ class NativeVisualEvidenceTest {
             }
         }
 
+        composeTestRule.onNode(hasText("بيع جديد"), useUnmergedTree = true).assertIsDisplayed()
         captureViewToPng("09_full_app_360dp_font2_stress.png")
 
         val ctaBounds = composeTestRule.onNodeWithTag("review_invoice_button").getBoundsInRoot()
