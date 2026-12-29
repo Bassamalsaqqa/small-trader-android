@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import com.example.ui.components.StitchPrimaryButton
+import com.example.ui.components.StitchTonalButton
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.relocation.BringIntoViewRequester
@@ -54,7 +56,7 @@ fun ReceiptScreen(
             horizontalAlignment = Alignment.CenterHorizontally) {
             Text(lang.tr("لا تملك صلاحية عرض الفواتير.", "You don’t have access to invoices."),
                 Modifier.semantics { liveRegion = LiveRegionMode.Polite })
-            OutlinedButton(onClick = onBackToHome,
+            StitchTonalButton(onClick = onBackToHome,
                 modifier = Modifier.heightIn(min = 48.dp).testTag("receipt_home_button")) {
                 Text(lang.tr("رجوع", "Back"))
             }
@@ -98,7 +100,7 @@ fun ReceiptScreen(
             if (totals.documentLifecycle == ReceiptDocumentLifecycle.UNKNOWN && retry != null) {
                 ReceiptDetailRetry(lang, state.isLoadingInvoiceDetail, retry)
             }
-            OutlinedButton(onClick = onBackToHome, modifier = Modifier.heightIn(min = 48.dp)) { Text(backLabel) }
+            StitchTonalButton(onClick = onBackToHome, modifier = Modifier.heightIn(min = 48.dp)) { Text(backLabel) }
         }
         return
     }
@@ -125,7 +127,7 @@ fun ReceiptScreen(
                     }
                     if (doc.lines.size > 3) Text(lang.tr("و\u2066${doc.lines.size - 3}\u2069 أصناف أخرى", "And ${doc.lines.size - 3} more items"))
                 }
-                OutlinedButton(
+                StitchTonalButton(
                     onClick = { expanded = !expanded },
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("toggle_invoice_details_button")
                 ) {
@@ -161,10 +163,10 @@ fun ReceiptScreen(
         Surface(tonalElevation = 2.dp) {
             Row(Modifier.fillMaxWidth().padding(12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically) {
-                OutlinedButton(onClick = onBackToHome,
+                StitchTonalButton(onClick = onBackToHome,
                     modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("receipt_home_button")) { Text(backLabel) }
                 if (MerchantAction.SALE.allowed(state.currentSession)) {
-                    Button(onClick = onStartNewSale,
+                    StitchPrimaryButton(onClick = onStartNewSale,
                         modifier = Modifier.weight(1.25f).heightIn(min = 48.dp).testTag("receipt_new_sale_button")) {
                         Text(if (state.basket.isNotEmpty()) lang.tr("متابعة البيع", "Resume sale")
                             else lang.tr("بيع جديد", "New sale"))
@@ -242,7 +244,15 @@ private fun ReceiptSummary(state: TraderUiState, doc: ReviewedReceipt, receipt: 
 @Composable
 private fun ReceiptAmount(label: String, value: String, key: Boolean, total: Boolean) {
     val tag = if (total) Modifier.testTag("receipt_net_total_value") else Modifier
-    AmountLine(label, value, tag, prominent = key)
+    if (total || key) {
+        val p = TraderTheme.palette
+        Surface(color = if (total) p.total else p.balance,
+            contentColor = if (total) p.onTotal else p.onBalance, shape = MaterialTheme.shapes.small) {
+            Box(Modifier.padding(12.dp)) {
+                AmountLine(label, value, tag, prominent = true, valueColor = LocalContentColor.current)
+            }
+        }
+    } else AmountLine(label, value, tag)
 }
 
 @Composable
@@ -339,11 +349,11 @@ private fun ReceiptActions(
     }
     val enabled = blocked == null && !checking
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        OutlinedButton(enabled = enabled, onClick = { export(true) },
+        StitchTonalButton(enabled = enabled, onClick = { export(true) },
             modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("share_receipt_button")) {
             Text(lang.tr("مشاركة", "Share"))
         }
-        OutlinedButton(enabled = enabled, onClick = { export(false) },
+        StitchTonalButton(enabled = enabled, onClick = { export(false) },
             modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("copy_receipt_text_button")) {
             Text(lang.tr("نسخ", "Copy"))
         }
@@ -380,7 +390,7 @@ private fun DemoReceiptControls(
 
 @Composable
 private fun ReceiptDetailRetry(lang: AppLanguage, loading: Boolean, retry: () -> Unit, checkout: Boolean = false) {
-    OutlinedButton(
+    StitchTonalButton(
         onClick = retry,
         enabled = !loading,
         modifier = Modifier.heightIn(min = 48.dp).testTag("receipt_detail_retry")
@@ -496,7 +506,7 @@ private fun SalesReturnPreviewDialog(
             }
         },
         confirmButton = {
-            Button(
+            StitchPrimaryButton(
                 onClick = onDismiss,
                 shape = RoundedCornerShape(10.dp),
                 modifier = Modifier.testTag("close_sales_return_preview_button")

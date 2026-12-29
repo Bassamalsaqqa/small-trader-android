@@ -2,7 +2,6 @@ package com.example
 
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -112,11 +111,15 @@ class MerchantCheckoutPrecisionAndSafetyRegressionTest {
             for (dark in listOf(false, true)) {
                 SmallTraderTheme(darkTheme = dark) {
                     val colors = MaterialTheme.colorScheme
-                    val field = OutlinedTextFieldDefaults.colors().unfocusedIndicatorColor
+                    val field = TraderTheme.palette
                     val unit = ButtonDefaults.outlinedButtonBorder(enabled = true).brush as SolidColor
-                    assertContrast(field, colors.surfaceContainerHigh, 3f)
+                    assertContrast(field.fieldInk, field.field, 4.5f)
+                    assertContrast(field.placeholder, field.field, 4.5f)
+                    assertContrast(field.onFieldDisabled, field.fieldDisabled, 4.5f)
+                    assertContrast(field.onError, field.error, 4.5f)
                     assertContrast(unit.value, colors.surfaceContainerHigh, 3f)
-                    assertContrast(field, colors.surface, 3f)
+                    assertContrast(field.fieldFocus, field.field, 3f)
+                    assertContrast(field.onFieldFocus, field.fieldFocus, 4.5f)
                     val financial = TraderTheme.financial
                     assertContrast(financial.income, financial.incomeContainer, 4.5f)
                     assertContrast(financial.onIncomeContainer, financial.incomeContainer, 4.5f)

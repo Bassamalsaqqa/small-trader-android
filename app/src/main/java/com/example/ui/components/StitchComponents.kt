@@ -2,7 +2,6 @@ package com.example.ui.components
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,10 +17,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonColors
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.SelectableChipColors
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -162,6 +163,7 @@ enum class StitchBadgeTone {
     SUCCESS,
     WARNING,
     DANGER,
+    UNPAID,
     NEUTRAL,
     PRIMARY
 }
@@ -175,14 +177,15 @@ fun StitchBadge(
     text: String,
     modifier: Modifier = Modifier,
     tone: StitchBadgeTone = StitchBadgeTone.NEUTRAL,
-    shape: Shape = RoundedCornerShape(8.dp)
+    shape: Shape = RoundedCornerShape(10.dp)
 ) {
     val financial = TraderTheme.financial
 
     val (bgColor, textColor) = when (tone) {
         StitchBadgeTone.SUCCESS -> financial.incomeContainer to financial.income
         StitchBadgeTone.WARNING -> financial.warningContainer to financial.warning
-        StitchBadgeTone.DANGER -> financial.debitContainer to financial.debit
+        StitchBadgeTone.DANGER -> TraderTheme.palette.error to TraderTheme.palette.onError
+        StitchBadgeTone.UNPAID -> financial.debitContainer to financial.debit
         StitchBadgeTone.PRIMARY -> MaterialTheme.colorScheme.primaryContainer to MaterialTheme.colorScheme.primary
         StitchBadgeTone.NEUTRAL -> MaterialTheme.colorScheme.surfaceVariant to MaterialTheme.colorScheme.onSurfaceVariant
     }
@@ -209,7 +212,7 @@ fun StitchBadge(
 fun StitchCard(
     modifier: Modifier = Modifier,
     onClick: (() -> Unit)? = null,
-    shape: Shape = RoundedCornerShape(12.dp),
+    shape: Shape = RoundedCornerShape(16.dp),
     border: BorderStroke? = null,
     containerColor: Color = MaterialTheme.colorScheme.surface,
     contentColor: Color = MaterialTheme.colorScheme.onSurface,
@@ -261,16 +264,14 @@ fun StitchPrimaryButton(
 ) {
     Button(
         onClick = onClick,
-        modifier = modifier
-            .fillMaxWidth()
-            .heightIn(min = minHeight),
+        modifier = modifier.heightIn(min = minHeight),
         enabled = enabled,
         shape = shape,
         colors = ButtonDefaults.buttonColors(
             containerColor = MaterialTheme.colorScheme.primary,
             contentColor = MaterialTheme.colorScheme.onPrimary,
-            disabledContainerColor = MaterialTheme.colorScheme.surfaceVariant,
-            disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+            disabledContainerColor = TraderTheme.palette.disabled,
+            disabledContentColor = TraderTheme.palette.onDisabled
         ),
         contentPadding = contentPadding,
         content = content
@@ -290,20 +291,39 @@ fun StitchTonalButton(
     contentPadding: PaddingValues = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
     content: @Composable RowScope.() -> Unit
 ) {
-    Surface(
-        onClick = onClick,
-        modifier = modifier
-            .heightIn(min = minHeight),
-        enabled = enabled,
-        shape = shape,
-        color = MaterialTheme.colorScheme.surfaceVariant,
-        contentColor = MaterialTheme.colorScheme.onSurface
-    ) {
-        Row(
-            modifier = Modifier.padding(contentPadding),
-            horizontalArrangement = Arrangement.Center,
-            verticalAlignment = Alignment.CenterVertically,
-            content = content
-        )
-    }
+    FilledTonalButton(
+        onClick = onClick, modifier = modifier.heightIn(min = minHeight),
+        enabled = enabled, shape = shape, contentPadding = contentPadding,
+        colors = ButtonDefaults.filledTonalButtonColors(
+            containerColor = TraderTheme.palette.selection,
+            contentColor = TraderTheme.palette.onSelection,
+            disabledContainerColor = TraderTheme.palette.disabled,
+            disabledContentColor = TraderTheme.palette.onDisabled
+        ),
+        content = content
+    )
+}
+
+@Composable
+internal fun TraderFilter(
+    selected: Boolean,
+    onClick: () -> Unit,
+    label: @Composable () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    leadingIcon: @Composable (() -> Unit)? = null,
+    shape: Shape = MaterialTheme.shapes.small,
+    colors: SelectableChipColors = FilterChipDefaults.filterChipColors(
+        containerColor = TraderTheme.palette.tray,
+        labelColor = TraderTheme.palette.secondary,
+        selectedContainerColor = TraderTheme.palette.selection,
+        selectedLabelColor = TraderTheme.palette.onSelection,
+        selectedLeadingIconColor = TraderTheme.palette.onSelection
+    )
+) {
+    FilterChip(
+        selected = selected, onClick = onClick, label = label,
+        modifier = modifier.heightIn(min = 48.dp), enabled = enabled, leadingIcon = leadingIcon,
+        shape = shape, colors = colors, border = null
+    )
 }

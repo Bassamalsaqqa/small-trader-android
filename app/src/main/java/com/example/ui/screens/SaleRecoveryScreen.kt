@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import com.example.ui.components.StitchPrimaryButton
+import com.example.ui.components.StitchTonalButton
 import com.example.ui.components.StitchBidiUtils
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -119,7 +121,7 @@ internal fun SaleRecoveryScreen(
             style = MaterialTheme.typography.bodyLarge
         )
         if (locked && rejected) Text(state.saleLockMessage(lang))
-        if (!locked) Button(
+        if (!locked) StitchPrimaryButton(
             onClick = if (rejected) onAcknowledge else onCheck,
             enabled = !checking,
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
@@ -132,7 +134,7 @@ internal fun SaleRecoveryScreen(
             }, style = MaterialTheme.typography.titleMedium)
         }
         if (retry != null && onRetry != null) {
-            OutlinedButton(
+            StitchTonalButton(
                 onClick = { onRetry(retry) },
                 enabled = !checking,
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("retry_held_sale_button")

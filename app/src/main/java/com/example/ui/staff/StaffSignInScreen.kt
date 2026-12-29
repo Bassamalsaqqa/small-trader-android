@@ -1,5 +1,6 @@
 package com.example.ui.staff
 
+import com.example.ui.components.TraderField
 import com.example.BuildConfig
 
 import androidx.compose.foundation.selection.toggleable
@@ -44,7 +45,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -205,7 +205,7 @@ fun StaffSignInScreen(
                     }
 
                     // Email Field
-                    OutlinedTextField(
+                    TraderField(
                         value = email,
                         onValueChange = { email = it },
                         modifier = Modifier
@@ -230,7 +230,7 @@ fun StaffSignInScreen(
                     Spacer(modifier = Modifier.height(16.dp))
 
                     // Password Field
-                    OutlinedTextField(
+                    TraderField(
                         value = password,
                         onValueChange = { password = it },
                         modifier = Modifier

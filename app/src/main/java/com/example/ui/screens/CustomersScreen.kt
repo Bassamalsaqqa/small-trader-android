@@ -1,5 +1,8 @@
 package com.example.ui.screens
 
+import com.example.ui.components.StitchPrimaryButton
+import com.example.ui.components.StitchTonalButton
+import com.example.ui.components.TraderField
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
@@ -52,8 +55,6 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -86,7 +87,7 @@ import com.example.model.Customer
 import com.example.model.CustomerTransaction
 import com.example.model.InvoiceRecord
 import com.example.model.WesternFormatters
-import com.example.ui.components.SelectAllNumericOutlinedTextField
+import com.example.ui.components.SelectAllNumericField
 import com.example.ui.components.StitchBadge
 import com.example.ui.components.StitchBadgeTone
 import com.example.ui.components.StitchBidiUtils
@@ -397,7 +398,7 @@ fun CustomerDetailScreen(
                                 textAlign = TextAlign.Center
                             )
                             if (onRetryStatement != null) {
-                                OutlinedButton(
+                                StitchTonalButton(
                                     onClick = { onRetryStatement(customer.id) },
                                     shape = RoundedCornerShape(10.dp),
                                     modifier = Modifier
@@ -455,7 +456,7 @@ fun CustomerDetailScreen(
                                                 else -> lang.tr("خالص", "Settled")
                                             },
                                             tone = when {
-                                                isDebtorLive -> StitchBadgeTone.DANGER
+                                                isDebtorLive -> StitchBadgeTone.UNPAID
                                                 isAdvanceLive -> StitchBadgeTone.SUCCESS
                                                 else -> StitchBadgeTone.NEUTRAL
                                             },
@@ -581,7 +582,7 @@ fun CustomerDetailScreen(
                                 )
                                 StitchBadge(
                                     text = if (balExact == null) lang.tr("غير متاح", "Unavailable") else if (isDebtor) lang.tr("ذمة قائمة", "Outstanding Debt") else lang.tr("حساب خالص", "Settled"),
-                                    tone = if (balExact == null) StitchBadgeTone.NEUTRAL else if (isDebtor) StitchBadgeTone.DANGER else StitchBadgeTone.SUCCESS,
+                                    tone = if (balExact == null) StitchBadgeTone.NEUTRAL else if (isDebtor) StitchBadgeTone.UNPAID else StitchBadgeTone.SUCCESS,
                                     shape = RoundedCornerShape(8.dp)
                                 )
                             }
@@ -679,7 +680,7 @@ fun CustomerDetailScreen(
                         }
                     }
 
-                    if (MerchantAction.SALE.allowed(state.currentSession)) OutlinedButton(
+                    if (MerchantAction.SALE.allowed(state.currentSession)) StitchTonalButton(
                         onClick = { onStartSaleForCustomer(customer) },
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier
@@ -705,7 +706,7 @@ fun CustomerDetailScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     if (canEdit) {
-                        OutlinedButton(
+                        StitchTonalButton(
                             onClick = { isEditCustomerOpen = true },
                             shape = RoundedCornerShape(10.dp),
                             modifier = Modifier
@@ -721,7 +722,7 @@ fun CustomerDetailScreen(
                             )
                         }
                     }
-                    if (statementAllowed) OutlinedButton(
+                    if (statementAllowed) StitchTonalButton(
                         onClick = { isStatementPreviewOpen = exportAllowed() },
                         enabled = canPreviewStatement,
                         shape = RoundedCornerShape(10.dp),
@@ -1056,7 +1057,7 @@ private fun EditCustomerDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
 
-                OutlinedTextField(
+                TraderField(
                     value = nameText,
                     onValueChange = {
                         nameText = it
@@ -1064,12 +1065,11 @@ private fun EditCustomerDialog(
                     },
                     label = { Text(lang.tr("اسم الزبون أو المنشأة *", "Customer Name *")) },
                     singleLine = true,
-                    shape = RoundedCornerShape(10.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("edit_customer_name_input")
                 )
-                OutlinedTextField(
+                TraderField(
                     value = phoneText,
                     onValueChange = {
                         phoneText = WesternFormatters.sanitizeWesternDigits(it)
@@ -1078,7 +1078,6 @@ private fun EditCustomerDialog(
                     label = { Text(lang.tr("رقم الجوال", "Phone Number")) },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
                     singleLine = true,
-                    shape = RoundedCornerShape(10.dp),
                     textStyle = MaterialTheme.typography.bodyMedium.copy(
                         fontFamily = MonoFontFamily,
                         textDirection = TextDirection.Ltr
@@ -1087,7 +1086,7 @@ private fun EditCustomerDialog(
                         .fillMaxWidth()
                         .testTag("edit_customer_phone_input")
                 )
-                OutlinedTextField(
+                TraderField(
                     value = addressText,
                     onValueChange = {
                         addressText = it
@@ -1100,12 +1099,11 @@ private fun EditCustomerDialog(
                         }
                     },
                     singleLine = true,
-                    shape = RoundedCornerShape(10.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("edit_customer_address_input")
                 )
-                SelectAllNumericOutlinedTextField(
+                SelectAllNumericField(
                     value = limitText,
                     onValueChange = {
                         limitText = WesternFormatters.decimalEdit(it)
@@ -1125,7 +1123,6 @@ private fun EditCustomerDialog(
                     supportingText = limitErrorMsg?.let { msg -> { Text(msg, color = MaterialTheme.colorScheme.error) } },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
-                    shape = RoundedCornerShape(10.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("edit_customer_limit_input")
@@ -1252,7 +1249,7 @@ private fun CustomerStatementShareDialog(
                 modifier = Modifier.heightIn(min = 48.dp).testTag("copy_customer_statement_button")
             ) { Text(lang.tr("نسخ", "Copy")) }
             if (!isDemo) {
-                Button(
+                StitchPrimaryButton(
                     enabled = available,
                     onClick = {
                         export {
@@ -1527,20 +1524,19 @@ fun AddCustomerDialog(
                         )
                     }
                 }
-                OutlinedTextField(
+                TraderField(
                     value = newCustName,
                     onValueChange = { name = it },
                     enabled = !isSubmitting && !isRecovering,
                     label = { Text(lang.tr("اسم الزبون أو المنشأة *", "Customer Name *")) },
                     placeholder = { Text(lang.tr("مثال: خليل شاهين", "e.g. Khalil Shaheen")) },
                     singleLine = true,
-                    shape = RoundedCornerShape(10.dp),
                     textStyle = MaterialTheme.typography.bodyMedium,
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("new_customer_name_input")
                 )
-                OutlinedTextField(
+                TraderField(
                     value = newCustPhone,
                     onValueChange = { phone = WesternFormatters.sanitizeWesternDigits(it) },
                     enabled = !isSubmitting && !isRecovering,
@@ -1548,7 +1544,6 @@ fun AddCustomerDialog(
                     placeholder = { Text("059X-XXXXXX") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
                     singleLine = true,
-                    shape = RoundedCornerShape(10.dp),
                     textStyle = MaterialTheme.typography.bodyMedium.copy(
                         fontFamily = MonoFontFamily,
                         textDirection = TextDirection.Ltr
@@ -1557,14 +1552,13 @@ fun AddCustomerDialog(
                         .fillMaxWidth()
                         .testTag("new_customer_phone_input")
                 )
-                OutlinedTextField(
+                TraderField(
                     value = newCustAddr,
                     onValueChange = { address = it },
                     enabled = !isSubmitting && !isRecovering,
                     label = { Text(lang.tr("العنوان أو الحي (اختياري)", "Address / Area (Optional)")) },
                     placeholder = { Text(lang.tr("نابلس — رفيديا", "Nablus - Rafidia")) },
                     singleLine = true,
-                    shape = RoundedCornerShape(10.dp),
                     textStyle = MaterialTheme.typography.bodyMedium,
                     modifier = Modifier
                         .fillMaxWidth()

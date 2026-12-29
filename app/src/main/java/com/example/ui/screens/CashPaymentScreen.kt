@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import com.example.ui.components.StitchPrimaryButton
+import com.example.ui.components.StitchTonalButton
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -10,6 +12,9 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -53,15 +58,11 @@ import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -95,7 +96,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.model.Customer
 import com.example.model.WesternFormatters
-import com.example.ui.components.SelectAllNumericOutlinedTextField
+import com.example.ui.components.SelectAllNumericField
 import com.example.ui.components.StitchBadge
 import com.example.ui.components.StitchBadgeTone
 import com.example.ui.components.StitchBidiUtils
@@ -237,8 +238,7 @@ fun CashPaymentScreen(
             if (errorMsg != null) {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
-                    color = financial.debitContainer,
-                    border = BorderStroke(1.dp, financial.debit.copy(alpha = 0.45f)),
+                    color = MaterialTheme.colorScheme.errorContainer,
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("payment_error_banner")
@@ -253,14 +253,14 @@ fun CashPaymentScreen(
                         Icon(
                             imageVector = Icons.Default.WarningAmber,
                             contentDescription = null,
-                            tint = financial.debit,
+                            tint = MaterialTheme.colorScheme.onErrorContainer,
                             modifier = Modifier.size(20.dp)
                         )
                         Text(
                             text = errorMsg,
                             style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
                             fontWeight = FontWeight.SemiBold,
-                            color = financial.debit,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
                             modifier = Modifier.weight(1f)
                         )
                         IconButton(
@@ -270,7 +270,7 @@ fun CashPaymentScreen(
                             Icon(
                                 imageVector = Icons.Default.Close,
                                 contentDescription = lang.tr("إغلاق التنبيه", "Dismiss error"),
-                                tint = financial.debit,
+                                tint = MaterialTheme.colorScheme.onErrorContainer,
                                 modifier = Modifier.size(18.dp)
                             )
                         }
@@ -280,74 +280,51 @@ fun CashPaymentScreen(
 
             // 1. Dominant Total Due Card (ST-10 / ST-11 Canonical Hero)
             StitchCard(
-                shape = RoundedCornerShape(12.dp),
+                shape = MaterialTheme.shapes.medium,
+                containerColor = TraderTheme.palette.total,
+                contentColor = TraderTheme.palette.onTotal,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = if (paymentMode == PaymentMode.CASH) {
-                                lang.tr("المبلغ المطلوب سداده", "Amount Due")
-                            } else {
-                                lang.tr("المبلغ المطلوب تقييده ديناً", "Credit Amount Due")
-                            },
-                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Row(
-                            verticalAlignment = Alignment.Bottom,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
                             Text(
-                                text = displayTotal,
-                                style = MaterialTheme.typography.displayMedium.copy(
-                                    fontSize = 28.sp,
-                                    fontWeight = FontWeight.Bold
-                                ),
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.testTag("payment_total_due_text")
+                                if (paymentMode == PaymentMode.CASH) lang.tr("المبلغ المطلوب سداده", "Amount Due")
+                                else lang.tr("المبلغ المطلوب تقييده ديناً", "Credit Amount Due"),
+                                style = MaterialTheme.typography.titleMedium,
+                                color = TraderTheme.palette.totalCaption
                             )
+                            Text(lang.tr("في السلة", "Basket") + " · " + lang.basketLineCount(state.basket.size),
+                                style = MaterialTheme.typography.bodySmall, color = TraderTheme.palette.totalCaption)
                         }
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(
-                            text = lang.tr("في السلة", "Basket") + " · " + lang.basketLineCount(state.basket.size),
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
-                        )
-                    }
-
-                    // Quick invoice edit affordance
-                    Surface(
-                        onClick = onEditInvoice,
-                        shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .testTag("payment_edit_invoice_button")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        Surface(
+                            onClick = onEditInvoice,
+                            shape = RoundedCornerShape(10.dp),
+                            color = TraderTheme.palette.selection,
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("payment_edit_invoice_button")
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.Edit,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Text(
-                                text = lang.tr("تعديل", "Edit"),
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = MaterialTheme.colorScheme.primary
-                            )
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Edit,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = lang.tr("تعديل", "Edit"),
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
                         }
                     }
+                    PaymentTotal(displayTotal)
                 }
             }
 
@@ -370,7 +347,7 @@ fun CashPaymentScreen(
                             focusManager.clearFocus()
                         },
                         shape = RoundedCornerShape(10.dp),
-                        color = if (paymentMode == PaymentMode.CASH) MaterialTheme.colorScheme.surface else Color.Transparent,
+                        color = if (paymentMode == PaymentMode.CASH) TraderTheme.palette.selection else Color.Transparent,
                         shadowElevation = if (paymentMode == PaymentMode.CASH) 1.dp else 0.dp,
                         modifier = Modifier
                             .weight(1f)
@@ -411,7 +388,7 @@ fun CashPaymentScreen(
                             focusManager.clearFocus()
                         },
                         shape = RoundedCornerShape(10.dp),
-                        color = if (paymentMode == PaymentMode.CREDIT) MaterialTheme.colorScheme.surface else Color.Transparent,
+                        color = if (paymentMode == PaymentMode.CREDIT) TraderTheme.palette.selection else Color.Transparent,
                         shadowElevation = if (paymentMode == PaymentMode.CREDIT) 1.dp else 0.dp,
                         modifier = Modifier
                             .weight(1f)
@@ -481,7 +458,7 @@ fun CashPaymentScreen(
                         }
 
                         // Large Numeric Input Container (ST-10)
-                        SelectAllNumericOutlinedTextField(
+                        SelectAllNumericField(
                             value = state.cashInputText,
                             onValueChange = onUpdateCashText,
                             isError = state.hasInvalidTender,
@@ -497,7 +474,7 @@ fun CashPaymentScreen(
                                 Icon(
                                     imageVector = Icons.Default.Payments,
                                     contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
+                                    tint = androidx.compose.material3.LocalContentColor.current,
                                     modifier = Modifier.size(20.dp)
                                 )
                             },
@@ -515,7 +492,7 @@ fun CashPaymentScreen(
                                         Icon(
                                             imageVector = Icons.AutoMirrored.Filled.Backspace,
                                             contentDescription = lang.tr("مسح القيمة", "Clear amount"),
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            tint = androidx.compose.material3.LocalContentColor.current,
                                             modifier = Modifier.size(20.dp)
                                         )
                                     }
@@ -532,12 +509,7 @@ fun CashPaymentScreen(
                                 fontWeight = FontWeight.Bold,
                                 fontFamily = MonoFontFamily
                             ),
-                            shape = RoundedCornerShape(10.dp),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = MaterialTheme.colorScheme.primary,
-                                focusedContainerColor = MaterialTheme.colorScheme.surface,
-                                unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.3f)
-                            ),
+
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("cash_tender_input")
@@ -804,7 +776,7 @@ fun CashPaymentScreen(
                                 )
 
                                 if (state.basket.isNotEmpty()) {
-                                    FilledTonalButton(
+                                    StitchTonalButton(
                                         onClick = {
                                             onSetExactAmount()
                                             focusManager.clearFocus()
@@ -1388,7 +1360,8 @@ fun CashPaymentScreen(
         // 5. Authoritative Single Final Confirmation Dock (Fixed at Bottom)
         // =========================================================================
         Surface(
-            color = MaterialTheme.colorScheme.surface,
+            color = TraderTheme.palette.nav,
+            contentColor = TraderTheme.palette.navText,
             shadowElevation = 2.dp,
             modifier = Modifier.fillMaxWidth()
         ) {
@@ -1442,7 +1415,7 @@ fun CashPaymentScreen(
                             )
                         },
                         style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
-                        color = if (state.isPaymentUnverifiedHold || state.hasRecoveryScopeMismatch || state.hasInsufficientBasketStock || state.isCashCollectionUnrepresentable) financial.warning else if (sufficient) MaterialTheme.colorScheme.onSurfaceVariant else financial.warning
+                        color = if (state.isPaymentUnverifiedHold || state.hasRecoveryScopeMismatch || state.hasInsufficientBasketStock || state.isCashCollectionUnrepresentable) TraderTheme.palette.focusInverse else if (sufficient) TraderTheme.palette.totalCaption else TraderTheme.palette.focusInverse
                     )
 
                     // Primary confirmation button (ST-10)
@@ -1451,10 +1424,10 @@ fun CashPaymentScreen(
                         enabled = state.basket.isNotEmpty() && sufficient && !state.hasRecoveryScopeMismatch && !state.hasInsufficientBasketStock && !state.isCashCollectionUnrepresentable && !state.hasUnresolvedSaleTax && !state.isSubmittingSale && !state.isPaymentUnverifiedHold,
                         shape = RoundedCornerShape(10.dp),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.primary,
-                            contentColor = MaterialTheme.colorScheme.onPrimary,
-                            disabledContainerColor = MaterialTheme.colorScheme.surfaceVariant,
-                            disabledContentColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                            containerColor = TraderTheme.palette.phoneAction,
+                            contentColor = TraderTheme.palette.onPhoneAction,
+                            disabledContainerColor = TraderTheme.palette.disabled,
+                            disabledContentColor = TraderTheme.palette.onDisabled
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1525,9 +1498,9 @@ fun CashPaymentScreen(
                         },
                         style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, fontWeight = FontWeight.SemiBold),
                         color = if (!state.hasRecoveryScopeMismatch && !state.hasInsufficientBasketStock && eligible) {
-                            MaterialTheme.colorScheme.onSurfaceVariant
+                            TraderTheme.palette.totalCaption
                         } else {
-                            financial.debit
+                            TraderTheme.palette.navText
                         }
                     )
 
@@ -1537,8 +1510,10 @@ fun CashPaymentScreen(
                         enabled = canChooseCredit && eligible && state.basket.isNotEmpty() && !state.hasRecoveryScopeMismatch && !state.hasInsufficientBasketStock && !state.hasUnresolvedSaleTax && !state.isSubmittingSale && !state.isPaymentUnverifiedHold,
                         shape = RoundedCornerShape(10.dp),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = if (eligible) financial.debit else MaterialTheme.colorScheme.surfaceVariant,
-                            contentColor = if (eligible) MaterialTheme.colorScheme.onError else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f)
+                            containerColor = TraderTheme.palette.phoneAction,
+                            contentColor = TraderTheme.palette.onPhoneAction,
+                            disabledContainerColor = TraderTheme.palette.disabled,
+                            disabledContentColor = TraderTheme.palette.onDisabled
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1694,7 +1669,7 @@ private fun PartialPaymentAction(
              else lang.tr("تغيير الزبون: ${customer.name(lang)}", "Change customer: ${customer.name(lang)}"))
     }
     if (customer == null) return
-    FilledTonalButton(
+    StitchTonalButton(
         onClick = { reviewing = true },
         enabled = review != null,
         modifier = action.testTag("review_partial_payment")
@@ -1720,11 +1695,13 @@ private fun PartialPaymentAction(
                         style = MaterialTheme.typography.bodyMedium
                     )
                     Text(lang.tr("المقبوض نقداً: $paid", "Cash received: $paid"))
-                    Text(lang.tr("المتبقي على حساب الزبون: $due", "Balance due on account: $due"))
+                    Text(lang.tr("المتبقي على حساب الزبون: $due", "Balance due on account: $due"),
+                        modifier = Modifier.fillMaxWidth().background(TraderTheme.palette.balance, MaterialTheme.shapes.small)
+                            .padding(12.dp), color = TraderTheme.palette.onBalance, fontWeight = FontWeight.SemiBold)
                 }
             },
             confirmButton = {
-                Button(onClick = { reviewing = false; confirm(review) },
+                StitchPrimaryButton(onClick = { reviewing = false; confirm(review) },
                     modifier = Modifier.heightIn(min = 48.dp).testTag("confirm_partial_payment")) {
                     Text(lang.tr("تأكيد البيع", "Confirm sale"))
                 }
@@ -1735,5 +1712,23 @@ private fun PartialPaymentAction(
                 }
             }
         )
+    }
+}
+
+/** Use the full line before reducing the display size. Leave system text scaling intact. */
+@Composable
+private fun PaymentTotal(amount: String) {
+    val measurer = rememberTextMeasurer()
+    val base = MaterialTheme.typography.displayLarge
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val density = LocalDensity.current
+        val width = constraints.maxWidth
+        val size = remember(amount, width, density, base, measurer) {
+            listOf(29, 26, 24, 22, 20, 18).firstOrNull { sp ->
+                measurer.measure(amount, style = base.copy(fontSize = sp.sp), softWrap = false).size.width <= width
+            } ?: 16
+        }
+        Text(amount, Modifier.fillMaxWidth().testTag("payment_total_due_text"),
+            style = base.copy(fontSize = size.sp), color = TraderTheme.palette.onTotal)
     }
 }

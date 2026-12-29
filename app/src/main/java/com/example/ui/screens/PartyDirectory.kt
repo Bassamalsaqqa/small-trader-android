@@ -1,5 +1,8 @@
 package com.example.ui.screens
 
+import com.example.ui.components.TraderFilter
+import com.example.ui.components.StitchTonalButton
+import com.example.ui.components.TraderField
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -140,7 +143,7 @@ internal fun <T> PartyDirectory(
     val header: @Composable () -> Unit = {
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(
+                TraderField(
                     value = query, onValueChange = ::search, singleLine = true,
                     modifier = Modifier.weight(1f).testTag("${tag}_search_input"),
                     label = { Text(lang.tr("الاسم أو الهاتف", "Name or phone"), maxLines = 1, overflow = TextOverflow.Ellipsis) },
@@ -174,7 +177,7 @@ internal fun <T> PartyDirectory(
                         BalanceGroup.CREDIT -> if (customer) lang.tr("لهم رصيد", "In credit") else lang.tr("لنا رصيد", "Prepaid")
                         BalanceGroup.SETTLED -> lang.tr("خالص", "Settled")
                     }
-                    FilterChip(
+                    TraderFilter(
                         selected = group == filter, label = { Text(label) },
                         modifier = Modifier.heightIn(min = 48.dp).testTag("${tag}_filter_$suffix"),
                         onClick = { selected = group; list.requestScrollToItem(0) }
@@ -208,14 +211,14 @@ internal fun <T> PartyDirectory(
                 }
                 if (onVerify != null) item(key = "directory:verify") {
                     val busy = if (customer) state.isCustomerPaymentSubmitting else state.isSupplierPaymentSubmitting
-                    OutlinedButton(onClick = onVerify, enabled = !busy,
+                    StitchTonalButton(onClick = onVerify, enabled = !busy,
                         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("${tag}_verify_pending")) {
                         Text(if (busy) lang.tr("جارٍ التحقق…", "Checking…")
                             else lang.tr("تحقّق من الدفعة المعلّقة", "Verify pending payment"))
                     }
                 }
                 if (onBill != null) item(key = "directory:bill") {
-                    OutlinedButton(onClick = onBill, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                    StitchTonalButton(onClick = onBill, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
                         .testTag("record_purchase_bill_button")) {
                         Text(if (state.restrictedPurchasePending) lang.tr("الشراء السابق", "Previous purchase")
                             else lang.tr("فاتورة شراء", "New bill"))
@@ -352,7 +355,7 @@ private fun <T> ContactRow(
             }
         }
         val action: @Composable () -> Unit = {
-            if (collect != null) OutlinedButton(onClick = { collect(contact.party) },
+            if (collect != null) StitchTonalButton(onClick = { collect(contact.party) },
                 modifier = Modifier.heightIn(min = 48.dp).testTag("quick_collect_${contact.id}")) {
                 Text(lang.tr("قبض دفعة", "Collect"))
             }

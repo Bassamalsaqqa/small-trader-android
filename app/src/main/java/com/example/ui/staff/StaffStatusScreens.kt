@@ -1,5 +1,6 @@
 package com.example.ui.staff
 
+import com.example.ui.components.StitchTonalButton
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.background
@@ -34,7 +35,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import com.example.data.mobile.outbox.OutboxHealthResult
 import com.example.data.mobile.outbox.OutboxHealthStatus
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -238,7 +238,7 @@ fun StaffStorageFailedScreen(
 
                 Spacer(modifier = Modifier.height(10.dp))
 
-                OutlinedButton(
+                StitchTonalButton(
                     onClick = onReAuthenticate,
                     modifier = Modifier
                         .fillMaxWidth()
@@ -683,7 +683,7 @@ fun TraderRepositoryLoadFailedScreen(
                     )
                 }
                 Spacer(modifier = Modifier.height(10.dp))
-                OutlinedButton(
+                StitchTonalButton(
                     onClick = onSignOut,
                     modifier = Modifier
                         .fillMaxWidth()

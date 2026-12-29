@@ -1,5 +1,9 @@
 package com.example.ui.screens
 
+import com.example.ui.components.TraderFilter
+import com.example.ui.components.StitchPrimaryButton
+import com.example.ui.components.StitchTonalButton
+import com.example.ui.components.TraderField
 import java.math.BigDecimal
 import com.example.viewmodel.MissingProductEditStatus
 import com.example.viewmodel.ReadStatus
@@ -49,13 +53,10 @@ import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -86,7 +87,7 @@ import com.example.model.Product
 import com.example.model.ProductCategory
 import com.example.model.StockMovement
 import com.example.model.WesternFormatters
-import com.example.ui.components.SelectAllNumericOutlinedTextField
+import com.example.ui.components.SelectAllNumericField
 import com.example.ui.components.StitchBadge
 import com.example.ui.components.StitchBadgeTone
 import com.example.ui.components.StitchBidiUtils
@@ -252,7 +253,7 @@ fun ProductsCatalogScreen(
                 }
 
                 if (canEditProducts && (if (isDemo) onSaveProduct != null else onCreateLive != null)) {
-                    Button(
+                    StitchPrimaryButton(
                         onClick = ::create,
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier
@@ -270,13 +271,14 @@ fun ProductsCatalogScreen(
             }
 
             // Integrated Search Field
-            OutlinedTextField(
+            TraderField(
                 value = state.searchQuery,
                 onValueChange = onSearchChange,
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("catalog_search_input"),
                 singleLine = true,
+                label = { Text(lang.tr("بحث الأصناف", "Find a product")) },
                 placeholder = {
                     Text(
                         text = lang.tr(
@@ -292,7 +294,7 @@ fun ProductsCatalogScreen(
                     Icon(
                         imageVector = Icons.Default.Search,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary
+                        tint = androidx.compose.material3.LocalContentColor.current
                     )
                 },
                 trailingIcon = {
@@ -305,7 +307,7 @@ fun ProductsCatalogScreen(
                                         .size(20.dp)
                                         .testTag("product_search_progress"),
                                     strokeWidth = 2.dp,
-                                    color = MaterialTheme.colorScheme.primary
+                                    color = androidx.compose.material3.LocalContentColor.current
                                 )
                             }
                             if (state.searchQuery.isNotEmpty()) {
@@ -324,11 +326,11 @@ fun ProductsCatalogScreen(
                         }
                     }
                 },
-                shape = RoundedCornerShape(10.dp)
+
             )
 
             // Secondary Utility: Warehouses, Transfer & Expiry Preview
-            OutlinedButton(
+            StitchTonalButton(
                 onClick = { isStockTransferPreviewOpen = true },
                 shape = RoundedCornerShape(10.dp),
                 modifier = Modifier
@@ -443,7 +445,7 @@ fun ProductsCatalogScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     items(visibleCategories, key = { it.name }) { cat ->
-                        FilterChip(
+                        TraderFilter(
                             selected = effectiveSelectedCategory == cat,
                             onClick = { onCategorySelect(cat) },
                             label = { Text(cat.label(lang)) },
@@ -460,7 +462,7 @@ fun ProductsCatalogScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     item {
-                        FilterChip(
+                        TraderFilter(
                             selected = stockFilter == CatalogStockFilter.ALL,
                             onClick = { stockFilter = CatalogStockFilter.ALL },
                             label = {
@@ -477,7 +479,7 @@ fun ProductsCatalogScreen(
                     }
                     if (isDemo) {
                         item {
-                            FilterChip(
+                            TraderFilter(
                                 selected = stockFilter == CatalogStockFilter.LOW_OR_OUT,
                                 onClick = { stockFilter = CatalogStockFilter.LOW_OR_OUT },
                                 label = {
@@ -494,7 +496,7 @@ fun ProductsCatalogScreen(
                     }
                     if (outOfStockCount > 0 || stockFilter == CatalogStockFilter.OUT_OF_STOCK) {
                         item {
-                            FilterChip(
+                            TraderFilter(
                                 selected = stockFilter == CatalogStockFilter.OUT_OF_STOCK,
                                 onClick = { stockFilter = CatalogStockFilter.OUT_OF_STOCK },
                                 label = {
@@ -511,7 +513,7 @@ fun ProductsCatalogScreen(
                     }
                     if (nonStockCount > 0) {
                         item {
-                            FilterChip(
+                            TraderFilter(
                                 selected = stockFilter == CatalogStockFilter.NON_STOCK,
                                 onClick = { stockFilter = CatalogStockFilter.NON_STOCK },
                                 label = {
@@ -864,7 +866,7 @@ fun ProductDetailScreen(
                     null -> lang.tr("بيانات الصنف غير متاحة.", "Product details unavailable.")
                 }
             )
-            Button(onClick = onBack, modifier = Modifier.heightIn(min = 48.dp)) {
+            StitchPrimaryButton(onClick = onBack, modifier = Modifier.heightIn(min = 48.dp)) {
                 Text(lang.tr("رجوع", "Back"))
             }
         }
@@ -1214,7 +1216,7 @@ fun ProductDetailScreen(
                         // Price Edit Action (Authorized Manager/Owner only)
                         if (canEditProducts && priceSupported) {
                             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
-                            OutlinedButton(
+                            StitchTonalButton(
                                 onClick = { isEditPriceOpen = true },
                                 shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier
@@ -1360,7 +1362,7 @@ fun ProductDetailScreen(
                             // Stock Adjustment Action (Strictly Owner/Manager guarded)
                             if (canAdjustStock) {
                                 HorizontalDivider(color = borderColor.copy(alpha = 0.5f))
-                                Button(
+                                StitchPrimaryButton(
                                     onClick = { isAdjustStockOpen = true },
                                     shape = RoundedCornerShape(10.dp),
                                     modifier = Modifier
@@ -1499,7 +1501,7 @@ fun ProductDetailScreen(
                             // Edit Product Dialog Button (Manager/Owner only)
                             if (canEditProducts && (if (isDemo) onSaveProduct != null else loadEdit != null && saveEdit != null)) {
                                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
-                                OutlinedButton(
+                                StitchTonalButton(
                                     onClick = { isEditProductOpen = true },
                                     shape = RoundedCornerShape(10.dp),
                                     modifier = Modifier
@@ -1618,7 +1620,7 @@ fun ProductDetailScreen(
                                     textAlign = TextAlign.Center
                                 )
                                 if (onRetryHistory != null) {
-                                    OutlinedButton(
+                                    StitchTonalButton(
                                         onClick = { onRetryHistory(product.id) },
                                         shape = RoundedCornerShape(10.dp),
                                         modifier = Modifier
@@ -1698,7 +1700,7 @@ fun ProductDetailScreen(
                     .padding(horizontal = 16.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Button(
+                StitchPrimaryButton(
                     onClick = { onAddToBasket(product) },
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
@@ -1781,14 +1783,13 @@ fun ProductDetailScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    SelectAllNumericOutlinedTextField(
+                    SelectAllNumericField(
                         enabled = !state.isActionBusy,
                         value = newPriceText,
                         onValueChange = { newPriceText = WesternFormatters.decimalEdit(it) },
                         label = { Text(lang.tr("سعر البيع الجديد (${state.businessInfo.defaultCurrency})", "New selling price (${state.businessInfo.defaultCurrency})")) },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
-                        shape = RoundedCornerShape(10.dp),
                         textStyle = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1815,7 +1816,7 @@ fun ProductDetailScreen(
                 }
             },
             confirmButton = {
-                Button(
+                StitchPrimaryButton(
                     onClick = {
                         if (parsedPrice > BigDecimal.ZERO) {
                             onUpdatePrice(product, parsedPrice) { success ->
@@ -1891,7 +1892,7 @@ fun ProductDetailScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        FilterChip(
+                        TraderFilter(
                             selected = isAddingStock,
                             onClick = {
                                 isAddingStock = true
@@ -1903,7 +1904,7 @@ fun ProductDetailScreen(
                                 .weight(1f)
                                 .heightIn(min = 48.dp)
                         )
-                        FilterChip(
+                        TraderFilter(
                             selected = !isAddingStock,
                             onClick = {
                                 isAddingStock = false
@@ -1917,7 +1918,7 @@ fun ProductDetailScreen(
                         )
                     }
 
-                    SelectAllNumericOutlinedTextField(
+                    SelectAllNumericField(
                         value = qtyInputText,
                         onValueChange = {
                             qtyInputText = WesternFormatters.decimalEdit(it)
@@ -1934,7 +1935,6 @@ fun ProductDetailScreen(
                         },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         singleLine = true,
-                        shape = RoundedCornerShape(10.dp),
                         textStyle = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1947,7 +1947,7 @@ fun ProductDetailScreen(
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         items(reasonPresets) { preset ->
-                            FilterChip(
+                            TraderFilter(
                                 selected = stockReasonText == preset,
                                 onClick = { stockReasonText = preset },
                                 label = { Text(preset, style = MaterialTheme.typography.labelSmall) },
@@ -1956,12 +1956,11 @@ fun ProductDetailScreen(
                         }
                     }
 
-                    OutlinedTextField(
+                    TraderField(
                         value = stockReasonText,
                         onValueChange = { stockReasonText = it },
                         label = { Text(lang.tr("سبب التعديل (مطلوب للسجل)", "Reason for Adjustment")) },
                         singleLine = true,
-                        shape = RoundedCornerShape(10.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("stock_reason_input")
@@ -2001,7 +2000,7 @@ fun ProductDetailScreen(
                 }
             },
             confirmButton = {
-                Button(
+                StitchPrimaryButton(
                     onClick = {
                         if (isResultValid) {
                             if (onAdjustStockWithResult != null) {
@@ -2118,7 +2117,7 @@ private fun PendingEditDialog(
             }
         },
         confirmButton = {
-            if (original != null) Button(enabled = !sending, onClick = { sending = true }) {
+            if (original != null) StitchPrimaryButton(enabled = !sending, onClick = { sending = true }) {
                 Text(if (sending) lang.tr("جارٍ الإرسال…", "Sending…") else lang.tr("إعادة إرسال التعديل السابق", "Retry previous edit"))
             }
         },
@@ -2198,14 +2197,14 @@ private fun LiveProductEditor(
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (original.canEditNames) {
-                    OutlinedTextField(ar, { ar = it }, enabled = !busy, singleLine = true,
+                    TraderField(ar, { ar = it }, enabled = !busy, singleLine = true,
                         label = { Text(lang.tr("الاسم بالعربية", "Arabic name")) })
-                    OutlinedTextField(en, { en = it }, enabled = !busy, singleLine = true,
+                    TraderField(en, { en = it }, enabled = !busy, singleLine = true,
                         label = { Text(lang.tr("الاسم بالإنجليزية", "English name")) })
                 }
-                if (original.canEditBarcode) OutlinedTextField(code, { code = it }, enabled = !busy,
+                if (original.canEditBarcode) TraderField(code, { code = it }, enabled = !busy,
                     singleLine = true, label = { Text(lang.tr("الباركود", "Barcode")) })
-                if (original.canEditCost) SelectAllNumericOutlinedTextField(
+                if (original.canEditCost) SelectAllNumericField(
                     value = cost, enabled = !busy, isError = badCost,
                     onValueChange = { cost = WesternFormatters.decimalEdit(it) },
                     label = { Text(lang.tr("تكلفة الوحدة الأساسية", "Base unit cost") +
@@ -2218,7 +2217,7 @@ private fun LiveProductEditor(
             }
         },
         confirmButton = {
-            Button(enabled = changed && !busy && !badInput, onClick = {
+            StitchPrimaryButton(enabled = changed && !busy && !badInput, onClick = {
                 failed = false
                 pending = CatalogDraft(ar, en, code, amount.takeIf { costChanged })
             }) { Text(if (busy) lang.tr("جارٍ الحفظ…", "Saving…") else lang.tr("حفظ", "Save")) }
@@ -2311,12 +2310,11 @@ internal fun ProductEditorDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                OutlinedTextField(
+                TraderField(
                     value = nameAr,
                     onValueChange = { nameAr = it },
                     label = { Text(lang.tr("اسم الصنف بالعربية *", "Arabic Product Name *")) },
                     singleLine = true,
-                    shape = RoundedCornerShape(10.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("product_editor_name_input")
@@ -2326,7 +2324,7 @@ internal fun ProductEditorDialog(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    SelectAllNumericOutlinedTextField(
+                    SelectAllNumericField(
                         value = priceText,
                         readOnly = !allowPriceAndUnitEdit,
                         onValueChange = {
@@ -2339,12 +2337,11 @@ internal fun ProductEditorDialog(
                         },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
-                        shape = RoundedCornerShape(10.dp),
                         modifier = Modifier
                             .weight(1f)
                             .testTag("product_editor_price_input")
                     )
-                    SelectAllNumericOutlinedTextField(
+                    SelectAllNumericField(
                         value = costText,
                         onValueChange = {
                             costText = WesternFormatters.decimalEdit(it)
@@ -2354,7 +2351,6 @@ internal fun ProductEditorDialog(
                         isError = costText.isNotBlank() && !validCost,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
-                        shape = RoundedCornerShape(10.dp),
                         modifier = Modifier
                             .weight(1f)
                             .testTag("product_editor_cost_input")
@@ -2365,19 +2361,18 @@ internal fun ProductEditorDialog(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    OutlinedTextField(
+                    TraderField(
                         value = unitAr,
                         readOnly = !allowPriceAndUnitEdit,
                         onValueChange = { unitAr = it },
                         label = { Text(lang.tr("الوحدة (كغم / كيس / علبة)", "Unit (Ar)")) },
                         singleLine = true,
-                        shape = RoundedCornerShape(10.dp),
                         modifier = Modifier
                             .weight(1f)
                             .testTag("product_editor_unit_input")
                     )
                     if (!isEditing) {
-                        SelectAllNumericOutlinedTextField(
+                        SelectAllNumericField(
                             value = stockText,
                             onValueChange = {
                                 stockText = WesternFormatters.sanitizeWesternDigits(it).filter { ch -> ch.isDigit() }
@@ -2385,13 +2380,12 @@ internal fun ProductEditorDialog(
                             label = { Text(lang.tr("رصيد افتتاحي", "Opening Stock")) },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             singleLine = true,
-                            shape = RoundedCornerShape(10.dp),
                             modifier = Modifier
                                 .weight(1f)
                                 .testTag("product_editor_stock_input")
                         )
                     } else {
-                        SelectAllNumericOutlinedTextField(
+                        SelectAllNumericField(
                             value = minStockText,
                             onValueChange = {
                                 minStockText = WesternFormatters.sanitizeWesternDigits(it).filter { ch -> ch.isDigit() }
@@ -2399,7 +2393,6 @@ internal fun ProductEditorDialog(
                             label = { Text(lang.tr("حد التنبيه الأدنى", "Min Alert Stock")) },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                             singleLine = true,
-                            shape = RoundedCornerShape(10.dp),
                             modifier = Modifier
                                 .weight(1f)
                                 .testTag("product_editor_min_stock_input")
@@ -2411,23 +2404,21 @@ internal fun ProductEditorDialog(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    OutlinedTextField(
+                    TraderField(
                         value = barcodeText,
                         readOnly = !allowPriceAndUnitEdit,
                         onValueChange = { barcodeText = WesternFormatters.sanitizeWesternDigits(it) },
                         label = { Text(lang.tr("الباركود / SKU", "Barcode / SKU")) },
                         singleLine = true,
-                        shape = RoundedCornerShape(10.dp),
                         modifier = Modifier
                             .weight(1f)
                             .testTag("product_editor_barcode_input")
                     )
-                    OutlinedTextField(
+                    TraderField(
                         value = warehouseAr,
                         onValueChange = { warehouseAr = it },
                         label = { Text(lang.tr("المستودع / الرف", "Warehouse / Shelf")) },
                         singleLine = true,
-                        shape = RoundedCornerShape(10.dp),
                         modifier = Modifier
                             .weight(1f)
                             .testTag("product_editor_warehouse_input")
@@ -2438,22 +2429,20 @@ internal fun ProductEditorDialog(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    OutlinedTextField(
+                    TraderField(
                         value = lotBatchText,
                         onValueChange = { lotBatchText = it },
                         label = { Text(lang.tr("رقم التشغيلة (Lot)", "Lot / Batch")) },
                         singleLine = true,
-                        shape = RoundedCornerShape(10.dp),
                         modifier = Modifier
                             .weight(1f)
                             .testTag("product_editor_lot_input")
                     )
-                    OutlinedTextField(
+                    TraderField(
                         value = expiryText,
                         onValueChange = { expiryText = WesternFormatters.sanitizeWesternDigits(it) },
                         label = { Text(lang.tr("تاريخ الصلاحية (YYYY-MM)", "Expiry Date")) },
                         singleLine = true,
-                        shape = RoundedCornerShape(10.dp),
                         modifier = Modifier
                             .weight(1f)
                             .testTag("product_editor_expiry_input")
@@ -2461,7 +2450,7 @@ internal fun ProductEditorDialog(
                 }
 
                 // Weighted / Fractional goods toggle (display-only honesty)
-                FilterChip(
+                TraderFilter(
                     selected = isWeightedDisplayOnly,
                     onClick = { isWeightedDisplayOnly = !isWeightedDisplayOnly },
                     label = {
@@ -2478,7 +2467,7 @@ internal fun ProductEditorDialog(
             }
         },
         confirmButton = {
-            Button(
+            StitchPrimaryButton(
                 onClick = {
                     if (canSubmit) {
                         onConfirmSave(
@@ -2585,7 +2574,7 @@ private fun StockCountTransferPreviewDialog(
             }
         },
         confirmButton = {
-            Button(
+            StitchPrimaryButton(
                 onClick = onDismiss,
                 shape = RoundedCornerShape(10.dp),
                 modifier = Modifier.testTag("close_stock_transfer_preview_button")
@@ -2778,7 +2767,7 @@ internal fun CatalogGuardNotice(
                         color = MaterialTheme.colorScheme.error,
                         textAlign = TextAlign.Center
                     )
-                    Button(
+                    StitchPrimaryButton(
                         onClick = { onRetrySearch(searchQuery) },
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier

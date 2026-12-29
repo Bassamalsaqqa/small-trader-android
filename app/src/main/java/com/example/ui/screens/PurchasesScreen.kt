@@ -1,5 +1,9 @@
 package com.example.ui.screens
 
+import com.example.ui.components.TraderFilter
+import com.example.ui.components.StitchPrimaryButton
+import com.example.ui.components.StitchTonalButton
+import com.example.ui.components.TraderField
 import com.example.data.PurchaseHistoryStatus
 import java.math.BigDecimal
 import androidx.compose.foundation.BorderStroke
@@ -42,14 +46,11 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Storefront
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -136,7 +137,7 @@ fun PurchasesScreen(
     if (state.isScopeInvalidated || !state.currentSession.canManageSuppliers()) return
     if (!state.currentSession.canReadBills()) {
         if (state.restrictedPurchasePending) {
-            Button(onClick = onNewPurchase) { Text(state.language.tr("مراجعة الشراء", "Review purchase")) }
+            StitchPrimaryButton(onClick = onNewPurchase) { Text(state.language.tr("مراجعة الشراء", "Review purchase")) }
         } else {
             Text(state.language.tr("عرض الفواتير غير متاح", "Bill access restricted"))
         }
@@ -339,13 +340,14 @@ private fun PurchasesListView(
                 }
 
                 // Search Bar
-                OutlinedTextField(
+                TraderField(
                     value = searchQuery,
                     onValueChange = { searchQuery = it },
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("purchases_search_input"),
                     singleLine = true,
+                    label = { Text(lang.tr("بحث المشتريات", "Find a purchase")) },
                     placeholder = {
                         Text(
                             text = lang.tr("ابحث برقم الفاتورة، اسم المورد أو بيان البضاعة...", "Search by bill code, supplier or items..."),
@@ -358,7 +360,7 @@ private fun PurchasesListView(
                         Icon(
                             imageVector = Icons.Default.Search,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary
+                            tint = androidx.compose.material3.LocalContentColor.current
                         )
                     },
                     trailingIcon = {
@@ -371,7 +373,7 @@ private fun PurchasesListView(
                             }
                         }
                     },
-                    shape = RoundedCornerShape(10.dp)
+
                 )
 
                 // Filter Chips (Every filter genuinely affects data)
@@ -380,7 +382,7 @@ private fun PurchasesListView(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     item {
-                        FilterChip(
+                        TraderFilter(
                             selected = selectedFilter == PurchasesFilter.ALL,
                             onClick = { selectedFilter = PurchasesFilter.ALL },
                             label = { Text(lang.tr("الكل", "All") + countSuffix(PurchasesFilter.ALL)) },
@@ -388,7 +390,7 @@ private fun PurchasesListView(
                         )
                     }
                     item {
-                        FilterChip(
+                        TraderFilter(
                             selected = selectedFilter == PurchasesFilter.AWAITING_RECEIPT,
                             onClick = { selectedFilter = PurchasesFilter.AWAITING_RECEIPT },
                             label = { Text(lang.tr("بانتظار الاستلام", "Awaiting Receipt") + countSuffix(PurchasesFilter.AWAITING_RECEIPT)) },
@@ -396,7 +398,7 @@ private fun PurchasesListView(
                         )
                     }
                     item {
-                        FilterChip(
+                        TraderFilter(
                             selected = selectedFilter == PurchasesFilter.OPEN_PAYABLES,
                             onClick = { selectedFilter = PurchasesFilter.OPEN_PAYABLES },
                             label = { Text(lang.tr("ذمم معلقة", "Open Payables") + countSuffix(PurchasesFilter.OPEN_PAYABLES)) },
@@ -404,7 +406,7 @@ private fun PurchasesListView(
                         )
                     }
                     item {
-                        FilterChip(
+                        TraderFilter(
                             selected = selectedFilter == PurchasesFilter.UNPAID,
                             onClick = { selectedFilter = PurchasesFilter.UNPAID },
                             label = { Text(lang.tr("غير مدفوعة", "Unpaid") + countSuffix(PurchasesFilter.UNPAID)) },
@@ -412,7 +414,7 @@ private fun PurchasesListView(
                         )
                     }
                     item {
-                        FilterChip(
+                        TraderFilter(
                             selected = selectedFilter == PurchasesFilter.PARTIALLY_PAID,
                             onClick = { selectedFilter = PurchasesFilter.PARTIALLY_PAID },
                             label = { Text(lang.tr("سداد جزئي", "Partially Paid") + countSuffix(PurchasesFilter.PARTIALLY_PAID)) },
@@ -420,7 +422,7 @@ private fun PurchasesListView(
                         )
                     }
                     item {
-                        FilterChip(
+                        TraderFilter(
                             selected = selectedFilter == PurchasesFilter.RECEIVED,
                             onClick = { selectedFilter = PurchasesFilter.RECEIVED },
                             label = { Text(lang.tr("مستلمة بالكامل", "Received") + countSuffix(PurchasesFilter.RECEIVED)) },
@@ -429,7 +431,7 @@ private fun PurchasesListView(
                     }
                     if (countTextOnly > 0) {
                         item {
-                            FilterChip(
+                            TraderFilter(
                                 selected = selectedFilter == PurchasesFilter.TEXT_ONLY,
                                 onClick = { selectedFilter = PurchasesFilter.TEXT_ONLY },
                                 label = { Text(lang.tr("فواتير نصية", "Text-Only") + countSuffix(PurchasesFilter.TEXT_ONLY)) },
@@ -670,11 +672,11 @@ private fun PurchaseBillLedgerCard(
                         bill.paidExact > BigDecimal.ZERO -> lang.tr(
                             "سداد جزئي (مدفوع ${StitchBidiUtils.formatHumanMoney2dp(bill.paidExact, bill.currency, lang)} • متبقي ${StitchBidiUtils.formatHumanMoney2dp(bill.remainingPayableExact, bill.currency, lang)})",
                             "Partial (Paid ${StitchBidiUtils.formatHumanMoney2dp(bill.paidExact, bill.currency, lang)} • Rem: ${StitchBidiUtils.formatHumanMoney2dp(bill.remainingPayableExact, bill.currency, lang)})"
-                        ) to StitchBadgeTone.PRIMARY
+                        ) to StitchBadgeTone.WARNING
                         else -> lang.tr(
                             "غير مدفوعة (ذمة: ${StitchBidiUtils.formatHumanMoney2dp(bill.remainingPayableExact, bill.currency, lang)})",
                             "Unpaid (Due: ${StitchBidiUtils.formatHumanMoney2dp(bill.remainingPayableExact, bill.currency, lang)})"
-                        ) to StitchBadgeTone.DANGER
+                        ) to StitchBadgeTone.UNPAID
                     }
                     StitchBadge(
                         text = financialText,
@@ -915,8 +917,8 @@ internal fun PurchaseBillDetailView(
                         val (pillText, pillTone) = when {
                             bill.remainingPayableExact.signum() == 0 && (bill.paidExact < bill.totalExact || bill.totalExact.signum() == 0) -> lang.tr("لا يوجد رصيد مستحق", "Nothing due") to StitchBadgeTone.SUCCESS
                             bill.remainingPayableExact <= BigDecimal.ZERO -> lang.tr("مدفوعة بالكامل", "Paid") to StitchBadgeTone.SUCCESS
-                            bill.paidExact > BigDecimal.ZERO -> lang.tr("سداد جزئي", "Partial") to StitchBadgeTone.PRIMARY
-                            else -> lang.tr("غير مدفوعة", "Unpaid") to StitchBadgeTone.DANGER
+                            bill.paidExact > BigDecimal.ZERO -> lang.tr("سداد جزئي", "Partial") to StitchBadgeTone.WARNING
+                            else -> lang.tr("غير مدفوعة", "Unpaid") to StitchBadgeTone.UNPAID
                         }
                         StitchBadge(text = pillText, tone = pillTone)
                     }
@@ -1041,7 +1043,7 @@ internal fun PurchaseBillDetailView(
                         if (canReview) {
                             bill.lines.forEachIndexed { index, line ->
                                 if (bill.isReceived || line.isReceived) {
-                                    OutlinedButton(
+                                    StitchTonalButton(
                                         onClick = { reviewLine = line.id; isGrnDialogOpen = true },
                                         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
                                             .testTag("review_grn_${line.id}")
@@ -1145,7 +1147,7 @@ internal fun PurchaseBillDetailView(
 
                 // Secondary Action: Pay Supplier / Open Supplier Account
                 if (supplier != null) {
-                    OutlinedButton(
+                    StitchTonalButton(
                         onClick = { onSupplier(supplier) },
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier

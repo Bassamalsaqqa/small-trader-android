@@ -37,9 +37,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -471,18 +468,8 @@ fun <T> SearchableTypeaheadField(
             .fillMaxWidth()
             .testTag("${testTagPrefix}_container")
     ) {
-        // Label if supplied
-        if (label != null) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.padding(bottom = 4.dp)
-            )
-        }
-
-        // Primary inline text field
-        OutlinedTextField(
+        TraderField(
+            label = { Text(label ?: lang.tr("البحث", "Search")) },
             value = state.query,
             onValueChange = { newText ->
                 val filtered = newText.replace("\n", "").replace("\r", "")
@@ -495,7 +482,7 @@ fun <T> SearchableTypeaheadField(
                 Text(
                     text = placeholder,
                     style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = androidx.compose.material3.LocalContentColor.current
                 )
             },
             leadingIcon = leadingIcon ?: {
@@ -503,7 +490,7 @@ fun <T> SearchableTypeaheadField(
                     imageVector = Icons.Default.Search,
                     contentDescription = null,
                     modifier = Modifier.size(20.dp),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    tint = androidx.compose.material3.LocalContentColor.current
                 )
             },
             trailingIcon = {
@@ -534,7 +521,6 @@ fun <T> SearchableTypeaheadField(
                 }
             },
             singleLine = true,
-            shape = RoundedCornerShape(10.dp),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
             keyboardActions = KeyboardActions(onSearch = { focusManager.clearFocus() }),
             modifier = Modifier
@@ -610,7 +596,7 @@ fun <T> SearchableTypeaheadField(
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 4.dp)
+                    .padding(top = 6.dp)
                     .heightIn(max = 280.dp)
                     .testTag("${testTagPrefix}_dropdown"),
                 shape = RoundedCornerShape(10.dp),
@@ -641,7 +627,7 @@ fun <T> SearchableTypeaheadField(
                                     color = MaterialTheme.colorScheme.onErrorContainer,
                                     modifier = Modifier.weight(1f)
                                 )
-                                OutlinedButton(
+                                StitchTonalButton(
                                     onClick = { state.retry() },
                                     modifier = Modifier
                                         .heightIn(min = 48.dp)
@@ -714,7 +700,7 @@ fun <T> SearchableTypeaheadField(
                                         if (state.isLoadingMore) {
                                             LinearProgressIndicator(modifier = Modifier.fillMaxWidth(0.5f))
                                         } else {
-                                            OutlinedButton(
+                                            StitchTonalButton(
                                                 onClick = { state.loadMore() },
                                                 modifier = Modifier
                                                     .fillMaxWidth()
@@ -772,7 +758,7 @@ fun SearchableProductSelector(
                 .fillMaxWidth()
                 .defaultMinSize(minHeight = 48.dp)
                 .background(
-                    if (isHighlighted) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f)
+                    if (isHighlighted) MaterialTheme.colorScheme.primaryContainer
                     else MaterialTheme.colorScheme.surface
                 )
                 .clickable(onClick = onClick)
@@ -870,7 +856,7 @@ fun SearchableCustomerSelector(
                 .fillMaxWidth()
                 .defaultMinSize(minHeight = 48.dp)
                 .background(
-                    if (isHighlighted) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f)
+                    if (isHighlighted) MaterialTheme.colorScheme.primaryContainer
                     else MaterialTheme.colorScheme.surface
                 )
                 .clickable(onClick = onClick)
@@ -969,7 +955,7 @@ fun SearchableDemoProductSelector(
                 .fillMaxWidth()
                 .defaultMinSize(minHeight = 48.dp)
                 .background(
-                    if (isHighlighted) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f)
+                    if (isHighlighted) MaterialTheme.colorScheme.primaryContainer
                     else MaterialTheme.colorScheme.surface
                 )
                 .clickable(onClick = onClick)

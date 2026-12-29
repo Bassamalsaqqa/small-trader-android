@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import com.example.ui.components.StitchTonalButton
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -29,7 +30,6 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -440,7 +440,7 @@ fun SupplierDetailScreen(
                         )
                     }
 
-                    OutlinedButton(
+                    StitchTonalButton(
                         onClick = onOpenReceivePurchaseDialog,
                         enabled = state.currentSession.canRecordPurchase() || state.restrictedPurchasePending,
                         shape = RoundedCornerShape(10.dp),
@@ -467,7 +467,7 @@ fun SupplierDetailScreen(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     if (canEdit && (onSaveSupplier != null || onSaveSupplierWithResult != null)) {
-                        OutlinedButton(
+                        StitchTonalButton(
                             onClick = { isEditSupplierOpen = true },
                             shape = RoundedCornerShape(10.dp),
                             modifier = Modifier
@@ -483,7 +483,7 @@ fun SupplierDetailScreen(
                             )
                         }
                     }
-                    OutlinedButton(
+                    StitchTonalButton(
                         onClick = { isPurchaseReturnPreviewOpen = true },
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier

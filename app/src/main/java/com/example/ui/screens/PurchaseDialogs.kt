@@ -1,5 +1,9 @@
 package com.example.ui.screens
 
+import com.example.ui.components.TraderFilter
+import com.example.ui.components.StitchPrimaryButton
+import com.example.ui.components.StitchTonalButton
+import com.example.ui.components.TraderField
 import com.example.data.mobile.contract.toNullableString
 
 import androidx.compose.foundation.layout.Arrangement
@@ -34,14 +38,12 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -78,7 +80,7 @@ import com.example.model.StockMovement
 import com.example.model.Supplier
 import com.example.model.SupplierPayment
 import com.example.model.WesternFormatters
-import com.example.ui.components.SelectAllNumericOutlinedTextField
+import com.example.ui.components.SelectAllNumericField
 import com.example.ui.components.StitchBadge
 import com.example.ui.components.StitchBadgeTone
 import com.example.ui.components.StitchBidiUtils
@@ -295,7 +297,7 @@ fun PhysicalGoodsReceiptDialog(
                     ) {
                         items(lines, key = { it.id }) { line ->
                             val linePendingExact = line.pendingQuantityExact
-                            FilterChip(
+                            TraderFilter(
                                 selected = line.id == selectedLineId,
                                 enabled = !isSubmittingGrn,
                                 onClick = {
@@ -395,7 +397,7 @@ fun PhysicalGoodsReceiptDialog(
                     }
 
                     if (pending != null || maxReceivableQtyExact > BigDecimal.ZERO) {
-                        SelectAllNumericOutlinedTextField(
+                        SelectAllNumericField(
                             value = receivingQtyText,
                             enabled = ready && pending == null && !isSubmittingGrn,
                             onValueChange = {
@@ -405,20 +407,18 @@ fun PhysicalGoodsReceiptDialog(
                             label = { Text(lang.tr("الكمية المستلمة الآن", "Quantity Received Now")) },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             singleLine = true,
-                            shape = RoundedCornerShape(10.dp),
                             isError = !isQtyValid && receivingQtyText.isNotBlank(),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("grn_qty_input")
                         )
 
-                        OutlinedTextField(
+                        TraderField(
                             value = batchNote,
                             enabled = ready && pending == null && !isSubmittingGrn,
                             onValueChange = { editableNote = it },
                             label = { Text(lang.tr("ملاحظة الاستلام المخزني", "Receipt Note")) },
                             singleLine = true,
-                            shape = RoundedCornerShape(10.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("grn_note_input")
@@ -763,7 +763,7 @@ private fun BillSupplierPicker(
     }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         if (search != null) {
-            OutlinedTextField(
+            TraderField(
                 value = query,
                 enabled = !busy,
                 onValueChange = {
@@ -796,7 +796,7 @@ private fun BillSupplierPicker(
                     Text(lang.tr("المورّد", "Supplier"), style = MaterialTheme.typography.labelMedium)
                 }
                 items(matches, key = { it.id }) { supplier ->
-                    FilterChip(
+                    TraderFilter(
                         selected = supplier.id == selected?.id,
                         enabled = !busy,
                         onClick = { onSelect(supplier) },
@@ -973,7 +973,7 @@ fun ReceivePurchaseBillDialog(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    FilterChip(
+                    TraderFilter(
                         selected = billMode == PurchaseBillMode.STRUCTURED,
                         enabled = !isSubmitting,
                         onClick = {
@@ -984,7 +984,7 @@ fun ReceivePurchaseBillDialog(
                         shape = RoundedCornerShape(8.dp),
                         modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("purchase_bill_mode_structured")
                     )
-                    if (supportsFinancialOnly || billMode == PurchaseBillMode.FINANCIAL_ONLY) FilterChip(
+                    if (supportsFinancialOnly || billMode == PurchaseBillMode.FINANCIAL_ONLY) TraderFilter(
                         selected = billMode == PurchaseBillMode.FINANCIAL_ONLY,
                         enabled = supportsFinancialOnly && !isSubmitting,
                         onClick = {
@@ -1019,13 +1019,14 @@ fun ReceivePurchaseBillDialog(
                     }
                 )
 
-                OutlinedTextField(
+                TraderField(
                     value = purchaseDesc,
                     onValueChange = {
                         purchaseDesc = it
                         inlineError = null
                     },
                     enabled = !isSubmitting,
+                    label = { Text(lang.tr("بيان الفاتورة", "Bill summary")) },
                     placeholder = {
                         Text(
                             if (billMode == PurchaseBillMode.STRUCTURED) {
@@ -1037,7 +1038,6 @@ fun ReceivePurchaseBillDialog(
                         )
                     },
                     singleLine = true,
-                    shape = RoundedCornerShape(10.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("purchase_bill_summary_input")
@@ -1045,13 +1045,14 @@ fun ReceivePurchaseBillDialog(
 
                 if (billMode == PurchaseBillMode.STRUCTURED && trackedProducts.isNotEmpty()) {
                     // Primary search input placed strictly ABOVE candidate results
-                    OutlinedTextField(
+                    TraderField(
                         value = productSearchQuery,
                         onValueChange = {
                             productSearchQuery = it
                             onSearchProducts?.invoke(it)
                         },
                         enabled = !isSubmitting,
+                        label = { Text(lang.tr("الصنف", "Item")) },
                         placeholder = {
                             Text(
                                 lang.tr("ابحث بالاسم أو الباركود...", "Search item by name or barcode..."),
@@ -1066,7 +1067,7 @@ fun ReceivePurchaseBillDialog(
                                 CircularProgressIndicator(
                                     modifier = Modifier.size(18.dp).testTag("purchase_product_search_progress"),
                                     strokeWidth = 2.dp,
-                                    color = MaterialTheme.colorScheme.primary
+                                    color = androidx.compose.material3.LocalContentColor.current
                                 )
                             } else if (productSearchQuery.isNotEmpty()) {
                                 IconButton(
@@ -1084,7 +1085,6 @@ fun ReceivePurchaseBillDialog(
                             }
                         },
                         singleLine = true,
-                        shape = RoundedCornerShape(10.dp),
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("purchase_product_search_input")
@@ -1173,7 +1173,7 @@ fun ReceivePurchaseBillDialog(
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             items(filteredTrackedProducts, key = { it.id }) { p ->
-                                FilterChip(
+                                TraderFilter(
                                     selected = linkedProductId == p.id,
                                     enabled = !isSubmitting,
                                     onClick = {
@@ -1204,7 +1204,7 @@ fun ReceivePurchaseBillDialog(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            SelectAllNumericOutlinedTextField(
+                            SelectAllNumericField(
                                 value = linkedQuantityText,
                                 isError = invalidQty,
                                 supportingText = if (invalidQty) {
@@ -1218,12 +1218,11 @@ fun ReceivePurchaseBillDialog(
                                 label = { Text(lang.tr("الكمية", "Quantity")) },
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                                 singleLine = true,
-                                shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier
                                     .weight(1f)
                                     .testTag("purchase_bill_linked_qty_input")
                             )
-                            SelectAllNumericOutlinedTextField(
+                            SelectAllNumericField(
                                 value = unitCostText,
                                 isError = unitCostText.isNotBlank() && purchaseDecimal(unitCostText, 6) == null,
                                 supportingText = if (unitCostText.isNotBlank() && purchaseDecimal(unitCostText, 6) == null) {
@@ -1237,7 +1236,6 @@ fun ReceivePurchaseBillDialog(
                                 label = { Text(lang.tr("تكلفة الوحدة ($currencyLabel)", "Unit Cost ($currencyLabel)")) },
                                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                 singleLine = true,
-                                shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier
                                     .weight(1f)
                                     .testTag("purchase_bill_unit_cost_input")
@@ -1249,11 +1247,11 @@ fun ReceivePurchaseBillDialog(
                         val isCostEntered = candidateCost != null
                         val canAddCandidate = candidateProd != null && candidateQty > 0 && isCostEntered
 
-                        OutlinedButton(
+                        StitchTonalButton(
                             onClick = {
-                                val p = candidateProd ?: return@OutlinedButton
+                                val p = candidateProd ?: return@StitchTonalButton
                                 val q = candidateQty
-                                val c = candidateCost ?: return@OutlinedButton
+                                val c = candidateCost ?: return@StitchTonalButton
                                 if (q > 0) {
                                     // Preserve exact priced lines with unique line identity
                                     structuredLines.add(
@@ -1347,17 +1345,23 @@ fun ReceivePurchaseBillDialog(
                 }
 
                 if (billMode == PurchaseBillMode.STRUCTURED) {
-                    AmountLine(
-                        lang.tr("إجمالي الأصناف", "Items total"),
-                        if (structuredLines.isEmpty()) "—" else money(derivedTotal),
-                        Modifier.testTag("purchase_bill_total_input")
-                    )
+                    Surface(color = TraderTheme.palette.total, contentColor = TraderTheme.palette.onTotal,
+                        shape = MaterialTheme.shapes.small) {
+                        Box(Modifier.padding(12.dp)) {
+                            AmountLine(
+                                lang.tr("إجمالي الأصناف", "Items total"),
+                                if (structuredLines.isEmpty()) "—" else money(derivedTotal),
+                                Modifier.testTag("purchase_bill_total_input"), prominent = true,
+                                valueColor = TraderTheme.palette.onTotal
+                            )
+                        }
+                    }
                     if (structuredLines.isNotEmpty() && derivedTotal == null) {
                         Text(lang.tr("راجع كميات الأصناف وتكاليفها", "Check line quantities and costs"),
                             color = MaterialTheme.colorScheme.error)
                     }
                 } else {
-                    SelectAllNumericOutlinedTextField(
+                    SelectAllNumericField(
                         value = freeformTotal,
                         onValueChange = { freeformTotal = it; inlineError = null },
                         enabled = !isSubmitting,
@@ -1367,7 +1371,6 @@ fun ReceivePurchaseBillDialog(
                         } else null,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
-                        shape = RoundedCornerShape(10.dp),
                         textStyle = MaterialTheme.typography.titleMedium.copy(
                             fontWeight = FontWeight.Bold, textDirection = TextDirection.Ltr
                         ),
@@ -1375,7 +1378,7 @@ fun ReceivePurchaseBillDialog(
                     )
                 }
 
-                SelectAllNumericOutlinedTextField(
+                SelectAllNumericField(
                     value = purchasePaid,
                     isError = !isPaidValid,
                     supportingText = if (isPaidValid) null else ({
@@ -1392,7 +1395,6 @@ fun ReceivePurchaseBillDialog(
                     label = { Text(lang.tr("المدفوع نقداً الآن من الصندوق ($currencyLabel)", "Paid Cash Now ($currencyLabel)")) },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
-                    shape = RoundedCornerShape(10.dp),
                     textStyle = MaterialTheme.typography.titleMedium.copy(
                         fontWeight = FontWeight.Bold,
                         textDirection = TextDirection.Ltr
@@ -1405,7 +1407,7 @@ fun ReceivePurchaseBillDialog(
                 if (totalVal > BigDecimal.ZERO && isPaidValid) {
                     Surface(
                         shape = RoundedCornerShape(8.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        color = TraderTheme.palette.balance,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
@@ -1414,7 +1416,7 @@ fun ReceivePurchaseBillDialog(
                                 "Payable: $payableText • Paid: $paidText"
                             ),
                             style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = if (payableAdded > BigDecimal.ZERO) TraderTheme.financial.debit else TraderTheme.financial.income,
+                            color = TraderTheme.palette.onBalance,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
                         )
                     }
@@ -1598,37 +1600,34 @@ fun SupplierEditorDialog(
                         )
                     }
                 }
-                OutlinedTextField(
+                TraderField(
                     value = name,
                     onValueChange = { name = it },
                     enabled = !isRecovering && !isSubmitting,
                     label = { Text(lang.tr("اسم المورد *", "Supplier Name *")) },
                     singleLine = true,
-                    shape = RoundedCornerShape(10.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("supplier_name_input")
                 )
-                OutlinedTextField(
+                TraderField(
                     enabled = companyEditable && !isRecovering && !isSubmitting,
                     supportingText = { if (!companyEditable) Text(lang.tr("غير متاح (لا يُحفظ على الخادم)", "Unavailable (not saved on server)")) },
                     value = company,
                     onValueChange = { company = it },
                     label = { Text(lang.tr("اسم الشركة / التجارة", "Company / Business Name")) },
                     singleLine = true,
-                    shape = RoundedCornerShape(10.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("supplier_company_input")
                 )
-                OutlinedTextField(
+                TraderField(
                     value = phone,
                     onValueChange = { phone = WesternFormatters.sanitizeWesternDigits(it) },
                     enabled = !isRecovering && !isSubmitting,
                     label = { Text(lang.tr("رقم الهاتف", "Phone Number")) },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
                     singleLine = true,
-                    shape = RoundedCornerShape(10.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("supplier_phone_input")
@@ -1636,7 +1635,7 @@ fun SupplierEditorDialog(
             }
         },
         confirmButton = {
-            Button(
+            StitchPrimaryButton(
                 onClick = {
                     if (!isSubmitting && isValid) {
                         val trimmedName = name.trim()
@@ -1719,7 +1718,7 @@ fun PurchaseReturnPreviewDialog(
             }
         },
         confirmButton = {
-            Button(
+            StitchPrimaryButton(
                 onClick = onDismiss,
                 shape = RoundedCornerShape(10.dp),
                 modifier = Modifier.heightIn(min = 48.dp)
@@ -1839,7 +1838,7 @@ fun PurchaseBillRow(
             if (!bill.isPosted) return@Column
             PostedBillAmounts(bill, lang)
 
-            OutlinedButton(
+            StitchTonalButton(
                 onClick = onOpenBill,
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
                     .testTag("open_bill_${bill.id}")

@@ -18,96 +18,49 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 
-private val LightColorScheme = lightColorScheme(
-    primary = PrimaryBlueLight,
-    onPrimary = OnPrimaryBlueLight,
-    primaryContainer = PrimaryBlueContainerLight,
-    onPrimaryContainer = OnPrimaryBlueContainerLight,
-    inversePrimary = PrimaryInverseLight,
-    secondary = SecondarySlateLight,
-    onSecondary = OnSecondarySlateLight,
-    secondaryContainer = SecondarySlateContainerLight,
-    onSecondaryContainer = OnSecondarySlateContainerLight,
-    tertiary = TertiarySteelLight,
-    onTertiary = OnTertiarySteelLight,
-    tertiaryContainer = TertiarySteelContainerLight,
-    onTertiaryContainer = OnTertiarySteelContainerLight,
-    background = CanvasBackgroundLight,
-    onBackground = OnCanvasBackgroundLight,
-    surface = CardSurfaceLight,
-    onSurface = OnCardSurfaceLight,
-    surfaceVariant = SurfaceVariantLight,
-    onSurfaceVariant = OnSurfaceVariantLight,
-    surfaceTint = PrimaryBlueLight,
-    inverseSurface = InverseSurfaceLight,
-    inverseOnSurface = InverseOnSurfaceLight,
-    error = ErrorLight,
-    onError = OnErrorLight,
-    errorContainer = ErrorContainerLight,
-    onErrorContainer = OnErrorContainerLight,
-    outline = OutlineLight,
-    outlineVariant = OutlineVariantLight,
-    scrim = Color(0x660F172A),
-    surfaceBright = SurfaceBrightLight,
-    surfaceDim = SurfaceDimLight,
-    surfaceContainerLowest = SurfaceContainerLowestLight,
-    surfaceContainerLow = SurfaceContainerLowLight,
-    surfaceContainer = SurfaceContainerLight,
-    surfaceContainerHigh = SurfaceContainerHighLight,
-    surfaceContainerHighest = SurfaceContainerHighestLight
+private fun InkJade.Palette.material() = (if (dark) darkColorScheme() else lightColorScheme()).copy(
+    primary = primary, onPrimary = onPrimary,
+    primaryContainer = selection, onPrimaryContainer = onSelection,
+    inversePrimary = if (dark) InkJade.light.primary else InkJade.dark.primary,
+    secondary = secondary, onSecondary = paper,
+    secondaryContainer = selection, onSecondaryContainer = onSelection,
+    tertiary = onBalance, onTertiary = paper,
+    tertiaryContainer = balance, onTertiaryContainer = onBalance,
+    background = canvas, onBackground = ink,
+    surface = paper, onSurface = ink,
+    surfaceVariant = tray, onSurfaceVariant = secondary,
+    surfaceTint = Color.Transparent,
+    inverseSurface = ink, inverseOnSurface = canvas,
+    error = onError, onError = if (dark) error else onDestructive,
+    errorContainer = error, onErrorContainer = onError,
+    outline = secondary, outlineVariant = divider,
+    scrim = Color(0xFF081830),
+    surfaceBright = paper, surfaceDim = canvas,
+    surfaceContainerLowest = paper, surfaceContainerLow = rowAlt,
+    surfaceContainer = paper, surfaceContainerHigh = paper, surfaceContainerHighest = band
 )
 
-private val DarkColorScheme = darkColorScheme(
-    primary = CobaltPrimaryDark,
-    onPrimary = OnCobaltPrimaryDark,
-    primaryContainer = CobaltPrimaryContainerDark,
-    onPrimaryContainer = OnCobaltPrimaryContainerDark,
-    inversePrimary = CobaltInversePrimaryDark,
-    secondary = SlateSecondaryDark,
-    onSecondary = OnSlateSecondaryDark,
-    secondaryContainer = SlateSecondaryContainerDark,
-    onSecondaryContainer = OnSlateSecondaryContainerDark,
-    tertiary = SteelTertiaryDark,
-    onTertiary = OnSteelTertiaryDark,
-    tertiaryContainer = SteelTertiaryContainerDark,
-    onTertiaryContainer = OnSteelTertiaryContainerDark,
-    background = CanvasBackgroundDark,
-    onBackground = OnCanvasBackgroundDark,
-    surface = CardSurfaceDark,
-    onSurface = OnCardSurfaceDark,
-    surfaceVariant = SurfaceVariantDark,
-    onSurfaceVariant = OnSurfaceVariantDark,
-    surfaceTint = CobaltPrimaryDark,
-    inverseSurface = InverseSurfaceDark,
-    inverseOnSurface = InverseOnSurfaceDark,
-    error = ErrorDark,
-    onError = OnErrorDark,
-    errorContainer = ErrorContainerDark,
-    onErrorContainer = OnErrorContainerDark,
-    outline = OutlineDark,
-    outlineVariant = OutlineVariantDark,
-    scrim = Color(0x80090D14),
-    surfaceBright = SurfaceBrightDark,
-    surfaceDim = SurfaceDimDark,
-    surfaceContainerLowest = SurfaceContainerLowestDark,
-    surfaceContainerLow = SurfaceContainerLowDark,
-    surfaceContainer = SurfaceContainerDark,
-    surfaceContainerHigh = SurfaceContainerHighDark,
-    surfaceContainerHighest = SurfaceContainerHighestDark
-)
+private val LightColorScheme = InkJade.light.material()
+private val DarkColorScheme = InkJade.dark.material()
 
 val AppShapes = Shapes(
     extraSmall = RoundedCornerShape(6.dp),
-    small = RoundedCornerShape(10.dp),      // Buttons & Inputs (10dp)
-    medium = RoundedCornerShape(12.dp),     // Cards & Modals (12dp)
-    large = RoundedCornerShape(16.dp),
-    extraLarge = RoundedCornerShape(22.dp)
+    small = RoundedCornerShape(10.dp),
+    medium = RoundedCornerShape(InkJade.panelRadius),
+    large = RoundedCornerShape(InkJade.dialogRadius),
+    extraLarge = RoundedCornerShape(InkJade.dialogRadius)
 )
 
 /**
  * Accessor for app-wide financial status colors that adapt cleanly between light and dark modes.
  */
 object TraderTheme {
+    internal val palette: InkJade.Palette
+        @Composable
+        @ReadOnlyComposable
+        get() = LocalInkJade.current
+
+
     val financial: FinancialColors
         @Composable
         @ReadOnlyComposable
@@ -118,6 +71,8 @@ object TraderTheme {
 fun SmallTraderTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
     isRtl: Boolean = true,
+    navyHeader: Boolean = false,
+    navyDock: Boolean = false,
     content: @Composable () -> Unit
 ) {
     val colorScheme = if (darkTheme) DarkColorScheme else LightColorScheme
@@ -129,13 +84,14 @@ fun SmallTraderTheme(
         SideEffect {
             val window = (view.context as? Activity)?.window ?: return@SideEffect
             val insetsController = WindowCompat.getInsetsController(window, view)
-            insetsController.isAppearanceLightStatusBars = !darkTheme
-            insetsController.isAppearanceLightNavigationBars = !darkTheme
+            insetsController.isAppearanceLightStatusBars = !darkTheme && !navyHeader
+            insetsController.isAppearanceLightNavigationBars = !darkTheme && !navyDock
         }
     }
 
     CompositionLocalProvider(
         LocalLayoutDirection provides layoutDirection,
+        LocalInkJade provides InkJade.palette(darkTheme),
         LocalFinancialColors provides financialColors
     ) {
         MaterialTheme(

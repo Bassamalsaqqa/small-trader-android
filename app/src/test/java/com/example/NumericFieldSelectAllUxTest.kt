@@ -3,7 +3,7 @@ package com.example
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
-import androidx.compose.material3.OutlinedTextField
+import com.example.ui.components.TraderField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
@@ -44,7 +44,7 @@ import com.example.model.PurchaseBill
 import com.example.model.PurchaseLineItem
 import com.example.model.StockMovement
 import com.example.ui.components.CustomQuickItemDialog
-import com.example.ui.components.SelectAllNumericOutlinedTextField
+import com.example.ui.components.SelectAllNumericField
 import com.example.ui.screens.CashPaymentScreen
 import com.example.ui.screens.InvoiceReviewScreen
 import com.example.ui.screens.PhysicalGoodsReceiptDialog
@@ -74,7 +74,7 @@ class NumericFieldSelectAllUxTest {
             var text by remember { mutableStateOf("10.00") }
             latestValue = text
             SmallTraderTheme(darkTheme = false, isRtl = false) {
-                SelectAllNumericOutlinedTextField(
+                SelectAllNumericField(
                     value = text,
                     onValueChange = { text = it },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
@@ -108,7 +108,7 @@ class NumericFieldSelectAllUxTest {
             focusManagerRef = LocalFocusManager.current
             SmallTraderTheme(darkTheme = false, isRtl = false) {
                 Column {
-                    SelectAllNumericOutlinedTextField(
+                    SelectAllNumericField(
                         value = text,
                         onValueChange = { text = it },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
@@ -116,7 +116,7 @@ class NumericFieldSelectAllUxTest {
                             .focusRequester(numRequester)
                             .testTag("num_field")
                     )
-                    OutlinedTextField(
+                    TraderField(
                         value = "other",
                         onValueChange = {},
                         modifier = Modifier.testTag("other_field")
@@ -149,7 +149,7 @@ class NumericFieldSelectAllUxTest {
             var text by remember { mutableStateOf("10.00") }
             latestValue = text
             SmallTraderTheme(darkTheme = false, isRtl = false) {
-                SelectAllNumericOutlinedTextField(
+                SelectAllNumericField(
                     value = text,
                     onValueChange = { text = it },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
@@ -189,7 +189,7 @@ class NumericFieldSelectAllUxTest {
             SmallTraderTheme(darkTheme = true, isRtl = true) {
                 CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
                     Column {
-                        SelectAllNumericOutlinedTextField(
+                        SelectAllNumericField(
                             value = text,
                             onValueChange = { text = it },
                             isError = true,

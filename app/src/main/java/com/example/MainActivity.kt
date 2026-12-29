@@ -145,7 +145,9 @@ private fun TraderContent(traderViewModel: TraderViewModel, onSignOut: (() -> Un
 
     SmallTraderTheme(
         darkTheme = state.isDarkTheme,
-        isRtl = state.language.isRtl
+        isRtl = state.language.isRtl,
+        navyHeader = true,
+        navyDock = state.isRootDestination
     ) {
         Scaffold(
             modifier = Modifier.fillMaxSize(),

@@ -1,5 +1,8 @@
 package com.example.ui.staff
 
+import com.example.ui.components.StitchTonalButton
+import com.example.ui.theme.TraderTheme
+import com.example.ui.components.TraderField
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -46,8 +49,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.TabRow
@@ -281,7 +282,7 @@ private fun StaffWorkspaceHeader(
             .fillMaxWidth()
             .testTag("staff_workspace_header"),
         shape = RoundedCornerShape(bottomStart = 16.dp, bottomEnd = 16.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        colors = CardDefaults.cardColors(containerColor = TraderTheme.palette.nav, contentColor = TraderTheme.palette.navText)
     ) {
         Column(
             modifier = Modifier
@@ -300,14 +301,14 @@ private fun StaffWorkspaceHeader(
                             imageVector = Icons.Default.Business,
                             contentDescription = null,
                             modifier = Modifier.size(16.dp),
-                            tint = MaterialTheme.colorScheme.primary
+                            tint = TraderTheme.palette.brandMark
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             text = activeCompany?.companyName ?: lang.tr("منشأة نشطة", "Active Company"),
                             fontSize = 15.sp,
                             fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurface
+                            color = TraderTheme.palette.navText
                         )
                     }
                     if (activeCompany != null) {
@@ -315,7 +316,7 @@ private fun StaffWorkspaceHeader(
                             text = activeCompany.companyId,
                             style = MaterialTheme.typography.bodySmall,
                             fontFamily = FontFamily.Monospace,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = TraderTheme.palette.navHeading
                         )
                     }
                 }
@@ -331,7 +332,7 @@ private fun StaffWorkspaceHeader(
                         Icon(
                             imageVector = Icons.Default.Language,
                             contentDescription = lang.tr("تبديل اللغة", "Toggle Language"),
-                            tint = MaterialTheme.colorScheme.onSurface
+                            tint = TraderTheme.palette.navText
                         )
                     }
                     IconButton(
@@ -343,7 +344,7 @@ private fun StaffWorkspaceHeader(
                         Icon(
                             imageVector = if (isDarkTheme) Icons.Default.LightMode else Icons.Default.DarkMode,
                             contentDescription = lang.tr("تبديل المظهر", "Toggle Theme"),
-                            tint = MaterialTheme.colorScheme.onSurface
+                            tint = TraderTheme.palette.navText
                         )
                     }
                     if (canSwitchCompany) {
@@ -356,7 +357,7 @@ private fun StaffWorkspaceHeader(
                             Icon(
                                 imageVector = Icons.Default.SwapHoriz,
                                 contentDescription = lang.tr("تبديل المنشأة", "Switch Company"),
-                                tint = MaterialTheme.colorScheme.primary
+                                tint = TraderTheme.palette.brandMark
                             )
                         }
                     }
@@ -369,7 +370,7 @@ private fun StaffWorkspaceHeader(
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.Logout,
                             contentDescription = lang.tr("تسجيل الخروج", "Logout"),
-                            tint = MaterialTheme.colorScheme.error
+                            tint = TraderTheme.palette.focusInverse
                         )
                     }
                 }
@@ -388,12 +389,12 @@ private fun StaffWorkspaceHeader(
                     text = lang.tr("الموظف: ", "Staff: ") + (staffActor?.actorName ?: "—"),
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Medium,
-                    color = MaterialTheme.colorScheme.onSurface
+                    color = TraderTheme.palette.navText
                 )
                 Text(
                     text = staffActor?.roleLabel ?: lang.tr("موظف", "Staff"),
                     style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = TraderTheme.palette.navHeading
                 )
             }
 
@@ -406,7 +407,7 @@ private fun StaffWorkspaceHeader(
                     "View only"
                 ),
                 style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
+                color = TraderTheme.palette.navHeading
             )
         }
     }
@@ -548,13 +549,14 @@ private fun StaffProductCatalogView(
                     onProductSelected = onSelectProduct
                 )
             } else {
-                OutlinedTextField(
+                TraderField(
                     value = searchQuery,
                     onValueChange = onSearchChange,
                     modifier = Modifier
                         .weight(1f)
                         .heightIn(min = 48.dp)
                         .testTag("staff_product_search_input"),
+                    label = { Text(lang.tr("بحث الأصناف", "Find a product")) },
                     placeholder = { Text(lang.tr("بحث بالاسم أو الباركود...", "Search by name or barcode..."), fontSize = 13.sp) },
                     leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(20.dp)) },
                     trailingIcon = {
@@ -611,7 +613,7 @@ private fun StaffProductCatalogView(
                         color = MaterialTheme.colorScheme.onErrorContainer,
                         modifier = Modifier.weight(1f)
                     )
-                    OutlinedButton(
+                    StitchTonalButton(
                         onClick = onRefresh,
                         modifier = Modifier
                             .heightIn(min = 48.dp)
@@ -679,7 +681,7 @@ private fun StaffProductCatalogView(
                             if (isLoadingMore) {
                                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth(0.6f))
                             } else {
-                                OutlinedButton(
+                                StitchTonalButton(
                                     onClick = onLoadMore,
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -992,13 +994,14 @@ private fun StaffCustomerDirectoryView(
                     onCustomerSelected = onSelectCustomer
                 )
             } else {
-                OutlinedTextField(
+                TraderField(
                     value = searchQuery,
                     onValueChange = onSearchChange,
                     modifier = Modifier
                         .weight(1f)
                         .heightIn(min = 48.dp)
                         .testTag("staff_customer_search_input"),
+                    label = { Text(lang.tr("بحث الزبائن", "Find a customer")) },
                     placeholder = { Text(lang.tr("بحث بالاسم أو الكود...", "Search by name or code..."), fontSize = 13.sp) },
                     leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(20.dp)) },
                     trailingIcon = {
@@ -1055,7 +1058,7 @@ private fun StaffCustomerDirectoryView(
                         color = MaterialTheme.colorScheme.onErrorContainer,
                         modifier = Modifier.weight(1f)
                     )
-                    OutlinedButton(
+                    StitchTonalButton(
                         onClick = onRefresh,
                         modifier = Modifier
                             .heightIn(min = 48.dp)
@@ -1122,7 +1125,7 @@ private fun StaffCustomerDirectoryView(
                             if (isLoadingMore) {
                                 LinearProgressIndicator(modifier = Modifier.fillMaxWidth(0.6f))
                             } else {
-                                OutlinedButton(
+                                StitchTonalButton(
                                     onClick = onLoadMore,
                                     modifier = Modifier
                                         .fillMaxWidth()

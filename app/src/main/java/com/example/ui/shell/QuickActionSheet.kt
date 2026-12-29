@@ -1,5 +1,8 @@
 package com.example.ui.shell
 
+import com.example.ui.components.StitchTonalButton
+import com.example.ui.components.TraderField
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -58,7 +61,8 @@ fun QuickActionSheet(
                 .padding(horizontal = 16.dp).padding(bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainerHighest, MaterialTheme.shapes.small)
+                .padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(lang.tr("إجراء سريع", "Quick action"), Modifier.weight(1f),
                     style = MaterialTheme.typography.titleLarge)
                 IconButton(onClick = onDismiss) {
@@ -169,14 +173,14 @@ fun QuickPartyPickerDialog(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                OutlinedTextField(
+                TraderField(
                     value = localQuery,
                     onValueChange = { next ->
                         localQuery = next
                         if (isCollect) onSearchCustomers(next) else onSearchSuppliers(next)
                     },
                     singleLine = true,
-                    shape = RoundedCornerShape(10.dp),
+                    label = { Text(lang.tr("البحث", "Search")) },
                     placeholder = {
                         Text(
                             text = lang.tr(
@@ -192,7 +196,7 @@ fun QuickPartyPickerDialog(
                         Icon(
                             imageVector = Icons.Default.Search,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
+                            tint = androidx.compose.material3.LocalContentColor.current,
                             modifier = Modifier.size(18.dp)
                         )
                     },
@@ -206,7 +210,7 @@ fun QuickPartyPickerDialog(
                                             .size(18.dp)
                                             .testTag("quick_party_search_progress"),
                                         strokeWidth = 2.dp,
-                                        color = MaterialTheme.colorScheme.primary
+                                        color = androidx.compose.material3.LocalContentColor.current
                                     )
                                 }
                                 if (localQuery.isNotEmpty()) {
@@ -288,7 +292,7 @@ fun QuickPartyPickerDialog(
                             textAlign = TextAlign.Center
                         )
                         if (onRetryDirectory != null) {
-                            OutlinedButton(
+                            StitchTonalButton(
                                 onClick = onRetryDirectory,
                                 modifier = Modifier
                                     .heightIn(min = 48.dp)
@@ -312,7 +316,7 @@ fun QuickPartyPickerDialog(
                             color = MaterialTheme.colorScheme.error,
                             textAlign = TextAlign.Center
                         )
-                        OutlinedButton(
+                        StitchTonalButton(
                             onClick = retrySearch,
                             modifier = Modifier
                                 .heightIn(min = 48.dp)

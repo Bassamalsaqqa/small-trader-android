@@ -66,20 +66,14 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TextFieldColors
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -97,7 +91,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
@@ -148,7 +141,8 @@ fun SmallTraderTopBar(
     }
 
     Surface(
-        color = MaterialTheme.colorScheme.surface,
+        color = TraderTheme.palette.nav,
+        contentColor = TraderTheme.palette.navText,
         modifier = Modifier
             .fillMaxWidth()
             .testTag("small_trader_top_bar")
@@ -172,7 +166,7 @@ fun SmallTraderTopBar(
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                         contentDescription = lang.tr("رجوع", "Back"),
-                        tint = MaterialTheme.colorScheme.onSurface,
+                        tint = TraderTheme.palette.navText,
                         modifier = Modifier.size(24.dp)
                     )
                 }
@@ -195,7 +189,7 @@ fun SmallTraderTopBar(
                             text = state.businessInfo.name(lang),
                             style = MaterialTheme.typography.titleMedium.copy(
                                 fontWeight = FontWeight.SemiBold,
-                                fontSize = 15.sp
+                                fontSize = 16.sp
                             ),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -203,7 +197,7 @@ fun SmallTraderTopBar(
                         Text(
                             text = state.currentSession.name,
                             style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = TraderTheme.palette.navHeading,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -273,7 +267,7 @@ fun SmallTraderTopBar(
                 Surface(
                     onClick = onToggleLanguage,
                     shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                    color = TraderTheme.palette.navHover,
                     modifier = Modifier
                         .size(48.dp)
                         .semantics {
@@ -289,7 +283,7 @@ fun SmallTraderTopBar(
                             text = if (lang == AppLanguage.AR) "EN" else "عربي",
                             style = MaterialTheme.typography.labelMedium.copy(
                                 fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary,
+                                color = TraderTheme.palette.navText,
                                 fontSize = 13.sp
                             )
                         )
@@ -300,7 +294,7 @@ fun SmallTraderTopBar(
                 Surface(
                     onClick = { accountOpen = true },
                     shape = CircleShape,
-                    color = MaterialTheme.colorScheme.primaryContainer,
+                    color = TraderTheme.palette.navHover,
                     modifier = Modifier
                         .size(48.dp)
                         .semantics {
@@ -313,7 +307,7 @@ fun SmallTraderTopBar(
                             text = initials,
                             style = MaterialTheme.typography.labelMedium.copy(
                                 fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary,
+                                color = TraderTheme.palette.navText,
                                 fontSize = 13.sp
                             )
                         )
@@ -453,15 +447,15 @@ fun SmallTraderBottomBar(
     }
 
     Surface(
-        color = MaterialTheme.colorScheme.surface,
-        shadowElevation = 2.dp,
+        color = TraderTheme.palette.nav,
+        shadowElevation = 0.dp,
         modifier = Modifier
             .fillMaxWidth()
-            .windowInsetsPadding(WindowInsets.navigationBars)
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .windowInsetsPadding(WindowInsets.navigationBars)
                 .heightIn(min = navBarHeight)
                 .height(IntrinsicSize.Min)
                 .selectableGroup(),
@@ -497,15 +491,16 @@ fun SmallTraderBottomBar(
             Box(
                 modifier = Modifier
                     .width(48.dp)
-                    .fillMaxHeight()
+                    .padding(vertical = 6.dp)
+            .fillMaxHeight()
                     .testTag("nav_quick_add_container"),
                 contentAlignment = Alignment.Center
             ) {
                 Surface(
                     onClick = onOpenQuickActions,
                     shape = CircleShape,
-                    color = MaterialTheme.colorScheme.primary,
-                    shadowElevation = 2.dp,
+                    color = TraderTheme.palette.navSelected,
+                    shadowElevation = 0.dp,
                     modifier = Modifier
                         .size(48.dp)
                         .testTag("nav_quick_add")
@@ -514,7 +509,7 @@ fun SmallTraderBottomBar(
                         Icon(
                             imageVector = Icons.Default.Add,
                             contentDescription = lang.tr("إجراء سريع جديد", "Quick action"),
-                            tint = MaterialTheme.colorScheme.onPrimary,
+                            tint = TraderTheme.palette.onNavSelected,
                             modifier = Modifier.size(28.dp)
                         )
                     }
@@ -561,14 +556,16 @@ private fun SmallTraderNavSlot(
     labelTestTag: String,
     modifier: Modifier = Modifier
 ) {
-    val selectedColor = MaterialTheme.colorScheme.primary
-    val unselectedColor = MaterialTheme.colorScheme.onSurfaceVariant
+    val selectedColor = TraderTheme.palette.brandMark
+    val unselectedColor = TraderTheme.palette.navText
     val color = if (selected) selectedColor else unselectedColor
 
     Surface(
         onClick = onClick,
-        color = androidx.compose.ui.graphics.Color.Transparent,
+        color = if (selected) TraderTheme.palette.navHover else androidx.compose.ui.graphics.Color.Transparent,
+        shape = RoundedCornerShape(12.dp),
         modifier = modifier
+            .padding(vertical = 6.dp)
             .fillMaxHeight()
             .testTag(tabTestTag)
             .semantics(mergeDescendants = true) {
@@ -587,8 +584,6 @@ private fun SmallTraderNavSlot(
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .clip(CircleShape)
-                    .background(if (selected) MaterialTheme.colorScheme.primaryContainer else androidx.compose.ui.graphics.Color.Transparent)
                     .padding(horizontal = 12.dp, vertical = 4.dp)
             ) {
                 Icon(
@@ -696,14 +691,14 @@ fun SimulatedBarcodeScannerSheet(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                OutlinedTextField(
+                TraderField(
                     value = state.manualBarcodeInput,
                     onValueChange = onManualInputChange,
                     modifier = Modifier
                         .weight(1f)
                         .testTag("manual_barcode_input"),
                     singleLine = true,
-                    shape = RoundedCornerShape(12.dp),
+                    label = { Text(lang.tr("الباركود", "Barcode")) },
                     placeholder = {
                         Text(
                             text = if (!state.currentSession.isDemoSession) lang.tr("الباركود الكامل", "Full barcode") else lang.tr(
@@ -734,7 +729,7 @@ fun SimulatedBarcodeScannerSheet(
                     ),
                     keyboardActions = KeyboardActions(onDone = { onSubmitManual() })
                 )
-                Button(
+                StitchPrimaryButton(
                     onClick = onSubmitManual,
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
@@ -809,7 +804,7 @@ fun SimulatedBarcodeScannerSheet(
                         }
                     }
 
-                    if (state.currentSession.isDemoSession) OutlinedButton(
+                    if (state.currentSession.isDemoSession) StitchTonalButton(
                         onClick = onScanRandom,
                         shape = RoundedCornerShape(10.dp),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
@@ -1138,7 +1133,7 @@ fun BluetoothPrinterModalSheet(
                     fontWeight = FontWeight.SemiBold
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    FilterChip(
+                    TraderFilter(
                         selected = state.receiptPaperWidthMm == 58,
                         onClick = { onSelectPaperWidth(58) },
                         label = {
@@ -1151,7 +1146,7 @@ fun BluetoothPrinterModalSheet(
                             .heightIn(min = 48.dp)
                             .testTag("paper_width_58_chip")
                     )
-                    FilterChip(
+                    TraderFilter(
                         selected = state.receiptPaperWidthMm == 80,
                         onClick = { onSelectPaperWidth(80) },
                         label = {
@@ -1321,7 +1316,7 @@ fun BluetoothPrinterModalSheet(
             }
 
             if (state.activeReceipt != null) {
-                Button(
+                StitchPrimaryButton(
                     onClick = onTestPrint,
                     enabled = state.connectedPrinter != null && state.connectedPrinter.isPaired,
                     modifier = Modifier
@@ -1367,22 +1362,20 @@ fun CustomQuickItemDialog(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                OutlinedTextField(
+                TraderField(
                     value = nameText,
                     onValueChange = { nameText = it },
                     label = { Text(language.tr("اسم الصنف (اختياري)", "Item Name (Optional)")) },
                     placeholder = { Text(language.tr("مثال: خضار مشكلة / خبز", "e.g. Produce / Bread")) },
                     singleLine = true,
-                    shape = RoundedCornerShape(10.dp),
                     modifier = Modifier.fillMaxWidth().testTag("custom_item_name_input")
                 )
-                SelectAllNumericOutlinedTextField(
+                SelectAllNumericField(
                     value = priceText,
                     onValueChange = { priceText = WesternFormatters.sanitizeWesternDigits(it) },
                     label = { Text(language.tr("السعر بالشيكل (₪)", "Price in Shekels (₪)")) },
                     placeholder = { Text("10.00") },
                     singleLine = true,
-                    shape = RoundedCornerShape(10.dp),
                     textStyle = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                     keyboardOptions = KeyboardOptions(
                         keyboardType = KeyboardType.Decimal,
@@ -1393,7 +1386,7 @@ fun CustomQuickItemDialog(
             }
         },
         confirmButton = {
-            Button(
+            StitchPrimaryButton(
                 onClick = { onConfirm(nameText, priceText) },
                 enabled = (WesternFormatters.sanitizeWesternDigits(priceText).toDoubleOrNull() ?: 0.0) > 0.0,
                 modifier = Modifier.testTag("custom_item_confirm_button")
@@ -1410,19 +1403,19 @@ fun CustomQuickItemDialog(
 }
 
 /**
- * Reusable numeric input field wrapping [OutlinedTextField] with first-focus full-range selection.
+ * Reusable numeric input field wrapping [NumericEditor] with first-focus full-range selection.
  * Selects the full text on first focus (pointer click or keyboard focus) so immediate typing replaces
  * prefilled/default numeric figures cleanly, while preserving normal cursor placement on subsequent
  * taps or key navigation, preserving unchanged values on blur, and tracking external value updates.
  */
 @Composable
-fun SelectAllNumericOutlinedTextField(
+fun SelectAllNumericField(
     value: String,
     onValueChange: (String) -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     readOnly: Boolean = false,
-    textStyle: TextStyle = LocalTextStyle.current,
+    textStyle: TextStyle = MaterialTheme.typography.titleLarge,
     label: @Composable (() -> Unit)? = null,
     placeholder: @Composable (() -> Unit)? = null,
     leadingIcon: @Composable (() -> Unit)? = null,
@@ -1433,8 +1426,6 @@ fun SelectAllNumericOutlinedTextField(
     keyboardActions: KeyboardActions = KeyboardActions.Default,
     singleLine: Boolean = true,
     maxLines: Int = if (singleLine) 1 else Int.MAX_VALUE,
-    shape: Shape = OutlinedTextFieldDefaults.shape,
-    colors: TextFieldColors = OutlinedTextFieldDefaults.colors(),
     interactionSource: MutableInteractionSource = remember { MutableInteractionSource() }
 ) {
     val latestValue by rememberUpdatedState(value)
@@ -1468,7 +1459,7 @@ fun SelectAllNumericOutlinedTextField(
         }
     }
 
-    OutlinedTextField(
+    NumericEditor(
         value = syncedTfv,
         onValueChange = { incoming ->
             val resolved = if (
@@ -1588,8 +1579,6 @@ fun SelectAllNumericOutlinedTextField(
         keyboardActions = keyboardActions,
         singleLine = singleLine,
         maxLines = maxLines,
-        shape = shape,
-        colors = colors,
         interactionSource = interactionSource
     )
 }

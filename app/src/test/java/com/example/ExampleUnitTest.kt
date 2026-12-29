@@ -1585,13 +1585,13 @@ class ExampleUnitTest {
         val darkBgR = com.example.ui.theme.CanvasBackgroundDark.red
         val darkSurfaceR = com.example.ui.theme.CardSurfaceDark.red
         val darkVariantR = com.example.ui.theme.SurfaceVariantDark.red
-        assertTrue("Dark canvas is comfortable slate, not near-black", darkBgR > 0.08f)
+        assertEquals(androidx.compose.ui.graphics.Color(0xFF0B1728), com.example.ui.theme.CanvasBackgroundDark)
         assertTrue("Dark card surface is elevated above dark canvas", darkSurfaceR > darkBgR)
         assertTrue("Dark surfaceVariant is elevated above dark card surface", darkVariantR > darkSurfaceR)
 
-        // 3. Dark debit color is warm vermilion (green > blue), never pastel pink
-        val darkDebit = com.example.ui.theme.DarkFinancialColors.debit
-        assertTrue("Dark debit has warm vermilion balance (green > blue, not pink)", darkDebit.green > darkDebit.blue)
+        // Outstanding balances are neutral, distinct from destructive actions.
+        assertEquals(androidx.compose.ui.graphics.Color(0xFFE7D9FF), com.example.ui.theme.DarkFinancialColors.debit)
+        assertEquals(androidx.compose.ui.graphics.Color(0xFF553589), com.example.ui.theme.LightFinancialColors.debit)
 
         // 4. Theme toggle works across Home, New Sale, Customers, and Financial Reports
         for (screen in listOf(

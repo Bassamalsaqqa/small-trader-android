@@ -1,5 +1,9 @@
 package com.example.ui.screens
 
+import com.example.ui.components.StitchPrimaryButton
+import com.example.ui.theme.TraderTheme
+import androidx.compose.foundation.background
+import com.example.ui.components.TraderField
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
@@ -26,7 +30,7 @@ import com.example.data.mobile.contract.StrictJsonObject
 import com.example.model.*
 import com.example.viewmodel.PaymentFormError
 import com.example.viewmodel.paymentProblem
-import com.example.ui.components.SelectAllNumericOutlinedTextField
+import com.example.ui.components.SelectAllNumericField
 import com.example.ui.components.StitchBidiUtils
 import java.math.BigDecimal
 import java.util.UUID
@@ -169,7 +173,8 @@ private fun PaymentDialog(
                         Modifier.weight(1f, fill = false).verticalScroll(scroll).fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FlowRow(Modifier.fillMaxWidth().background(TraderTheme.palette.overlayTitle, MaterialTheme.shapes.small).padding(12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text("$title $name", style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })
                             Text(reference, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.align(Alignment.CenterVertically))
@@ -222,7 +227,9 @@ private fun PaymentDialog(
                                     collecting -> lang.tr("يبقى عليه بالحساب $value", "They’ll still owe $value")
                                     else -> lang.tr("يبقى علينا بالحساب $value", "We’ll still owe $value")
                                 }
-                                Text(summary, Modifier.testTag(if (collecting) "payment_projected_balance_banner" else "supplier_payment_projected_balance_banner"),
+                                Text(summary, Modifier.fillMaxWidth().background(TraderTheme.palette.balance, MaterialTheme.shapes.small)
+                                    .padding(12.dp).testTag(if (collecting) "payment_projected_balance_banner" else "supplier_payment_projected_balance_banner"),
+                                    color = TraderTheme.palette.onBalance,
                                     style = MaterialTheme.typography.bodyMedium)
                             }
                             if (entry.links.isEmpty()) {
@@ -259,7 +266,7 @@ private fun PaymentDialog(
                                     Text("#$number · ${money(line.amountExact)}", style = MaterialTheme.typography.bodySmall)
                                 }
                             }
-                            OutlinedTextField(
+                            TraderField(
                                 value = entry.note, onValueChange = { update(entry.copy(note = it)) }, enabled = editable,
                                 label = { Text(lang.tr("ملاحظة (اختياري)", "Note (optional)")) },
                                 modifier = Modifier.fillMaxWidth().testTag(if (collecting) "payment_note_input" else "supplier_pay_note_input")
@@ -293,7 +300,7 @@ private fun PaymentActions(
         TextButton(onClick = dismiss, enabled = !busy, modifier = Modifier.heightIn(min = 48.dp)) {
             Text(lang.tr("إلغاء", "Cancel"))
         }
-        Button(onClick = submit, enabled = valid,
+        StitchPrimaryButton(onClick = submit, enabled = valid,
             modifier = Modifier.heightIn(min = 48.dp).testTag("confirm_${tag}_payment_button")) {
             Text(label)
         }
@@ -318,7 +325,7 @@ private fun PaymentField(
     invalid: Boolean,
     edit: (String) -> Unit
 ) {
-    SelectAllNumericOutlinedTextField(
+    SelectAllNumericField(
         value = value,
         onValueChange = { edit(WesternFormatters.decimalEdit(it)) },
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),

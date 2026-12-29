@@ -1,5 +1,9 @@
 package com.example.ui.screens
 
+import com.example.ui.components.TraderFilter
+import com.example.ui.components.StitchPrimaryButton
+import com.example.ui.components.StitchTonalButton
+import com.example.ui.components.TraderField
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -56,14 +60,12 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -98,7 +100,7 @@ import com.example.viewmodel.ReadStatus
 import com.example.model.UserSession
 import com.example.model.WesternFormatters
 import com.example.ui.components.AmountLine
-import com.example.ui.components.SelectAllNumericOutlinedTextField
+import com.example.ui.components.SelectAllNumericField
 import com.example.ui.components.StitchBadge
 import com.example.ui.components.StitchBadgeTone
 import com.example.ui.components.StitchBidiUtils
@@ -409,14 +411,13 @@ fun ExpensesScreen(
                 }
 
                 // Search & Filter Row
-                OutlinedTextField(
+                TraderField(
                     value = searchQuery,
                     onValueChange = { searchQuery = it },
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("expenses_search_input"),
                     singleLine = true,
-                    shape = RoundedCornerShape(10.dp),
                     leadingIcon = {
                         Icon(
                             imageVector = Icons.Default.Search,
@@ -438,6 +439,7 @@ fun ExpensesScreen(
                             }
                         }
                     },
+                    label = { Text(lang.tr("بحث المصروفات", "Find an expense")) },
                     placeholder = {
                         Text(
                             text = lang.tr("ابحث في البيان أو التاريخ...", "Search description or date..."),
@@ -453,7 +455,7 @@ fun ExpensesScreen(
                         .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    FilterChip(
+                    TraderFilter(
                         selected = selectedCategory == null,
                         onClick = { selectedCategory = null },
                         label = {
@@ -469,7 +471,7 @@ fun ExpensesScreen(
                     val categories = if (demo) ExpenseCategory.entries.map { it.label(lang) }
                         else state.expenses.map { it.categoryLabel(lang) }.distinct()
                     categories.forEach { label ->
-                        FilterChip(
+                        TraderFilter(
                             selected = selectedCategory == label,
                             onClick = { selectedCategory = label.takeUnless { it == selectedCategory } },
                             label = { Text(label) },
@@ -543,7 +545,7 @@ fun ExpensesScreen(
                                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
                             )
                             if (searchQuery.isNotBlank() || selectedCategory != null) {
-                                OutlinedButton(
+                                StitchTonalButton(
                                     onClick = {
                                         searchQuery = ""
                                         selectedCategory = null
@@ -694,7 +696,7 @@ private fun ExpenseRecoveryDialog(
             }
         },
         confirmButton = {
-            Button(enabled = !busy, modifier = Modifier.heightIn(min = 48.dp), onClick = {
+            StitchPrimaryButton(enabled = !busy, modifier = Modifier.heightIn(min = 48.dp), onClick = {
                 if (retry == null) onRetry()
                 else onConfirmExpense(retry.description, ExpenseCategory.OTHER, retry.amount, retry.category.id)
             }) {
@@ -785,7 +787,7 @@ fun AddExpenseDialog(
 
                 // Amount Field
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    SelectAllNumericOutlinedTextField(
+                    SelectAllNumericField(
                         value = amountText,
                         onValueChange = {
                             amountText = WesternFormatters.decimalEdit(it)
@@ -795,7 +797,6 @@ fun AddExpenseDialog(
                         placeholder = { Text("0.00") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
-                        shape = RoundedCornerShape(10.dp),
                         textStyle = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -811,7 +812,7 @@ fun AddExpenseDialog(
                     ) {
                         quickPresets.forEach { preset ->
                             val isSelected = parsedAmount.compareTo(preset.toBigDecimal()) == 0
-                            FilterChip(
+                            TraderFilter(
                                 selected = isSelected,
                                 onClick = {
                                     amountText = preset.toString()
@@ -825,7 +826,7 @@ fun AddExpenseDialog(
                 }
 
                 // Description Field
-                OutlinedTextField(
+                TraderField(
                     value = titleText,
                     onValueChange = {
                         titleText = it
@@ -841,7 +842,6 @@ fun AddExpenseDialog(
                         )
                     },
                     singleLine = true,
-                    shape = RoundedCornerShape(10.dp),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("expense_title_input")
@@ -863,7 +863,7 @@ fun AddExpenseDialog(
                     ) {
                         if (state.serverExpenseCategories.isNotEmpty()) {
                             state.serverExpenseCategories.forEach { serverCat ->
-                                FilterChip(
+                                TraderFilter(
                                     selected = selectedServerCategoryId == serverCat.id,
                                     onClick = {
                                         selectedServerCategoryId = serverCat.id
@@ -886,7 +886,7 @@ fun AddExpenseDialog(
                             }
                         } else {
                             ExpenseCategory.entries.forEach { cat ->
-                                FilterChip(
+                                TraderFilter(
                                     selected = selectedCategory == cat,
                                     onClick = { selectedCategory = cat },
                                     leadingIcon = {
@@ -1130,7 +1130,7 @@ fun ShiftCloseDialog(
                             )
                         }
                         if (isDemo) {
-                            OutlinedButton(
+                            StitchTonalButton(
                                 onClick = {
                                     val bookCashStr = WesternFormatters.formatNumber(state.expectedBookCashIls).removeSuffix(".00")
                                     localInput = bookCashStr
@@ -1171,7 +1171,7 @@ fun ShiftCloseDialog(
                     }
                 } else {
                     // Counted Cash Input Field
-                    SelectAllNumericOutlinedTextField(
+                    SelectAllNumericField(
                         value = localInput,
                         onValueChange = { raw ->
                             val sanitized = WesternFormatters.decimalEdit(raw)
@@ -1192,14 +1192,14 @@ fun ShiftCloseDialog(
                         singleLine = true,
                         enabled = !isReadOnly,
                         isError = localValidationError != null || serverError != null,
-                        shape = RoundedCornerShape(10.dp),
+
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("shift_close_counted_cash_input")
                     )
 
                     // Notes Input Field
-                    OutlinedTextField(
+                    TraderField(
                         value = localNotes,
                         onValueChange = {
                             localNotes = it
@@ -1209,7 +1209,7 @@ fun ShiftCloseDialog(
                         placeholder = { Text(lang.tr("أي ملاحظات بخصوص الجرد أو الفروقات...", "Notes on count or variance...")) },
                         maxLines = 3,
                         enabled = !isReadOnly,
-                        shape = RoundedCornerShape(10.dp),
+
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("shift_close_notes_input")
@@ -1396,7 +1396,7 @@ internal fun DemoReports(
                         Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             listOf(250.0, 350.0, 500.0).forEach { floatAmt ->
                                 val isSel = abs(state.startingDrawerCashIls - floatAmt) < 0.01
-                                FilterChip(
+                                TraderFilter(
                                     selected = isSel,
                                     onClick = { onUpdateOpeningCash(floatAmt) },
                                     label = { Text(StitchBidiUtils.formatIls(floatAmt)) },
@@ -1414,7 +1414,7 @@ internal fun DemoReports(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        SelectAllNumericOutlinedTextField(
+                        SelectAllNumericField(
                             value = state.countedPhysicalCashText,
                             onValueChange = onUpdateCountedCashText,
                             label = {
@@ -1428,12 +1428,11 @@ internal fun DemoReports(
                             placeholder = { Text(WesternFormatters.formatNumber(state.expectedBookCashIls)) },
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             singleLine = true,
-                            shape = RoundedCornerShape(10.dp),
                             modifier = Modifier
                                 .weight(1f)
                                 .testTag("shift_counted_cash_input")
                         )
-                        OutlinedButton(
+                        StitchTonalButton(
                             onClick = {
                                 onUpdateCountedCashText(
                                     WesternFormatters.formatNumber(state.expectedBookCashIls).removeSuffix(".00")
@@ -1459,7 +1458,7 @@ internal fun DemoReports(
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         listOf(20, 50, 100, 200).forEach { bill ->
-                            FilterChip(
+                            TraderFilter(
                                 selected = false,
                                 onClick = {
                                     val current = state.countedPhysicalCashIls ?: 0.0
@@ -1565,7 +1564,7 @@ internal fun DemoReports(
                             )
                         }
                         Spacer(modifier = Modifier.width(8.dp))
-                        OutlinedButton(
+                        StitchTonalButton(
                             onClick = { onToggleShiftClose(!state.isShiftClosedPreview) },
                             shape = RoundedCornerShape(10.dp),
                             modifier = Modifier
@@ -1715,7 +1714,7 @@ fun UserProfileScreen(
                     if (expanded) {
                         Column(Modifier.testTag("demo_role_switcher_card")) {
                             state.availableUsers.filter { it.isDemoSession }.forEach { user ->
-                                FilterChip(
+                                TraderFilter(
                                     selected = session.id == user.id,
                                     onClick = { onSwitchUser(user) },
                                     label = { Text("${user.name} (${user.role.label(lang)})") },
@@ -1752,7 +1751,7 @@ private fun ProfileSignOut(state: TraderUiState, onSignOut: () -> Unit) {
     var confirming by remember(state.currentSession) { mutableStateOf(false) }
     val label = lang.tr("تسجيل الخروج", "Sign out")
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        OutlinedButton(
+        StitchTonalButton(
             onClick = { confirming = true },
             enabled = !busy,
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("profile_sign_out")
@@ -1820,7 +1819,7 @@ private fun ProfileSignOut(state: TraderUiState, onSignOut: () -> Unit) {
                 }
             },
             confirmButton = {
-                Button(
+                StitchPrimaryButton(
                     onClick = {
                         if (confirming && !busy) {
                             confirming = false

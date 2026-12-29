@@ -1,10 +1,17 @@
 package com.example.ui.screens
 
+import com.example.ui.components.TraderFilter
+import com.example.ui.components.StitchPrimaryButton
+import com.example.ui.components.StitchTonalButton
+import com.example.ui.components.TraderField
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import com.example.ui.theme.TraderTheme
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Clear
@@ -41,7 +48,11 @@ internal class InvoiceHistoryControls {
     var query by mutableStateOf("")
     var filter by mutableStateOf(InvoiceFilter.ALL)
     val scroll = LazyListState()
+    // Store an identity, never a customer name or a copy of the document.
+    var openedId: String? = null
+    var openedIndex = 0
     fun select(value: InvoiceFilter, text: String = query) {
+        openedId = null
         filter = value
         query = text
         scroll.requestScrollToItem(0)
@@ -94,6 +105,23 @@ internal fun InvoicesHistoryScreen(
         records.asSequence().filter { it.posted(demo) }.groupingBy { it.filterGroup() }.eachCount()
     }
     val more = state.liveInvoicesHasMore
+    val returnFocus = remember(controls) { FocusRequester() }
+    val restore = remember(controls, allowed, status, filtered) {
+        if (!allowed || status != ReadStatus.READY) null else controls.openedId?.let { id ->
+            filtered.indexOfFirst { it.id == id }.takeIf { it >= 0 }
+                ?: controls.openedIndex.coerceAtMost(filtered.lastIndex)
+        }
+    }
+    LaunchedEffect(restore) {
+        if (restore != null) {
+            // Header, search, then keyed documents. Leave the old scroll offset intact if possible.
+            val target = if (restore < 0) 1 else restore + 2
+            if (controls.scroll.layoutInfo.visibleItemsInfo.none { it.index == target }) {
+                controls.scroll.scrollToItem(target)
+            }
+            controls.openedId = null
+        }
+    }
     LazyColumn(
         modifier = Modifier.fillMaxSize().testTag("invoices_history_screen"),
         state = controls.scroll,
@@ -105,7 +133,7 @@ internal fun InvoicesHistoryScreen(
                 Text(lang.tr("فواتير البيع", "Sales invoices"), style = MaterialTheme.typography.titleLarge,
                     modifier = Modifier.weight(1f), fontWeight = FontWeight.Bold)
                 if (MerchantAction.SALE.allowed(session)) {
-                    Button(onClick = onStartNewSale, modifier = Modifier.heightIn(min = 48.dp)) {
+                    StitchPrimaryButton(onClick = onStartNewSale, modifier = Modifier.heightIn(min = 48.dp)) {
                         Text(lang.tr("بيع جديد", "New sale"))
                     }
                 }
@@ -124,7 +152,7 @@ internal fun InvoicesHistoryScreen(
             ReadStatus.FAILED -> {
                 item {
                     Text(lang.tr("تعذّر تحميل الفواتير.", "Couldn’t load invoices."))
-                    OutlinedButton(onClick = onRetry, modifier = Modifier.heightIn(min = 48.dp).testTag("invoice_history_retry")) {
+                    StitchTonalButton(onClick = onRetry, modifier = Modifier.heightIn(min = 48.dp).testTag("invoice_history_retry")) {
                         Text(lang.tr("أعد المحاولة", "Try again"))
                     }
                 }
@@ -133,10 +161,12 @@ internal fun InvoicesHistoryScreen(
             ReadStatus.READY -> Unit
         }
         item("search") {
-            OutlinedTextField(
+            if (restore == -1) LaunchedEffect(Unit) { returnFocus.requestFocus() }
+            TraderField(
                 value = controls.query,
                 onValueChange = { controls.select(controls.filter, it) },
-                modifier = Modifier.fillMaxWidth().testTag("invoice_search_input"),
+                modifier = Modifier.fillMaxWidth().then(if (restore == -1) Modifier.focusRequester(returnFocus) else Modifier)
+                    .testTag("invoice_search_input"),
                 label = { Text(lang.tr("رقم الفاتورة أو الزبون", "Invoice or customer")) },
                 leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                 trailingIcon = if (controls.query.isNotEmpty()) ({
@@ -150,7 +180,7 @@ internal fun InvoicesHistoryScreen(
                 for (filter in InvoiceFilter.entries) {
                     val count = if (filter == InvoiceFilter.ALL) records.size else counts[filter] ?: 0
                     if (count == 0 && filter != controls.filter && filter != InvoiceFilter.ALL) continue
-                    FilterChip(
+                    TraderFilter(
                         selected = controls.filter == filter,
                         onClick = { controls.select(filter) },
                         label = { Text(lang.tr(filter.ar, filter.en) + " (\u2066$count\u2069)") },
@@ -172,13 +202,19 @@ internal fun InvoicesHistoryScreen(
                 Text(lang.tr("عرض الكل", "Show all"))
             }
         }
-        items(filtered, key = { "invoice-${it.id}" }) { invoice ->
-            RecentInvoiceRow(invoice, lang, onClick = { onOpenInvoice(invoice) }, demo = demo)
-            HorizontalDivider()
+        itemsIndexed(filtered, key = { _, row -> "invoice-${row.id}" }) { index, invoice ->
+            val returning = index == restore
+            if (returning) LaunchedEffect(Unit) { returnFocus.requestFocus() }
+            RecentInvoiceRow(invoice, lang, onClick = {
+                controls.openedId = invoice.id
+                controls.openedIndex = index
+                onOpenInvoice(invoice)
+            }, demo = demo, alternate = index % 2 == 1,
+                modifier = if (returning) Modifier.focusRequester(returnFocus) else Modifier)
         }
         if (more) item("next") {
             if (state.invoicePageFailed) Text(lang.tr("تعذّر تحميل بقية الفواتير.", "Couldn’t load more invoices."))
-            OutlinedButton(
+            StitchTonalButton(
                 onClick = onLoadMore, enabled = !state.isLiveInvoicesLoading,
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("invoice_history_load_more_button")
             ) {
@@ -199,7 +235,8 @@ private fun PostedTotals(invoices: List<InvoiceRecord>, lang: AppLanguage) {
     }
     val totals = remember(invoices) { InvoiceViewTotals(invoices) }
     fun money(value: BigDecimal) = WesternFormatters.formatReceiptMoneyBidi(value, currency, lang)
-    Column(Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite }.padding(vertical = 4.dp),
+    Surface(Modifier.fillMaxWidth(), color = TraderTheme.palette.tray, shape = MaterialTheme.shapes.medium) {
+    Column(Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite }.padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Text(lang.tr("إجمالي الفواتير المرحّلة المعروضة", "Posted invoices in view"), style = MaterialTheme.typography.bodyMedium)
         Text(money(totals.gross), modifier = Modifier.testTag("invoice_history_posted_total"),
@@ -207,6 +244,7 @@ private fun PostedTotals(invoices: List<InvoiceRecord>, lang: AppLanguage) {
         AmountLine(lang.tr("المسدّد:", "Paid in View:"), money(totals.paid))
         totals.due.takeIf { it.signum() > 0 }?.let { AmountLine(lang.tr("المتبقي:", "Unpaid in View:"), money(it)) }
         totals.returned?.takeIf { it.signum() > 0 }?.let { AmountLine(lang.tr("المرتجع:", "Returned in View:"), money(it)) }
+    }
     }
 }
 

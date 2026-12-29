@@ -1,5 +1,7 @@
 package com.example.ui
 
+import com.example.ui.components.StitchPrimaryButton
+import com.example.ui.components.StitchTonalButton
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -110,7 +112,7 @@ internal fun OfflinePilotControls(repository: ProductionTraderRepository, viewMo
                 }
                 if (queue?.canSync == true && !state.isPaymentUnverifiedHold) item {
                     if (connected) {
-                        Button(
+                        StitchPrimaryButton(
                             onClick = viewModel::syncOfflineSales,
                             enabled = !busy,
                             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("offline_sync")
@@ -131,11 +133,11 @@ internal fun OfflinePilotControls(repository: ProductionTraderRepository, viewMo
                 }
                 if (lease != null) item { LeaseExpiry(lease, lang) }
                 if (configured && queue?.count == 0 && !state.isPaymentUnverifiedHold) item {
-                    OutlinedButton(
+                    StitchTonalButton(
                         enabled = connected && !busy,
                         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("offline_prepare"),
                         onClick = {
-                            if (preparing) return@OutlinedButton
+                            if (preparing) return@StitchTonalButton
                             viewModel.clearOfflineSyncMessage()
                             preparing = true
                             setupFailed = false

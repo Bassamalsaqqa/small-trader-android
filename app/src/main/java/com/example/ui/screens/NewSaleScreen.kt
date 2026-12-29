@@ -1,5 +1,8 @@
 package com.example.ui.screens
 
+import com.example.ui.components.StitchPrimaryButton
+import com.example.ui.components.StitchTonalButton
+import com.example.ui.components.TraderField
 import java.math.BigDecimal
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.animation.AnimatedVisibility
@@ -11,8 +14,6 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -38,7 +39,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -57,13 +57,11 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Storefront
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -78,7 +76,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -404,8 +401,6 @@ private fun PosSearchAndCategoryHeader(
         focusManager.clearFocus()
     }
 
-    val searchInteractionSource = remember { MutableInteractionSource() }
-    val isSearchFocused by searchInteractionSource.collectIsFocusedAsState()
     val hasActiveQuery = state.searchQuery.isNotEmpty()
     val visibleCategories = state.visibleProductCategories
     val effectiveSelectedCategory = state.effectiveSelectedCategory
@@ -474,151 +469,62 @@ private fun PosSearchAndCategoryHeader(
                 )
             }
 
-            // Unified Search & Barcode Capsule (48dp height, 10dp radius per DESIGN_LOCK)
-            val searchContainerColor = if (isSearchFocused || hasActiveQuery) {
-                MaterialTheme.colorScheme.surfaceVariant
-            } else {
-                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
-            }
-            val searchBorderColor = when {
-                isSearchFocused -> MaterialTheme.colorScheme.primary
-                hasActiveQuery -> MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)
-                else -> MaterialTheme.colorScheme.outlineVariant
-            }
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 48.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(searchContainerColor)
-                    .border(
-                        width = if (isSearchFocused) 1.5.dp else 1.dp,
-                        color = searchBorderColor,
-                        shape = RoundedCornerShape(10.dp)
-                    ),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Spacer(modifier = Modifier.width(12.dp))
-                Icon(
-                    imageVector = Icons.Default.Search,
-                    contentDescription = null,
-                    tint = if (isSearchFocused || hasActiveQuery) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    },
-                    modifier = Modifier.size(20.dp)
-                )
-                Spacer(modifier = Modifier.width(8.dp))
-
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(vertical = 6.dp),
-                    contentAlignment = Alignment.CenterStart
-                ) {
-                    if (state.searchQuery.isEmpty()) {
-                        Text(
-                            text = lang.tr(
-                                "اسم الصنف أو الباركود",
-                                "Product or barcode"
-                            ),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+            TraderField(
+                value = state.searchQuery,
+                onValueChange = onSearchQueryChange,
+                label = { Text(lang.tr("اسم الصنف أو الباركود", "Product or barcode")) },
+                leadingIcon = { Icon(Icons.Default.Search, null, Modifier.size(20.dp)) },
+                trailingIcon = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (isSearching) CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp).testTag("product_search_progress"),
+                            strokeWidth = 2.dp, color = androidx.compose.material3.LocalContentColor.current
                         )
+                        if (hasActiveQuery) IconButton(
+                            onClick = { onSearchQueryChange("") },
+                            modifier = Modifier.size(48.dp).testTag("clear_search_button")
+                        ) {
+                            Icon(Icons.Default.Clear, lang.tr("مسح البحث", "Clear search"), Modifier.size(20.dp))
+                        }
+                        IconButton(onClick = onOpenScanner,
+                            modifier = Modifier.size(48.dp).testTag("sale_scan_barcode_button")) {
+                            Icon(Icons.Default.QrCodeScanner, lang.tr("إدخال باركود", "Enter barcode"), Modifier.size(22.dp))
+                        }
                     }
-                    BasicTextField(
-                        value = state.searchQuery,
-                        onValueChange = onSearchQueryChange,
-                        singleLine = true,
-                        textStyle = MaterialTheme.typography.bodyLarge.copy(
-                            fontWeight = FontWeight.Medium,
-                            color = MaterialTheme.colorScheme.onSurface
-                        ),
-                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                        interactionSource = searchInteractionSource,
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                        keyboardActions = KeyboardActions(onSearch = { submitSearch() }),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .onFocusChanged { if (!it.isFocused) pendingEnter = null }
-                            .onPreviewKeyEvent { event ->
-                                if (event.key != Key.Enter && event.key != Key.NumPadEnter) {
-                                    return@onPreviewKeyEvent false
-                                }
-                                if (pendingEnter != event.key && !event.nativeKeyEvent.hasNoModifiers()) {
-                                    return@onPreviewKeyEvent false
-                                }
-                                // Keep focus through key-down and repeats so release cannot
-                                // activate a shell control after Search clears focus.
-                                when (event.type) {
-                                    KeyEventType.KeyDown -> {
-                                        if (event.nativeKeyEvent.repeatCount == 0) pendingEnter = event.key
-                                    }
-                                    KeyEventType.KeyUp -> {
-                                        if (pendingEnter == event.key) {
-                                            pendingEnter = null
-                                            if (!event.nativeKeyEvent.isCanceled) submitSearch()
-                                        }
-                                    }
-                                    else -> return@onPreviewKeyEvent false
-                                }
-                                true
+                },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { submitSearch() }),
+                modifier = Modifier.fillMaxWidth()
+                    .onFocusChanged { if (!it.isFocused) pendingEnter = null }
+                    .onPreviewKeyEvent { event ->
+                        if (event.key != Key.Enter && event.key != Key.NumPadEnter) {
+                            return@onPreviewKeyEvent false
+                        }
+                        if (pendingEnter != event.key && !event.nativeKeyEvent.hasNoModifiers()) {
+                            return@onPreviewKeyEvent false
+                        }
+                        // Keep focus through key-down and repeats so release cannot
+                        // activate a shell control after Search clears focus.
+                        when (event.type) {
+                            KeyEventType.KeyDown -> {
+                                if (event.nativeKeyEvent.repeatCount == 0) pendingEnter = event.key
                             }
-                            .semantics {
-                                contentDescription = lang.tr("البحث عن الأصناف بالاسم أو الباركود", "Search products by name or barcode")
+                            KeyEventType.KeyUp -> {
+                                if (pendingEnter == event.key) {
+                                    pendingEnter = null
+                                    if (!event.nativeKeyEvent.isCanceled) submitSearch()
+                                }
                             }
-                            .testTag("product_search_input")
-                    )
-                }
-
-                if (isSearching) {
-                    CircularProgressIndicator(
-                        modifier = Modifier
-                            .padding(horizontal = 6.dp)
-                            .size(18.dp)
-                            .testTag("product_search_progress"),
-                        strokeWidth = 2.dp,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
-
-                if (hasActiveQuery) {
-                    IconButton(
-                        onClick = { onSearchQueryChange("") },
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("clear_search_button")
-                    ) {
-                        Icon(Icons.Default.Clear, contentDescription = lang.tr("مسح البحث", "Clear search"),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(20.dp))
+                            else -> return@onPreviewKeyEvent false
+                        }
+                        true
                     }
-                }
-
-                // Subtle vertical divider separating text input from barcode scanner trigger
-                Box(
-                    modifier = Modifier
-                        .width(1.dp)
-                        .height(24.dp)
-                        .background(MaterialTheme.colorScheme.outlineVariant)
-                )
-
-                // 48dp tactile barcode entry button
-                IconButton(
-                    onClick = onOpenScanner,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .testTag("sale_scan_barcode_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.QrCodeScanner,
-                        contentDescription = lang.tr("إدخال باركود", "Enter barcode"),
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
-            }
+                    .semantics {
+                        contentDescription = lang.tr("البحث عن الأصناف بالاسم أو الباركود", "Search products by name or barcode")
+                    }
+                    .testTag("product_search_input")
+            )
 
             // Category Filter Pills & Custom Item Trigger (ST-06 horizontal scroll)
             LazyRow(
@@ -819,7 +725,7 @@ private fun ZeroResultCatalogState(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 if (selectedCategory != ProductCategory.ALL && allCategoriesMatchCount > 0) {
-                    Button(
+                    StitchPrimaryButton(
                         onClick = onShowAllCategories,
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier
@@ -836,7 +742,7 @@ private fun ZeroResultCatalogState(
                 }
 
                 if (searchQuery.isNotEmpty() || selectedCategory != ProductCategory.ALL) {
-                    OutlinedButton(
+                    StitchTonalButton(
                         onClick = onClearSearch,
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier
@@ -847,7 +753,7 @@ private fun ZeroResultCatalogState(
                     }
                 }
 
-                if (canAdd) FilledTonalButton(
+                if (canAdd) StitchTonalButton(
                     onClick = onOpenCustomItem,
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier
@@ -1553,7 +1459,8 @@ private fun BasketStickyBottomSheet(
             }
 
             // Primary Checkout Dock Container (ST-07)
-            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            BoxWithConstraints(modifier = Modifier.fillMaxWidth()
+                .background(TraderTheme.palette.nav, RoundedCornerShape(16.dp)).padding(12.dp)) {
                 val fontScale = LocalDensity.current.fontScale
                 val isCompactOrLargeFont = maxWidth < 380.dp || fontScale > 1.15f
 
@@ -1584,10 +1491,10 @@ private fun BasketStickyBottomSheet(
                             ) {
                                 Surface(
                                     shape = RoundedCornerShape(10.dp),
-                                    color = MaterialTheme.colorScheme.primaryContainer,
+                                    color = TraderTheme.palette.navHover,
                                     modifier = Modifier
                                         .defaultMinSize(minWidth = 36.dp, minHeight = 36.dp)
-                                        .height(36.dp)
+                                        .heightIn(min = 36.dp)
                                 ) {
                                     Box(
                                         contentAlignment = Alignment.Center,
@@ -1596,9 +1503,8 @@ private fun BasketStickyBottomSheet(
                                         Text(
                                             text = badge,
                                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                            color = MaterialTheme.colorScheme.primary,
-                                            maxLines = 1,
-                                            softWrap = false
+                                            color = TraderTheme.palette.onTotal,
+                                            softWrap = true
                                         )
                                     }
                                 }
@@ -1617,7 +1523,7 @@ private fun BasketStickyBottomSheet(
                                             text = dockLabel,
                                             modifier = Modifier.weight(1f, fill = false),
                                             style = MaterialTheme.typography.labelSmall,
-                                            color = if (hasDiscount) financial.income else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            color = if (hasDiscount) TraderTheme.palette.brandMark else TraderTheme.palette.totalCaption,
                                             maxLines = 3,
                                             overflow = TextOverflow.Ellipsis
                                         )
@@ -1625,7 +1531,7 @@ private fun BasketStickyBottomSheet(
                                             imageVector = if (isExpanded) Icons.Default.KeyboardArrowDown else Icons.Default.KeyboardArrowUp,
                                             contentDescription = lang.tr("عرض أو إخفاء السلة", "Toggle basket details"),
                                             modifier = Modifier.size(16.dp),
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                            tint = TraderTheme.palette.totalCaption
                                         )
                                     }
 
@@ -1635,9 +1541,7 @@ private fun BasketStickyBottomSheet(
                                             fontWeight = FontWeight.Bold,
                                             textDirection = TextDirection.Ltr
                                         ),
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1,
-                                        softWrap = false,
+                                        color = TraderTheme.palette.onTotal,
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .testTag("basket_subtotal_text")
@@ -1657,14 +1561,14 @@ private fun BasketStickyBottomSheet(
                                 Icon(
                                     imageVector = Icons.AutoMirrored.Filled.ReceiptLong,
                                     contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    tint = TraderTheme.palette.totalCaption,
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Spacer(modifier = Modifier.width(4.dp))
                                 Text(
                                     text = lang.tr("خيارات", "Options"),
                                     style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    color = TraderTheme.palette.totalCaption,
                                     maxLines = 1,
                                     softWrap = false
                                 )
@@ -1677,8 +1581,8 @@ private fun BasketStickyBottomSheet(
                             shape = RoundedCornerShape(10.dp),
                             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.primary,
-                                contentColor = MaterialTheme.colorScheme.onPrimary
+                                containerColor = TraderTheme.palette.phoneAction,
+                                contentColor = TraderTheme.palette.onPhoneAction
                             ),
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1722,7 +1626,7 @@ private fun BasketStickyBottomSheet(
                         ) {
                             Surface(
                                 shape = RoundedCornerShape(10.dp),
-                                color = MaterialTheme.colorScheme.primaryContainer,
+                                color = TraderTheme.palette.navHover,
                                 modifier = Modifier
                                     .defaultMinSize(minWidth = 40.dp, minHeight = 40.dp)
                                     .height(40.dp)
@@ -1734,7 +1638,7 @@ private fun BasketStickyBottomSheet(
                                     Text(
                                         text = badge,
                                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                        color = MaterialTheme.colorScheme.primary,
+                                        color = TraderTheme.palette.onTotal,
                                         maxLines = 1,
                                         softWrap = false
                                     )
@@ -1753,7 +1657,7 @@ private fun BasketStickyBottomSheet(
                                     Text(
                                         text = dockLabel,
                                         style = MaterialTheme.typography.labelMedium,
-                                        color = if (hasDiscount) financial.income else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        color = if (hasDiscount) TraderTheme.palette.brandMark else TraderTheme.palette.totalCaption,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
@@ -1761,7 +1665,7 @@ private fun BasketStickyBottomSheet(
                                         imageVector = if (isExpanded) Icons.Default.KeyboardArrowDown else Icons.Default.KeyboardArrowUp,
                                         contentDescription = lang.tr("عرض أو إخفاء السلة", "Toggle basket details"),
                                         modifier = Modifier.size(16.dp),
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                        tint = TraderTheme.palette.totalCaption
                                     )
                                 }
                                 Text(
@@ -1770,9 +1674,7 @@ private fun BasketStickyBottomSheet(
                                         fontWeight = FontWeight.Bold,
                                         textDirection = TextDirection.Ltr
                                     ),
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                    softWrap = false,
+                                    color = TraderTheme.palette.onTotal,
                                     modifier = Modifier.testTag("basket_subtotal_text")
                                 )
                             }
@@ -1793,14 +1695,14 @@ private fun BasketStickyBottomSheet(
                                 Icon(
                                     imageVector = Icons.AutoMirrored.Filled.ReceiptLong,
                                     contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    tint = TraderTheme.palette.totalCaption,
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Spacer(modifier = Modifier.width(4.dp))
                                 Text(
                                     text = lang.tr("خيارات", "Options"),
                                     style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    color = TraderTheme.palette.totalCaption,
                                     maxLines = 1,
                                     softWrap = false
                                 )
@@ -1811,8 +1713,8 @@ private fun BasketStickyBottomSheet(
                                 shape = RoundedCornerShape(10.dp),
                                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
                                 colors = ButtonDefaults.buttonColors(
-                                    containerColor = MaterialTheme.colorScheme.primary,
-                                    contentColor = MaterialTheme.colorScheme.onPrimary
+                                    containerColor = TraderTheme.palette.phoneAction,
+                                    contentColor = TraderTheme.palette.onPhoneAction
                                 ),
                                 modifier = Modifier
                                     .heightIn(min = 48.dp)
@@ -2122,7 +2024,7 @@ private fun WidePersistentCartPane(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            OutlinedButton(
+            StitchTonalButton(
                 onClick = onOpenSaleOptions,
                 shape = RoundedCornerShape(10.dp),
                 enabled = hasItems,

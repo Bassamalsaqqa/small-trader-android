@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import com.example.ui.components.StitchPrimaryButton
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
@@ -72,7 +73,7 @@ internal fun BillDialog(
                                 Text(lang.tr("جارٍ تحميل تفاصيل الفاتورة…", "Loading bill details…"))
                             } else {
                                 Text(lang.tr("تعذر تحميل تفاصيل الفاتورة.", "Could not load bill details."))
-                                Button(onClick = { retry++ }) {
+                                StitchPrimaryButton(onClick = { retry++ }) {
                                     Text(lang.tr("إعادة المحاولة", "Retry"))
                                 }
                             }

@@ -5,134 +5,117 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 
-/**
- * Stitch Design System Canonical Color Scheme for Small Trader (التاجر الصغير).
- *
- * Grounded in Stitch Project 15641450350510420845 and DESIGN_LOCK.md:
- * 1. Primary Brand: Vibrant Retail Blue (#255FD6), pressed state (#1F52BD), pale container (#EEF4FF).
- * 2. Canvas Background: Cool, crisp ground (#F7F9FC).
- * 3. Elevated Cards & Sheets: Pure White (#FFFFFF) with subtle outline (#E4E9F1).
- * 4. Secondary Wells & Input BG: Soft surface (#F5F7FB).
- * 5. High-Contrast Text: Primary ink (#172033), Secondary slate (#475467), Muted hint (#526174).
- * 6. Financial Semantics:
- *    - Success (Paid): #137A46, Container #E8F5E9
- *    - Warning (Partial / Low Stock): #A15C00, Container #FFF5DF
- *    - Danger / Debt (Receivables / Removal): #B42318, Container #FFF0EE
- * 7. Accessible Dark Theme: High contrast #7EB3F7 with #0B2545 text (no white on 7EB3F7),
- *    graded slate surfaces (#161B22 -> #1E2530 -> #283140).
- */
+internal object InkJade {
+    val fieldRadius = 12.dp
+    val panelRadius = 16.dp
+    val dialogRadius = 18.dp
+    val touchMin = 48.dp
+    val body = 16.sp
+    val label = 15.sp
+    val section = 19.sp
+    val title = 24.sp
+    val total = 32.sp
 
-// ============================================================================
-// 1. LIGHT THEME PALETTE — Canonical Stitch Brand
-// ============================================================================
+    @Immutable
+    class Palette(val dark: Boolean) {
+        val nav = if (dark) Color(0xFF09192D) else Color(0xFF102440)
+        val navHover = if (dark) Color(0xFF193556) else Color(0xFF203B5D)
+        val navText = Color(0xFFE0EBFA)
+        val navHeading = Color(0xFFADBFDB)
+        val navSelected = Color(0xFF2558D8)
+        val navIcon = Color(0xFFBCD2EB)
+        val brandMark = if (dark) Color(0xFF63E1C7) else Color(0xFF64E0C2)
+        val canvas = if (dark) Color(0xFF0B1728) else Color(0xFFE3EBF4)
+        val paper = if (dark) Color(0xFF14263C) else Color(0xFFFFFFFF)
+        val tray = if (dark) Color(0xFF1D344F) else Color(0xFFEDF3FA)
+        val band = if (dark) Color(0xFF233F5E) else Color(0xFFD9E5F3)
+        val balanceHeader = if (dark) Color(0xFF233F5E) else Color(0xFFD4E2F1)
+        val field = if (dark) Color(0xFF304B6A) else Color(0xFFE4EDF8)
+        val divider = if (dark) Color(0xFF334C68) else Color(0xFFDBE4EF)
+        val ink = if (dark) Color(0xFFF4F8FF) else Color(0xFF112543)
+        val secondary = if (dark) Color(0xFFC1D2E8) else Color(0xFF455C76)
+        val placeholder = if (dark) Color(0xFFD5E4F7) else Color(0xFF445D79)
+        val primary = if (dark) Color(0xFFA6C6FF) else Color(0xFF194FC9)
+        val primaryPressed = if (dark) Color(0xFFC0D6FF) else Color(0xFF113DA3)
+        val onPrimary = if (dark) Color(0xFF0B2449) else Color(0xFFFFFFFF)
+        val selection = if (dark) Color(0xFF224878) else Color(0xFFD9E7FF)
+        val onSelection = if (dark) Color(0xFFE4F0FF) else Color(0xFF153E8C)
+        val focus = if (dark) Color(0xFFA6C6FF) else Color(0xFF194FC9)
+        val focusInverse = Color(0xFFFFBD48)
+        val sales = if (dark) Color(0xFF07594F) else Color(0xFF00645B)
+        val salesEdge = if (dark) Color(0xFF00645B) else Color(0xFF087E74)
+        val onSales = Color(0xFFFFFFFF)
+        val purchases = if (dark) Color(0xFF193F76) else Color(0xFFCFDEFC)
+        val onPurchases = if (dark) Color(0xFFDAE8FF) else Color(0xFF113474)
+        val receivable = if (dark) Color(0xFF513815) else Color(0xFFFFE3AD)
+        val onReceivable = if (dark) Color(0xFFFFE9C4) else Color(0xFF603600)
+        val paid = if (dark) Color(0xFF103F37) else Color(0xFFD2F3E5)
+        val onPaid = if (dark) Color(0xFF93E8C7) else Color(0xFF075E43)
+        val partial = if (dark) Color(0xFF563A15) else Color(0xFFFFEBC5)
+        val onPartial = if (dark) Color(0xFFFFE0A1) else Color(0xFF774200)
+        val unpaid = if (dark) Color(0xFF382754) else Color(0xFFEAE5FB)
+        val onUnpaid = if (dark) Color(0xFFE7D9FF) else Color(0xFF553589)
+        val destructive = if (dark) Color(0xFF992338) else Color(0xFFA12532)
+        val disabled = if (dark) Color(0xFF293D57) else Color(0xFFDDE5EF)
+        val onDisabled = if (dark) Color(0xFFB8CAE0) else Color(0xFF4A6079)
+        val fieldHover = if (dark) Color(0xFF37577B) else Color(0xFFD5E4F7)
+        val fieldInk = if (dark) Color(0xFFF4F8FF) else Color(0xFF112543)
+        val fieldIcon = if (dark) Color(0xFFE1EFFF) else Color(0xFF365576)
+        val fieldFocus = if (dark) Color(0xFFC4E6FF) else Color(0xFF153F70)
+        val onFieldFocus = if (dark) Color(0xFF102440) else Color(0xFFFFFFFF)
+        val fieldFocusHint = if (dark) Color(0xFF304761) else Color(0xFFDBE9FA)
+        val fieldFocusIcon = if (dark) Color(0xFF193556) else Color(0xFFDBEEFF)
+        val caret = if (dark) Color(0xFF153F70) else Color(0xFFFFDD87)
+        val textSelection = if (dark) Color(0xFF153F70) else Color(0xFFFFDC86)
+        val onTextSelection = if (dark) Color(0xFFFFFFFF) else Color(0xFF102440)
+        val fieldDisabled = if (dark) Color(0xFF23354A) else Color(0xFFEEF1F6)
+        val onFieldDisabled = if (dark) Color(0xFFAEC3DD) else Color(0xFF526781)
+        val error = if (dark) Color(0xFF562633) else Color(0xFFFFE0E3)
+        val onError = if (dark) Color(0xFFFFD5D8) else Color(0xFFA12532)
+        val rowAlt = if (dark) Color(0xFF192F4A) else Color(0xFFF3F7FB)
+        val rowOver = if (dark) Color(0xFF20416A) else Color(0xFFE1EDFC)
+        val rowHeader = if (dark) Color(0xFF223B5C) else Color(0xFFDCE7F3)
+        val onRowHeader = if (dark) Color(0xFFD6E7FF) else Color(0xFF314C6D)
+        val overlayTitle = if (dark) Color(0xFF223B5C) else Color(0xFFE6EEF8)
+        val total = if (dark) Color(0xFF0D2037) else Color(0xFF102E50)
+        val onTotal = Color(0xFFFFFFFF)
+        val totalCaption = Color(0xFFDAEAFF)
+        val balance = if (dark) Color(0xFF103F37) else Color(0xFFD6F1E9)
+        val onBalance = if (dark) Color(0xFF93E8C7) else Color(0xFF07564C)
+        val paymentTray = if (dark) Color(0xFF1A2D45) else Color(0xFFF6F9FD)
+        val stepper = if (dark) Color(0xFF244265) else Color(0xFFE3EBF6)
+        val phoneAction = Color(0xFF70E6C8)
+        val onPhoneAction = Color(0xFF092C42)
+        val onDestructive = Color(0xFFFFFFFF)
+        val onNavSelected = Color(0xFFFFFFFF)
+    }
+    val light = Palette(false)
+    val dark = Palette(true)
+    fun palette(darkTheme: Boolean) = if (darkTheme) dark else light
 
-val PrimaryBlueLight = Color(0xFF255FD6)              // Canonical Stitch Blue
-val OnPrimaryBlueLight = Color(0xFFFFFFFF)
-val PrimaryBlueContainerLight = Color(0xFFEEF4FF)     // Soft blue active container
-val OnPrimaryBlueContainerLight = Color(0xFF0E2A4D)   // Deep navy ink
-val PrimaryInverseLight = Color(0xFF9BC3FA)
+    @Immutable
+    data class FieldPaint(val background: Color, val text: Color, val hint: Color, val icon: Color)
+    fun fieldPaint(p: Palette, enabled: Boolean, focused: Boolean, invalid: Boolean, hovered: Boolean = false) = when {
+        !enabled -> FieldPaint(p.fieldDisabled, p.onFieldDisabled, p.onFieldDisabled, p.onFieldDisabled)
+        focused -> FieldPaint(p.fieldFocus, p.onFieldFocus, p.fieldFocusHint, p.fieldFocusIcon)
+        invalid -> FieldPaint(p.error, p.onError, p.onError, p.onError)
+        else -> FieldPaint(if (hovered) p.fieldHover else p.field, p.fieldInk, p.placeholder, p.fieldIcon)
+    }
+}
 
-val SecondarySlateLight = Color(0xFF475467)           // Balanced slate
-val OnSecondarySlateLight = Color(0xFFFFFFFF)
-val SecondarySlateContainerLight = Color(0xFFF5F7FB)  // Neutral soft surface
-val OnSecondarySlateContainerLight = Color(0xFF172033)
+internal val LocalInkJade = staticCompositionLocalOf { InkJade.light }
 
-val TertiarySteelLight = Color(0xFF285E61)            // Restrained teal accent
-val OnTertiarySteelLight = Color(0xFFFFFFFF)
-val TertiarySteelContainerLight = Color(0xFFE4F0F1)
-val OnTertiarySteelContainerLight = Color(0xFF123436)
-
-val CanvasBackgroundLight = Color(0xFFF7F9FC)         // Canonical Stitch Canvas
-val OnCanvasBackgroundLight = Color(0xFF172033)       // Primary ink
-val CardSurfaceLight = Color(0xFFFFFFFF)              // Pure white cards & sheets
-val OnCardSurfaceLight = Color(0xFF172033)
-val SurfaceVariantLight = Color(0xFFF5F7FB)           // Soft input / well surface
-val OnSurfaceVariantLight = Color(0xFF475467)         // Secondary text
-
-val SurfaceContainerLowestLight = Color(0xFFFFFFFF)
-val SurfaceContainerLowLight = Color(0xFFF7F9FC)
-val SurfaceContainerLight = Color(0xFFF5F7FB)
-val SurfaceContainerHighLight = Color(0xFFEEF2F6)
-val SurfaceContainerHighestLight = Color(0xFFE4E9F1)
-val SurfaceBrightLight = Color(0xFFFFFFFF)
-val SurfaceDimLight = Color(0xFFDCE3EC)
-
-val OutlineLight = Color(0xFF748296)                  // Enabled control borders
-val OutlineVariantLight = Color(0xFFE4E9F1)           // Card outlines & row dividers
-val InverseSurfaceLight = Color(0xFF172033)
-val InverseOnSurfaceLight = Color(0xFFF7F9FC)
-
-val ErrorLight = Color(0xFFB42318)                    // Danger / Debt Accent
-val OnErrorLight = Color(0xFFFFFFFF)
-val ErrorContainerLight = Color(0xFFFFF0EE)           // Danger Pale Container
-val OnErrorContainerLight = Color(0xFFB42318)
-
-// Backward compatibility aliases for existing callers
-val CobaltPrimaryLight = PrimaryBlueLight
-val OnCobaltPrimaryLight = OnPrimaryBlueLight
-val CobaltPrimaryContainerLight = PrimaryBlueContainerLight
-val OnCobaltPrimaryContainerLight = OnPrimaryBlueContainerLight
-val CobaltInversePrimaryLight = PrimaryInverseLight
-
-val SlateSecondaryLight = SecondarySlateLight
-val OnSlateSecondaryLight = OnSecondarySlateLight
-val SlateSecondaryContainerLight = SecondarySlateContainerLight
-val OnSlateSecondaryContainerLight = OnSecondarySlateContainerLight
-
-val SteelTertiaryLight = TertiarySteelLight
-val OnSteelTertiaryLight = OnTertiarySteelLight
-val SteelTertiaryContainerLight = TertiarySteelContainerLight
-val OnSteelTertiaryContainerLight = OnTertiarySteelContainerLight
-
-// ============================================================================
-// 2. DARK THEME PALETTE — Graded Architectural Slate (Never pitch black)
-// ============================================================================
-
-val CobaltPrimaryDark = Color(0xFF7EB3F7)             // Sky-cobalt for dark surfaces
-val OnCobaltPrimaryDark = Color(0xFF0B2545)           // Deep navy ink (strict contrast, never white on 7EB3F7)
-val CobaltPrimaryContainerDark = Color(0xFF213C61)    // Elevated cobalt container
-val OnCobaltPrimaryContainerDark = Color(0xFFDCEAFB)  // Crisp ice-blue text
-val CobaltInversePrimaryDark = Color(0xFF255FD6)
-
-val SlateSecondaryDark = Color(0xFF94A3B8)            // Refined cool slate
-val OnSlateSecondaryDark = Color(0xFF0F172A)
-val SlateSecondaryContainerDark = Color(0xFF2A3340)   // Graded tonal button/chip surface
-val OnSlateSecondaryContainerDark = Color(0xFFE2E8F0)
-
-val SteelTertiaryDark = Color(0xFF6FB8BC)             // Muted teal
-val OnSteelTertiaryDark = Color(0xFF0D2E30)
-val SteelTertiaryContainerDark = Color(0xFF1E3F42)
-val OnSteelTertiaryContainerDark = Color(0xFFCBECEE)
-
-val CanvasBackgroundDark = Color(0xFF161B22)          // Deep slate canvas
-val OnCanvasBackgroundDark = Color(0xFFF0F4F8)        // Off-white primary ink
-val CardSurfaceDark = Color(0xFF1E2530)               // First elevation tier: cards & sheets
-val OnCardSurfaceDark = Color(0xFFF0F4F8)
-val SurfaceVariantDark = Color(0xFF283140)            // Second elevation tier: inputs & chips
-val OnSurfaceVariantDark = Color(0xFFA6B4C6)          // Accessible secondary text
-
-val SurfaceContainerLowestDark = Color(0xFF13171D)
-val SurfaceContainerLowDark = Color(0xFF1A2029)
-val SurfaceContainerDark = Color(0xFF1E2530)
-val SurfaceContainerHighDark = Color(0xFF252E3B)
-val SurfaceContainerHighestDark = Color(0xFF2E3846)
-val SurfaceBrightDark = Color(0xFF344050)
-val SurfaceDimDark = Color(0xFF161B22)
-
-val OutlineDark = Color(0xFF8593A7)                   // Enabled control borders
-val OutlineVariantDark = Color(0xFF2C3646)            // Subtle dividers
-val InverseSurfaceDark = Color(0xFFE2E8F0)
-val InverseOnSurfaceDark = Color(0xFF161B22)
-
-val ErrorDark = Color(0xFFF0755E)                     // Warm vermilion red
-val OnErrorDark = Color(0xFF3B0D07)
-val ErrorContainerDark = Color(0xFF3D1F1D)
-val OnErrorContainerDark = Color(0xFFFAD4CC)
-
-// ============================================================================
-// 3. SEMANTIC FINANCIAL & OPERATIONAL STATUS TOKENS
-// ============================================================================
+// Stable paper roles used by receipts and contrast checks.
+val CardSurfaceLight = InkJade.light.paper
+val CardSurfaceDark = InkJade.dark.paper
+val CanvasBackgroundDark = InkJade.dark.canvas
+val OnCardSurfaceLight = InkJade.light.ink
+val OnCardSurfaceDark = InkJade.dark.ink
+val SurfaceVariantLight = InkJade.light.tray
+val SurfaceVariantDark = InkJade.dark.tray
 
 @Immutable
 data class FinancialColors(
@@ -147,29 +130,14 @@ data class FinancialColors(
     val onWarningContainer: Color
 )
 
-val LightFinancialColors = FinancialColors(
-    income = Color(0xFF137A46),             // Canonical Success Accent
-    incomeContainer = Color(0xFFE8F5E9),    // Success Pale Container
-    onIncomeContainer = Color(0xFF137A46),
-    debit = Color(0xFFB42318),              // Danger / Debt Accent
-    debitContainer = Color(0xFFFFF0EE),     // Danger Pale Container
-    onDebitContainer = Color(0xFFB42318),
-    warning = Color(0xFFA15C00),            // Warning / Partial Accent
-    warningContainer = Color(0xFFFFF5DF),   // Warning Pale Container
-    onWarningContainer = Color(0xFFA15C00)
+internal fun InkJade.Palette.financial() = FinancialColors(
+    income = onPaid, incomeContainer = paid, onIncomeContainer = onPaid,
+    debit = onUnpaid, debitContainer = unpaid, onDebitContainer = onUnpaid,
+    warning = onPartial, warningContainer = partial, onWarningContainer = onPartial
 )
 
-val DarkFinancialColors = FinancialColors(
-    income = Color(0xFF5CC894),             // High-contrast jade
-    incomeContainer = Color(0xFF173629),
-    onIncomeContainer = Color(0xFFC4F0DA),
-    debit = Color(0xFFF0755E),              // Warm vermilion
-    debitContainer = Color(0xFF3D1F1D),
-    onDebitContainer = Color(0xFFFAD4CC),
-    warning = Color(0xFFF2B249),            // Clear amber
-    warningContainer = Color(0xFF3B2B13),
-    onWarningContainer = Color(0xFFFCE3B4)
-)
+val LightFinancialColors = InkJade.light.financial()
+val DarkFinancialColors = InkJade.dark.financial()
 
 val LocalFinancialColors = staticCompositionLocalOf { LightFinancialColors }
 
@@ -195,6 +163,6 @@ val WarningAmberContainer: Color
     get() = LocalFinancialColors.current.warningContainer
 
 // Thermal paper preview tokens
-val ThermalPaperCream = Color(0xFFFAFBFD)
-val ThermalPaperInk = Color(0xFF172033)
-val ThermalPaperMutedInk = Color(0xFF475467)
+val ThermalPaperCream = InkJade.light.paper
+val ThermalPaperInk = InkJade.light.ink
+val ThermalPaperMutedInk = InkJade.light.secondary
