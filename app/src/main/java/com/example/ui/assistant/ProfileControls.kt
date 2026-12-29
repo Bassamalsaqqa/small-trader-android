@@ -12,7 +12,7 @@ import com.example.model.AppLanguage
 import com.example.ui.components.TraderField
 
 @Composable
-internal fun ProfileControls(lang: AppLanguage, profiles: Json, enabled: Boolean, run: RunTask) = with(lang) {
+internal fun ProfileControls(lang: AppLanguage, profiles: Json, enabled: Boolean, run: RunTask, paused: Boolean = false) = with(lang) {
     if (profiles.allows(Profile.Workspace)) {
         OutlinedButton(onClick = { run { workspace() } }, enabled = enabled) {
             Text(tr("متابعة طلب سابق", "Continue a request"))
@@ -36,7 +36,7 @@ internal fun ProfileControls(lang: AppLanguage, profiles: Json, enabled: Boolean
             val allowed = item.require("allowed").asBoolean()
             Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                 Text(label, Modifier.weight(1f))
-                Switch(checked = allowed, enabled = enabled, onCheckedChange = { run { consent(item) } },
+                Switch(checked = allowed, enabled = enabled && (!paused || allowed), onCheckedChange = { run { consent(item) } },
                     modifier = Modifier.semantics { contentDescription = label })
             }
         }
@@ -96,10 +96,14 @@ internal fun ProfileCard(lang: AppLanguage, card: Json, state: Workspace, run: R
             Text(tr("راجع ما سمعناه", "Check what we heard"), style = MaterialTheme.typography.titleLarge)
             if (uncertain) Text(tr("الصوت غير واضح. صحّح النص أو أعد التسجيل.",
                 "Some words were unclear. Correct the text or record again."))
+            val valid = validTranscript(card, text)
+            val invalid = !valid && text != card.str("text")
             TraderField(text, { if (it.length <= 4096) text = it }, Modifier.fillMaxWidth(),
-                label = { Text(tr("نص التسجيل", "Transcript")) }, enabled = enabled && !state.stale)
+                label = { Text(tr("نص التسجيل", "Transcript")) }, enabled = enabled && !state.stale, isError = invalid)
+            if (invalid) Text(tr("أدخل نصًا واضحًا دون رموز تحكم.", "Enter plain text without control characters."),
+                color = MaterialTheme.colorScheme.error)
             Button(onClick = { run { acceptTranscript(card, text) } },
-                enabled = enabled && !state.stale && text.isNotBlank() && (!uncertain || text.trim() != card.str("text").trim())) {
+                enabled = enabled && !state.stale && valid) {
                 Text(tr("تحضير الطلب للمراجعة", "Prepare for review"))
             }
         }

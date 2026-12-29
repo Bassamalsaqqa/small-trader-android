@@ -65,6 +65,8 @@ package com.example.data.mobile.assistant
 
 private object ProfileSchema {
 """
+transcript = profiles["$defs"]["MediaAcceptInput"]["properties"]["text"]
+code = code.replace("private object ProfileSchema", f"internal val transcriptText: Rule = {rule(transcript)}\n\nprivate object ProfileSchema")
 for name, schema in profiles["$defs"].items():
     code += f'    val {name}: Rule by lazy {{ {rule(schema)} }}\n'
 code += """}

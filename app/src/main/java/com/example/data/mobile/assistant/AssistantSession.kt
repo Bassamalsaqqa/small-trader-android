@@ -16,6 +16,11 @@ internal class AssistantSession(
     private val documentsEnabled: Boolean = false,
     private val elapsed: () -> Long = { SystemClock.elapsedRealtime() }
 ) {
+    private val acknowledged = mutableMapOf<String, Json>()
+    var prompt: String? = null
+        private set
+    var paused = false
+        private set
     var profiles: Json? = null
         private set
     var actions = emptyList<String>()
@@ -33,6 +38,7 @@ internal class AssistantSession(
     private var received = 0L
 
     fun open() {
+        check(card == null)
         pending = store.read()
         if (pending != null || !enabled) return
         capabilities()
@@ -42,13 +48,27 @@ internal class AssistantSession(
         profiles = null
         actions = emptyList()
         if (!enabled) return
-        val reply = api.post(Endpoint.Capabilities, mapOf("card_versions" to listOf(1)))
+        paused = false
+        val reply = try {
+            api.post(Endpoint.Capabilities, mapOf("card_versions" to listOf(1)))
+        } catch (e: AssistantFailure) {
+            if (!profilesEnabled || e.code != "STOPPED") throw e
+            paused = true
+            null
+        }
         if (profilesEnabled) {
             val result = api.profile(Profile.Capabilities).card
             val choices = result.rows("consent")
             require(choices.distinctBy { it.str("purpose") }.size == choices.size)
+            if (paused) require(result.strings("actions").all { it in setOf("consent", "forget") })
+            for ((purpose, expected) in acknowledged) {
+                val current = choices.singleOrNull { it.str("purpose") == purpose }
+                require(current != null && current["allowed"] == expected["allowed"] &&
+                    current["revision"] == expected["revision"])
+            }
             profiles = result
         }
+        if (reply == null) return
         actions = reply.card.strings("actions").filter {
             when (it) {
                 "sale.cash.partial" -> allowSale
@@ -94,11 +114,13 @@ internal class AssistantSession(
     fun consent(item: Json) {
         check(card == null && requireProfile(Profile.Consent).rows("consent").any { it === item })
         val allowed = !item.require("allowed").asBoolean()
+        check(!paused || !allowed)
         profiles = null
         actions = emptyList()
         val reply = api.profile(Profile.Consent, item.pick("purpose", "revision") + ("allowed" to allowed))
         require(reply.card["purpose"] == item["purpose"] && reply.card["revision"] != item["revision"] &&
             reply.card.require("allowed").asBoolean() == allowed)
+        acknowledged[item.str("purpose")] = reply.card
         capabilities()
     }
 
@@ -114,9 +136,14 @@ internal class AssistantSession(
         val grants = requireProfile(Profile.Ask)
         check(card == null)
         val reply = api.profile(Profile.Ask, mapOf("text" to text))
-        if (reply.card.str("kind") != "insight") return accept(reply, null)
+        if (reply.card.str("kind") != "insight") {
+            accept(reply, null)
+            prompt = text
+            return
+        }
         require(reply.card.str("metric") in grants.strings("metrics") && instant(reply.card.str("as_of")) <= reply.observed)
         card = reply.card
+        prompt = text
     }
 
     fun media(type: String, bytes: ByteArray) {
@@ -137,12 +164,13 @@ internal class AssistantSession(
     fun acceptTranscript(parent: Json, text: String) {
         check(requireProfile(Profile.MediaAccept).permitsMedia("audio"))
         check(card === parent && !stale && parent.str("kind") == "transcript" && text.isNotBlank())
-        if (parent.require("uncertain").asBoolean()) require(text.trim() != parent.str("text").trim())
+        require(validTranscript(parent, text))
         stale = true
         if (anchor + (elapsed() - received) >= instant(parent.str("expires_at"))) throw AssistantFailure("STALE_REVIEW")
         val reply = api.profile(Profile.MediaAccept, parent.parent() + ("text" to text.trim()))
         if (reply.card.str("kind") != "answer") require(reply.card["operation_ref"] == parent["operation_ref"])
         accept(reply, null)
+        prompt = text.trim()
     }
 
     fun turn(input: Body, expectedRecord: String? = null) {
@@ -152,6 +180,7 @@ internal class AssistantSession(
             require(reply.card.str("kind") == "answer" && reply.card.obj("record").str("id") == expectedRecord)
         }
         accept(reply, null)
+        prompt = input["text"] as String
     }
 
     private fun accept(reply: Reply, parent: Json?) {
@@ -202,6 +231,7 @@ internal class AssistantSession(
         }
         require(reply.card.str("state") == "cancelled" && reply.card.parent() == parent.parent())
         card = null
+        prompt = null
         stale = false
     }
 
@@ -289,11 +319,14 @@ internal class AssistantSession(
             pending = null
         }
         card = null
+        prompt = null
         stale = false
         capabilities()
     }
 
     fun clear() {
+        prompt = null
+        acknowledged.clear()
         retained = null
         retryReview = null
         card = null

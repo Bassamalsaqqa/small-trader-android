@@ -60,6 +60,48 @@ class AssistantHttpTest {
         assertEquals(2, server.requestCount)
     }
 
+    @Test fun uncertainRecordingRequiresCorrectionAndStopsAtReview() {
+        val sale = StrictJsonParser.parseObject(contractFile("v1/examples/sale.json"))
+        val profile = profileExample("capabilities")
+        val audio = mapOf("purpose" to "audio", "revision" to uuid(), "allowed" to true)
+        val operation = profileExample("media/review").str("operation_ref")
+        val transfer = mapOf("protocol_version" to 1, "operation_ref" to operation, "expires_at" to "2026-12-29T08:03:00Z")
+        server.enqueue(response(sale.obj("enabled").plain()))
+        server.enqueue(response(profile.pick("company", "actor", "actions", "media", "metrics", "kind",
+            "protocol_version", "profile_version") + ("consent" to listOf(audio))))
+        server.enqueue(response(transfer + mapOf("upload_ref" to "a".repeat(43), "byte_limit" to 1024,
+            "content_type" to "audio/mp4")))
+        server.enqueue(response(transfer + ("media_ref" to "b".repeat(43))))
+        server.enqueue(response(profileExample("media/review").plain()))
+        server.enqueue(response(profileExample("media/accept").plain()))
+        val session = AssistantSession(client, object : Recovery {
+            override fun read(): Json? = null
+            override fun replace(expected: Json?, next: Json?) = error("Must not dispatch")
+        }, "ILS", true, profilesEnabled = true, mediaQualified = true, elapsed = { 0L })
+        session.open()
+        session.media("audio/mp4", byteArrayOf(1, 2))
+        val transcript = checkNotNull(session.card)
+        assertThrows(IllegalArgumentException::class.java) { session.acceptTranscript(transcript, transcript.str("text")) }
+        for (bad in listOf("text\u202e", "سعر\u2066")) {
+            assertThrows(IllegalArgumentException::class.java) { session.acceptTranscript(transcript, bad) }
+            assertFalse(session.stale)
+        }
+        assertEquals(5, server.requestCount)
+        session.acceptTranscript(transcript, "قبضت 100 شيكل")
+        assertEquals("review", session.card!!.str("kind"))
+        assertEquals(6, server.requestCount)
+        for (path in listOf("capabilities", "profiles/capabilities", "media/prepare", "media/transfer",
+            "profiles/media/review", "profiles/media/accept")) {
+            val request = server.takeRequest(2, TimeUnit.SECONDS)!!
+            assertEquals(prefix + path, request.path)
+            if (path.endsWith("accept")) {
+                val input = StrictJsonParser.parseObject(request.body.readUtf8())
+                assertEquals(transcript.parent(), input.parent())
+                assertEquals("قبضت 100 شيكل", input.str("text"))
+            }
+        }
+    }
+
     @Test fun noRedirectOrAmbientAuthenticationAndNoBodyRequiredToRevoke() {
         server.enqueue(MockResponse().setResponseCode(307).setHeader("Location", origin + "/forbidden"))
         server.enqueue(MockResponse().setResponseCode(401).setBody("not json"))

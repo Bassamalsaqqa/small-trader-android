@@ -48,6 +48,22 @@ class AssistantComposeTest {
         compose.onNodeWithText("اعتماد البيع", substring = true).assertDoesNotExist()
     }
 
+    @Test fun switchingToResumedReviewDropsEarlierText() {
+        val prompt = "Earlier unrelated sale"
+        val review = profileExample("resume")
+        val state = androidx.compose.runtime.mutableStateOf(Workspace(card = review, prompt = prompt))
+        compose.setContent {
+            SmallTraderTheme(darkTheme = false, isRtl = false) {
+                AssistantScreen(AppLanguage.EN, "Shop", "Operator", state.value, {}, close = {})
+            }
+        }
+        compose.onNodeWithText(prompt).assertExists()
+        for (next in listOf(profileExample("workspace"), review, profileExample("media/review"), profileExample("media/accept"))) {
+            compose.runOnIdle { state.value = Workspace(card = next) }
+            compose.onNodeWithText(prompt).assertDoesNotExist()
+        }
+    }
+
     @Test fun workspaceNeverDisplaysOrApprovesTicket() {
         val card = profileExample("workspace")
         val profiles = profileExample("capabilities")

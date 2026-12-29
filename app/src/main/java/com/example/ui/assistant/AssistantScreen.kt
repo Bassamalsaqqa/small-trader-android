@@ -34,7 +34,7 @@ internal fun AssistantScreen(
     val terms = card?.get("terms")?.asObject()
     var hint by remember { mutableStateOf(party) }
     var message by remember { mutableStateOf(party?.question(lang).orEmpty()) }
-    var sent by remember { mutableStateOf("") }
+    val sent = state.prompt
     val enabled = !state.busy
     val editing = remember(card) { mutableStateOf<String?>(null) }
     val header: @Composable () -> Unit = {
@@ -72,6 +72,7 @@ internal fun AssistantScreen(
                     if (state.error != null) {
                         Text(when (state.error) {
                             "DENIED" -> tr("ما عندك صلاحية. ارجع لحسابك.", "Access denied. Return to your account.")
+                            "CONFLICT" -> tr("تغيّر الطلب. تحقّق من حالته قبل المتابعة.", "Request changed. Check its status before continuing.")
                             "STOPPED" -> tr("المساعد متوقف حاليًا.", "The assistant is paused.")
                             "STALE_REVIEW" -> tr("تغيّرت التفاصيل. راجعها من جديد.", "Details changed. Review them again.")
                             "CANNOT_PREPARE" -> tr("راجع الأسماء والكميات والمبلغ.", "Check names, quantities and amount.")
@@ -79,7 +80,7 @@ internal fun AssistantScreen(
                             else -> tr("تعذّر التحقق. تأكد من الاتصال.", "Couldn’t verify the result. Check your connection.")
                         }, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = MaterialTheme.colorScheme.error)
                     }
-                    if (sent.isNotBlank() && card != null && kind in setOf("answer", "review", "choice", "insight")) {
+                    if (!sent.isNullOrBlank() && card != null && kind in setOf("answer", "review", "choice", "insight")) {
                         Surface(color = MaterialTheme.colorScheme.primaryContainer, shape = MaterialTheme.shapes.large) {
                             Text(sent, Modifier.padding(12.dp))
                         }
@@ -115,6 +116,11 @@ internal fun AssistantScreen(
                             }
                         }
                         profileCard && card != null -> ProfileCard(lang, card, state, run)
+                        card == null && state.paused && profiles != null -> {
+                            Text(tr("المساعد متوقف. يمكنك سحب موافقتك أو مسح السياق.",
+                                "Assistant paused. You can withdraw consent or clear your context."))
+                            ProfileControls(lang, profiles, enabled, run, paused = true)
+                        }
                         card == null && (state.actions.isNotEmpty() || profiles != null) -> {
                             Text(tr("شو بدك تعمل؟", "What would you like to do?"), style = MaterialTheme.typography.headlineSmall)
                             hint?.let {
@@ -137,7 +143,6 @@ internal fun AssistantScreen(
                             fun send() {
                                 if (message.isBlank() || !enabled) return
                                 val input = message.trim()
-                                sent = input
                                 val expected = hint?.id
                                 run {
                                     if (canAsk && expected == null) ask(input)
@@ -169,7 +174,7 @@ internal fun AssistantScreen(
                             Text(tr("المقبوض ", "Received ") + card.money("cash_received"))
                             Text(tr("المتبقي ", "Due ") + card.money("due"))
                         }
-                        card == null && state.error == "UNAVAILABLE" -> {
+                        card == null && state.canReload -> {
                             Button(onClick = { run { open() } }, enabled = enabled) {
                                 Text(tr("حاول مرة ثانية", "Try again"))
                             }
@@ -199,7 +204,7 @@ internal fun AssistantScreen(
                     }
                     if (card != null && (profileCard || kind == "answer" || kind == "receipt" ||
                             (kind == "status" && card.str("state") in listOf("rejected", "cancelled")))) {
-                        Button(onClick = { hint = null; message = ""; sent = ""; run { done() } }, enabled = enabled) {
+                        Button(onClick = { hint = null; message = ""; run { done() } }, enabled = enabled) {
                             Text(if (kind == "transcript") tr("أعد التسجيل أو اكتب طلبك", "Record again or type instead")
                                 else tr("طلب جديد", "New request"))
                         }

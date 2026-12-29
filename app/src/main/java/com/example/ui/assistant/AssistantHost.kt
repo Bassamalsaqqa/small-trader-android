@@ -102,7 +102,7 @@ internal fun AssistantHost(model: StaffWorkspaceViewModel, merchant: Boolean, co
                 }
                 if (!expired && active()) {
                     state = Workspace(machine.actions, machine.card, machine.pending != null, machine.stale, false, error,
-                        machine.retryReview, BuildConfig.ASSISTANT_V2, machine.profiles)
+                        machine.retryReview, BuildConfig.ASSISTANT_V2, machine.profiles, machine.prompt, machine.paused)
                 } else {
                     language = null
                     state = Workspace()
@@ -116,7 +116,7 @@ internal fun AssistantHost(model: StaffWorkspaceViewModel, merchant: Boolean, co
             }
         }
         val launcher: OpenAssistant? = if (!expired && (state.pending || state.card != null || state.profiles != null || state.actions.isNotEmpty() ||
-            (state.error == "UNAVAILABLE" && BuildConfig.ASSISTANT_V2))) {
+            (state.canReload && BuildConfig.ASSISTANT_V2))) {
             { lang, hint ->
                 if (active()) {
                     party = hint?.takeIf { state.card == null && !state.pending && "record.balance" in state.actions }
@@ -142,5 +142,8 @@ internal data class Workspace(
     val actions: List<String> = emptyList(), val card: Json? = null,
     val pending: Boolean = false, val stale: Boolean = false,
     val busy: Boolean = false, val error: String? = null,
-    val retryReview: Json? = null, val enabled: Boolean = true, val profiles: Json? = null
-)
+    val retryReview: Json? = null, val enabled: Boolean = true, val profiles: Json? = null,
+    val prompt: String? = null, val paused: Boolean = false
+) {
+    val canReload get() = error != null && error != "DENIED" && error != "STOPPED"
+}

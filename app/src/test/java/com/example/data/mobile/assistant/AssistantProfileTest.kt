@@ -1,6 +1,7 @@
 package com.example.data.mobile.assistant
 
 import com.example.data.mobile.contract.StrictJsonParser
+import com.example.data.mobile.contract.StrictJsonArray
 import com.example.data.mobile.contract.StrictJsonString
 import com.example.data.mobile.readclient.*
 import java.io.File
@@ -16,6 +17,7 @@ class AssistantProfileTest {
     private val sale = StrictJsonParser.parseObject(contractFile("v1/examples/sale.json"))
     private val company = sale.obj("enabled").obj("company").str("id")
     private val actor = sale.obj("enabled").obj("actor").str("id")
+    private var paused = false
     private val calls = mutableListOf<String>()
     private var modify: (String, Json) -> Json = { _, json -> json }
     private val transport = object : ReadClientTransport {
@@ -24,6 +26,7 @@ class AssistantProfileTest {
             val path = request.path.removePrefix("/api/mobile/assistant/v1/companies/$company/")
             val input = StrictJsonParser.parseObject(checkNotNull(request.body))
             calls += path
+            if (paused && path == "capabilities") throw AssistantFailure("STOPPED")
             val output = if (path == "capabilities") sale.obj("enabled") else {
                 val verb = path.removePrefix("profiles/")
                 val profile = Profile.entries.single { it.path == verb }
@@ -94,9 +97,70 @@ class AssistantProfileTest {
         assertNull(machine.card)
     }
 
+    private fun Json.withPreference(pref: Json) = Json(properties + ("consent" to StrictJsonArray(listOf(
+        Json(pref.properties.filterKeys { it in setOf("purpose", "revision", "allowed") })
+    ))))
+
+    @Test fun staleCapabilitiesCannotRestoreAudioAfterWithdrawal() {
+        fun audio(json: Json) = Json(json.properties + ("purpose" to StrictJsonString("audio")))
+        val before = audio(profileExample("capabilities").rows("consent").single())
+        val after = audio(profileExample("consent"))
+        var latest = before
+        modify = { verb, card -> when (verb) {
+            "capabilities" -> card.withPreference(latest)
+            "consent" -> after
+            else -> card
+        } }
+        machine.open()
+        assertTrue("media.prepare" in machine.actions)
+        val preference = machine.profiles!!.rows("consent").single()
+        assertThrows(IllegalArgumentException::class.java) { machine.consent(preference) }
+        assertTrue(machine.actions.isEmpty())
+        assertNull(machine.profiles)
+        latest = after
+        machine.open()
+        assertFalse("media.prepare" in machine.actions)
+        assertEquals(1, calls.count { it == "profiles/consent" })
+    }
+
+    @Test fun stopAllowsWithdrawalButNeverEnablesConsentOrNewWork() {
+        paused = true
+        var withdrawn = false
+        modify = { verb, card ->
+            when (verb) {
+                "capabilities" -> {
+                    val visible = if (withdrawn) card.withPreference(profileExample("consent")) else card
+                    Json(visible.properties + ("actions" to StrictJsonArray(listOf(StrictJsonString("consent")))))
+                }
+                "consent" -> card.also { withdrawn = true }
+                else -> error("Action should be stopped")
+            }
+        }
+        machine.open()
+        assertTrue(machine.paused)
+        assertTrue(machine.actions.isEmpty())
+        machine.consent(machine.profiles!!.rows("consent").single())
+        assertThrows(IllegalStateException::class.java) { machine.consent(machine.profiles!!.rows("consent").single()) }
+        assertThrows(IllegalStateException::class.java) { machine.ask("Today") }
+        assertEquals(1, calls.count { it == "profiles/consent" })
+    }
+
+    @Test fun recoverableFailuresReloadWithoutRepeatingMutation() {
+        for (code in listOf("CONFLICT", "RATE_LIMITED")) {
+            machine.open()
+            modify = { verb, card -> if (verb == "forget") throw AssistantFailure(code) else card }
+            assertEquals(code, assertThrows(AssistantFailure::class.java) { machine.forget() }.code)
+            assertTrue(com.example.ui.assistant.Workspace(error = code).canReload)
+            machine.open()
+            assertNotNull(machine.profiles)
+        }
+        assertEquals(2, calls.count { it == "profiles/forget" })
+    }
+
     @Test fun consentUsesVisibleRevisionAndForgetHasNoReceiptWrite() {
         machine.open()
         val item = machine.profiles!!.rows("consent").first { it.str("purpose") == "memory" }
+        modify = { verb, card -> if (verb == "capabilities") card.withPreference(profileExample("consent")) else card }
         machine.consent(item)
         assertThrows(IllegalStateException::class.java) { machine.consent(item) }
         machine.forget()
