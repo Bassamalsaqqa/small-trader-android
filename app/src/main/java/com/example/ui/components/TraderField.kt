@@ -93,7 +93,9 @@ internal fun NumericEditor(
         leadingIcon, trailingIcon, supportingText) { paint, semantics, decoration ->
         BasicTextField(
             value = value, onValueChange = onValueChange, modifier = modifier.then(semantics),
-            enabled = enabled, readOnly = readOnly, textStyle = textStyle.copy(color = paint.text),
+            enabled = enabled, readOnly = readOnly, textStyle = textStyle.copy(
+                color = paint.text, textDirection = androidx.compose.ui.text.style.TextDirection.Ltr
+            ),
             keyboardOptions = keyboardOptions, keyboardActions = keyboardActions,
             singleLine = singleLine, maxLines = maxLines, interactionSource = interactionSource,
             cursorBrush = SolidColor(TraderTheme.palette.caret), decorationBox = decoration

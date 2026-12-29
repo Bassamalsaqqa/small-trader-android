@@ -1,5 +1,11 @@
 package com.example
 
+import androidx.compose.ui.platform.testTag
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.Text
+import com.example.ui.components.TraderDialog
+import com.example.ui.screens.partyReference
+import com.example.viewmodel.quantityWithUnitLabel
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import androidx.activity.ComponentActivity
@@ -277,4 +283,42 @@ class InkJadeCheckoutVisualTest {
 
     @Test @Config(qualifiers = "en-rUS-w800dp-h1280dp-mdpi")
     fun en800Dark() = exercise(AppLanguage.EN, true, 800)
+
+    @Test fun demoReferencesKeepTheirPrefixWithoutExpandingLiveIdentifiers() {
+        assertEquals("\u2066#cust_01\u2069", partyReference("cust_01", null, demo = true))
+        assertEquals("\u2066#123456\u2069", partyReference("private-123456", null))
+        assertEquals("\u2066C02\u2069", partyReference("cust_01", "C02", demo = true))
+        assertEquals("2 × 1L Bottle", quantityWithUnitLabel(BigDecimal("2.00"), "1L Bottle"))
+        assertEquals("2.75 kg", quantityWithUnitLabel(BigDecimal("2.75"), "kg"))
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w640dp-h320dp-land-mdpi")
+    fun shortDialogActionsAreReachableAtDoubleScale() {
+        val clicks = mutableListOf<String>()
+        rule.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 2f)) {
+                SmallTraderTheme(darkTheme = false, isRtl = false) {
+                    TraderDialog(
+                        onDismissRequest = {},
+                        title = { Text("Review changes") },
+                        text = { Text("Check the details") },
+                        dismissButton = {
+                            TextButton({ clicks.add("cancel") }, Modifier.testTag("cancel")) { Text("Discard changes") }
+                        },
+                        confirmButton = {
+                            TextButton({ clicks.add("confirm") }, Modifier.testTag("confirm")) { Text("Save changes") }
+                        }
+                    )
+                }
+            }
+        }
+        for (action in listOf("cancel", "confirm")) {
+            val button = rule.onNodeWithTag(action).performScrollTo().assertIsDisplayed()
+            assertEquals(button.getUnclippedBoundsInRoot(), button.getBoundsInRoot())
+            capture("dialog-compact-200-$action", dialog = true)
+            button.performClick()
+        }
+        rule.runOnIdle { assertEquals(listOf("cancel", "confirm"), clicks) }
+    }
 }

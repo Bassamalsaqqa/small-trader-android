@@ -93,7 +93,9 @@ fun ReceiptScreen(
         ) {
             Text(totals.unissuedLabel(lang).orEmpty(), Modifier.testTag("receipt_lifecycle_status"),
                 style = MaterialTheme.typography.titleLarge)
-            Text(doc.number)
+            Text(doc.number, style = androidx.compose.material3.LocalTextStyle.current.copy(
+                textDirection = androidx.compose.ui.text.style.TextDirection.Content
+            ))
             Text(lang.tr("الإجمالي", "Total") + ": " +
                 WesternFormatters.formatReceiptMoneyBidi(totals.netTotalExact, totals.txCurrency, lang))
             Text(lang.tr("يمكن مشاركة الإيصال بعد تأكيد ترحيل الفاتورة.",
@@ -213,7 +215,9 @@ private fun ReceiptSummary(state: TraderUiState, doc: ReviewedReceipt, receipt: 
             doc.delivery?.let { Text(it, style = MaterialTheme.typography.bodyLarge) }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(doc.number, modifier = Modifier.testTag(if (doc.provisional) "provisional_sale_reference" else "receipt_number"),
-                    style = MaterialTheme.typography.titleMedium)
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        textDirection = androidx.compose.ui.text.style.TextDirection.Content
+                    ))
                 if (doc.date.isNotBlank()) Text("\u2066${doc.date}\u2069", style = MaterialTheme.typography.bodyMedium)
             }
             if (doc.customer.isNotBlank()) Text(lang.tr("الزبون", "Customer") + ": " + doc.customer)
@@ -271,7 +275,9 @@ private fun ReceiptPaper(doc: ReviewedReceipt, lang: AppLanguage, widthMm: Int) 
             if (doc.taxNumber.isNotBlank()) Text(lang.tr("الرقم الضريبي", "Tax number") + ": \u2066${doc.taxNumber}\u2069")
             HorizontalDivider()
             Text(doc.title, style = MaterialTheme.typography.titleMedium)
-            Text(doc.number)
+            Text(doc.number, style = androidx.compose.material3.LocalTextStyle.current.copy(
+                textDirection = androidx.compose.ui.text.style.TextDirection.Content
+            ))
             doc.delivery?.let { Text(it) }
             if (doc.date.isNotBlank()) Text("\u2066${doc.date}\u2069")
             if (doc.customer.isNotBlank()) Text(doc.customer)

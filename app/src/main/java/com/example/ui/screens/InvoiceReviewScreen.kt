@@ -693,7 +693,7 @@ private fun CustomerAndAccountImpactCard(
                                 lang.tr("بيع نقدي مباشر", "Direct cash sale")
                             } else {
                                 val balanceText = StitchBidiUtils.formatHumanMoney2dp(selectedCustomer.balanceExact, currency, lang)
-                                val reference = partyReference(selectedCustomer.id, selectedCustomer.code, selectedCustomer.phone)
+                                val reference = partyReference(selectedCustomer.id, selectedCustomer.code, selectedCustomer.phone, state.currentSession.isDemoSession)
                                 "$balanceText • $reference"
                             },
                             style = MaterialTheme.typography.bodySmall,
@@ -2864,7 +2864,7 @@ internal fun CustomerPickerModalSheet(
                                 )
                                 Text(
                                     text = listOfNotNull(
-                                        partyReference(cust.id, cust.code, cust.phone),
+                                        partyReference(cust.id, cust.code, cust.phone, state?.currentSession?.isDemoSession == true),
                                         cust.address(lang).takeIf { it.isNotBlank() }
                                     ).joinToString(" · "),
                                     style = MaterialTheme.typography.bodySmall,

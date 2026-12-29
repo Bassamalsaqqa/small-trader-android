@@ -2,6 +2,8 @@ package com.example.ui.components
 
 import android.view.Gravity
 import androidx.compose.foundation.background
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LocalContentColor
@@ -56,19 +58,23 @@ internal fun TraderDialog(
                     shape = if (phone) RoundedCornerShape(topStart = InkJade.dialogRadius, topEnd = InkJade.dialogRadius)
                         else MaterialTheme.shapes.large
                 ) {
+                    val constrained = maxHeight < 480.dp && density.fontScale > 1.15f
                     Column {
                         if (title != null) Box(Modifier.fillMaxWidth().background(p.overlayTitle)
+                            .heightIn(max = maxHeight * 0.25f).verticalScroll(rememberScrollState())
                             .padding(horizontal = 24.dp, vertical = 16.dp).semantics { heading() }) {
                             ProvideTextStyle(MaterialTheme.typography.titleLarge, title)
                         }
                         if (text != null) Box(Modifier.fillMaxWidth().weight(1f, fill = false)
-                            .padding(horizontal = 24.dp, vertical = 20.dp)) {
+                            .padding(horizontal = 24.dp, vertical = if (constrained) 4.dp else 20.dp)) {
                             CompositionLocalProvider(LocalContentColor provides p.ink) {
                                 ProvideTextStyle(MaterialTheme.typography.bodyLarge, text)
                             }
                         }
                         FlowRow(
-                            modifier = Modifier.fillMaxWidth().background(p.tray).padding(16.dp),
+                            modifier = Modifier.fillMaxWidth().background(p.tray)
+                                .heightIn(max = maxHeight * 0.35f).verticalScroll(rememberScrollState())
+                                .padding(horizontal = 16.dp, vertical = if (constrained) 4.dp else 16.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {

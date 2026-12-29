@@ -271,7 +271,7 @@ fun SmallTraderTopBar(
                     shape = RoundedCornerShape(12.dp),
                     color = TraderTheme.palette.navHover,
                     modifier = Modifier
-                        .height(48.dp)
+                        .heightIn(min = 48.dp)
                         .widthIn(min = 48.dp)
                         .semantics {
                             contentDescription = lang.tr(

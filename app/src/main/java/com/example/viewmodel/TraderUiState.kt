@@ -1264,11 +1264,16 @@ internal fun isValidPositiveLineQuantity(normalizedQty: BigDecimal, isPackagedUn
         (!isPackagedUnit || normalizedQty.scale() <= 0)
 
 internal fun formatQuantityWithUnit(quantity: BigDecimal, product: Product, lang: AppLanguage): String {
-    val unitLabel = product.unit(lang).trim()
-    return if (unitLabel.isEmpty()) {
-        WesternFormatters.formatQuantity(quantity)
-    } else {
-        "${WesternFormatters.formatQuantity(quantity)} $unitLabel"
+    return quantityWithUnitLabel(quantity, product.unit(lang))
+}
+
+internal fun quantityWithUnitLabel(quantity: BigDecimal, unit: String): String {
+    val amount = WesternFormatters.formatQuantity(quantity)
+    val label = unit.trim()
+    return when {
+        label.isEmpty() -> amount
+        label.first().isDigit() -> "$amount × $label"
+        else -> "$amount $label"
     }
 }
 

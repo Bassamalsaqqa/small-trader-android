@@ -13,7 +13,10 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.dp
+import com.example.ui.components.SelectAllNumericField
 import com.example.ui.components.TraderField
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.ui.text.style.TextDirection
 import com.example.ui.theme.SmallTraderTheme
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -31,7 +34,11 @@ import kotlin.math.roundToInt
 class InkJadeFieldTest {
     @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
 
-    @Test fun wholeFieldIncludesBothSlotsAndHasNoEdgeOrIndicator() {
+    @Test fun wholeFieldIncludesBothSlotsAndHasNoEdgeOrIndicator() = checkFields(numeric = false)
+
+    @Test fun numericEditorIncludesBothSlotsAndHasNoEdgeOrIndicator() = checkFields(numeric = true)
+
+    private fun checkFields(numeric: Boolean) {
         var dark by mutableStateOf(false)
         var rtl by mutableStateOf(false)
         rule.setContent {
@@ -40,8 +47,16 @@ class InkJadeFieldTest {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         for (id in listOf("idle", "active", "invalid", "disabled")) {
                             var value by remember { mutableStateOf("100.00") }
-                            TraderField(
+                            if (numeric) SelectAllNumericField(
                                 value, { value = it }, Modifier.testTag(id),
+                                enabled = id != "disabled", isError = id == "invalid",
+                                label = { Text(if (rtl) "المبلغ" else "Amount", Modifier.testTag("$id-label")) },
+                                leadingIcon = { Text("₪") }, trailingIcon = { Text("ILS") },
+                                errorDescription = if (rtl) "تحقّق من المبلغ" else "Check the amount",
+                                singleLine = true
+                            ) else TraderField(
+                                value, { value = it }, Modifier.testTag(id),
+                                textStyle = MaterialTheme.typography.bodyLarge.copy(textDirection = TextDirection.Ltr),
                                 enabled = id != "disabled", isError = id == "invalid",
                                 label = { Text(if (rtl) "المبلغ" else "Amount", Modifier.testTag("$id-label")) },
                                 leadingIcon = { Text("₪") }, trailingIcon = { Text("ILS") },
@@ -70,7 +85,8 @@ class InkJadeFieldTest {
                     Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888).also { view.draw(Canvas(it)) }
                 }
                 try {
-                    val name = "fields-${if (arabic) "ar" else "en"}-${if (night) "dark" else "light"}-${if (editingError) "edit" else "rest"}"
+                    val family = if (numeric) "numeric" else "fields"
+                    val name = "$family-${if (arabic) "ar" else "en"}-${if (night) "dark" else "light"}-${if (editingError) "edit" else "rest"}"
                     System.getenv("TRADER_VISUAL_OUTPUT_DIR")?.let {
                         File(it).mkdirs()
                         File(it, "$name.png").outputStream().use { out -> bitmap.compress(Bitmap.CompressFormat.PNG, 100, out) }

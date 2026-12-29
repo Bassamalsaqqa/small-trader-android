@@ -523,12 +523,13 @@ fun CustomerPaymentCollectionDialog(
     initialDraft: StrictJsonObject? = null,
     isRecovering: Boolean = false,
     isSubmitting: Boolean = false,
-    inlineError: PaymentFormError? = null
+    inlineError: PaymentFormError? = null,
+    demo: Boolean = false
 ) {
     val supportsLinks = onConfirmPaymentExactWithResult != null || onConfirmPaymentExact != null
     PaymentDialog(
         TradeParty.Customer, customer.id, customer.name(lang),
-        partyReference(customer.id, customer.code, customer.phone), customer.balanceExact, lang, onDismiss,
+        partyReference(customer.id, customer.code, customer.phone, demo), customer.balanceExact, lang, onDismiss,
         settlementTargets, isLoadingTargets, targetsError, targetsHasMore, onLoadMoreTargets, onRetryTargets,
         currency, minorUnits, operationId, initialDraft, isRecovering, isSubmitting, inlineError,
         canSubmit = supportsLinks || onConfirmPayment != null, supportsLinks = supportsLinks
@@ -568,11 +569,12 @@ fun PaySupplierDialog(
     initialDraft: StrictJsonObject? = null,
     isRecovering: Boolean = false,
     isSubmitting: Boolean = false,
-    inlineError: PaymentFormError? = null
+    inlineError: PaymentFormError? = null,
+    demo: Boolean = false
 ) {
     PaymentDialog(
         TradeParty.Supplier, supplier.id, supplier.name(lang),
-        partyReference(supplier.id, supplier.code, supplier.phone), supplier.netBalanceExact, lang, onDismiss,
+        partyReference(supplier.id, supplier.code, supplier.phone, demo), supplier.netBalanceExact, lang, onDismiss,
         settlementTargets, isLoadingTargets, targetsError, targetsHasMore, onLoadMoreTargets, onRetryTargets,
         currency, minorUnits, operationId, initialDraft, isRecovering, isSubmitting, inlineError,
         canSubmit = true, supportsLinks = onPaySupplierExactWithResult != null

@@ -96,6 +96,7 @@ import com.example.ui.components.ListControls
 import com.example.ui.theme.MonoFontFamily
 import com.example.ui.theme.TraderTheme
 import com.example.viewmodel.TraderUiState
+import com.example.viewmodel.quantityWithUnitLabel
 import java.math.RoundingMode
 
 private enum class CatalogStockFilter {
@@ -697,7 +698,7 @@ private fun CatalogDirectoryRow(
 
     val available = WesternFormatters.formatQuantity(product.stockCountExact).let { quantity ->
         val stockUnit = product.stockUnit(lang)
-        if (stockUnit == product.unit(lang)) quantity else "$quantity $stockUnit"
+        if (stockUnit == product.unit(lang)) quantity else quantityWithUnitLabel(product.stockCountExact, stockUnit)
     }
     val stockBadgeText = when {
         !product.isStockTracked -> lang.tr("بدون جرد", "Non-stock")
@@ -1293,7 +1294,7 @@ fun ProductDetailScreen(
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                     Text(
-                                        text = "${WesternFormatters.formatQuantity(product.stockCountExact)} ${product.stockUnit(lang)}",
+                                        text = quantityWithUnitLabel(product.stockCountExact, product.stockUnit(lang)),
                                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                                         color = when {
                                             isOutOfStock -> MaterialTheme.colorScheme.error
@@ -1312,7 +1313,7 @@ fun ProductDetailScreen(
                                     )
                                     Text(
                                         text = product.minStockThresholdExact?.let {
-                                            "${WesternFormatters.formatQuantity(it)} ${product.stockUnit(lang)}"
+                                            quantityWithUnitLabel(it, product.stockUnit(lang))
                                         } ?: "—",
                                         style = MaterialTheme.typography.titleSmall.copy(
                                             fontFamily = MonoFontFamily,
@@ -1862,7 +1863,7 @@ fun ProductDetailScreen(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Text(
-                        text = "${product.name(lang)} • ${lang.tr("المخزون الحالي:", "Current Stock:")} ${WesternFormatters.formatQuantity(product.stockCountExact)} ${product.stockUnit(lang)}",
+                        text = "${product.name(lang)} • ${lang.tr("المخزون الحالي:", "Current Stock:")} ${quantityWithUnitLabel(product.stockCountExact, product.stockUnit(lang))}",
                         style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -1962,8 +1963,8 @@ fun ProductDetailScreen(
                                 )
                             } else {
                                 lang.tr(
-                                    "الرصيد الناتج بعد التعديل: ${WesternFormatters.formatQuantity(resultingStock)} ${product.stockUnit(lang)}",
-                                    "Resulting stock after adjustment: ${WesternFormatters.formatQuantity(resultingStock)} ${product.stockUnit(lang)}"
+                                    "الرصيد الناتج بعد التعديل: ${quantityWithUnitLabel(resultingStock, product.stockUnit(lang))}",
+                                    "Resulting stock after adjustment: ${quantityWithUnitLabel(resultingStock, product.stockUnit(lang))}"
                                 )
                             },
                             style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),

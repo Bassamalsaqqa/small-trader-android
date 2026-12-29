@@ -660,6 +660,7 @@ fun SupplierDetailScreen(
     if (isPayDialogOpen && canPay) {
         paymentDraft.SaveableStateProvider("payment_${state.currentSession.id}_${supplier.id}") {
             PaySupplierDialog(
+                demo = state.currentSession.isDemoSession,
                 supplier = supplier,
                 lang = lang,
                 onDismiss = { isPayDialogOpen = false },

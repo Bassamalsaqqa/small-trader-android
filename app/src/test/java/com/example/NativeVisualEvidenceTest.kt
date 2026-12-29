@@ -1115,7 +1115,10 @@ class NativeVisualEvidenceTest {
         composeTestRule.setContent {
             val (lang, dark) = settings.value
             SmallTraderTheme(darkTheme = dark, isRtl = lang.isRtl) {
-                androidx.compose.material3.Surface(androidx.compose.ui.Modifier.fillMaxSize()) {
+                androidx.compose.material3.Surface(
+                    androidx.compose.ui.Modifier.fillMaxSize(),
+                    color = androidx.compose.material3.MaterialTheme.colorScheme.background
+                ) {
                     HomeScreen(TraderUiState(language = lang, currentSession = session, liveHomeMetrics = home),
                         {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})
                 }
@@ -1334,10 +1337,8 @@ class NativeVisualEvidenceTest {
             checkControl("toggle_basket_drawer_button").performClick()
             fullyVisible("basket_name_p_olive_oil", scroll = true).assertTextContains(product.name(lang))
             capture("name")
-            if (lang == AppLanguage.AR) {
-                fullyVisible("basket_pack_label", scroll = true).assertTextContains(product.unit(lang), substring = true)
-                capture("pack")
-            }
+            fullyVisible("basket_pack_label", scroll = true).assertTextContains(product.unit(lang), substring = true)
+            capture("pack")
             fullyVisible("basket_price_p_olive_oil", scroll = true).assertTextContains("38.00", substring = true)
             capture("details")
             fullyVisible("basket_inc_p_olive_oil", scroll = true)

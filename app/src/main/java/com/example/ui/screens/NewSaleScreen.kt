@@ -1142,12 +1142,12 @@ private fun ProductSaleCatalogRow(
     }
 }
 
-// A numbered Arabic pack is a separate RTL phrase, not part of the LTR equation.
+// Separate pack size from the purchased quantity in the equation.
 @Composable
-private fun BasketPackLabel(unit: String) {
+private fun BasketPackLabel(unit: String, lang: AppLanguage) {
     Text(
-        text = "الوحدة · $unit",
-        style = MaterialTheme.typography.bodySmall.copy(textDirection = TextDirection.Rtl),
+        text = lang.tr("الوحدة · $unit", "Unit · $unit"),
+        style = MaterialTheme.typography.bodySmall.copy(textDirection = TextDirection.Content),
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.testTag("basket_pack_label")
     )
@@ -1380,7 +1380,7 @@ private fun BasketStickyBottomSheet(
                                 (availability.availableQuantityExact - baseDemandForProduct) < itemConv
                             val tagKey = if ((productLineCounts[item.product.id] ?: 0) == 1) item.product.id else item.lineId
                             val unitLabel = item.product.unit(lang).trim()
-                            val showPack = lang == AppLanguage.AR && unitLabel.any { it.isDigit() }
+                            val showPack = unitLabel.any { it.isDigit() }
                             val unitSuffix = if (unitLabel.isNotEmpty() && !showPack) " $unitLabel" else ""
                             val stacked = LocalConfiguration.current.screenWidthDp < 360 || LocalDensity.current.fontScale > 1.15f
                             FlowRow(
@@ -1399,7 +1399,7 @@ private fun BasketStickyBottomSheet(
                                         fontWeight = FontWeight.SemiBold,
                                         color = MaterialTheme.colorScheme.onSurface
                                     )
-                                    if (showPack) BasketPackLabel(unitLabel)
+                                    if (showPack) BasketPackLabel(unitLabel, lang)
                                     Text(
                                         text = state.linePreview(item, unitSuffix),
                                         modifier = Modifier.testTag("basket_price_$tagKey"),
@@ -1931,7 +1931,7 @@ private fun WidePersistentCartPane(
                         (availability.availableQuantityExact - baseDemandForProduct) < itemConv
                     val tagKey = if ((productLineCounts[item.product.id] ?: 0) == 1) item.product.id else item.lineId
                     val unitLabel = item.product.unit(lang).trim()
-                    val showPack = lang == AppLanguage.AR && unitLabel.any { it.isDigit() }
+                    val showPack = unitLabel.any { it.isDigit() }
                     val unitSuffix = if (unitLabel.isNotEmpty() && !showPack) " $unitLabel" else ""
 
                     Surface(
@@ -1954,7 +1954,7 @@ private fun WidePersistentCartPane(
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                                if (showPack) BasketPackLabel(unitLabel)
+                                if (showPack) BasketPackLabel(unitLabel, lang)
                                 Text(
                                     text = state.linePreview(item, unitSuffix),
                                     style = MaterialTheme.typography.labelSmall.copy(

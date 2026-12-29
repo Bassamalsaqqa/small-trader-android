@@ -813,7 +813,7 @@ private fun BillSupplierPicker(
                         label = {
                             Column {
                                 Text(supplier.name(lang), style = MaterialTheme.typography.labelLarge)
-                                Text(partyReference(supplier.id, supplier.code, supplier.phone),
+                                Text(partyReference(supplier.id, supplier.code, supplier.phone, state.currentSession.isDemoSession),
                                     style = MaterialTheme.typography.bodySmall)
                             }
                         },
@@ -1828,7 +1828,7 @@ fun PurchaseBillRow(
 
             Text(
                 text = bill.itemsSummary,
-                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium, textDirection = TextDirection.Content),
                 color = MaterialTheme.colorScheme.onSurface
             )
 

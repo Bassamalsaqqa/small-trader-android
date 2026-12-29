@@ -192,7 +192,7 @@ fun ExpensesScreen(
         ListControls {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
@@ -627,8 +627,12 @@ fun ExpensesScreen(
                                     }
                                     if (!expense.reversed) {
                                         Text(
-                                            text = expense.voucherNumber ?: lang.tr("سند \u2066#${expense.id.takeLast(4)}\u2069", "Voucher #${expense.id.takeLast(4)}"),
-                                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
+                                            text = expense.voucherNumber ?: lang.tr("سند", "Voucher") +
+                                                " \u2066#${if (demo) expense.id else expense.id.takeLast(4)}\u2069",
+                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                fontFamily = MonoFontFamily,
+                                                textDirection = androidx.compose.ui.text.style.TextDirection.Content
+                                            ),
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }

@@ -734,6 +734,7 @@ private fun TraderContent(traderViewModel: TraderViewModel, onSignOut: (() -> Un
                     val cust = state.selectedCustomerForDetail!!
                     screenStates.SaveableStateProvider("collection_${state.currentSession.id}_${cust.id}") {
                     CustomerPaymentCollectionDialog(
+                        demo = state.currentSession.isDemoSession,
                         customer = cust,
                         lang = state.language,
                         onDismiss = {

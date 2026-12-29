@@ -49,8 +49,8 @@ internal data class DirectoryContact<T>(
     val aliases: List<String?>
 )
 
-internal fun partyReference(id: String, code: String?, phone: String? = null): String = listOfNotNull(
-    "\u2066${code?.takeIf { it.isNotBlank() } ?: "#${id.takeLast(6)}"}\u2069",
+internal fun partyReference(id: String, code: String?, phone: String? = null, demo: Boolean = false): String = listOfNotNull(
+    "\u2066${code?.takeIf { it.isNotBlank() } ?: "#${if (demo) id else id.takeLast(6)}"}\u2069",
     phone?.takeIf { it.isNotBlank() }?.let { "\u2066${WesternFormatters.sanitizeWesternDigits(it)}\u2069" }
 ).joinToString(" · ")
 
@@ -254,7 +254,7 @@ internal fun <T> PartyDirectory(
                 }
                 if (!loading && !failed) {
                     items(rows, key = { it.id }) { contact ->
-                        ContactRow(contact, party, lang, currency, canReadBalance, onOpen, onCollect)
+                        ContactRow(contact, party, lang, currency, state.currentSession.isDemoSession, canReadBalance, onOpen, onCollect)
                     }
                     if (rows.isEmpty() && !refreshing && !refreshFailed) item(key = "directory:none") {
                         Column(Modifier.testTag("${tag}_zero_results")) {
@@ -318,6 +318,7 @@ private fun <T> ContactRow(
     party: TradeParty,
     lang: AppLanguage,
     currency: String,
+    demo: Boolean,
     canReadBalance: Boolean,
     onOpen: (T) -> Unit,
     onCollect: ((T) -> Unit)?
@@ -327,7 +328,7 @@ private fun <T> ContactRow(
     val collect = if (customer && balance != null && balance.signum() > 0) onCollect else null
     val large = LocalDensity.current.fontScale > 1.3f
     val details = listOfNotNull(
-        partyReference(contact.id, contact.code, contact.phone),
+        partyReference(contact.id, contact.code, contact.phone, demo),
         contact.detail?.takeIf(String::isNotBlank)
     ).joinToString(" · ")
     Surface(onClick = { onOpen(contact.party) }, color = MaterialTheme.colorScheme.surface,
@@ -350,7 +351,7 @@ private fun <T> ContactRow(
                         else -> lang.tr("لنا رصيد مقدم $amount", "Store advance $amount")
                     }
                     val tone = when (balance?.signum()) {
-                        1 -> TraderTheme.financial.debit
+                        1 -> if (customer) TraderTheme.financial.debit else TraderTheme.financial.warning
                         -1 -> TraderTheme.financial.income
                         else -> MaterialTheme.colorScheme.onSurfaceVariant
                     }

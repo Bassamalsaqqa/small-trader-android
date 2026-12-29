@@ -971,7 +971,7 @@ fun CashPaymentScreen(
                                         )
                                         Text(
                                             text = partyReference(
-                                                selectedCustomer.id, selectedCustomer.code, selectedCustomer.phone
+                                                selectedCustomer.id, selectedCustomer.code, selectedCustomer.phone, state.currentSession.isDemoSession
                                             ),
                                             style = MaterialTheme.typography.bodySmall.copy(
                                                 fontSize = 12.sp,
@@ -1733,7 +1733,7 @@ private fun PartialPaymentAction(
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(review.customer.name(lang))
                     Text(
-                        partyReference(review.customer.id, review.customer.code, review.customer.phone),
+                        partyReference(review.customer.id, review.customer.code, review.customer.phone, state.currentSession.isDemoSession),
                         style = MaterialTheme.typography.bodyMedium
                     )
                     Text(lang.tr("المقبوض نقداً:", "Cash received:"))
