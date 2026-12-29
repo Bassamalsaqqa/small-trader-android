@@ -1291,6 +1291,7 @@ class NativeVisualEvidenceTest {
             search.performScrollTo().performClick().assertIsFocused()
             composeTestRule.runOnIdle { bottom.value = inset.dp }
             checkControl("sale_scan_barcode_button")
+            capture("header")
             val switchLabel = composeTestRule.onNode(hasText(lang.tr("EN", "عربي")) and
                 hasAnyAncestor(hasTestTag("top_bar_language_button")), useUnmergedTree = true)
             val layout = mutableListOf<TextLayoutResult>()
@@ -1333,6 +1334,10 @@ class NativeVisualEvidenceTest {
             checkControl("toggle_basket_drawer_button").performClick()
             fullyVisible("basket_name_p_olive_oil", scroll = true).assertTextContains(product.name(lang))
             capture("name")
+            if (lang == AppLanguage.AR) {
+                fullyVisible("basket_pack_label", scroll = true).assertTextContains(product.unit(lang), substring = true)
+                capture("pack")
+            }
             fullyVisible("basket_price_p_olive_oil", scroll = true).assertTextContains("38.00", substring = true)
             capture("details")
             fullyVisible("basket_inc_p_olive_oil", scroll = true)
