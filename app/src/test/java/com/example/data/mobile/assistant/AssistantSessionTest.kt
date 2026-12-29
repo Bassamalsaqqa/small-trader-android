@@ -3,6 +3,7 @@ package com.example.data.mobile.assistant
 import com.example.data.mobile.contract.*
 import com.example.data.mobile.readclient.*
 import com.example.ui.assistant.normalizeAmount
+import com.example.ui.assistant.partialPayment
 import org.junit.Assert.*
 import org.junit.Test
 import java.io.File
@@ -117,6 +118,8 @@ class AssistantSessionTest {
     }
 
     @Test fun exactArabicAndPersianInputWithoutRounding() {
+        assertEquals("100.00", partialPayment("١٠٠٫٠٠", "168.00"))
+        for (bad in listOf("٠", "١٦٨", "168.01", "167.999")) assertNull(partialPayment(bad, "168.00"))
         assertEquals("100.00", normalizeAmount("١٠٠٫٠", false))
         assertEquals("2.000001", normalizeAmount("۲٫۰۰۰۰۰۱", true))
         for (bad in listOf("1.001", "1,00", "-1", "1e2")) assertNull(normalizeAmount(bad, false))

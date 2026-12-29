@@ -45,6 +45,7 @@ import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AccountCircle
+import androidx.compose.material.icons.filled.Chat
 import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.BluetoothConnected
@@ -398,6 +399,12 @@ fun AccountBottomSheet(
                 AccountNavigationRow(
                     Icons.Default.AccountCircle, lang.tr("حسابي", "My account"), "account_sheet_profile_row"
                 ) { onNavigateTo(TraderScreen.USER_PROFILE) }
+                val assistant = com.example.ui.assistant.LocalAssistant.current
+                if (assistant != null && !session.isDemoSession) {
+                    AccountNavigationRow(
+                        Icons.Default.Chat, lang.tr("مساعد التاجر", "Merchant assistant"), "account_sheet_assistant_row"
+                    ) { onDismissRequest(); assistant(lang, null) }
+                }
                 AccountNavigationRow(
                     Icons.Default.Settings, lang.tr("إعدادات المتجر", "Store settings"), "account_sheet_settings_row"
                 ) { onNavigateTo(TraderScreen.BUSINESS_SETTINGS) }

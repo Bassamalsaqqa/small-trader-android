@@ -246,11 +246,12 @@ private fun SaleReview(lang: AppLanguage, card: Json, enabled: Boolean, run: Run
         Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surface) {
             Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(line.label("product") + " · " + line.label("unit"), style = MaterialTheme.typography.titleMedium)
-                Text(isolate(line.str("quantity") + " × " + line.str("unit_price") + " = " + line.str("line_total") + " " + currency))
+                Text(isolate(line.str("quantity") + " × " + line.str("unit_price") + " " + currency))
                 if (line.dec("tax_rate").signum() != 0) {
                     Text((if (line.require("tax_inclusive").asBoolean()) tr("شامل الضريبة ", "Tax included ") else tr("الضريبة المضافة ", "Tax added ")) +
                         isolate(line.str("tax_rate") + "% · " + line.str("tax")))
                 }
+                Text(tr("إجمالي الصنف ", "Line total ") + isolate(line.str("line_total") + " " + currency))
                 for (source in listOfNotNull(line["offer"]?.asObject(), line.obj("basis"))) {
                     val prior = source["source"]?.asObject() ?: continue
                     Text(tr("آخر سعر ", "Previous price ") + prior.money("unit_price") + " · " +
@@ -280,10 +281,17 @@ private fun EditDecimal(lang: AppLanguage, label: String, field: String, source:
         }
         return
     }
-    val amount = normalizeAmount(input, field == "quantity")
+    val amount = if (field == "cash_received") partialPayment(input, source.str("total"))
+        else normalizeAmount(input, field == "quantity")
+    val error = if (amount != null) null else when (field) {
+        "cash_received" -> lang.tr("أدخل مبلغًا أكبر من صفر وأقل من ", "Enter an amount above zero and below ") + source.money("total")
+        "quantity" -> lang.tr("أدخل كمية موجبة بما لا يزيد عن ٦ منازل عشرية.", "Enter a positive quantity with up to six decimal places.")
+        else -> lang.tr("أدخل سعرًا بمنزلتين عشريتين كحد أقصى.", "Enter a price with up to two decimal places.")
+    }
     TraderField(input, { if (it.length <= 22) input = it }, Modifier.fillMaxWidth(), enabled = enabled,
-        label = { Text(label) }, singleLine = true, isError = amount == null,
+        label = { Text(label) }, singleLine = true, isError = error != null, errorDescription = error,
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal))
+    if (error != null) Text(error, color = MaterialTheme.colorScheme.error)
     Button(onClick = {
         val change = mapOf("kind" to "set_$field", field to checkNotNull(amount)) +
             if (field == "cash_received") emptyMap() else source.pick("line_ref")
@@ -291,6 +299,12 @@ private fun EditDecimal(lang: AppLanguage, label: String, field: String, source:
     }, enabled = enabled && amount != null) { Text(lang.tr("تحديث المراجعة", "Update review")) }
     TextButton(onClick = { editing.value = null; input = source.str(field) }) { Text(lang.tr("تراجع", "Discard edit")) }
 }
+
+internal fun partialPayment(input: String, total: String): String? =
+    normalizeAmount(input, false)?.takeIf {
+        val paid = it.toBigDecimal()
+        paid.signum() > 0 && paid < total.toBigDecimal()
+    }
 
 internal fun normalizeAmount(input: String, quantity: Boolean): String? {
     val normalized = input.trim().map {

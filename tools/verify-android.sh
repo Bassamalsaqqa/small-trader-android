@@ -2,6 +2,7 @@
 set -euo pipefail
 python3 -B tools/test_verify.py
 python3 -B tools/validate-assistant-contract.py
+python3 -OB tools/validate-assistant-profiles.py
 python3 -B tools/assistant-schema.py --check
 python3 tools/validate-mobile-contract.py
 python3 -O tools/validate-mobile-contract.py
