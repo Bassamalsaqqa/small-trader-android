@@ -8,13 +8,13 @@ import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.hasScrollToIndexAction
-import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToKey
 
+import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsDisplayed
 
 import androidx.compose.foundation.layout.padding
@@ -1065,7 +1065,12 @@ class NativeVisualEvidenceTest {
         for (lang in AppLanguage.entries) for (dark in listOf(false, true)) for (scale in listOf(1f, 1.5f, 2f)) {
             composeTestRule.runOnIdle { settings.value = Triple(lang, dark, scale) }
             val tag = "balance_invoice_link"
-            composeTestRule.onNode(hasScrollToIndexAction()).performScrollToNode(hasTestTag(tag))
+            val state = model.uiState.value
+            val tx = state.customerTransactions.first { entry ->
+                entry.customerId == state.selectedCustomerForDetail?.id &&
+                    state.invoices.any { it.invoiceNumber == entry.invoiceNumber }
+            }
+            composeTestRule.onNode(hasScrollToIndexAction()).performScrollToKey(tx.id)
             val link = composeTestRule.onAllNodesWithTag(tag)[0].performScrollTo()
                 .assertHasClickAction().assertHeightIsAtLeast(48.dp).assertIsDisplayed()
             assertEquals(link.getUnclippedBoundsInRoot(), link.getBoundsInRoot())
@@ -1105,8 +1110,10 @@ class NativeVisualEvidenceTest {
         composeTestRule.setContent {
             val (lang, dark) = settings.value
             SmallTraderTheme(darkTheme = dark, isRtl = lang.isRtl) {
-                HomeScreen(TraderUiState(language = lang, currentSession = session, liveHomeMetrics = home),
-                    {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})
+                androidx.compose.material3.Surface(androidx.compose.ui.Modifier.fillMaxSize()) {
+                    HomeScreen(TraderUiState(language = lang, currentSession = session, liveHomeMetrics = home),
+                        {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})
+                }
             }
         }
         composeTestRule.onNodeWithTag("home_summary_toggle").performClick()
@@ -1166,6 +1173,65 @@ class NativeVisualEvidenceTest {
             composeTestRule.runOnIdle { inset.value = 0.dp }
         }
         composeTestRule.runOnIdle { assertEquals(8, reviews) }
+    }
+
+    @Test @Config(sdk = [35], qualifiers = "w960dp-h600dp-land-mdpi")
+    fun wideShellRetainsSearchAcrossKeyboardThreshold() = checkSaleShell(240)
+
+    @Test @Config(sdk = [35], qualifiers = "w320dp-h470dp-port-mdpi")
+    fun narrowShellRetainsReviewWithKeyboard() = checkSaleShell(270)
+
+    private fun checkSaleShell(insetDp: Int) {
+        val model = TraderViewModel(OfflineDemoTraderRepository())
+        val bottom = androidx.compose.runtime.mutableStateOf(0.dp)
+        composeTestRule.setContent {
+            androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.padding(bottom = bottom.value)) {
+                SmallTraderApp(traderViewModel = model)
+            }
+        }
+        composeTestRule.runOnIdle {
+            model.navigateTo(TraderScreen.NEW_SALE)
+            model.addProductToBasket(model.uiState.value.products.first { it.id == "p_olive_oil" }, 1)
+        }
+        val search = composeTestRule.onNodeWithTag("product_search_input")
+        search.performScrollTo().performClick().assertIsFocused()
+        for (space in listOf(0, insetDp, 0)) {
+            composeTestRule.runOnIdle { bottom.value = space.dp }
+            search.assertIsDisplayed().assertIsFocused()
+            composeTestRule.onNodeWithTag("sale_scan_barcode_button").assertIsDisplayed()
+            val button = composeTestRule.onNodeWithTag("review_invoice_button")
+                .assertIsDisplayed().assertIsEnabled().assertHeightIsAtLeast(48.dp)
+            assertEquals(button.getUnclippedBoundsInRoot(), button.getBoundsInRoot())
+            composeTestRule.onNodeWithTag("product_catalog_list").assertIsDisplayed()
+            if (space > 0 && System.getenv("TRADER_VISUAL_OUTPUT_DIR") != null) {
+                captureViewToPng("sale-shell-inset-$space.png")
+            }
+        }
+    }
+
+    @Test @Config(sdk = [35], qualifiers = "w320dp-h720dp-port-mdpi")
+    fun supplierBillCountAtDoubleSize() {
+        val model = TraderViewModel(OfflineDemoTraderRepository())
+        model.selectSupplierForDetail(model.uiState.value.suppliers.first())
+        val language = androidx.compose.runtime.mutableStateOf(AppLanguage.AR)
+        composeTestRule.setContent {
+            val lang = language.value
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 2f)) {
+                SmallTraderTheme(darkTheme = false, isRtl = lang.isRtl) {
+                    com.example.ui.screens.SupplierDetailScreen(
+                        model.uiState.value.copy(language = lang), onBack = null, onOpenReceivePurchaseDialog = {}
+                    )
+                }
+            }
+        }
+        for (lang in AppLanguage.entries) {
+            composeTestRule.runOnIdle { language.value = lang }
+            composeTestRule.onNode(hasScrollToIndexAction()).performScrollToKey("purchase_bill_heading")
+            val bill = composeTestRule.onNode(hasText(lang.tr("فاتورة واحدة", "1 bill")), useUnmergedTree = true)
+            bill.assertIsDisplayed()
+            assertEquals(bill.getUnclippedBoundsInRoot(), bill.getBoundsInRoot())
+            if (System.getenv("TRADER_VISUAL_OUTPUT_DIR") != null) captureViewToPng("supplier-${lang.code}-320dp-200.png")
+        }
     }
 
     // Exercise the real shell and navigation policy. The offline demo is a local fixture only.

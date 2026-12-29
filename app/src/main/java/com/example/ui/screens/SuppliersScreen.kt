@@ -4,6 +4,8 @@ import com.example.ui.components.StitchTonalButton
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -164,6 +166,7 @@ fun SuppliersScreen(
 }
 
 @Composable
+@OptIn(ExperimentalLayoutApi::class)
 fun SupplierDetailScreen(
     state: TraderUiState,
     onBack: (() -> Unit)?,
@@ -500,13 +503,13 @@ fun SupplierDetailScreen(
             }
 
             // 4. Financial Purchase Bills Section
-            item {
-                Row(
+            item(key = "purchase_bill_heading") {
+                FlowRow(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(top = 4.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     Text(
                         text = lang.tr("فواتير الشراء المسجلة", "Purchase Bills"),

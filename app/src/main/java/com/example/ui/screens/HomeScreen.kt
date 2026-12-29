@@ -176,7 +176,7 @@ fun HomeScreen(
                                 AmountLine(lang.tr("مبيعات نقدية", "Cash sales"), WesternFormatters.formatIls(state.shiftCashSalesIls))
                                 AmountLine(lang.tr("مبيعات آجلة", "Credit sales"), WesternFormatters.formatIls(state.shiftCreditSalesIls))
                             } else {
-                                Text(lang.tr("الأرصدة الحالية", "Current balances"),
+                                Text(lang.tr("الأرصدة الحالية", "Current balances"), Modifier.semantics { heading() },
                                     style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                                 val receivable = live?.totalReceivables?.takeIf { "customers.view" in session.permissions.orEmpty() }
                                 val payable = live?.totalPayables?.takeIf { session.canReadVendorBalances() }
@@ -366,16 +366,20 @@ private fun SalesMetric(lang: AppLanguage, sales: String?, count: Int?) {
 /** These are all-date balances. The mobile contract has no period purchase total. */
 @Composable
 private fun BalanceMetrics(lang: AppLanguage, payable: String?, receivable: String?) {
-    if (payable == null && receivable == null) return
+    if (payable == null || receivable == null) {
+        if (payable != null) AmountLine(lang.tr("علينا للموردين", "We owe suppliers"), payable)
+        if (receivable != null) AmountLine(lang.tr("على الزبائن", "Customers owe"), receivable)
+        return
+    }
     val p = TraderTheme.palette
     val content: @Composable (Modifier) -> Unit = { size ->
-        if (payable != null) Surface(size, color = p.purchases, contentColor = p.onPurchases, shape = MaterialTheme.shapes.medium) {
+        Surface(size, color = p.purchases, contentColor = p.onPurchases, shape = MaterialTheme.shapes.medium) {
             Column(Modifier.padding(12.dp)) {
                 Text(lang.tr("علينا للموردين", "We owe suppliers"), style = MaterialTheme.typography.bodySmall)
                 Text(payable, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
             }
         }
-        if (receivable != null) Surface(size, color = p.receivable, contentColor = p.onReceivable, shape = MaterialTheme.shapes.medium) {
+        Surface(size, color = p.receivable, contentColor = p.onReceivable, shape = MaterialTheme.shapes.medium) {
             Column(Modifier.padding(12.dp)) {
                 Text(lang.tr("على الزبائن", "Customers owe"), style = MaterialTheme.typography.bodySmall)
                 Text(receivable, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
@@ -384,7 +388,7 @@ private fun BalanceMetrics(lang: AppLanguage, payable: String?, receivable: Stri
     }
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         if (maxWidth < 360.dp || LocalDensity.current.fontScale > 1.15f ||
-            maxOf(payable.orEmpty().length, receivable.orEmpty().length) > 12) {
+            maxOf(payable.length, receivable.length) > 12) {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) { content(Modifier.fillMaxWidth()) }
         } else {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) { content(Modifier.weight(1f)) }

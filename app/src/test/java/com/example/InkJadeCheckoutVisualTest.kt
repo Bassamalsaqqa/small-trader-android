@@ -166,7 +166,13 @@ class InkJadeCheckoutVisualTest {
                 val button = rule.onNodeWithTag("review_partial_payment")
                     .assertIsDisplayed().assertIsEnabled().assertHeightIsAtLeast(48.dp)
                 assertEquals(button.getUnclippedBoundsInRoot(), button.getBoundsInRoot())
-                rule.onNodeWithTag("partial_payment_status").assertTextContains("72.00", substring = true)
+                val status = rule.onNodeWithTag("partial_payment_status").assertIsDisplayed()
+                    .assertTextContains("72.00\u00A0₪", substring = true)
+                val layouts = mutableListOf<TextLayoutResult>()
+                status.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+                val layout = layouts.single()
+                val start = layout.layoutInput.text.text.indexOf("72.00")
+                assertEquals(layout.getLineForOffset(start), layout.getLineForOffset(start + 6))
                 rule.onNodeWithTag("complete_sale_button").assertDoesNotExist()
             }
             checkReview()
@@ -177,6 +183,10 @@ class InkJadeCheckoutVisualTest {
             tender.assertIsFocused().assertIsDisplayed()
             checkReview()
             capture("$name-resized")
+            rule.onNodeWithTag("recover_exact_cash_button").assertDoesNotExist()
+            rule.onNodeWithTag("review_partial_payment").performClick()
+            rule.onNodeWithTag("confirm_partial_payment").assertIsDisplayed()
+            rule.onNodeWithText(lang.tr("إلغاء", "Cancel")).performClick()
             rule.runOnIdle { inset.value = 0.dp }
             checkReview()
             val button = rule.onNodeWithTag("review_partial_payment")
@@ -188,6 +198,10 @@ class InkJadeCheckoutVisualTest {
                     rule.onNodeWithTag("confirm_partial_payment").assertIsDisplayed()
                     rule.runOnIdle { changed.value = stale }
                     rule.onNodeWithTag("confirm_partial_payment").assertDoesNotExist()
+                    if (stale.isActionBusy) {
+                        button.assertIsDisplayed().assertIsNotEnabled()
+                        capture("$name-busy")
+                    }
                     if (stale.selectedCustomerId == null) {
                         rule.onNodeWithTag("partial_payment_choose_customer").assertIsDisplayed().assertIsEnabled().performClick()
                         rule.onNodeWithTag("customer_option_${normal.customers.single().id}").performScrollTo().performClick()

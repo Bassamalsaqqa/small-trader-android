@@ -43,6 +43,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.ReceiptLong
@@ -170,13 +172,14 @@ fun NewSaleScreen(
             .background(MaterialTheme.colorScheme.background)
             .testTag("new_sale_screen")
     ) {
-        val isWidePos = maxWidth >= 840.dp && maxHeight >= 480.dp
+        val isWidePos = maxWidth >= 840.dp
+        val shortPane = maxHeight < 480.dp
 
         // Size the header from the space left after the basket, including when the IME is open.
         val catalog: @Composable (Modifier) -> Unit = { pane ->
             BoxWithConstraints(pane) {
                 val catalogSpace = minOf(132.dp, maxHeight * 0.55f)
-                val headerLimit = maxHeight - catalogSpace
+                val headerLimit = maxOf(48.dp, maxHeight - catalogSpace).coerceAtMost(maxHeight)
                 Column(Modifier.fillMaxSize()) {
                     PosSearchAndCategoryHeader(
                         modifier = Modifier.heightIn(max = headerLimit),
@@ -213,6 +216,52 @@ fun NewSaleScreen(
             }
         }
 
+        val minimalDock = maxHeight < 210.dp && state.basket.isNotEmpty() && !isBasketExpanded
+        val dock: @Composable () -> Unit = {
+            val detailsScroll = rememberScrollState()
+            val scrollWhole = isBasketExpanded || state.basket.isEmpty()
+            if (minimalDock) {
+                // The keyboard can leave less than 150dp for search, products and checkout combined.
+                Row(Modifier.fillMaxWidth().background(TraderTheme.palette.nav), verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = { isBasketExpanded = true },
+                        modifier = Modifier.size(48.dp).testTag("toggle_basket_drawer_button")) {
+                        Icon(Icons.Default.KeyboardArrowUp, lang.tr("عرض السلة", "Show basket"),
+                            tint = TraderTheme.palette.navText)
+                    }
+                    Button(onClick = onProceedToInvoiceReview,
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("review_invoice_button"),
+                        colors = ButtonDefaults.buttonColors(containerColor = TraderTheme.palette.phoneAction,
+                            contentColor = TraderTheme.palette.onPhoneAction),
+                        contentPadding = PaddingValues(4.dp), shape = RoundedCornerShape(10.dp)) {
+                        Text(lang.tr("مراجعة السلة", "Review Basket"), fontWeight = FontWeight.Bold)
+                    }
+                    IconButton(onClick = onOpenSaleOptions,
+                        modifier = Modifier.size(48.dp).testTag("open_sale_options_button")) {
+                        Icon(Icons.AutoMirrored.Filled.ReceiptLong, lang.tr("خيارات", "Options"),
+                            tint = TraderTheme.palette.navText)
+                    }
+                }
+            } else Box(if (scrollWhole) Modifier.verticalScroll(detailsScroll) else Modifier) {
+                BasketStickyBottomSheet(
+                    state = state,
+                    isExpanded = isBasketExpanded,
+                    onToggleExpand = { isBasketExpanded = !isBasketExpanded },
+                    onIncrement = onAddProduct,
+                    onDecrement = onDecrementProduct,
+                    onRemove = onRemoveProduct,
+                    onClearBasket = {
+                        onClearBasket()
+                        isBasketExpanded = false
+                    },
+                    onProceedToPayment = onProceedToInvoiceReview,
+                    onOpenSaleOptions = onOpenSaleOptions,
+                    onIncrementLine = onIncrementLine,
+                    onDecrementLine = onDecrementLine,
+                    onRemoveLine = onRemoveLine
+                )
+            }
+        }
+
         if (isWidePos) {
             Row(modifier = Modifier.fillMaxSize()) {
                 catalog(Modifier.weight(1.2f).fillMaxHeight())
@@ -228,7 +277,8 @@ fun NewSaleScreen(
                         .fillMaxHeight()
                         .background(MaterialTheme.colorScheme.surface)
                 ) {
-                    WidePersistentCartPane(
+                    // Keep the catalog (and its focused editor) mounted across IME resizes.
+                    if (shortPane) dock() else WidePersistentCartPane(
                         state = state,
                         onIncrement = onAddProduct,
                         onDecrement = onDecrementProduct,
@@ -243,31 +293,12 @@ fun NewSaleScreen(
                 }
             }
         } else {
-            val basketLimit = maxHeight * if (isBasketExpanded) 0.65f else 0.5f
+            val basketLimit = if (isBasketExpanded) maxHeight * 0.65f
+                else maxOf(96.dp, maxHeight * 0.5f).coerceAtMost(maxHeight)
             Column(modifier = Modifier.fillMaxSize()) {
                 catalog(Modifier.weight(1f).fillMaxWidth())
-                val detailsScroll = rememberScrollState()
-                val scrollWhole = isBasketExpanded || state.basket.isEmpty()
-                Box(Modifier.heightIn(max = basketLimit).then(
-                    if (scrollWhole) Modifier.verticalScroll(detailsScroll) else Modifier
-                )) {
-                    BasketStickyBottomSheet(
-                        state = state,
-                        isExpanded = isBasketExpanded,
-                        onToggleExpand = { isBasketExpanded = !isBasketExpanded },
-                        onIncrement = onAddProduct,
-                        onDecrement = onDecrementProduct,
-                        onRemove = onRemoveProduct,
-                        onClearBasket = {
-                            onClearBasket()
-                            isBasketExpanded = false
-                        },
-                        onProceedToPayment = onProceedToInvoiceReview,
-                        onOpenSaleOptions = onOpenSaleOptions,
-                        onIncrementLine = onIncrementLine,
-                        onDecrementLine = onDecrementLine,
-                        onRemoveLine = onRemoveLine
-                    )
+                Box(Modifier.heightIn(max = basketLimit)) {
+                    dock()
                 }
             }
         }
@@ -367,6 +398,7 @@ private fun PosCatalogResultsBody(
  * - Pinned '+ Custom' item button.
  */
 @Composable
+@OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 private fun PosSearchAndCategoryHeader(
     modifier: Modifier,
     showTitle: Boolean,
@@ -397,6 +429,11 @@ private fun PosSearchAndCategoryHeader(
     val bannerMsg = if (lang == AppLanguage.AR) state.lastScannedBannerAr else state.lastScannedBannerEn
     val scroll = rememberScrollState()
     var searchFocused by remember { mutableStateOf(false) }
+    val editorRow = remember { BringIntoViewRequester() }
+    LaunchedEffect(searchFocused, scroll.viewportSize) {
+        // The persistent label can be taller than the viewport. Reveal the row with the caret.
+        if (searchFocused && scroll.viewportSize > 0) editorRow.bringIntoView()
+    }
 
     Surface(
         shape = RoundedCornerShape(14.dp),
@@ -467,7 +504,7 @@ private fun PosSearchAndCategoryHeader(
                 value = state.searchQuery,
                 onValueChange = onSearchQueryChange,
                 label = { Text(lang.tr("اسم الصنف أو الباركود", "Product or barcode")) },
-                leadingIcon = { Icon(Icons.Default.Search, null, Modifier.size(20.dp)) },
+                leadingIcon = { Icon(Icons.Default.Search, null, Modifier.size(20.dp).bringIntoViewRequester(editorRow)) },
                 trailingIcon = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         if (isSearching) CircularProgressIndicator(
@@ -1444,6 +1481,8 @@ private fun BasketStickyBottomSheet(
                 .padding(horizontal = 12.dp, vertical = if (LocalConfiguration.current.screenHeightDp < 600) 6.dp else 12.dp)) {
                 val fontScale = LocalDensity.current.fontScale
                 val isCompactOrLargeFont = maxWidth < 380.dp || fontScale > 1.15f || maxHeight < 160.dp
+                val bounded = constraints.hasBoundedHeight
+                val largeType = fontScale > 1.5f
 
                 if (isCompactOrLargeFont) {
                     // Stacked 2-tier layout: Summary + Quiet Options on top, Full-width Review below
@@ -1452,9 +1491,9 @@ private fun BasketStickyBottomSheet(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Row(
-                            modifier = Modifier.fillMaxWidth()
-                                .weight(1f, fill = false)
-                                .verticalScroll(rememberScrollState()),
+                            modifier = if (bounded) {
+                                Modifier.fillMaxWidth().weight(1f, fill = false).verticalScroll(rememberScrollState())
+                            } else Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -1472,7 +1511,7 @@ private fun BasketStickyBottomSheet(
                                     .padding(end = 4.dp)
                                     .testTag("toggle_basket_drawer_button")
                             ) {
-                                Surface(
+                                if (!largeType) Surface(
                                     shape = RoundedCornerShape(10.dp),
                                     color = TraderTheme.palette.navHover,
                                     modifier = Modifier
@@ -1492,7 +1531,7 @@ private fun BasketStickyBottomSheet(
                                     }
                                 }
 
-                                Spacer(modifier = Modifier.width(8.dp))
+                                if (!largeType) Spacer(modifier = Modifier.width(8.dp))
 
                                 Column(
                                     modifier = Modifier.weight(1f),
@@ -1507,7 +1546,7 @@ private fun BasketStickyBottomSheet(
                                             modifier = Modifier.weight(1f, fill = false),
                                             style = MaterialTheme.typography.labelSmall,
                                             color = if (hasDiscount) TraderTheme.palette.brandMark else TraderTheme.palette.totalCaption,
-                                            maxLines = 3,
+                                            maxLines = if (largeType) 2 else 3,
                                             overflow = TextOverflow.Ellipsis
                                         )
                                         Icon(
@@ -1533,7 +1572,11 @@ private fun BasketStickyBottomSheet(
                             }
 
                             // Secondary Quiet Options button
-                            TextButton(
+                            if (largeType) IconButton(onClick = onOpenSaleOptions,
+                                modifier = Modifier.size(48.dp).testTag("open_sale_options_button")) {
+                                Icon(Icons.AutoMirrored.Filled.ReceiptLong, lang.tr("خيارات", "Options"),
+                                    tint = TraderTheme.palette.totalCaption)
+                            } else TextButton(
                                 onClick = onOpenSaleOptions,
                                 shape = RoundedCornerShape(10.dp),
                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),

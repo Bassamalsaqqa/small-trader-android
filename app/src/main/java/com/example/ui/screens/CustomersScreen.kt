@@ -18,6 +18,8 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -144,6 +146,7 @@ fun CustomersScreen(
 }
 
 @Composable
+@OptIn(ExperimentalLayoutApi::class)
 fun CustomerDetailScreen(
     state: TraderUiState,
     onBack: (() -> Unit)?,
@@ -849,14 +852,14 @@ fun CustomerDetailScreen(
                             color = MaterialTheme.colorScheme.surface,
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Row(
+                            FlowRow(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(horizontal = 14.dp, vertical = 10.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
+                                Column {
                                     Text(
                                         text = "${entry.type} • ${entry.date}",
                                         style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
@@ -864,7 +867,7 @@ fun CustomerDetailScreen(
                                     )
                                     if (!entry.number.isNullOrBlank()) {
                                         Text(
-                                            text = "${lang.tr("مستند:", "Doc:")} ${entry.number}",
+                                            text = "${lang.tr("مستند:", "Doc:")} \u2066${entry.number}\u2069",
                                             style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
@@ -1254,6 +1257,7 @@ private fun CustomerStatementShareDialog(
 }
 
 @Composable
+@OptIn(ExperimentalLayoutApi::class)
 private fun CustomerStatementRow(
     tx: CustomerTransaction,
     lang: AppLanguage,
@@ -1294,13 +1298,12 @@ private fun CustomerStatementRow(
                 .padding(horizontal = 14.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Row(
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.Top
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Column(
-                    modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     Text(
@@ -1322,7 +1325,6 @@ private fun CustomerStatementRow(
                     }
                 }
 
-                Spacer(modifier = Modifier.width(12.dp))
 
                 Column(
                     horizontalAlignment = Alignment.End,

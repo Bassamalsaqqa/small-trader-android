@@ -243,6 +243,13 @@ class NewSaleScreenDesignTest {
         composeTestRule.onNodeWithTag("new_sale_screen").assertIsDisplayed()
         composeTestRule.onNodeWithTag("review_invoice_button").assertIsDisplayed()
 
+        val collapse = composeTestRule.onNodeWithTag("toggle_basket_drawer_button")
+        collapse.performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("open_sale_options_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("basket_subtotal_text", useUnmergedTree = true).assertIsDisplayed()
+        collapse.performClick()
+        composeTestRule.onNodeWithTag("clear_basket_button").assertDoesNotExist()
+
         // Switch back to Light theme and proceed to Invoice Review
         viewModel.toggleTheme()
         composeTestRule.waitForIdle()

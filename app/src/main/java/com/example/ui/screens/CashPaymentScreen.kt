@@ -702,7 +702,8 @@ fun CashPaymentScreen(
                             }
                         }
                     }
-                } else if (!state.hasInvalidTender && cashTotalFitsEntry) {
+                } else if (!state.hasInvalidTender && cashTotalFitsEntry &&
+                    (onCompletePartialSale == null || state.partialSaleReview() == null)) {
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = financial.warningContainer,
@@ -1673,6 +1674,7 @@ private fun PartialPaymentAction(
     var reviewing by remember(review) { mutableStateOf(false) }
     val focus = LocalFocusManager.current
     val dueAmount = StitchBidiUtils.reviewMoney(state.remainingUnpaidExact, state.businessInfo.defaultCurrency, lang)
+        .replace(' ', '\u00A0')
     val saleProblem = when {
         state.hasRecoveryScopeMismatch -> lang.tr("أعد فتح المسودة", "Reopen the draft")
         state.hasInsufficientBasketStock -> lang.tr("راجع المخزون", "Check basket stock")
@@ -1703,8 +1705,12 @@ private fun PartialPaymentAction(
             if (choose) chooseCustomer() else reviewing = true
         },
         enabled = choose || review != null,
-        colors = ButtonDefaults.buttonColors(containerColor = TraderTheme.palette.phoneAction,
-            contentColor = TraderTheme.palette.onPhoneAction),
+        colors = ButtonDefaults.buttonColors(
+            containerColor = TraderTheme.palette.phoneAction,
+            contentColor = TraderTheme.palette.onPhoneAction,
+            disabledContainerColor = TraderTheme.palette.disabled,
+            disabledContentColor = TraderTheme.palette.onDisabled
+        ),
         shape = RoundedCornerShape(10.dp),
         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
