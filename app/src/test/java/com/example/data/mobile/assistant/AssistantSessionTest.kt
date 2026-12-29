@@ -16,7 +16,7 @@ class AssistantSessionTest {
     private val enabled = sale.obj("enabled")
     private val company = enabled.obj("company").str("id")
     private val actor = enabled.obj("actor").str("id")
-    private val headers = mapOf("Content-Type" to "application/json", "Cache-Control" to "private, no-store",
+    private var headers = mapOf("Content-Type" to "application/json", "Cache-Control" to "private, no-store",
         "X-Assistant-Started-At" to "2026-12-29T08:02:00Z", "X-Assistant-Time" to "2026-12-29T08:02:00Z")
     private val calls = mutableListOf<String>()
     private var bearer = "first-session"
@@ -83,6 +83,30 @@ class AssistantSessionTest {
         assertEquals("EX-2099", reopened.card!!.str("invoice_number"))
         assertEquals("CASH-0086", reopened.card!!.str("payment_receipt_number"))
         assertEquals(listOf("capabilities", "turn", "revise", "confirm", "status"), calls)
+    }
+
+    @Test fun collectionReversalKeepsOriginalSaleAmountsAndNeverOffersAnotherConfirmation() {
+        val initial = session()
+        initial.prepare()
+        initial.revise(initial.card!!, sale.obj("edit").obj("change").pick("kind", "choice_ref"))
+        assertThrows(IOException::class.java) { initial.confirm(initial.card!!) }
+        headers = headers + ("X-Assistant-Document-Status" to "posted")
+        initial.lookup()
+        assertEquals(DocumentStatus.Posted, initial.documentStatus)
+        val original = checkNotNull(saved)
+        val restored = session()
+        restored.open()
+        headers = headers + ("X-Assistant-Document-Status" to "reversed")
+        restored.lookup()
+        assertEquals(DocumentStatus.Reversed, restored.documentStatus)
+        assertEquals(initial.card, restored.card)
+        assertEquals("committed", restored.card!!.str("state"))
+        assertEquals("100.00", restored.card!!.str("cash_received"))
+        assertEquals("68.00", restored.card!!.str("due"))
+        assertEquals(original, saved)
+        assertNull(restored.retryReview)
+        assertThrows(IllegalStateException::class.java) { restored.retry(restored.card!!) }
+        assertEquals(1, calls.count { it == "confirm" })
     }
 
     @Test fun exactConfirmationMatchesAccount() {

@@ -182,13 +182,20 @@ internal fun AssistantScreen(
                             Text(tr("حسب القيود المرحّلة حتى ", "Posted ledger as of ") + isolate(card.str("as_of")))
                         }
                         kind == "receipt" && card != null -> {
-                            Text(tr("تمّ تسجيل البيع والقبض", "Sale and payment posted"), style = MaterialTheme.typography.titleLarge)
+                            Text(tr("إيصال البيع الأصلي", "Original sale receipt"), style = MaterialTheme.typography.titleLarge)
+                            when (state.documentStatus) {
+                                DocumentStatus.Reversed -> Text(tr("عُكس سند القبض لاحقًا. راجع رصيد الزبون قبل أي قبض جديد.",
+                                    "The payment was later reversed. Check the customer’s balance before collecting again."),
+                                    style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.error)
+                                DocumentStatus.Posted -> Text(tr("سند القبض مرحّل", "Payment posted"))
+                                null -> Unit
+                            }
                             Text(tr("الفاتورة ", "Invoice ") + isolate(card.str("invoice_number")))
                             Text(tr("سند القبض ", "Receipt ") + isolate(card.str("payment_receipt_number")))
-                            Text(isolate(card.str("posted_at")))
+                            Text(tr("وقت الترحيل الأصلي ", "Originally posted at ") + isolate(card.str("posted_at")))
                             Text(tr("المجموع ", "Total ") + card.money("total"))
-                            Text(tr("المقبوض ", "Received ") + card.money("cash_received"))
-                            Text(tr("المتبقي ", "Due ") + card.money("due"))
+                            Text(tr("المقبوض عند البيع ", "Received at sale ") + card.money("cash_received"))
+                            Text(tr("المتبقي عند البيع ", "Due at sale ") + card.money("due"))
                         }
                         card == null && state.canReload -> {
                             Button(onClick = { run { open() } }, enabled = enabled) {

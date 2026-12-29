@@ -153,7 +153,7 @@ internal class AssistantClient(
             val today = optionalHeader("X-Assistant-Shop-Date")
             if (today != null && today != card.obj("terms").str("date")) throw AssistantFailure("STALE_REVIEW")
         }
-        val status = if (card.workflow && card.str("kind") == "work_receipt") {
+        val status = if (card["kind"]?.asString() in setOf("receipt", "work_receipt")) {
             when (optionalHeader("X-Assistant-Document-Status")) {
                 null -> null
                 "posted" -> DocumentStatus.Posted

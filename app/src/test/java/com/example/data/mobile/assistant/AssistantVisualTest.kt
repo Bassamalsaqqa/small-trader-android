@@ -63,6 +63,7 @@ class AssistantVisualTest {
             "unknown" to Workspace(pending = true),
             "absence" to Workspace(card = sale.obj("absent"), pending = true, retryReview = sale.obj("revised")),
             "receipt" to Workspace(card = sale.obj("receipt"), pending = true),
+            "collection-reversed" to Workspace(card = sale.obj("receipt"), pending = true, documentStatus = DocumentStatus.Reversed),
             "continue" to Workspace(card = profileExample("workspace"), profiles = profiles),
             "audio" to Workspace(card = profileExample("media/review")),
             "report" to Workspace(card = profileExample("ask"))
@@ -109,6 +110,13 @@ class AssistantVisualTest {
                     compose.onNodeWithText(lang.tr("وقت الترحيل الأصلي", "Originally posted at"), substring = true)
                         .performScrollTo().assertIsDisplayed()
                     compose.onNodeWithText(lang.tr("المستند مرحّل", "Document posted")).assertDoesNotExist()
+                }
+                if (name == "collection-reversed") {
+                    compose.onNodeWithText(lang.tr("عُكس سند القبض لاحقًا.", "The payment was later reversed."), substring = true)
+                        .performScrollTo().assertIsDisplayed()
+                    compose.onNodeWithText(lang.tr("المتبقي عند البيع ", "Due at sale "), substring = true)
+                        .performScrollTo().assertIsDisplayed()
+                    compose.onNodeWithText(lang.tr("سند القبض مرحّل", "Payment posted")).assertDoesNotExist()
                 }
                 if (name == "reversed") {
                     compose.onNodeWithText(lang.tr("رُحّلت الحركة ثم عُكست لاحقًا. لا تكرّرها.",
