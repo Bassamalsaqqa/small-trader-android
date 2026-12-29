@@ -179,6 +179,7 @@ fun ReceiptScreen(
     if (demo && previewReturn) SalesReturnPreviewDialog(receipt, doc.number, lang) { previewReturn = false }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ReceiptSummary(state: TraderUiState, doc: ReviewedReceipt, receipt: InvoiceRecord) {
     val lang = state.language
@@ -205,15 +206,17 @@ private fun ReceiptSummary(state: TraderUiState, doc: ReviewedReceipt, receipt: 
     val due = !a.isVoid && a.remainingDueExact.signum() > 0
     val code = if (fresh) "receipt_completion_banner" else "receipt_historical_banner"
     Surface(shape = MaterialTheme.shapes.medium, modifier = Modifier.fillMaxWidth().testTag(code)) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(status, Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge,
                 color = if (confirmed) TraderTheme.financial.income else MaterialTheme.colorScheme.onSurface,
                 fontWeight = FontWeight.Bold)
             doc.delivery?.let { Text(it, style = MaterialTheme.typography.bodyLarge) }
-            Text(doc.number, modifier = Modifier.testTag(if (doc.provisional) "provisional_sale_reference" else "receipt_number"),
-                style = MaterialTheme.typography.titleMedium)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(doc.number, modifier = Modifier.testTag(if (doc.provisional) "provisional_sale_reference" else "receipt_number"),
+                    style = MaterialTheme.typography.titleMedium)
+                if (doc.date.isNotBlank()) Text("\u2066${doc.date}\u2069", style = MaterialTheme.typography.bodyMedium)
+            }
             if (doc.customer.isNotBlank()) Text(lang.tr("الزبون", "Customer") + ": " + doc.customer)
-            if (doc.date.isNotBlank()) Text("\u2066${doc.date}\u2069", style = MaterialTheme.typography.bodyMedium)
             HorizontalDivider(Modifier.padding(vertical = 4.dp))
             @Composable fun line(label: String, value: BigDecimal, key: Boolean = false, total: Boolean = false) {
                 ReceiptAmount(label, WesternFormatters.formatReceiptMoneyBidi(value, a.txCurrency, lang), key, total)
@@ -249,7 +252,7 @@ private fun ReceiptAmount(label: String, value: String, key: Boolean, total: Boo
         val p = TraderTheme.palette
         Surface(color = if (total) p.total else p.balance,
             contentColor = if (total) p.onTotal else p.onBalance, shape = MaterialTheme.shapes.small) {
-            Box(Modifier.padding(12.dp)) {
+            Box(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
                 AmountLine(label, value, tag, prominent = true, valueColor = LocalContentColor.current)
             }
         }

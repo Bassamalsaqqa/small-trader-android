@@ -171,13 +171,27 @@ private fun PaymentDialog(
                     val largeText = LocalDensity.current.fontScale > 1.3f
                     Column(
                         Modifier.weight(1f, fill = false).verticalScroll(scroll).fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        FlowRow(Modifier.fillMaxWidth().background(TraderTheme.palette.overlayTitle, MaterialTheme.shapes.small).padding(12.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FlowRow(
+                            Modifier.fillMaxWidth().background(TraderTheme.palette.overlayTitle, MaterialTheme.shapes.small)
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
                             Text("$title $name", style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })
                             Text(reference, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.align(Alignment.CenterVertically))
+                            if (!blocked && !isRecovering) {
+                                val due = when {
+                                    balance == null -> lang.tr("الرصيد غير متاح", "Balance unavailable")
+                                    balance.signum() < 0 && collecting -> lang.tr("له رصيد ${money(balance.abs())}", "Customer credit ${money(balance.abs())}")
+                                    balance.signum() < 0 -> lang.tr("لنا رصيد ${money(balance.abs())}", "Our credit ${money(balance.abs())}")
+                                    collecting -> lang.tr("عليه الآن ${money(balance)}", "They owe ${money(balance)}")
+                                    else -> lang.tr("علينا الآن ${money(balance)}", "We owe ${money(balance)}")
+                                }
+                                Text(due, style = MaterialTheme.typography.bodyMedium)
+                            }
                         }
                         when {
                             blocked -> PaymentNotice(
@@ -196,16 +210,6 @@ private fun PaymentDialog(
                             PaymentNotice(paymentProblem(problem, lang), "${tag}_pay_inline_error", true)
                         }
                         if (!blocked) {
-                            if (!isRecovering) {
-                                val due = when {
-                                    balance == null -> lang.tr("الرصيد غير متاح", "Balance unavailable")
-                                    balance.signum() < 0 && collecting -> lang.tr("له رصيد ${money(balance.abs())}", "Customer credit ${money(balance.abs())}")
-                                    balance.signum() < 0 -> lang.tr("لنا رصيد ${money(balance.abs())}", "Our credit ${money(balance.abs())}")
-                                    collecting -> lang.tr("عليه الآن ${money(balance)}", "They owe ${money(balance)}")
-                                    else -> lang.tr("علينا الآن ${money(balance)}", "We owe ${money(balance)}")
-                                }
-                                Text(due, style = MaterialTheme.typography.bodyMedium)
-                            }
                             val badAmount = entry.amount.isNotBlank() && review.total == null
                             val amountLabel = if (collecting) lang.tr("المقبوض نقدًا", "Cash received") else lang.tr("المدفوع نقدًا", "Cash paid")
                             PaymentField(
@@ -227,7 +231,7 @@ private fun PaymentDialog(
                                     else -> lang.tr("يبقى علينا بالحساب $value", "We’ll still owe $value")
                                 }
                                 Text(summary, Modifier.fillMaxWidth().background(TraderTheme.palette.balance, MaterialTheme.shapes.small)
-                                    .padding(12.dp).testTag(if (collecting) "payment_projected_balance_banner" else "supplier_payment_projected_balance_banner"),
+                                    .padding(horizontal = 12.dp, vertical = 6.dp).testTag(if (collecting) "payment_projected_balance_banner" else "supplier_payment_projected_balance_banner"),
                                     color = TraderTheme.palette.onBalance,
                                     style = MaterialTheme.typography.bodyMedium)
                             }

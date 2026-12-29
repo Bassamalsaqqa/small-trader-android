@@ -1659,41 +1659,41 @@ fun UserProfileScreen(
 ) {
     val lang = state.language
     val session = state.currentSession
-    LazyColumn(
+    // Keep the small, fixed set of account actions composed even with enlarged text.
+    Column(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
-            .testTag("user_profile_screen"),
-        contentPadding = PaddingValues(16.dp),
+            .testTag("user_profile_screen")
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        item {
-            StitchCard(modifier = Modifier.testTag("profile_security_session_preview_card")) {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (state.isScopeInvalidated) {
-                        Text(lang.tr("يرجى تسجيل الدخول مجدداً.", "Please sign in again."))
-                    } else {
-                        Text(
-                            text = if (session.isDemoSession) lang.tr("حساب تجريبي", "Demo account")
-                                else lang.tr("الحساب الحالي", "Signed in as"),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Text(
-                            text = session.name.ifBlank { lang.tr("الاسم غير متاح", "Name unavailable") },
-                            style = MaterialTheme.typography.titleLarge
-                        )
-                        if (session.isDemoSession) {
-                            StitchBadge(text = session.role.label(lang))
-                        }
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                        BusinessDetails(state, showContacts = false)
+        StitchCard(modifier = Modifier.testTag("profile_security_session_preview_card")) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (state.isScopeInvalidated) {
+                    Text(lang.tr("يرجى تسجيل الدخول مجدداً.", "Please sign in again."))
+                } else {
+                    Text(
+                        text = if (session.isDemoSession) lang.tr("حساب تجريبي", "Demo account")
+                            else lang.tr("الحساب الحالي", "Signed in as"),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = session.name.ifBlank { lang.tr("الاسم غير متاح", "Name unavailable") },
+                        style = MaterialTheme.typography.titleLarge
+                    )
+                    if (session.isDemoSession) {
+                        StitchBadge(text = session.role.label(lang))
                     }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    BusinessDetails(state, showContacts = false)
                 }
             }
         }
 
-        if (session.isDemoSession && !state.isScopeInvalidated) item {
+        if (session.isDemoSession && !state.isScopeInvalidated) {
             var expanded by rememberSaveable { mutableStateOf(false) }
             StitchCard(contentPadding = PaddingValues(8.dp)) {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -1727,16 +1727,16 @@ fun UserProfileScreen(
                 }
             }
         }
-        if (!state.isScopeInvalidated && onOpenSettings != null) item {
+        if (!state.isScopeInvalidated && onOpenSettings != null) {
             TextButton(
                 onClick = onOpenSettings,
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("profile_open_settings")
             ) { Text(lang.tr("إعدادات المتجر", "Store settings")) }
         }
-        if (!session.isDemoSession && !state.isScopeInvalidated && onSignOut != null) item {
+        if (!session.isDemoSession && !state.isScopeInvalidated && onSignOut != null) {
             ProfileSignOut(state, onSignOut)
         }
-        item { AppVersion(lang) }
+        AppVersion(lang)
     }
 }
 

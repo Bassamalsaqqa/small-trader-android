@@ -99,6 +99,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -591,6 +592,7 @@ private fun EmptyReviewBasketState(
  * - Displays walk-in default or linked customer details with balance & limit warning.
  * - Minimum 48dp touch targets and progressive disclosure for customer notes.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun CustomerAndAccountImpactCard(
     selectedCustomer: Customer?,
@@ -633,18 +635,18 @@ private fun CustomerAndAccountImpactCard(
                 .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // Header Row: Customer Status & Quick Switch Button
-            Row(
+            // Let the controls move below the customer instead of squeezing names on narrow phones.
+            FlowRow(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clickable { isExpanded = !isExpanded },
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier.align(Alignment.CenterVertically).padding(end = 8.dp)
                 ) {
                     Surface(
                         shape = CircleShape,
@@ -702,6 +704,7 @@ private fun CustomerAndAccountImpactCard(
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.align(Alignment.CenterVertically),
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     StitchTonalButton(
@@ -1331,6 +1334,15 @@ private fun LazyListScope.editableInvoiceLinesItems(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
+                                    if (isNarrowRow && availability.isStockTracked && isOverStock) {
+                                        Column(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            stockStatusText(Modifier.fillMaxWidth())
+                                            reduceActionButton(true)
+                                        }
+                                    }
                                     if (stackQtyAboveStepper) {
                                         Text(
                                             text = qtyAndPriceText,
@@ -1374,16 +1386,6 @@ private fun LazyListScope.editableInvoiceLinesItems(
                                         }
                                         if (isNarrowRow && availability.isStockTracked && !isOverStock) {
                                             stockStatusText(Modifier.fillMaxWidth())
-                                        }
-                                    }
-
-                                    if (isNarrowRow && availability.isStockTracked && isOverStock) {
-                                        Column(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                                        ) {
-                                            stockStatusText(Modifier.fillMaxWidth())
-                                            reduceActionButton(true)
                                         }
                                     }
                                 }
@@ -2307,6 +2309,7 @@ private fun ReviewCheckoutDock(
     val financial = TraderTheme.financial
     val hasDiscount = state.hasDiscount
     val linkedCustomer = state.selectedCustomer
+    val shortWindow = LocalConfiguration.current.screenHeightDp < 600
 
     Surface(
         color = MaterialTheme.colorScheme.surface,
@@ -2317,8 +2320,8 @@ private fun ReviewCheckoutDock(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+                .padding(horizontal = 16.dp, vertical = if (shortWindow) 6.dp else 10.dp),
+            verticalArrangement = Arrangement.spacedBy(if (shortWindow) 4.dp else 8.dp)
         ) {
             // Subtotal & Discount breakdown row when discount is applied
             if (hasDiscount) {
@@ -2392,7 +2395,10 @@ private fun ReviewCheckoutDock(
                     textMeasurer.measure(text = stockText, style = stockStyle).size.width.toDp()
                 } + 20.dp
                 val remainingForAccount = maxWidth - stockWidthDp - separationGap
-                val shouldStack = maxWidth < 325.dp || fontScale > 1.15f || remainingForAccount < 140.dp
+                val canShareRow = shortWindow && linkedCustomer == null && with(density) {
+                    textMeasurer.measure(text = accountText, style = accountStyle).size.width.toDp()
+                } <= remainingForAccount
+                val shouldStack = !canShareRow && (maxWidth < 325.dp || fontScale > 1.15f || remainingForAccount < 140.dp)
 
                 val stockSummary: @Composable (Modifier, Int) -> Unit = { rowModifier, maxLines ->
                     Row(
@@ -2542,7 +2548,8 @@ private fun ReviewCheckoutDock(
 
             // Single Authoritative Net Total Due + Primary Continue Action
             Row(
-                modifier = Modifier.fillMaxWidth().background(TraderTheme.palette.nav, RoundedCornerShape(16.dp)).padding(12.dp),
+                modifier = Modifier.fillMaxWidth().background(TraderTheme.palette.nav, RoundedCornerShape(16.dp))
+                    .padding(horizontal = 12.dp, vertical = if (shortWindow) 6.dp else 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {

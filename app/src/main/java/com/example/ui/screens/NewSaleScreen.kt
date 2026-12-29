@@ -6,6 +6,7 @@ import com.example.ui.components.TraderField
 import java.math.BigDecimal
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -67,6 +68,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -86,6 +88,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -168,14 +172,14 @@ fun NewSaleScreen(
     ) {
         val isWidePos = maxWidth >= 840.dp
 
-        if (isWidePos) {
-            Row(modifier = Modifier.fillMaxSize()) {
-                Column(
-                    modifier = Modifier
-                        .weight(1.2f)
-                        .fillMaxHeight()
-                ) {
+        // Size the header from the space left after the basket, including when the IME is open.
+        val catalog: @Composable (Modifier) -> Unit = { pane ->
+            BoxWithConstraints(pane) {
+                val catalogSpace = minOf(132.dp, maxHeight * 0.55f)
+                val headerLimit = maxHeight - catalogSpace
+                Column(Modifier.fillMaxSize()) {
                     PosSearchAndCategoryHeader(
+                        modifier = Modifier.heightIn(max = headerLimit),
                         showTitle = showTitle,
                         state = state,
                         isSearching = isDebouncingOrSearching,
@@ -206,6 +210,12 @@ fun NewSaleScreen(
                             .fillMaxWidth()
                     )
                 }
+            }
+        }
+
+        if (isWidePos) {
+            Row(modifier = Modifier.fillMaxSize()) {
+                catalog(Modifier.weight(1.2f).fillMaxHeight())
 
                 VerticalDivider(
                     thickness = 1.dp,
@@ -233,55 +243,28 @@ fun NewSaleScreen(
                 }
             }
         } else {
+            val basketLimit = maxHeight * if (isBasketExpanded) 0.65f else 0.5f
             Column(modifier = Modifier.fillMaxSize()) {
-                PosSearchAndCategoryHeader(
-                    showTitle = showTitle,
-                    state = state,
-                    isSearching = isDebouncingOrSearching,
-                    onSearchQueryChange = onSearchQueryChange,
-                    onSelectCategory = onSelectCategory,
-                    onAddSingleFilteredProduct = onAddProduct,
-                    onOpenScanner = onOpenScanner,
-                    onOpenCustomItem = onOpenCustomItem
-                )
-
-                HorizontalDivider(
-                    thickness = 1.dp,
-                    color = MaterialTheme.colorScheme.outlineVariant
-                )
-
-                PosCatalogResultsBody(
-                    state = state,
-                    showBarcodeInRows = showBarcodeInRows,
-                    lang = lang,
-                    onSearchQueryChange = onSearchQueryChange,
-                    onSelectCategory = onSelectCategory,
-                    onAddProduct = onAddProduct,
-                    onDecrementProduct = onDecrementProduct,
-                    onOpenCustomItem = onOpenCustomItem,
-                    onRetryCatalog = onRetryCatalog,
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                )
-
-                BasketStickyBottomSheet(
-                    state = state,
-                    isExpanded = isBasketExpanded,
-                    onToggleExpand = { isBasketExpanded = !isBasketExpanded },
-                    onIncrement = onAddProduct,
-                    onDecrement = onDecrementProduct,
-                    onRemove = onRemoveProduct,
-                    onClearBasket = {
-                        onClearBasket()
-                        isBasketExpanded = false
-                    },
-                    onProceedToPayment = onProceedToInvoiceReview,
-                    onOpenSaleOptions = onOpenSaleOptions,
-                    onIncrementLine = onIncrementLine,
-                    onDecrementLine = onDecrementLine,
-                    onRemoveLine = onRemoveLine
-                )
+                catalog(Modifier.weight(1f).fillMaxWidth())
+                Box(Modifier.heightIn(max = basketLimit).verticalScroll(rememberScrollState())) {
+                    BasketStickyBottomSheet(
+                        state = state,
+                        isExpanded = isBasketExpanded,
+                        onToggleExpand = { isBasketExpanded = !isBasketExpanded },
+                        onIncrement = onAddProduct,
+                        onDecrement = onDecrementProduct,
+                        onRemove = onRemoveProduct,
+                        onClearBasket = {
+                            onClearBasket()
+                            isBasketExpanded = false
+                        },
+                        onProceedToPayment = onProceedToInvoiceReview,
+                        onOpenSaleOptions = onOpenSaleOptions,
+                        onIncrementLine = onIncrementLine,
+                        onDecrementLine = onDecrementLine,
+                        onRemoveLine = onRemoveLine
+                    )
+                }
             }
         }
     }
@@ -381,6 +364,7 @@ private fun PosCatalogResultsBody(
  */
 @Composable
 private fun PosSearchAndCategoryHeader(
+    modifier: Modifier,
     showTitle: Boolean,
     state: TraderUiState,
     isSearching: Boolean = false,
@@ -400,22 +384,29 @@ private fun PosSearchAndCategoryHeader(
         focusManager.clearFocus()
     }
 
+    // Keep the first result and its 48dp stepper within reach when the basket opens.
+    val shortWindow = LocalConfiguration.current.screenHeightDp < 600
     val hasActiveQuery = state.searchQuery.isNotEmpty()
     val visibleCategories = state.visibleProductCategories
     val effectiveSelectedCategory = state.effectiveSelectedCategory
 
+    val bannerMsg = if (lang == AppLanguage.AR) state.lastScannedBannerAr else state.lastScannedBannerEn
+    val scroll = rememberScrollState()
+    var searchFocused by remember { mutableStateOf(false) }
+
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surface,
-        modifier = Modifier
+        modifier = modifier
+            .verticalScroll(scroll)
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp)
+            .padding(horizontal = 16.dp, vertical = if (shortWindow) 4.dp else 8.dp)
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+                .padding(horizontal = 12.dp, vertical = if (shortWindow) 6.dp else 12.dp),
+            verticalArrangement = Arrangement.spacedBy(if (shortWindow) 6.dp else 10.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -495,7 +486,10 @@ private fun PosSearchAndCategoryHeader(
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(onSearch = { submitSearch() }),
                 modifier = Modifier.fillMaxWidth()
-                    .onFocusChanged { if (!it.isFocused) pendingEnter = null }
+                    .onFocusChanged {
+                        searchFocused = it.isFocused
+                        if (!it.isFocused) pendingEnter = null
+                    }
                     .onPreviewKeyEvent { event ->
                         if (event.key != Key.Enter && event.key != Key.NumPadEnter) {
                             return@onPreviewKeyEvent false
@@ -603,13 +597,18 @@ private fun PosSearchAndCategoryHeader(
             }
 
             // Truthful Scan / Stock Limit Feedback Banner
-            val bannerMsg = if (lang == AppLanguage.AR) state.lastScannedBannerAr else state.lastScannedBannerEn
             AnimatedVisibility(
                 visible = bannerMsg != null,
                 enter = fadeIn() + expandVertically(),
                 exit = fadeOut() + shrinkVertically()
             ) {
                 if (bannerMsg != null) {
+                    // Reveal new feedback once, without stealing the viewport back on IME resize.
+                    if (transition.currentState == EnterExitState.Visible) {
+                        LaunchedEffect(bannerMsg) {
+                            if (!searchFocused) scroll.scrollTo(scroll.maxValue)
+                        }
+                    }
                     val isError = state.isBannerError
                     Surface(
                         shape = RoundedCornerShape(10.dp),
@@ -622,6 +621,7 @@ private fun PosSearchAndCategoryHeader(
                             .fillMaxWidth()
                             .padding(vertical = 2.dp)
                             .testTag("sale_feedback_banner")
+                            .semantics { liveRegion = LiveRegionMode.Polite }
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
@@ -638,9 +638,7 @@ private fun PosSearchAndCategoryHeader(
                                 text = bannerMsg,
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.SemiBold,
-                                color = if (isError) MaterialTheme.colorScheme.error else financial.income,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
+                                color = if (isError) MaterialTheme.colorScheme.error else financial.income
                             )
                         }
                     }
@@ -998,8 +996,9 @@ private fun ProductSaleCatalogRow(
                         }
                     }
                 } else {
-                    // Tactile Stepper Capsule (- qty +) with min 48dp touch targets
+                    // Anchor the stepper to the first line even when a long name wraps.
                     Surface(
+                        modifier = Modifier.align(Alignment.Top),
                         shape = RoundedCornerShape(10.dp),
                         color = TraderTheme.palette.paper,
                     ) {
@@ -1437,7 +1436,8 @@ private fun BasketStickyBottomSheet(
 
             // Primary Checkout Dock Container (ST-07)
             BoxWithConstraints(modifier = Modifier.fillMaxWidth()
-                .background(TraderTheme.palette.nav, RoundedCornerShape(16.dp)).padding(12.dp)) {
+                .background(TraderTheme.palette.nav, RoundedCornerShape(16.dp))
+                .padding(horizontal = 12.dp, vertical = if (LocalConfiguration.current.screenHeightDp < 600) 6.dp else 12.dp)) {
                 val fontScale = LocalDensity.current.fontScale
                 val isCompactOrLargeFont = maxWidth < 380.dp || fontScale > 1.15f
 
