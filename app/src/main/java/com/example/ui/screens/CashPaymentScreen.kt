@@ -437,6 +437,7 @@ fun CashPaymentScreen(
             } else if (paymentMode == PaymentMode.CASH) {
                 val cashTotalFitsEntry = state.cashTotalFitsEntry
                 StitchCard(
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 16.dp),
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -598,7 +599,7 @@ fun CashPaymentScreen(
                                 ) {
                                     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                                         Row(
-                                            modifier = Modifier.width(IntrinsicSize.Max).padding(horizontal = 2.dp, vertical = 6.dp),
+                                            modifier = Modifier.width(IntrinsicSize.Max).padding(horizontal = 5.dp, vertical = 6.dp),
                                             horizontalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterHorizontally),
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {

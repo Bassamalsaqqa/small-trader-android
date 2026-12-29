@@ -172,6 +172,12 @@ class NativeVisualEvidenceTest {
 }
         }
 
+        val results = mutableListOf<TextLayoutResult>()
+        composeTestRule.onNodeWithTag("home_sales_total", useUnmergedTree = true)
+            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(results) }
+        val layout = results.single()
+        val value = layout.layoutInput.text.text
+        assertTrue(layout.getBoundingBox(value.indexOfFirst { it.isDigit() }).left < layout.getBoundingBox(value.indexOf('₪')).left)
         captureViewToPng("01_home_screen_ar_light_393dp.png")
     }
 
@@ -1450,6 +1456,16 @@ class NativeVisualEvidenceTest {
                     current.value = lang to prefix
                 }
                 checkControl(action)
+                if (prefix == "purchases") {
+                    val amount = composeTestRule.onNode(hasText("2,500.00", substring = true) and
+                        hasAnyAncestor(hasTestTag("purchases_metric_open_payables")), useUnmergedTree = true)
+                    val layout = mutableListOf<TextLayoutResult>()
+                    amount.assertIsDisplayed().performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layout) }
+                    if (System.getenv("TRADER_VISUAL_OUTPUT_DIR") != null)
+                        captureViewToPng("directory-${lang.code}-purchases-summary-320dp-200.png")
+                    assertEquals(1, layout.single().lineCount)
+                    assertFalse("Overflow: ${layout.single().size} ${layout.single().multiParagraph.width} x ${layout.single().multiParagraph.height}", layout.single().hasVisualOverflow)
+                }
                 val search = "${prefix}_search_input"
                 reveal(search).performClick().assertIsFocused()
                 composeTestRule.runOnIdle { bottom.value = 200.dp }
@@ -1468,6 +1484,19 @@ class NativeVisualEvidenceTest {
                     captureViewToPng("directory-${lang.code}-$prefix-320dp-200.png")
                 }
                 if (prefix == "catalog") {
+                    val product = data.filteredProducts.first()
+                    val barcode = composeTestRule.onNode(hasText(product.barcode) and
+                        hasAnyAncestor(hasTestTag("catalog_item_${product.id}")), useUnmergedTree = true)
+                    val layout = mutableListOf<TextLayoutResult>()
+                    barcode.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layout) }
+                    assertEquals(1, layout.single().lineCount)
+                    assertFalse("Overflow: ${layout.single().size} ${layout.single().multiParagraph.width} x ${layout.single().multiParagraph.height}", layout.single().hasVisualOverflow)
+                    composeTestRule.runOnIdle { list.requestScrollToItem(1) }
+                    barcode.assertIsDisplayed()
+                    assertEquals(barcode.getUnclippedBoundsInRoot(), barcode.getBoundsInRoot())
+                    if (System.getenv("TRADER_VISUAL_OUTPUT_DIR") != null)
+                        captureViewToPng("directory-${lang.code}-catalog-product-320dp-200.png")
+                    composeTestRule.runOnIdle { list.requestScrollToItem(0) }
                     reveal("catalog_tools").performClick()
                     reveal("open_purchases_banner")
                     checkControl("open_purchases_banner")
@@ -1478,10 +1507,13 @@ class NativeVisualEvidenceTest {
                     checkControl("purchases_filter_ALL")
                     reveal("purchases_filter_UNPAID")
                     checkControl("purchases_filter_UNPAID").performClick()
-                    reveal(filter)
                     checkControl(filter)
+                    val unpaid = data.purchaseBills.first(com.example.ui.screens.PurchasesFilter.UNPAID::matches)
+                    composeTestRule.onNodeWithTag("purchase_bill_${unpaid.id}").assertIsDisplayed()
                     if (System.getenv("TRADER_VISUAL_OUTPUT_DIR") != null)
                         captureViewToPng("directory-${lang.code}-purchases-active-320dp-200.png")
+                    checkControl("clear_purchase_filter").performClick()
+                    composeTestRule.onNodeWithTag("clear_purchase_filter").assertDoesNotExist()
                 }
             }
         }
@@ -1655,6 +1687,12 @@ class NativeVisualEvidenceTest {
                         checkControl("catalog_tools").performClick()
                         composeTestRule.onNodeWithTag("catalog_item_${model.uiState.value.filteredProducts.first().id}").assertIsDisplayed()
                     }
+                    TraderScreen.RECEIPT -> {
+                        val footer = checkControl("receipt_home_button").getBoundsInRoot()
+                        for (action in listOf("share_receipt_button", "copy_receipt_text_button")) {
+                            assertTrue(checkControl(action).getBoundsInRoot().bottom <= footer.top)
+                        }
+                    }
                     TraderScreen.EXPENSES -> checkControl("expenses_filter_ALL")
                     TraderScreen.PURCHASES -> {
                         checkControl("purchase_filters").performClick()
@@ -1687,6 +1725,12 @@ class NativeVisualEvidenceTest {
                     toggle.performScrollTo().performClick()
                     composeTestRule.onNodeWithTag("thermal_receipt_paper").performScrollTo().assertIsDisplayed()
                     if (lang == AppLanguage.AR) {
+                        val contact = mutableListOf<TextLayoutResult>()
+                        composeTestRule.onNode(hasText("09-2381042", substring = true), useUnmergedTree = true)
+                            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(contact) }
+                        val phone = contact.single()
+                        val start = phone.layoutInput.text.text.indexOf("09-2381042")
+                        assertTrue(phone.getBoundingBox(start).left < phone.getBoundingBox(start + 3).left)
                         val results = mutableListOf<TextLayoutResult>()
                         composeTestRule.onNode(hasText("الخصم: \u2066-1.00 ₪\u2069"), useUnmergedTree = true)
                             .assertIsDisplayed().performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(results) }
