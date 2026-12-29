@@ -143,7 +143,8 @@ fun FinancialReportsScreen(
                 }
             }
             items(accounts, key = { "account-" + it.publicId.value }) { account ->
-                Column {
+                Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface, MaterialTheme.shapes.medium)
+                    .padding(14.dp)) {
                     val native = account.balanceCurrency.takeIf { account.currencyBalanceAvailable }
                     ReportLine(account.name, if (native == null) money(account.balanceBase, account.baseCurrencyCode)
                         else money(native, account.currencyCode))

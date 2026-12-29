@@ -869,12 +869,14 @@ class NativeVisualEvidenceTest {
         }
 
         // 3. Label TextLayoutResult: No visual overflow AND no mid-word break (strictly 1 line)
+        val fontSizes = mutableSetOf<androidx.compose.ui.unit.TextUnit>()
         for (labelTag in labelTags) {
             val results = mutableListOf<TextLayoutResult>()
             composeTestRule.onNodeWithTag(labelTag, useUnmergedTree = true)
                 .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(results) }
             assertTrue("[$scenario $labelTag scale=$fontScale] TextLayoutResult must be available", results.isNotEmpty())
             val layout = results.first()
+            fontSizes.add(layout.layoutInput.style.fontSize)
             println("DEBUG_LAYOUT: tag=$labelTag hasOverflow=${layout.hasVisualOverflow} lineCount=${layout.lineCount} size=${layout.size} multiH=${layout.multiParagraph.height} multiW=${layout.multiParagraph.width}")
             assertFalse(
                 "[$scenario $labelTag scale=$fontScale] Label must NOT have visual overflow (size=${layout.size}, multiW=${layout.multiParagraph.width}, multiH=${layout.multiParagraph.height})",
@@ -887,6 +889,7 @@ class NativeVisualEvidenceTest {
             )
         }
 
+        assertEquals(1, fontSizes.size)
         if (saveFileName != null) {
             captureViewToPng(saveFileName)
         }
@@ -1332,6 +1335,7 @@ class NativeVisualEvidenceTest {
             capture("empty")
             val query = product.barcode
             search.performTextInput(query)
+            composeTestRule.onNodeWithTag("sale_search_icon", useUnmergedTree = true).assertIsDisplayed()
             composeTestRule.waitUntil(5000) { model.uiState.value.filteredProducts.singleOrNull()?.id == product.id }
             fullyVisible("catalog_price_p_olive_oil", scroll = true).assertTextContains("38.00", substring = true)
             list.performScrollToIndex(0)
@@ -1450,15 +1454,34 @@ class NativeVisualEvidenceTest {
                 reveal(search).performClick().assertIsFocused()
                 composeTestRule.runOnIdle { bottom.value = 200.dp }
                 reveal(search).assertIsFocused()
-                val filter = if (prefix == "catalog") "catalog_stock_filter_ALL" else "${prefix}_filter_ALL"
-                reveal(filter)
+                val filter = when (prefix) {
+                    "catalog" -> "catalog_stock_filter_ALL"
+                    "purchases" -> "purchase_filters"
+                    else -> "expenses_filter_ALL"
+                }
+                if (prefix == "expenses") reveal(filter)
                 checkControl(filter)
+                val data = model.uiState.value
+                if (prefix == "catalog") composeTestRule.onNodeWithTag("catalog_item_${data.filteredProducts.first().id}").assertIsDisplayed()
+                if (prefix == "purchases") composeTestRule.onNodeWithTag("purchase_bill_${data.purchaseBills.first().id}").assertIsDisplayed()
                 if (System.getenv("TRADER_VISUAL_OUTPUT_DIR") != null) {
                     captureViewToPng("directory-${lang.code}-$prefix-320dp-200.png")
                 }
                 if (prefix == "catalog") {
+                    reveal("catalog_tools").performClick()
                     reveal("open_purchases_banner")
                     checkControl("open_purchases_banner")
+                    reveal("catalog_tools").performClick()
+                } else if (prefix == "purchases") {
+                    checkControl(filter).performClick()
+                    reveal("purchases_filter_ALL")
+                    checkControl("purchases_filter_ALL")
+                    reveal("purchases_filter_UNPAID")
+                    checkControl("purchases_filter_UNPAID").performClick()
+                    reveal(filter)
+                    checkControl(filter)
+                    if (System.getenv("TRADER_VISUAL_OUTPUT_DIR") != null)
+                        captureViewToPng("directory-${lang.code}-purchases-active-320dp-200.png")
                 }
             }
         }
@@ -1550,18 +1573,22 @@ class NativeVisualEvidenceTest {
         composeTestRule.setContent {
             val lang = language.value
             SmallTraderTheme(isRtl = lang.isRtl, darkTheme = false) {
-                com.example.ui.screens.ProductsCatalogScreen(model.uiState.value.copy(language = lang), {}, {}, {})
+                com.example.ui.screens.ProductsCatalogScreen(model.uiState.value.copy(language = lang), {}, {}, {},
+                    onSaveProduct = { _, _, _, _, _, _, _, _, _, _, _, _, _ -> })
             }
         }
         for (lang in AppLanguage.entries) {
             composeTestRule.runOnIdle { language.value = lang }
+            checkControl("add_product_button")
             checkControl("catalog_tools").performClick()
+            checkControl("add_product_button")
             checkControl("open_purchases_banner")
             if (System.getenv("TRADER_VISUAL_OUTPUT_DIR") != null)
                 captureViewToPng("tools-${lang.code}-320dp-open.png")
             checkControl("catalog_tools").performClick()
             composeTestRule.onNodeWithTag("open_purchases_banner").assertDoesNotExist()
             checkControl("catalog_stock_filter_ALL")
+            composeTestRule.onNodeWithTag("catalog_item_${model.uiState.value.filteredProducts.first().id}").assertIsDisplayed()
             if (System.getenv("TRADER_VISUAL_OUTPUT_DIR") != null)
                 captureViewToPng("tools-${lang.code}-320dp-results.png")
         }
@@ -1622,10 +1649,18 @@ class NativeVisualEvidenceTest {
                     TraderScreen.PRODUCTS_CATALOG -> {
                         checkControl("catalog_category_ALL")
                         checkControl("catalog_stock_filter_ALL")
+                        checkControl("add_product_button")
+                        checkControl("catalog_tools").performClick()
                         checkControl("open_purchases_banner")
+                        checkControl("catalog_tools").performClick()
+                        composeTestRule.onNodeWithTag("catalog_item_${model.uiState.value.filteredProducts.first().id}").assertIsDisplayed()
                     }
                     TraderScreen.EXPENSES -> checkControl("expenses_filter_ALL")
-                    TraderScreen.PURCHASES -> checkControl("purchases_filter_ALL")
+                    TraderScreen.PURCHASES -> {
+                        checkControl("purchase_filters").performClick()
+                        checkControl("purchases_filter_ALL").performClick()
+                        composeTestRule.onNodeWithTag("purchase_bill_${model.uiState.value.purchaseBills.first().id}").assertIsDisplayed()
+                    }
                     else -> Unit
                 }
                 if (screen == TraderScreen.CUSTOMER_DETAIL) {
@@ -1651,6 +1686,14 @@ class NativeVisualEvidenceTest {
                     val toggle = composeTestRule.onNodeWithTag("toggle_invoice_details_button")
                     toggle.performScrollTo().performClick()
                     composeTestRule.onNodeWithTag("thermal_receipt_paper").performScrollTo().assertIsDisplayed()
+                    if (lang == AppLanguage.AR) {
+                        val results = mutableListOf<TextLayoutResult>()
+                        composeTestRule.onNode(hasText("الخصم: \u2066-1.00 ₪\u2069"), useUnmergedTree = true)
+                            .assertIsDisplayed().performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(results) }
+                        val layout = results.single()
+                        val sign = layout.layoutInput.text.text.indexOf('-')
+                        assertTrue(layout.getBoundingBox(sign).left < layout.getBoundingBox(sign + 1).left)
+                    }
                     if (System.getenv("TRADER_VISUAL_OUTPUT_DIR") != null) captureViewToPng("$name-expanded.png")
                     toggle.performScrollTo().performClick()
                 }

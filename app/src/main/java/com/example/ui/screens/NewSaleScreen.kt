@@ -524,7 +524,7 @@ private fun PosSearchAndCategoryHeader(
                 },
                 textStyle = (if (shortWindow) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyLarge)
                     .copy(textDirection = if (hasActiveQuery && state.searchQuery.all { it.isDigit() }) TextDirection.Ltr else TextDirection.Content),
-                leadingIcon = if (hasActiveQuery) null else ({ Icon(Icons.Default.Search, null, Modifier.size(20.dp)) }),
+                leadingIcon = { Icon(Icons.Default.Search, null, Modifier.size(20.dp).testTag("sale_search_icon")) },
                 trailingIcon = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         if (isSearching) CircularProgressIndicator(
