@@ -101,7 +101,7 @@ internal fun MoneyDetails(lang: AppLanguage, card: Json, stale: Boolean = false,
             null -> Unit
         }
         Text(lang.tr("المستند الأصلي ", "Original document ") + isolate(card.obj("document").str("number")))
-        Text(isolate(card.str("posted_at")))
+        Text(lang.tr("وقت الترحيل الأصلي ", "Originally posted at ") + isolate(card.str("posted_at")))
     } else if (stale) {
         Text(lang.tr("هذه المراجعة قديمة ولا يمكن اعتمادها.", "This outdated review cannot be approved."))
     } else {

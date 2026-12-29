@@ -105,6 +105,11 @@ class AssistantVisualTest {
                     approval.assertHeightIsAtLeast(48.dp)
                     if (output != null && scale > 1.3f) capture(File(output, "$prefix-approval.png"))
                 } else approval.assertDoesNotExist()
+                if (name.startsWith("document-") || name == "reversed") {
+                    compose.onNodeWithText(lang.tr("وقت الترحيل الأصلي", "Originally posted at"), substring = true)
+                        .performScrollTo().assertIsDisplayed()
+                    compose.onNodeWithText(lang.tr("المستند مرحّل", "Document posted")).assertDoesNotExist()
+                }
                 if (name == "reversed") {
                     compose.onNodeWithText(lang.tr("رُحّلت الحركة ثم عُكست لاحقًا. لا تكرّرها.",
                         "Posted, then reversed. Do not enter it again.")).performScrollTo().assertIsDisplayed()
