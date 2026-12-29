@@ -3,6 +3,7 @@ package com.example.ui.screens
 import com.example.ui.components.TraderFilter
 import com.example.ui.components.StitchPrimaryButton
 import com.example.ui.components.StitchTonalButton
+import com.example.ui.components.SearchPaper
 import com.example.ui.components.TraderField
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -166,20 +167,23 @@ internal fun InvoicesHistoryScreen(
                 controls.openedId = null
                 targetIndex = null
             }
-            TraderField(
-                value = controls.query,
-                onValueChange = { controls.select(controls.filter, it) },
-                modifier = Modifier.fillMaxWidth().then(if (restore == -1) Modifier.focusRequester(returnFocus) else Modifier)
-                    .testTag("invoice_search_input"),
-                label = { Text(lang.tr("رقم الفاتورة أو الزبون", "Invoice or customer")) },
-                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                trailingIcon = if (controls.query.isNotEmpty()) ({
-                    IconButton(onClick = { controls.select(controls.filter, "") }) {
-                        Icon(Icons.Default.Clear, lang.tr("مسح البحث", "Clear search"))
-                    }
-                }) else null,
-                singleLine = true
-            )
+            SearchPaper {
+                TraderField(
+                    value = controls.query,
+                    onValueChange = { controls.select(controls.filter, it) },
+                    modifier = Modifier.fillMaxWidth().then(if (restore == -1) Modifier.focusRequester(returnFocus) else Modifier)
+                        .testTag("invoice_search_input"),
+                    label = { Text(lang.tr("رقم الفاتورة أو الزبون", "Invoice or customer")) },
+                    placeholder = { Text(lang.tr("ابحث", "Search")) },
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                    trailingIcon = if (controls.query.isNotEmpty()) ({
+                        IconButton(onClick = { controls.select(controls.filter, "") }) {
+                            Icon(Icons.Default.Clear, lang.tr("مسح البحث", "Clear search"))
+                        }
+                    }) else null,
+                    singleLine = true
+                )
+            }
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 for (filter in InvoiceFilter.entries) {
                     val count = if (filter == InvoiceFilter.ALL) records.size else counts[filter] ?: 0

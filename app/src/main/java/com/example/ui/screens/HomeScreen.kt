@@ -160,7 +160,7 @@ fun HomeScreen(
         }
         if (session.canViewReports()) item("today") {
             Surface(color = TraderTheme.palette.canvas, modifier = Modifier.fillMaxWidth()) {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(if (demo) 10.dp else 4.dp)) {
                     TodayHeader(lang.tr("اليوم", "Today"), if (demo) state.todayDate else live?.today)
                     if (demo || (live != null && !state.reportAccessDenied)) {
                         var expanded by rememberSaveable(session.id) { mutableStateOf(false) }
@@ -171,11 +171,13 @@ fun HomeScreen(
                         val count = if (demo) state.todayInvoiceCount else live?.salesTodayCount?.takeIf { session.canReadInvoices() }
                         SalesMetric(lang, sales, count)
                         if (expanded) {
-                            HorizontalDivider()
                             if (demo) {
+                                HorizontalDivider()
                                 AmountLine(lang.tr("مبيعات نقدية", "Cash sales"), WesternFormatters.formatIls(state.shiftCashSalesIls))
                                 AmountLine(lang.tr("مبيعات آجلة", "Credit sales"), WesternFormatters.formatIls(state.shiftCreditSalesIls))
                             } else {
+                                Text(lang.tr("الأرصدة الحالية", "Current balances"),
+                                    style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                                 val receivable = live?.totalReceivables?.takeIf { "customers.view" in session.permissions.orEmpty() }
                                 val payable = live?.totalPayables?.takeIf { session.canReadVendorBalances() }
                                 BalanceMetrics(lang, payable?.let { WesternFormatters.formatReceiptMoneyBidi(it, currency, lang) },

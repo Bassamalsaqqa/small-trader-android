@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import com.example.ui.components.TraderFilter
 import com.example.ui.components.StitchTonalButton
+import com.example.ui.components.SearchPaper
 import com.example.ui.components.TraderField
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -142,24 +143,27 @@ internal fun <T> PartyDirectory(
     }
     val header: @Composable () -> Unit = {
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TraderField(
-                    value = query, onValueChange = ::search, singleLine = true,
-                    modifier = Modifier.weight(1f).testTag("${tag}_search_input"),
-                    label = { Text(lang.tr("الاسم أو الهاتف", "Name or phone"), maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                    leadingIcon = { Icon(Icons.Default.Search, null) },
-                    trailingIcon = if (query.isEmpty()) null else ({
-                        IconButton(onClick = { search("") }) {
-                            Icon(Icons.Default.Close, lang.tr("مسح البحث", "Clear search"))
+            SearchPaper {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TraderField(
+                        value = query, onValueChange = ::search, singleLine = true,
+                        modifier = Modifier.weight(1f).testTag("${tag}_search_input"),
+                        label = { Text(lang.tr("الاسم أو الهاتف", "Name or phone")) },
+                        placeholder = { Text(lang.tr("ابحث", "Search")) },
+                        leadingIcon = { Icon(Icons.Default.Search, null) },
+                        trailingIcon = if (query.isEmpty()) null else ({
+                            IconButton(onClick = { search("") }) {
+                                Icon(Icons.Default.Close, lang.tr("مسح البحث", "Clear search"))
+                            }
+                        }),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() })
+                    )
+                    if (onCreate != null) {
+                        FilledIconButton(onClick = onCreate, modifier = Modifier.size(48.dp).testTag("add_${tag}_button")) {
+                            Icon(Icons.Default.Add, if (customer) lang.tr("إضافة زبون", "Add customer")
+                                else lang.tr("إضافة مورد", "Add supplier"))
                         }
-                    }),
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                    keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() })
-                )
-                if (onCreate != null) {
-                    FilledIconButton(onClick = onCreate, modifier = Modifier.size(48.dp).testTag("add_${tag}_button")) {
-                        Icon(Icons.Default.Add, if (customer) lang.tr("إضافة زبون", "Add customer")
-                            else lang.tr("إضافة مورد", "Add supplier"))
                     }
                 }
             }

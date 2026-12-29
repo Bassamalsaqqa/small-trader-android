@@ -207,7 +207,7 @@ class MerchantCheckoutPrecisionAndSafetyRegressionTest {
                     onCompleteSale = {}, onCompletePartialSale = {})
             }
         }
-        composeTestRule.onNodeWithTag("review_partial_payment").assertIsEnabled().performScrollTo().performClick()
+        composeTestRule.onNodeWithTag("review_partial_payment").assertIsEnabled().assertIsDisplayed().performClick()
         composeTestRule.onNodeWithTag("confirm_partial_payment").assertIsDisplayed()
         composeTestRule.onNodeWithText("\u2066#S67892\u2069 · \u20660599000000\u2069").assertIsDisplayed()
         composeTestRule.onNodeWithText("C-100", substring = true).assertDoesNotExist()

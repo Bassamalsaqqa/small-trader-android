@@ -170,7 +170,7 @@ fun NewSaleScreen(
             .background(MaterialTheme.colorScheme.background)
             .testTag("new_sale_screen")
     ) {
-        val isWidePos = maxWidth >= 840.dp
+        val isWidePos = maxWidth >= 840.dp && maxHeight >= 480.dp
 
         // Size the header from the space left after the basket, including when the IME is open.
         val catalog: @Composable (Modifier) -> Unit = { pane ->
@@ -246,7 +246,11 @@ fun NewSaleScreen(
             val basketLimit = maxHeight * if (isBasketExpanded) 0.65f else 0.5f
             Column(modifier = Modifier.fillMaxSize()) {
                 catalog(Modifier.weight(1f).fillMaxWidth())
-                Box(Modifier.heightIn(max = basketLimit).verticalScroll(rememberScrollState())) {
+                val detailsScroll = rememberScrollState()
+                val scrollWhole = isBasketExpanded || state.basket.isEmpty()
+                Box(Modifier.heightIn(max = basketLimit).then(
+                    if (scrollWhole) Modifier.verticalScroll(detailsScroll) else Modifier
+                )) {
                     BasketStickyBottomSheet(
                         state = state,
                         isExpanded = isBasketExpanded,
@@ -1439,7 +1443,7 @@ private fun BasketStickyBottomSheet(
                 .background(TraderTheme.palette.nav, RoundedCornerShape(16.dp))
                 .padding(horizontal = 12.dp, vertical = if (LocalConfiguration.current.screenHeightDp < 600) 6.dp else 12.dp)) {
                 val fontScale = LocalDensity.current.fontScale
-                val isCompactOrLargeFont = maxWidth < 380.dp || fontScale > 1.15f
+                val isCompactOrLargeFont = maxWidth < 380.dp || fontScale > 1.15f || maxHeight < 160.dp
 
                 if (isCompactOrLargeFont) {
                     // Stacked 2-tier layout: Summary + Quiet Options on top, Full-width Review below
@@ -1448,7 +1452,9 @@ private fun BasketStickyBottomSheet(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth()
+                                .weight(1f, fill = false)
+                                .verticalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
@@ -1556,7 +1562,7 @@ private fun BasketStickyBottomSheet(
                         Button(
                             onClick = onProceedToPayment,
                             shape = RoundedCornerShape(10.dp),
-                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = TraderTheme.palette.phoneAction,
                                 contentColor = TraderTheme.palette.onPhoneAction
@@ -1568,17 +1574,18 @@ private fun BasketStickyBottomSheet(
                         ) {
                             Text(
                                 text = lang.tr("مراجعة السلة", "Review Basket"),
-                                style = MaterialTheme.typography.titleMedium,
+                                style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                softWrap = false
+                                maxLines = 2
                             )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
+                            if (fontScale <= 1.5f) {
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
                         }
                     }
                 } else {

@@ -4,6 +4,8 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.ui.unit.dp
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.key
@@ -21,6 +23,7 @@ import com.example.ui.theme.SmallTraderTheme
 import com.example.viewmodel.PartialSaleReview
 import com.example.viewmodel.TraderUiState
 import com.example.viewmodel.partialSaleReview
+import com.example.viewmodel.partialExceedsLimit
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -129,15 +132,21 @@ class InkJadeCheckoutVisualTest {
         assertEquals(0, review.due.compareTo(BigDecimal("72.00")))
         assertNull(normal.copy(isNetworkOffline = true).partialSaleReview())
         val frame = mutableStateOf(1f to false)
+        val inset = mutableStateOf(0.dp)
+        val changed = mutableStateOf<TraderUiState?>(null)
         val submitted = mutableListOf<PartialSaleReview>()
         rule.setContent {
             val (scale, stress) = frame.value
             key(scale, stress) {
                 CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, scale)) {
                     SmallTraderTheme(darkTheme = dark, isRtl = lang.isRtl) {
-                        Surface(Modifier.fillMaxSize()) {
+                        Surface(Modifier.fillMaxSize().padding(bottom = inset.value)) {
+                            val current = changed.value ?: if (stress) large else normal
                             CashPaymentScreen(
-                                if (stress) large else normal, onSetExactAmount = {}, onSelectDenomination = {},
+                                current, onSetExactAmount = { changed.value = current.copy(cashInputText = "12345.67") },
+                                onUpdateCashText = { changed.value = current.copy(cashInputText = it) },
+                                onAssignCustomer = { changed.value = current.copy(selectedCustomerId = it?.id) },
+                                onSelectDenomination = {},
                                 onCompleteSale = { error("Unexpected full sale") },
                                 onCompletePartialSale = { submitted.add(it) }
                             )
@@ -153,8 +162,45 @@ class InkJadeCheckoutVisualTest {
             total.assertIsDisplayed()
             capture("$name-total")
             inspect(total, "172.00")
-            rule.onNodeWithTag("review_partial_payment").performScrollTo().assertIsDisplayed()
-                .assertIsEnabled().performClick()
+            fun checkReview() {
+                val button = rule.onNodeWithTag("review_partial_payment")
+                    .assertIsDisplayed().assertIsEnabled().assertHeightIsAtLeast(48.dp)
+                assertEquals(button.getUnclippedBoundsInRoot(), button.getBoundsInRoot())
+                rule.onNodeWithTag("partial_payment_status").assertTextContains("72.00", substring = true)
+                rule.onNodeWithTag("complete_sale_button").assertDoesNotExist()
+            }
+            checkReview()
+            val tender = rule.onNodeWithTag("cash_tender_input")
+            tender.performScrollTo().performClick().assertIsFocused()
+            checkReview()
+            rule.runOnIdle { inset.value = 320.dp }
+            tender.assertIsFocused().assertIsDisplayed()
+            checkReview()
+            capture("$name-resized")
+            rule.runOnIdle { inset.value = 0.dp }
+            checkReview()
+            val button = rule.onNodeWithTag("review_partial_payment")
+            if (scale == 2f) {
+                for (stale in listOf(normal.copy(cashInputText = "101"), normal.copy(isActionBusy = true),
+                    normal.copy(customers = listOf(normal.customers.single().copy(creditLimitExact = BigDecimal("71")))),
+                    normal.copy(selectedCustomerId = null))) {
+                    button.performClick()
+                    rule.onNodeWithTag("confirm_partial_payment").assertIsDisplayed()
+                    rule.runOnIdle { changed.value = stale }
+                    rule.onNodeWithTag("confirm_partial_payment").assertDoesNotExist()
+                    if (stale.selectedCustomerId == null) {
+                        rule.onNodeWithTag("partial_payment_choose_customer").assertIsDisplayed().assertIsEnabled().performClick()
+                        rule.onNodeWithTag("customer_option_${normal.customers.single().id}").performScrollTo().performClick()
+                        checkReview()
+                    } else if (stale.partialExceedsLimit) {
+                        rule.onNodeWithText(lang.tr("المتبقي يتجاوز سقف الدين", "Remainder exceeds credit limit")).assertIsDisplayed()
+                        button.assertDoesNotExist()
+                    }
+                    rule.runOnIdle { changed.value = null }
+                    checkReview()
+                }
+            }
+            button.performClick()
             val confirm = rule.onNodeWithTag("confirm_partial_payment").assertIsDisplayed().assertIsEnabled()
             for (amount in listOf("100.00", "72.00")) {
                 val label = rule.onNode(hasAnyAncestor(isDialog()) and
@@ -172,8 +218,23 @@ class InkJadeCheckoutVisualTest {
             }
             capture("$name-large")
             inspect(total, "12,345.67")
+            val input = rule.onNodeWithTag("cash_tender_input")
+            input.performScrollTo().assertIsDisplayed().assertTextContains("", substring = false)
+            rule.onNodeWithText(lang.tr("أدخل المبلغ", "Enter amount"), useUnmergedTree = true).assertIsDisplayed()
+            rule.onNodeWithTag("cash_exact_button").performScrollTo().performClick()
+            input.assertTextContains("12345.67")
+            rule.onNodeWithTag("keypad_btn_C").performScrollTo().performClick()
+            input.assertTextContains("", substring = false).performTextInput("100")
+            rule.onNodeWithTag("review_partial_payment").assertIsDisplayed().assertIsEnabled()
+            rule.runOnIdle { changed.value = null }
         }
     }
+
+    @Test @Config(qualifiers = "ar-rEG-w320dp-h720dp-mdpi")
+    fun ar320Dark() = exercise(AppLanguage.AR, true, 320)
+
+    @Test @Config(qualifiers = "en-rUS-w320dp-h720dp-mdpi")
+    fun en320Light() = exercise(AppLanguage.EN, false, 320)
 
     @Test @Config(qualifiers = "ar-rEG-w360dp-h800dp-mdpi")
     fun ar360Light() = exercise(AppLanguage.AR, false, 360)

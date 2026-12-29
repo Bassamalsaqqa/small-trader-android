@@ -155,7 +155,10 @@ private fun TraderContent(traderViewModel: TraderViewModel, onSignOut: (() -> Un
             topBar = {
                 SmallTraderTopBar(
                     state = state,
-                    onNavigateBack = { traderViewModel.navigateBack() },
+                    onNavigateBack = {
+                        if (state.currentScreen == TraderScreen.SUPPLIER_DETAIL) traderViewModel.resetSupplierSettlementTargets()
+                        traderViewModel.navigateBack()
+                    },
                     onNavigateTo = { target -> traderViewModel.navigateTo(target) },
                     onToggleLanguage = traderViewModel::toggleLanguage
                 )
@@ -504,7 +507,7 @@ private fun TraderContent(traderViewModel: TraderViewModel, onSignOut: (() -> Un
                             val reviewed = state
                             CustomerDetailScreen(
                                 state = reviewed,
-                                onBack = { traderViewModel.navigateBack() },
+                                onBack = null, // The app bar owns Back.
                                 onOpenPaymentDialog = { traderViewModel.openPaymentCollectionDialog(true) },
                                 onStartSaleForCustomer = { cust ->
                                     traderViewModel.assignCustomerToSale(cust)
@@ -557,10 +560,7 @@ private fun TraderContent(traderViewModel: TraderViewModel, onSignOut: (() -> Un
                             SupplierDetailScreen(
                                 state = state,
                                 onRetryPurchaseHistory = traderViewModel::retryPurchaseHistory,
-                                onBack = {
-                                    traderViewModel.resetSupplierSettlementTargets()
-                                    traderViewModel.navigateBack()
-                                },
+                                onBack = null, // The app bar owns Back.
                                 onPaySupplierExactWithResult = { sup, amount, note, paymentId, allocations, onComplete ->
                                     traderViewModel.paySupplierAmountExactResult(
                                         supplierId = sup.id,

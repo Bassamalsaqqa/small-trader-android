@@ -351,6 +351,7 @@ class LiveSurfacesIntegrationUiTest {
             composeTestRule.runOnIdle {
                 state.value = state.value.copy(language = lang, currentSession = session, liveHomeMetrics = home)
             }
+            composeTestRule.onNodeWithText(lang.tr("الأرصدة الحالية", "Current balances")).assertExists()
             composeTestRule.onNodeWithText(unavailable).assertExists()
             composeTestRule.onNodeWithText("47.25 USD", substring = true).assertExists()
             composeTestRule.onNodeWithText("0.00 USD", substring = true).assertDoesNotExist()

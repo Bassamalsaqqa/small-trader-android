@@ -166,7 +166,7 @@ fun SuppliersScreen(
 @Composable
 fun SupplierDetailScreen(
     state: TraderUiState,
-    onBack: () -> Unit,
+    onBack: (() -> Unit)?,
     onPaySupplier: ((Supplier, Double) -> Boolean)? = null,
     onOpenReceivePurchaseDialog: () -> Unit,
     onDismissFeedback: (() -> Unit)? = null,
@@ -245,7 +245,7 @@ fun SupplierDetailScreen(
                     .padding(horizontal = 8.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(
+                if (onBack != null) IconButton(
                     onClick = onBack,
                     modifier = Modifier.size(48.dp)
                 ) {
@@ -514,7 +514,14 @@ fun SupplierDetailScreen(
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     if (state.hasCompletePurchaseHistory) StitchBadge(
-                        text = "${WesternFormatters.formatInt(bills.size)} ${lang.tr("فاتورة", "bills")}",
+                        text = when (bills.size) {
+                            1 -> lang.tr("فاتورة واحدة", "1 bill")
+                            2 -> lang.tr("فاتورتان", "2 bills")
+                            else -> {
+                                val count = WesternFormatters.formatInt(bills.size)
+                                lang.tr(if (bills.size % 100 in 3..10) "$count فواتير" else "$count فاتورة", "$count bills")
+                            }
+                        },
                         tone = StitchBadgeTone.NEUTRAL,
                         shape = RoundedCornerShape(6.dp)
                     )

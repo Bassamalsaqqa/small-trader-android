@@ -146,7 +146,7 @@ fun CustomersScreen(
 @Composable
 fun CustomerDetailScreen(
     state: TraderUiState,
-    onBack: () -> Unit,
+    onBack: (() -> Unit)?,
     onOpenPaymentDialog: () -> Unit,
     onStartSaleForCustomer: (Customer) -> Unit,
     onOpenInvoice: ((InvoiceRecord) -> Unit)? = null,
@@ -232,7 +232,7 @@ fun CustomerDetailScreen(
                     .padding(horizontal = 8.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(
+                if (onBack != null) IconButton(
                     onClick = onBack,
                     modifier = Modifier.size(48.dp)
                 ) {
@@ -1395,11 +1395,7 @@ private fun CustomerStatementRow(
                 }
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+            Column(Modifier.fillMaxWidth()) {
                 Text(
                     text = runningBalLabel,
                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
@@ -1410,7 +1406,7 @@ private fun CustomerStatementRow(
                     TextButton(
                         onClick = onOpenInvoice,
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                        modifier = Modifier.heightIn(min = 48.dp)
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("balance_invoice_link")
                     ) {
                         Icon(
                             imageVector = Icons.AutoMirrored.Filled.ReceiptLong,
@@ -1420,6 +1416,7 @@ private fun CustomerStatementRow(
                         Spacer(modifier = Modifier.width(4.dp))
                         Text(
                             text = StitchBidiUtils.formatInvoiceCode(tx.invoiceNumber, lang.tr("فاتورة", "Invoice")),
+                            modifier = Modifier.weight(1f),
                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
                         )
                     }

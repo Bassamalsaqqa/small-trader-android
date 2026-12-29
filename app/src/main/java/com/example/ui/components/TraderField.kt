@@ -168,3 +168,10 @@ private fun FieldFrame(
         }
     }
 }
+
+@Composable
+internal fun SearchPaper(content: @Composable () -> Unit) {
+    Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surface) {
+        Box(Modifier.padding(8.dp)) { content() }
+    }
+}

@@ -479,15 +479,15 @@ class PartialSaleTest {
                     onCompleteSale = { vm.completeCashSale() }, onCompletePartialSale = vm::completePartialSale)
             }
         }
-        compose.onNodeWithTag("complete_sale_button").assertIsNotEnabled()
+        compose.onNodeWithTag("complete_sale_button").assertDoesNotExist()
         val review = compose.onNodeWithTag("review_partial_payment")
-        review.performScrollTo().performClick()
+        review.assertIsDisplayed().performClick()
         compose.onNodeWithText(customer.name(language)).assertIsDisplayed()
         compose.onNodeWithText(language.tr("المقبوض نقداً", "Cash received:"), substring = true).assertIsDisplayed()
         compose.onNodeWithText(language.tr("المتبقي على حساب الزبون", "Balance due on account"), substring = true).assertIsDisplayed()
         compose.onNodeWithText(language.tr("إلغاء", "Cancel")).performClick()
         compose.runOnIdle { assertTrue(posted.isEmpty()) }
-        review.performScrollTo().performClick()
+        review.assertIsDisplayed().performClick()
         compose.onNodeWithTag("confirm_partial_payment").performClick()
         compose.runOnIdle { assertEquals(1, posted.size) }
     }

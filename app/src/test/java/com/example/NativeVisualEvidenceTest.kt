@@ -6,6 +6,9 @@ import androidx.compose.ui.test.SemanticsNodeInteraction
 import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertHeightIsAtLeast
+import androidx.compose.ui.test.hasScrollToIndexAction
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -14,6 +17,7 @@ import androidx.compose.ui.test.performScrollToKey
 
 import androidx.compose.ui.test.assertIsDisplayed
 
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.fillMaxSize
 
 import android.graphics.Bitmap
@@ -41,6 +45,8 @@ import com.example.model.TraderScreen
 
 import com.example.ui.screens.CashPaymentScreen
 import com.example.ui.screens.CustomersScreen
+import com.example.data.mobile.merchantread.LiveHomeMetrics
+import com.example.data.mobile.merchantread.HomeBusinessInfo
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.NewSaleScreen
 import com.example.ui.screens.PeopleHubScreen
@@ -1038,6 +1044,128 @@ class NativeVisualEvidenceTest {
     @Config(sdk = [35], qualifiers = "en-rUS-w393dp-h852dp-xxhdpi")
     fun matrix_21_nav_393dp_full_matrix_stress() {
         runDynamicMatrixTest("matrix_393dp", 393, 852)
+    }
+
+    @Test @Config(sdk = [35], qualifiers = "w320dp-h720dp-port-mdpi")
+    fun statementInvoiceKeepsItsNameAndCode() {
+        val model = TraderViewModel(OfflineDemoTraderRepository())
+        model.selectCustomerForDetail(model.uiState.value.customers.first { !it.isWalkIn })
+        val settings = androidx.compose.runtime.mutableStateOf(Triple(AppLanguage.AR, false, 1f))
+        composeTestRule.setContent {
+            val (lang, dark, scale) = settings.value
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, scale)) {
+                SmallTraderTheme(darkTheme = dark, isRtl = lang.isRtl) {
+                    com.example.ui.screens.CustomerDetailScreen(
+                        model.uiState.value.copy(language = lang), onBack = null,
+                        onOpenPaymentDialog = {}, onStartSaleForCustomer = {}, onOpenInvoice = {}
+                    )
+                }
+            }
+        }
+        for (lang in AppLanguage.entries) for (dark in listOf(false, true)) for (scale in listOf(1f, 1.5f, 2f)) {
+            composeTestRule.runOnIdle { settings.value = Triple(lang, dark, scale) }
+            val tag = "balance_invoice_link"
+            composeTestRule.onNode(hasScrollToIndexAction()).performScrollToNode(hasTestTag(tag))
+            val link = composeTestRule.onAllNodesWithTag(tag)[0].performScrollTo()
+                .assertHasClickAction().assertHeightIsAtLeast(48.dp).assertIsDisplayed()
+            assertEquals(link.getUnclippedBoundsInRoot(), link.getBoundsInRoot())
+            val result = mutableListOf<TextLayoutResult>()
+            val word = lang.tr("فاتورة", "Invoice")
+            composeTestRule.onAllNodes(hasAnyAncestor(hasTestTag(tag)) and hasText(word, substring = true),
+                useUnmergedTree = true)[0].performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(result) }
+            val layout = result.single()
+            val text = layout.layoutInput.text.text
+            assertTrue(text.startsWith("$word \u2066INV-") && text.endsWith("\u2069"))
+            // Intrinsic measurements can report overflow for an RTL paragraph.
+            // Inspect each painted line, including the isolated invoice code.
+            assertFalse("$lang $scale $text", layout.didOverflowHeight)
+            for (line in 0 until layout.lineCount) {
+                assertFalse(layout.isLineEllipsized(line))
+                assertTrue("$lang $scale $text", layout.getLineLeft(line) >= -1f)
+                assertTrue("$lang $scale $text", layout.getLineRight(line) <= layout.size.width + 1f)
+            }
+            assertEquals(layout.getLineForOffset(0), layout.getLineForOffset(word.lastIndex))
+            assertEquals(layout.getLineForOffset(text.indexOf("INV-")), layout.getLineForOffset(text.length - 2))
+            if (System.getenv("TRADER_VISUAL_OUTPUT_DIR") != null) {
+                captureViewToPng("statement-${lang.code}-${if (dark) "dark" else "light"}-320dp-${(scale * 100).toInt()}.png")
+            }
+        }
+    }
+
+    @Test @Config(sdk = [35], qualifiers = "w360dp-h800dp-port-mdpi")
+    fun expandedHomeSeparatesCurrentBalancesFromToday() {
+        val session = TraderUiState().currentSession.copy(isDemoSession = false, permissions = setOf(
+            "reports.financial.view", "customers.view", "money.cash.view", "vendors.view",
+            "purchasing.cost.view", "vendors.statement.view", "sales.invoice.view"
+        ))
+        val home = LiveHomeMetrics("2026-12-20", 3, BigDecimal("172.00"), BigDecimal("100.00"), null,
+            BigDecimal("72.00"), BigDecimal("43.10"), emptyList(),
+            HomeBusinessInfo("محل", "Shop", "", "", "", "", "USD", 2))
+        val settings = androidx.compose.runtime.mutableStateOf(AppLanguage.AR to false)
+        composeTestRule.setContent {
+            val (lang, dark) = settings.value
+            SmallTraderTheme(darkTheme = dark, isRtl = lang.isRtl) {
+                HomeScreen(TraderUiState(language = lang, currentSession = session, liveHomeMetrics = home),
+                    {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})
+            }
+        }
+        composeTestRule.onNodeWithTag("home_summary_toggle").performClick()
+        for (lang in AppLanguage.entries) for (dark in listOf(false, true)) {
+            composeTestRule.runOnIdle { settings.value = lang to dark }
+            composeTestRule.onNode(hasText(lang.tr("الأرصدة الحالية", "Current balances"))).assertIsDisplayed()
+            for (amount in listOf("72.00", "43.10", "100.00")) {
+                composeTestRule.onNode(hasText("\u2066$amount USD\u2069")).assertIsDisplayed()
+            }
+            if (System.getenv("TRADER_VISUAL_OUTPUT_DIR") != null) {
+                captureViewToPng("balances-${lang.code}-${if (dark) "dark" else "light"}-360dp.png")
+            }
+        }
+    }
+
+    @Test @Config(sdk = [35], qualifiers = "w320dp-h470dp-port-mdpi")
+    fun shortBasketPhone() = shortBasket(320)
+
+    @Test @Config(sdk = [35], qualifiers = "w640dp-h320dp-land-mdpi")
+    fun shortBasketLandscape() = shortBasket(640)
+
+    private fun shortBasket(width: Int) {
+        val model = TraderViewModel(OfflineDemoTraderRepository())
+        model.addProductToBasket(model.uiState.value.products.first { it.id == "p_olive_oil" }, 1)
+        val settings = androidx.compose.runtime.mutableStateOf(AppLanguage.AR to false)
+        val inset = androidx.compose.runtime.mutableStateOf(0.dp)
+        var reviews = 0
+        composeTestRule.setContent {
+            val (lang, dark) = settings.value
+            androidx.compose.runtime.key(lang, dark) {
+                CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 2f)) {
+                    SmallTraderTheme(darkTheme = dark, isRtl = lang.isRtl) {
+                        androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.padding(bottom = inset.value)) {
+                            NewSaleScreen(model.uiState.value.copy(language = lang), {}, {}, {}, {}, {}, {}, {}, {}, { reviews++ })
+                        }
+                    }
+                }
+            }
+        }
+        for (lang in AppLanguage.entries) for (dark in listOf(false, true)) {
+            composeTestRule.runOnIdle { settings.value = lang to dark }
+            val review = composeTestRule.onNodeWithTag("review_invoice_button")
+            for (resized in listOf(false, true)) {
+                if (resized) {
+                    composeTestRule.onNodeWithTag("product_search_input").performScrollTo().performClick()
+                    composeTestRule.runOnIdle { inset.value = 48.dp }
+                }
+                review.assertIsDisplayed().assertIsEnabled().assertHeightIsAtLeast(48.dp)
+                assertEquals(review.getUnclippedBoundsInRoot(), review.getBoundsInRoot())
+                composeTestRule.onNodeWithTag("product_catalog_list").assertIsDisplayed()
+                if (System.getenv("TRADER_VISUAL_OUTPUT_DIR") != null) {
+                    val stage = if (resized) "resized" else "rest"
+                    captureViewToPng("basket-${lang.code}-${if (dark) "dark" else "light"}-${width}dp-200-$stage.png")
+                }
+                review.performClick()
+            }
+            composeTestRule.runOnIdle { inset.value = 0.dp }
+        }
+        composeTestRule.runOnIdle { assertEquals(8, reviews) }
     }
 
     // Exercise the real shell and navigation policy. The offline demo is a local fixture only.

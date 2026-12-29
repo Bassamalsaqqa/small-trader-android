@@ -82,6 +82,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
@@ -440,23 +441,11 @@ fun CashPaymentScreen(
                         modifier = Modifier.fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        FlowRow(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            Text(
-                                text = lang.tr("كم استلمت؟", "How much did you receive?"),
-                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                text = if (state.hasInvalidTender) "—" else StitchBidiUtils.formatHumanMoney2dp(state.cashTenderedExact, currency, lang),
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.testTag("payment_cash_received_text")
-                            )
-                        }
+                        Text(
+                            text = lang.tr("كم استلمت؟", "How much did you receive?"),
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                        )
+                        if (state.hasInvalidTender) Text("—", Modifier.testTag("payment_cash_received_text"))
 
                         // Large Numeric Input Container (ST-10)
                         SelectAllNumericField(
@@ -469,7 +458,7 @@ fun CashPaymentScreen(
                                 Text(lang.tr("المقبوض ($currency)", "Cash received ($currency)"))
                             },
                             placeholder = {
-                                Text(displayTotal)
+                                Text(lang.tr("أدخل المبلغ", "Enter amount"))
                             },
                             leadingIcon = {
                                 Icon(
@@ -877,8 +866,16 @@ fun CashPaymentScreen(
                     )
                 }
 
-                if (onCompletePartialSale != null && state.hasPartialTender) {
-                    PartialPaymentAction(state, { isCustomerPickerOpen = true }, onCompletePartialSale)
+                if (onCompletePartialSale != null && state.hasPartialTender && canChooseCredit) {
+                    state.selectedCustomer?.takeUnless { it.isWalkIn }?.let { customer ->
+                        TextButton(
+                            onClick = { focusManager.clearFocus(); isCustomerPickerOpen = true },
+                            enabled = !state.isSubmittingSale && !state.isActionBusy,
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("partial_payment_customer")
+                        ) {
+                            Text(lang.tr("تغيير الزبون: ${customer.name(lang)}", "Change customer: ${customer.name(lang)}"))
+                        }
+                    }
                 }
 
                 // Quick secondary option: Convert to Credit Sale (ST-10 Section 4)
@@ -1377,6 +1374,8 @@ fun CashPaymentScreen(
                         "للبيع دون قبض، اختر البيع الآجل وحدد حساب الزبون.",
                         "To sell without taking cash, choose Credit and select the customer’s account."
                     ))
+                } else if (paymentMode == PaymentMode.CASH && onCompletePartialSale != null && state.hasPartialTender) {
+                    PartialPaymentAction(state, { isCustomerPickerOpen = true }, onCompletePartialSale)
                 } else if (paymentMode == PaymentMode.CASH) {
                     // Keep each currency tag with its amount when the footer wraps.
                     fun cashAmount(value: BigDecimal) =
@@ -1405,7 +1404,19 @@ fun CashPaymentScreen(
                                 "كسور نقدية غير قابلة للتحصيل. ${state.cashFractionAdvice(lang)}",
                                 "Unpayable cash fractions. ${state.cashFractionAdvice(lang)}"
                             )
-                            !sufficient -> "$shortLabel: ${cashAmount(state.remainingUnpaidExact)}"
+                            !sufficient -> {
+                                val shortfall = "$shortLabel: ${cashAmount(state.remainingUnpaidExact)}"
+                                when {
+                                    state.cashTenderedExact.signum() <= 0 || state.currentSession.isDemoSession -> shortfall
+                                    state.isNetworkOffline -> lang.tr(
+                                        "$shortfall • السداد الجزئي يتطلب اتصالاً", "$shortfall • Partial payment requires a connection"
+                                    )
+                                    !state.currentSession.canReadCustomers() -> lang.tr(
+                                        "$shortfall • لا تملك صلاحية حسابات الزبائن", "$shortfall • No customer account access"
+                                    )
+                                    else -> shortfall
+                                }
+                            }
                             state.changeDueExact > java.math.BigDecimal.ZERO -> lang.tr(
                                 "المقبوض: ${cashAmount(state.cashTenderedExact)} • $changeLabel: ${cashAmount(state.changeDueExact)}",
                                 "Received: ${cashAmount(state.cashTenderedExact)} • $changeLabel: ${cashAmount(state.changeDueExact)}"
@@ -1660,27 +1671,47 @@ private fun PartialPaymentAction(
     val customer = state.selectedCustomer?.takeUnless { it.isWalkIn }
     val review = state.partialSaleReview()
     var reviewing by remember(review) { mutableStateOf(false) }
-    val action = Modifier.fillMaxWidth().heightIn(min = 48.dp)
-    TextButton(
-        onClick = chooseCustomer,
-        enabled = !state.isSubmittingSale && !state.isActionBusy,
-        modifier = action.testTag("partial_payment_customer")
-    ) {
-        Text(if (customer == null) lang.tr("اختر زبوناً للسداد الجزئي", "Choose customer for partial payment")
-             else lang.tr("تغيير الزبون: ${customer.name(lang)}", "Change customer: ${customer.name(lang)}"))
+    val focus = LocalFocusManager.current
+    val dueAmount = StitchBidiUtils.reviewMoney(state.remainingUnpaidExact, state.businessInfo.defaultCurrency, lang)
+    val saleProblem = when {
+        state.hasRecoveryScopeMismatch -> lang.tr("أعد فتح المسودة", "Reopen the draft")
+        state.hasInsufficientBasketStock -> lang.tr("راجع المخزون", "Check basket stock")
+        state.hasUnresolvedSaleTax -> lang.tr("راجع الضريبة", "Check sale tax")
+        state.hasUnsupportedProductionDiscount -> lang.tr("راجع الخصم", "Check discount")
+        state.isActionBusy || state.isSubmittingSale || state.isResumingDraft -> lang.tr("يرجى الانتظار", "Please wait")
+        else -> null
     }
-    if (customer == null) return
-    StitchTonalButton(
-        onClick = { reviewing = true },
-        enabled = review != null,
-        modifier = action.testTag("review_partial_payment")
+    val blocked = saleProblem ?: when {
+        customer == null -> if (state.canChooseCredit) null else lang.tr("الحساب غير متاح", "Customer account unavailable")
+        !customer.isDetailLoaded -> lang.tr("تحقق من بيانات الزبون", "Check customer details")
+        state.isCreditSaleBlockedByUnknownBalance -> lang.tr("رصيد الزبون غير معروف", "Customer balance unknown")
+        state.partialExceedsLimit -> lang.tr("المتبقي يتجاوز سقف الدين", "Remainder exceeds credit limit")
+        review == null -> lang.tr("راجع حساب الزبون", "Check customer account")
+        else -> null
+    }
+    Text(
+        blocked ?: lang.tr("المتبقي على الحساب: $dueAmount", "Remaining on account: $dueAmount"),
+        style = MaterialTheme.typography.bodySmall, color = TraderTheme.palette.focusInverse,
+        modifier = Modifier.testTag("partial_payment_status").semantics {
+            liveRegion = androidx.compose.ui.semantics.LiveRegionMode.Polite
+        }
+    )
+    val choose = saleProblem == null && review == null && state.canChooseCredit
+    Button(
+        onClick = {
+            focus.clearFocus()
+            if (choose) chooseCustomer() else reviewing = true
+        },
+        enabled = choose || review != null,
+        colors = ButtonDefaults.buttonColors(containerColor = TraderTheme.palette.phoneAction,
+            contentColor = TraderTheme.palette.onPhoneAction),
+        shape = RoundedCornerShape(10.dp),
+        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            .testTag(if (choose) "partial_payment_choose_customer" else "review_partial_payment")
     ) {
-        Text(when {
-            !customer.isDetailLoaded -> lang.tr("تحقق من بيانات الزبون", "Check customer details")
-            state.isCreditSaleBlockedByUnknownBalance -> lang.tr("رصيد الزبون غير معروف", "Customer balance unknown")
-            state.partialExceedsLimit -> lang.tr("المتبقي يتجاوز سقف الدين", "Remainder exceeds credit limit")
-            else -> lang.tr("مراجعة السداد الجزئي", "Review partial payment")
-        })
+        Text(if (choose) lang.tr("اختر زبوناً للسداد الجزئي", "Choose customer for partial payment")
+            else lang.tr("مراجعة السداد الجزئي", "Review partial payment"))
     }
     if (reviewing && review != null) {
         val paid = StitchBidiUtils.formatHumanMoney2dp(review.cash, review.currency, lang)
