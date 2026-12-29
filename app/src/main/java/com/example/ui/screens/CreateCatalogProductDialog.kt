@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import com.example.ui.components.TraderDialog
 import com.example.ui.components.StitchPrimaryButton
 import com.example.ui.components.StitchTonalButton
 import com.example.ui.components.TraderField
@@ -93,7 +94,7 @@ internal fun CreateCatalogProductDialog(
         if (!checking && (error != null || (validate && (missingName || selected == null)))) scroll.scrollTo(0)
     }
     val amountHint = lang.tr("أدخل مبلغاً موجباً أو صفراً بمنزلتين عشريتين كحد أقصى", "Enter zero or more, with up to two decimal places")
-    AlertDialog(
+    TraderDialog(
         onDismissRequest = { if (!busy) onDismiss() },
         modifier = Modifier.imePadding().testTag("catalog_create"),
         title = { Text(if (pending != null) lang.tr("راجع الصنف المحفوظ", "Review saved product")

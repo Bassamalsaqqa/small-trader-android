@@ -1,5 +1,6 @@
 package com.example.ui
 
+import com.example.ui.components.TraderDialog
 import com.example.ui.components.StitchPrimaryButton
 import com.example.ui.components.StitchTonalButton
 import com.example.ui.components.TraderField
@@ -98,7 +99,7 @@ internal fun RestrictedOfflineScreen(
         if (editing && hasBasket) leaving = action else action()
     }
     leaving?.let { action ->
-        AlertDialog(
+        TraderDialog(
             onDismissRequest = { leaving = null },
             title = { Text(lang.tr("مغادرة البيع؟", "Leave this sale?")) },
             text = { Text(lang.tr("ستفقد السلة الحالية فقط.", "Only this unsaved basket will be lost.")) },

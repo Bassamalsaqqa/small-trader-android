@@ -355,8 +355,7 @@ private fun PosCatalogResultsBody(
                     isStockTracked = availability.isStockTracked,
                     availableStockExact = availability.availableQuantityExact,
                     lang = lang,
-                    isDarkTheme = state.isDarkTheme,
-                    singleLineQuantity = selectedLines.singleCatalogLine(product)?.quantity,
+                    selectedLine = selectedLines.singleCatalogLine(product),
                     selectedLineCount = selectedLines.size,
                     pendingAmount = selectedLines.pendingAmount(),
                     baseDemandExact = selectedLines.fold(BigDecimal.ZERO) { total, item ->
@@ -566,27 +565,14 @@ private fun PosSearchAndCategoryHeader(
                 // Category Filter Pills (hide unmapped categories in production when none can match)
                 items(visibleCategories, key = { it.name }) { category ->
                     val isSelected = effectiveSelectedCategory == category
-                    val pillBg = if (isSelected) {
-                        MaterialTheme.colorScheme.primaryContainer
-                    } else {
-                        MaterialTheme.colorScheme.surface
-                    }
-                    val pillBorder = if (isSelected) {
-                        MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
-                    } else {
-                        MaterialTheme.colorScheme.outlineVariant
-                    }
-                    val pillTextColor = if (isSelected) {
-                        MaterialTheme.colorScheme.primary
-                    } else {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    }
+                    val p = TraderTheme.palette
+                    val pillBg = if (isSelected) p.selection else p.tray
+                    val pillTextColor = if (isSelected) p.onSelection else p.secondary
 
                     Surface(
                         onClick = { onSelectCategory(category) },
                         shape = RoundedCornerShape(9999.dp),
                         color = pillBg,
-                        border = BorderStroke(1.dp, pillBorder),
                         modifier = Modifier
                             .heightIn(min = 48.dp)
                             .testTag("category_chip_${category.name}")
@@ -627,10 +613,10 @@ private fun PosSearchAndCategoryHeader(
                     val isError = state.isBannerError
                     Surface(
                         shape = RoundedCornerShape(10.dp),
-                        color = if (isError) financial.debitContainer else financial.incomeContainer,
+                        color = if (isError) MaterialTheme.colorScheme.errorContainer else financial.incomeContainer,
                         border = BorderStroke(
                             width = 1.dp,
-                            color = if (isError) financial.debit.copy(alpha = 0.35f) else financial.income.copy(alpha = 0.35f)
+                            color = if (isError) MaterialTheme.colorScheme.error.copy(alpha = 0.35f) else financial.income.copy(alpha = 0.35f)
                         ),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -646,13 +632,13 @@ private fun PosSearchAndCategoryHeader(
                                 modifier = Modifier
                                     .size(8.dp)
                                     .clip(CircleShape)
-                                    .background(if (isError) financial.debit else financial.income)
+                                    .background(if (isError) MaterialTheme.colorScheme.error else financial.income)
                             )
                             Text(
                                 text = bannerMsg,
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.SemiBold,
-                                color = if (isError) financial.debit else financial.income,
+                                color = if (isError) MaterialTheme.colorScheme.error else financial.income,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -781,14 +767,14 @@ private fun ZeroResultCatalogState(
  * - Selected: Exact selected-line total (including saved units/prices/tax) +
  *   tactile 48dp stepper capsule (- qty +).
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ProductSaleCatalogRow(
     product: Product,
     isStockTracked: Boolean = product.isStockTracked,
     availableStockExact: BigDecimal = product.stockCountExact,
     lang: AppLanguage,
-    isDarkTheme: Boolean,
-    singleLineQuantity: BigDecimal?,
+    selectedLine: BasketItem?,
     selectedLineCount: Int,
     pendingAmount: PendingAmount?,
     baseDemandExact: BigDecimal,
@@ -798,11 +784,11 @@ private fun ProductSaleCatalogRow(
     onAdd: () -> Unit,
     onDecrement: () -> Unit
 ) {
-    val financial = TraderTheme.financial
     val availability = ScopedProductAvailability(
         isStockTracked = isStockTracked,
         availableQuantityExact = availableStockExact
     )
+    val singleLineQuantity = selectedLine?.quantity
     val isSelected = selectedLineCount > 0
     val removesLine = singleLineQuantity != null && singleLineQuantity <= BigDecimal.ONE
     val stepConversion = product.conversionToBaseExact.takeIf { it > BigDecimal.ZERO } ?: BigDecimal.ONE
@@ -812,27 +798,26 @@ private fun ProductSaleCatalogRow(
         (baseDemandExact + stepConversion) > availability.availableQuantityExact
     val canAddCatalogUnit = !isOutOfStock && !isMaxStockReached
 
-    val cardBorder = if (isSelected) {
-        BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f))
-    } else null
-
-    val cardBg = if (isSelected) {
-        MaterialTheme.colorScheme.primaryContainer.copy(alpha = if (isDarkTheme) 0.22f else 0.35f)
-    } else {
-        MaterialTheme.colorScheme.surface
-    }
-
     Surface(
         shape = RoundedCornerShape(12.dp),
-        color = cardBg,
-        border = cardBorder,
+        color = if (isSelected) TraderTheme.palette.selection else TraderTheme.palette.paper,
         modifier = Modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = 64.dp)
             .clickable(enabled = canAddCatalogUnit) { onAdd() }
             .testTag("product_card_${product.id}")
     ) {
-        val wideName = LocalDensity.current.fontScale > 1.15f
+        val wideName = LocalDensity.current.fontScale > 1.15f || isOutOfStock
+        val unitPrice = if (selectedLine != null && pendingAmount == null) {
+            StitchBidiUtils.formatHumanMoney2dp(selectedLine.unitPriceExact, currencyCode, lang)
+        } else null
+        val selectedUnit: @Composable () -> Unit = {
+            if (unitPrice != null) Text(
+                lang.tr("سعر الوحدة $unitPrice", "Unit price $unitPrice"),
+                Modifier.testTag("product_unit_price_${product.id}"),
+                style = MaterialTheme.typography.bodySmall, color = TraderTheme.palette.onSelection
+            )
+        }
         val productName: @Composable () -> Unit = {
             Text(
                 text = product.name(lang),
@@ -840,14 +825,17 @@ private fun ProductSaleCatalogRow(
                 fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
                 modifier = Modifier.testTag("catalog_name_${product.id}"),
                 color = if (isOutOfStock) {
-                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f)
+                    MaterialTheme.colorScheme.onSurfaceVariant
                 } else {
                     MaterialTheme.colorScheme.onSurface
                 }
             )
         }
         Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp)) {
-            if (wideName) productName()
+            if (wideName) {
+                productName()
+                selectedUnit()
+            }
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -860,12 +848,14 @@ private fun ProductSaleCatalogRow(
                         .padding(end = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
-                    if (!wideName) productName()
+                    if (!wideName) {
+                        productName()
+                        selectedUnit()
+                    }
 
                     if (isSelected) {
                         // Selected amount comes from the actual basket lines, not catalog price × mixed-unit quantity.
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
+                        FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Text(
@@ -876,9 +866,7 @@ private fun ProductSaleCatalogRow(
                                     textDirection = TextDirection.Ltr
                                 ),
                                 fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary,
-                                maxLines = 1,
-                                softWrap = false
+                                color = TraderTheme.palette.onSelection
                             )
 
                             if (isMaxStockReached) {
@@ -893,8 +881,7 @@ private fun ProductSaleCatalogRow(
                         }
                     } else {
                         // Unselected: Packaging unit + exception-only stock status
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
+                        FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             val unitLabel = product.unit(lang).trim()
@@ -902,9 +889,7 @@ private fun ProductSaleCatalogRow(
                                 Text(
                                     text = unitLabel,
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(
-                                        alpha = if (isOutOfStock) 0.6f else 0.85f
-                                    )
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
 
@@ -969,7 +954,7 @@ private fun ProductSaleCatalogRow(
                             ),
                             fontWeight = FontWeight.Bold,
                             color = if (isOutOfStock) {
-                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
+                                MaterialTheme.colorScheme.onSurfaceVariant
                             } else {
                                 MaterialTheme.colorScheme.onSurface
                             },
@@ -998,14 +983,6 @@ private fun ProductSaleCatalogRow(
                                 } else {
                                     MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
                                 },
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (canAddCatalogUnit) {
-                                        MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)
-                                    } else {
-                                        MaterialTheme.colorScheme.outlineVariant
-                                    }
-                                ),
                                 modifier = Modifier
                                     .size(48.dp)
                                     .testTag("add_product_${product.id}")
@@ -1024,7 +1001,7 @@ private fun ProductSaleCatalogRow(
                     // Tactile Stepper Capsule (- qty +) with min 48dp touch targets
                     Surface(
                         shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.surface,
+                        color = TraderTheme.palette.paper,
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically
@@ -1071,7 +1048,7 @@ private fun ProductSaleCatalogRow(
 
                             IconButton(
                                 onClick = onAdd,
-                                enabled = !isMaxStockReached,
+                                enabled = canAddCatalogUnit,
                                 modifier = Modifier
                                     .size(48.dp)
                                     .testTag("inc_product_${product.id}")

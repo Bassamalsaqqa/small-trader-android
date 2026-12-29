@@ -10,6 +10,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.*
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.dp
 import com.example.ui.components.TraderField
@@ -42,11 +43,9 @@ class InkJadeFieldTest {
                             TraderField(
                                 value, { value = it }, Modifier.testTag(id),
                                 enabled = id != "disabled", isError = id == "invalid",
-                                label = { Text(if (rtl) "المبلغ" else "Amount") },
+                                label = { Text(if (rtl) "المبلغ" else "Amount", Modifier.testTag("$id-label")) },
                                 leadingIcon = { Text("₪") }, trailingIcon = { Text("ILS") },
-                                supportingText = if (id == "invalid") ({
-                                    Text(if (rtl) "تحقّق من المبلغ" else "Check the amount")
-                                }) else null,
+                                errorDescription = if (rtl) "تحقّق من المبلغ" else "Check the amount",
                                 singleLine = true
                             )
                         }
@@ -80,8 +79,8 @@ class InkJadeFieldTest {
                         val bounds = rule.onNodeWithTag(id).fetchSemanticsNode().boundsInWindow
                         val left = bounds.left.roundToInt()
                         val right = bounds.right.roundToInt() - 1
-                        // At mdpi the single-line editor starts after a 24sp label and a 6dp gap.
-                        val top = bounds.top.roundToInt() + 30
+                        val label = rule.onNodeWithTag("$id-label", useUnmergedTree = true).fetchSemanticsNode()
+                        val top = label.boundsInWindow.bottom.roundToInt() + 6
                         val middle = (left + right) / 2
                         for (x in listOf(left, left + 1, right - 1, right)) {
                             assertEquals("$name $id side $x", fill.toInt(), bitmap.getPixel(x, top + 24))
@@ -95,6 +94,8 @@ class InkJadeFieldTest {
             verify(false)
             rule.onNodeWithTag("invalid").performClick().assertIsFocused()
             rule.onNodeWithText(if (arabic) "تحقّق من المبلغ" else "Check the amount", useUnmergedTree = true).assertIsDisplayed()
+            assertEquals(if (arabic) "تحقّق من المبلغ" else "Check the amount",
+                rule.onNodeWithTag("invalid").fetchSemanticsNode().config[SemanticsProperties.Error])
             verify(true)
         }
     }

@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import com.example.ui.components.TraderDialog
 import com.example.ui.components.TraderFilter
 import com.example.ui.components.StitchPrimaryButton
 import com.example.ui.components.StitchTonalButton
@@ -54,7 +55,6 @@ import androidx.compose.material.icons.filled.Store
 import androidx.compose.material.icons.filled.Storefront
 import androidx.compose.material.icons.filled.SwitchAccount
 import androidx.compose.material.icons.filled.WarningAmber
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -65,7 +65,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -267,10 +267,10 @@ fun ExpensesScreen(
                 if (feedbackMessage != null) {
                     Surface(
                         shape = RoundedCornerShape(10.dp),
-                        color = if (state.isExpenseActionError) financial.debitContainer else financial.incomeContainer,
+                        color = if (state.isExpenseActionError) MaterialTheme.colorScheme.errorContainer else financial.incomeContainer,
                         border = BorderStroke(
                             1.dp,
-                            if (state.isExpenseActionError) financial.debit.copy(alpha = 0.35f)
+                            if (state.isExpenseActionError) MaterialTheme.colorScheme.error.copy(alpha = 0.35f)
                             else financial.income.copy(alpha = 0.35f)
                         ),
                         modifier = Modifier
@@ -287,7 +287,7 @@ fun ExpensesScreen(
                             Text(
                                 text = feedbackMessage,
                                 style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = if (state.isExpenseActionError) financial.debit else financial.income,
+                                color = if (state.isExpenseActionError) MaterialTheme.colorScheme.error else financial.income,
                                 modifier = Modifier.weight(1f)
                             )
                             IconButton(
@@ -672,7 +672,7 @@ private fun ExpenseRecoveryDialog(
     val lang = state.language
     val retry = recovery as? ExpenseRecovery.Retry
     val busy = state.isActionBusy
-    AlertDialog(
+    TraderDialog(
         onDismissRequest = onDismiss,
         title = { Text(lang.tr("تأكيد المصروف السابق", "Check previous expense")) },
         text = {
@@ -736,9 +736,8 @@ fun AddExpenseDialog(
     val amountReview = StitchBidiUtils.reviewMoney(parsedAmount, currency, lang)
     val quickPresets = listOf(20, 50, 60, 100, 200)
 
-    AlertDialog(
+    TraderDialog(
         onDismissRequest = onDismiss,
-        shape = RoundedCornerShape(16.dp),
         title = {
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
@@ -1038,10 +1037,9 @@ fun ShiftCloseDialog(
         }
     }
 
-    AlertDialog(
+    TraderDialog(
         onDismissRequest = { if (!isSubmitting) onDismiss() },
-        shape = RoundedCornerShape(16.dp),
-        containerColor = MaterialTheme.colorScheme.surface,
+
         title = {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1191,7 +1189,11 @@ fun ShiftCloseDialog(
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
                         enabled = !isReadOnly,
-                        isError = localValidationError != null || serverError != null,
+                        isError = !isReadOnly && (localValidationError != null || serverError != null),
+                        errorDescription = localValidationError ?: serverError,
+                        supportingText = (localValidationError ?: serverError)?.takeUnless { isReadOnly }?.let { message ->
+                            { Text(message, Modifier.testTag("shift_close_dialog_error").semantics(mergeDescendants = true) {}) }
+                        },
 
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1218,7 +1220,7 @@ fun ShiftCloseDialog(
 
                 // Error Message Banner (truthful server error or local validation)
                 val displayedError = localValidationError ?: serverError
-                if (!displayedError.isNullOrBlank()) {
+                if (isReadOnly && !displayedError.isNullOrBlank()) {
                     Surface(
                         shape = RoundedCornerShape(8.dp),
                         color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.8f),
@@ -1480,14 +1482,14 @@ internal fun DemoReports(
                             color = when {
                                 isExact -> financial.incomeContainer
                                 isSurplus -> financial.warningContainer
-                                else -> financial.debitContainer
+                                else -> MaterialTheme.colorScheme.errorContainer
                             },
                             border = BorderStroke(
                                 1.dp,
                                 when {
                                     isExact -> financial.income.copy(alpha = 0.35f)
                                     isSurplus -> financial.warning.copy(alpha = 0.35f)
-                                    else -> financial.debit.copy(alpha = 0.35f)
+                                    else -> MaterialTheme.colorScheme.error.copy(alpha = 0.35f)
                                 }
                             ),
                             modifier = Modifier.fillMaxWidth()
@@ -1509,7 +1511,7 @@ internal fun DemoReports(
                                         tint = when {
                                             isExact -> financial.income
                                             isSurplus -> financial.warning
-                                            else -> financial.debit
+                                            else -> MaterialTheme.colorScheme.error
                                         },
                                         modifier = Modifier.size(18.dp)
                                     )
@@ -1531,7 +1533,7 @@ internal fun DemoReports(
                                     color = when {
                                         isExact -> financial.income
                                         isSurplus -> financial.warning
-                                        else -> financial.debit
+                                        else -> MaterialTheme.colorScheme.error
                                     },
                                     modifier = Modifier.testTag("shift_cash_variance_text")
                                 )
@@ -1764,7 +1766,7 @@ private fun ProfileSignOut(state: TraderUiState, onSignOut: () -> Unit) {
         }
     }
     if (confirming) {
-        AlertDialog(
+        TraderDialog(
             onDismissRequest = { confirming = false },
             text = {
                 // Scroll the heading with the warnings so the actions stay reachable in short windows.
@@ -2024,13 +2026,13 @@ fun BusinessSettingsScreen(
                     AppVersion(lang)
 
                     if (onResetDemoData != null) {
-                        OutlinedButton(
+                        FilledTonalButton(
                             onClick = { showResetDialog = true },
                             shape = RoundedCornerShape(10.dp),
-                            colors = ButtonDefaults.outlinedButtonColors(
-                                contentColor = MaterialTheme.colorScheme.error
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = MaterialTheme.colorScheme.errorContainer,
+                                contentColor = MaterialTheme.colorScheme.onErrorContainer
                             ),
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.5f)),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .heightIn(min = 48.dp)
@@ -2054,9 +2056,8 @@ fun BusinessSettingsScreen(
 
     // Confirmation Dialog for In-Memory Reset (ST-51 v02)
     if (showResetDialog && onResetDemoData != null) {
-        AlertDialog(
+        TraderDialog(
             onDismissRequest = { showResetDialog = false },
-            shape = RoundedCornerShape(16.dp),
             title = {
                 Text(
                     text = lang.tr("تأكيد إعادة ضبط البيانات المحلية", "Confirm Local Session Reset"),

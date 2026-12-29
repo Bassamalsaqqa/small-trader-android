@@ -106,12 +106,13 @@ internal fun InvoicesHistoryScreen(
     }
     val more = state.liveInvoicesHasMore
     val returnFocus = remember(controls) { FocusRequester() }
-    val restore = remember(controls, allowed, status, filtered) {
+    var targetIndex by remember(controls, allowed, status, filtered) { mutableStateOf(
         if (!allowed || status != ReadStatus.READY) null else controls.openedId?.let { id ->
             filtered.indexOfFirst { it.id == id }.takeIf { it >= 0 }
                 ?: controls.openedIndex.coerceAtMost(filtered.lastIndex)
         }
-    }
+    ) }
+    val restore = targetIndex
     LaunchedEffect(restore) {
         if (restore != null) {
             // Header, search, then keyed documents. Leave the old scroll offset intact if possible.
@@ -119,7 +120,6 @@ internal fun InvoicesHistoryScreen(
             if (controls.scroll.layoutInfo.visibleItemsInfo.none { it.index == target }) {
                 controls.scroll.scrollToItem(target)
             }
-            controls.openedId = null
         }
     }
     LazyColumn(
@@ -161,7 +161,11 @@ internal fun InvoicesHistoryScreen(
             ReadStatus.READY -> Unit
         }
         item("search") {
-            if (restore == -1) LaunchedEffect(Unit) { returnFocus.requestFocus() }
+            if (restore == -1) LaunchedEffect(restore) {
+                returnFocus.requestFocus()
+                controls.openedId = null
+                targetIndex = null
+            }
             TraderField(
                 value = controls.query,
                 onValueChange = { controls.select(controls.filter, it) },
@@ -204,7 +208,11 @@ internal fun InvoicesHistoryScreen(
         }
         itemsIndexed(filtered, key = { _, row -> "invoice-${row.id}" }) { index, invoice ->
             val returning = index == restore
-            if (returning) LaunchedEffect(Unit) { returnFocus.requestFocus() }
+            if (returning) LaunchedEffect(restore) {
+                returnFocus.requestFocus()
+                controls.openedId = null
+                targetIndex = null
+            }
             RecentInvoiceRow(invoice, lang, onClick = {
                 controls.openedId = invoice.id
                 controls.openedIndex = index
@@ -236,15 +244,15 @@ private fun PostedTotals(invoices: List<InvoiceRecord>, lang: AppLanguage) {
     val totals = remember(invoices) { InvoiceViewTotals(invoices) }
     fun money(value: BigDecimal) = WesternFormatters.formatReceiptMoneyBidi(value, currency, lang)
     Surface(Modifier.fillMaxWidth(), color = TraderTheme.palette.tray, shape = MaterialTheme.shapes.medium) {
-    Column(Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite }.padding(12.dp),
-        verticalArrangement = Arrangement.spacedBy(3.dp)) {
-        Text(lang.tr("إجمالي الفواتير المرحّلة المعروضة", "Posted invoices in view"), style = MaterialTheme.typography.bodyMedium)
-        Text(money(totals.gross), modifier = Modifier.testTag("invoice_history_posted_total"),
-            style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-        AmountLine(lang.tr("المسدّد:", "Paid in View:"), money(totals.paid))
-        totals.due.takeIf { it.signum() > 0 }?.let { AmountLine(lang.tr("المتبقي:", "Unpaid in View:"), money(it)) }
-        totals.returned?.takeIf { it.signum() > 0 }?.let { AmountLine(lang.tr("المرتجع:", "Returned in View:"), money(it)) }
-    }
+        Column(Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite }.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(lang.tr("إجمالي الفواتير المرحّلة المعروضة", "Posted invoices in view"), style = MaterialTheme.typography.bodyMedium)
+            Text(money(totals.gross), modifier = Modifier.testTag("invoice_history_posted_total"),
+                style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+            AmountLine(lang.tr("المسدّد:", "Paid in View:"), money(totals.paid))
+            totals.due.takeIf { it.signum() > 0 }?.let { AmountLine(lang.tr("المتبقي:", "Unpaid in View:"), money(it)) }
+            totals.returned?.takeIf { it.signum() > 0 }?.let { AmountLine(lang.tr("المرتجع:", "Returned in View:"), money(it)) }
+        }
     }
 }
 

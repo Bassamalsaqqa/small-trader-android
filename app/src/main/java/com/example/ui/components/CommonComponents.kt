@@ -61,7 +61,6 @@ import androidx.compose.material.icons.filled.Store
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.People
 import androidx.compose.material.icons.outlined.PointOfSale
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -596,7 +595,7 @@ private fun SmallTraderNavSlot(
             Spacer(modifier = Modifier.height(2.dp))
             Text(
                 text = label,
-                style = MaterialTheme.typography.labelSmall,
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp, lineHeight = 16.sp),
                 color = color,
                 textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                 maxLines = 2,
@@ -748,14 +747,14 @@ fun SimulatedBarcodeScannerSheet(
             Surface(
                 shape = RoundedCornerShape(12.dp),
                 color = when {
-                    bannerText != null && state.isBannerError -> financial.debitContainer
+                    bannerText != null && state.isBannerError -> MaterialTheme.colorScheme.errorContainer
                     bannerText != null -> financial.incomeContainer
                     else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
                 },
                 border = BorderStroke(
                     width = 1.dp,
                     color = when {
-                        bannerText != null && state.isBannerError -> financial.debit.copy(alpha = 0.35f)
+                        bannerText != null && state.isBannerError -> MaterialTheme.colorScheme.error.copy(alpha = 0.35f)
                         bannerText != null -> financial.income.copy(alpha = 0.35f)
                         else -> MaterialTheme.colorScheme.outlineVariant
                     }
@@ -785,7 +784,7 @@ fun SimulatedBarcodeScannerSheet(
                             style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.Bold,
                             color = when {
-                                bannerText != null && state.isBannerError -> financial.debit
+                                bannerText != null && state.isBannerError -> MaterialTheme.colorScheme.error
                                 bannerText != null -> financial.income
                                 else -> MaterialTheme.colorScheme.onSurface
                             },
@@ -940,7 +939,7 @@ fun SimulatedBarcodeScannerSheet(
                                             style = MaterialTheme.typography.bodySmall,
                                             fontWeight = if (isOutOfStock || isMaxStock) FontWeight.SemiBold else FontWeight.Normal,
                                             color = when {
-                                                isOutOfStock -> financial.debit
+                                                isOutOfStock -> MaterialTheme.colorScheme.error
                                                 isMaxStock -> financial.warning
                                                 else -> MaterialTheme.colorScheme.onSurfaceVariant
                                             }
@@ -1073,14 +1072,14 @@ fun BluetoothPrinterModalSheet(
             Surface(
                 shape = RoundedCornerShape(10.dp),
                 color = when {
-                    isError -> financial.debitContainer
+                    isError -> MaterialTheme.colorScheme.errorContainer
                     isReady -> financial.incomeContainer
                     else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
                 },
                 border = BorderStroke(
                     width = 1.dp,
                     color = when {
-                        isError -> financial.debit.copy(alpha = 0.45f)
+                        isError -> MaterialTheme.colorScheme.error.copy(alpha = 0.45f)
                         isReady -> financial.income.copy(alpha = 0.35f)
                         else -> MaterialTheme.colorScheme.outlineVariant
                     }
@@ -1101,7 +1100,7 @@ fun BluetoothPrinterModalSheet(
                         style = MaterialTheme.typography.bodySmall,
                         fontWeight = FontWeight.SemiBold,
                         color = when {
-                            isError -> financial.debit
+                            isError -> MaterialTheme.colorScheme.error
                             isReady -> financial.income
                             else -> MaterialTheme.colorScheme.onSurfaceVariant
                         },
@@ -1349,7 +1348,7 @@ fun CustomQuickItemDialog(
     var nameText by remember { mutableStateOf("") }
     var priceText by remember { mutableStateOf("") }
 
-    AlertDialog(
+    TraderDialog(
         onDismissRequest = onDismiss,
         title = {
             Text(
@@ -1422,6 +1421,7 @@ fun SelectAllNumericField(
     trailingIcon: @Composable (() -> Unit)? = null,
     supportingText: @Composable (() -> Unit)? = null,
     isError: Boolean = false,
+    errorDescription: String? = null,
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
     keyboardActions: KeyboardActions = KeyboardActions.Default,
     singleLine: Boolean = true,
@@ -1575,6 +1575,7 @@ fun SelectAllNumericField(
         trailingIcon = trailingIcon,
         supportingText = supportingText,
         isError = isError,
+        errorDescription = errorDescription,
         keyboardOptions = keyboardOptions,
         keyboardActions = keyboardActions,
         singleLine = singleLine,

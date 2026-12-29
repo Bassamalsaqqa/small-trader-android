@@ -557,7 +557,7 @@ private fun StaffProductCatalogView(
                         .heightIn(min = 48.dp)
                         .testTag("staff_product_search_input"),
                     label = { Text(lang.tr("بحث الأصناف", "Find a product")) },
-                    placeholder = { Text(lang.tr("بحث بالاسم أو الباركود...", "Search by name or barcode..."), fontSize = 13.sp) },
+                    placeholder = { Text(lang.tr("بحث بالاسم أو الباركود...", "Search by name or barcode...")) },
                     leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(20.dp)) },
                     trailingIcon = {
                         if (searchQuery.isNotEmpty()) {
@@ -1002,7 +1002,7 @@ private fun StaffCustomerDirectoryView(
                         .heightIn(min = 48.dp)
                         .testTag("staff_customer_search_input"),
                     label = { Text(lang.tr("بحث الزبائن", "Find a customer")) },
-                    placeholder = { Text(lang.tr("بحث بالاسم أو الكود...", "Search by name or code..."), fontSize = 13.sp) },
+                    placeholder = { Text(lang.tr("بحث بالاسم أو الكود...", "Search by name or code...")) },
                     leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(20.dp)) },
                     trailingIcon = {
                         if (searchQuery.isNotEmpty()) {

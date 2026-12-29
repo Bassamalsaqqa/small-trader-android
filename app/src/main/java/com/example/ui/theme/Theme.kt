@@ -60,7 +60,6 @@ object TraderTheme {
         @ReadOnlyComposable
         get() = LocalInkJade.current
 
-
     val financial: FinancialColors
         @Composable
         @ReadOnlyComposable

@@ -1,5 +1,6 @@
 package com.example.ui.shell
 
+import com.example.ui.components.TraderDialog
 import com.example.ui.components.StitchTonalButton
 import com.example.ui.components.TraderField
 import androidx.compose.foundation.background
@@ -156,7 +157,7 @@ fun QuickPartyPickerDialog(
         if (isCollect) onSearchCustomers(localQuery) else onSearchSuppliers(localQuery)
     }
 
-    AlertDialog(
+    TraderDialog(
         onDismissRequest = onDismiss,
         title = {
             Text(

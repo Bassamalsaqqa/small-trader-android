@@ -1039,4 +1039,70 @@ class NativeVisualEvidenceTest {
     fun matrix_21_nav_393dp_full_matrix_stress() {
         runDynamicMatrixTest("matrix_393dp", 393, 852)
     }
+
+    // Exercise the real shell and navigation policy. The offline demo is a local fixture only.
+    private fun captureDestinations() {
+        val model = TraderViewModel(OfflineDemoTraderRepository())
+        composeTestRule.setContent { SmallTraderApp(traderViewModel = model) }
+        val width = composeTestRule.activity.resources.configuration.screenWidthDp
+        val tags = mapOf(
+            TraderScreen.HOME to "home_screen_list",
+            TraderScreen.INVOICES_HISTORY to "invoices_history_screen",
+            TraderScreen.RECEIPT to "receipt_screen",
+            TraderScreen.PRODUCTS_CATALOG to "products_catalog_screen",
+            TraderScreen.PRODUCT_DETAIL to "product_detail_screen",
+            TraderScreen.PEOPLE to "people_hub_segmented_control",
+            TraderScreen.CUSTOMERS to "customers_screen",
+            TraderScreen.CUSTOMER_DETAIL to "customer_detail_screen",
+            TraderScreen.SUPPLIERS to "suppliers_screen",
+            TraderScreen.SUPPLIER_DETAIL to "supplier_detail_screen",
+            TraderScreen.PURCHASES to "purchases_screen",
+            TraderScreen.EXPENSES to "expenses_screen",
+            TraderScreen.FINANCIAL_REPORTS to "financial_reports_screen",
+            TraderScreen.USER_PROFILE to "user_profile_screen",
+            TraderScreen.BUSINESS_SETTINGS to "business_settings_screen",
+            TraderScreen.NEW_SALE to "new_sale_screen",
+            TraderScreen.INVOICE_REVIEW to "invoice_review_screen",
+            TraderScreen.CASH_PAYMENT to "cash_payment_screen"
+        )
+        assertEquals(TraderScreen.entries.toSet(), tags.keys)
+        for (lang in listOf(AppLanguage.AR, AppLanguage.EN)) for (dark in listOf(false, true)) {
+            composeTestRule.runOnIdle {
+                model.navigateTo(TraderScreen.HOME)
+                model.clearBasket()
+                model.setLanguage(lang)
+                model.setDarkTheme(dark)
+            }
+            for ((screen, tag) in tags) {
+                composeTestRule.runOnIdle {
+                    val data = model.uiState.value
+                    when (screen) {
+                        TraderScreen.RECEIPT -> model.openInvoiceReceipt(data.invoices.first())
+                        TraderScreen.PRODUCT_DETAIL -> model.selectProductForDetail(data.products.first())
+                        TraderScreen.CUSTOMER_DETAIL -> model.selectCustomerForDetail(data.customers.first { !it.isWalkIn })
+                        TraderScreen.SUPPLIER_DETAIL -> model.selectSupplierForDetail(data.suppliers.first())
+                        TraderScreen.NEW_SALE -> {
+                            model.navigateTo(screen)
+                            model.addProductToBasket(data.products.first { it.id == "p_olive_oil" }, 2)
+                        }
+                        else -> model.navigateTo(screen)
+                    }
+                    assertEquals(screen, model.uiState.value.currentScreen)
+                }
+                composeTestRule.waitForIdle()
+                composeTestRule.onNodeWithTag(tag).assertIsDisplayed()
+                val name = "shell-${lang.code}-${if (dark) "dark" else "light"}-${width}dp-${screen.name}"
+                if (System.getenv("TRADER_VISUAL_OUTPUT_DIR") != null) captureViewToPng("$name.png")
+            }
+        }
+    }
+
+    @Test @Config(sdk = [35], qualifiers = "w320dp-h720dp-port-mdpi")
+    fun shellCompact() = captureDestinations()
+
+    @Test @Config(sdk = [35], qualifiers = "w390dp-h844dp-port-mdpi")
+    fun shellPhone() = captureDestinations()
+
+    @Test @Config(sdk = [35], qualifiers = "w960dp-h600dp-land-mdpi")
+    fun shellLandscape() = captureDestinations()
 }

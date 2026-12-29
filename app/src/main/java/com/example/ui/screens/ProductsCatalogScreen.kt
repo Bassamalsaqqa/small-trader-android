@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import com.example.ui.components.TraderDialog
 import com.example.ui.components.TraderFilter
 import com.example.ui.components.StitchPrimaryButton
 import com.example.ui.components.StitchTonalButton
@@ -50,7 +51,6 @@ import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.HorizontalDivider
@@ -713,7 +713,7 @@ private fun CatalogDirectoryRow(
 
     val stockBadgeBg = when {
         !product.isStockTracked -> MaterialTheme.colorScheme.surfaceVariant
-        isOutOfStock -> TraderTheme.financial.debitContainer
+        isOutOfStock -> MaterialTheme.colorScheme.errorContainer
         isLowStock -> TraderTheme.financial.warningContainer
         else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
     }
@@ -1205,7 +1205,7 @@ fun ProductDetailScreen(
                                             if (marginPercent != null) append(" (${WesternFormatters.formatNumber(marginPercent)}%)")
                                         },
                                         style = MaterialTheme.typography.labelSmall.copy(
-                                            color = if (unitMargin.signum() >= 0) TraderTheme.financial.income else TraderTheme.financial.debit,
+                                            color = if (unitMargin.signum() >= 0) TraderTheme.financial.income else MaterialTheme.colorScheme.error,
                                             fontWeight = FontWeight.SemiBold
                                         )
                                     )
@@ -1239,12 +1239,12 @@ fun ProductDetailScreen(
             // Card 3: Stock Status & Warehouse Location (Restrained Tonal Alert Card)
             item {
                 val containerColor = when {
-                    isOutOfStock -> TraderTheme.financial.debitContainer.copy(alpha = 0.25f)
+                    isOutOfStock -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.25f)
                     isLowStock -> TraderTheme.financial.warningContainer.copy(alpha = 0.25f)
                     else -> MaterialTheme.colorScheme.surface
                 }
                 val borderColor = when {
-                    isOutOfStock -> TraderTheme.financial.debit.copy(alpha = 0.35f)
+                    isOutOfStock -> MaterialTheme.colorScheme.error.copy(alpha = 0.35f)
                     isLowStock -> TraderTheme.financial.warning.copy(alpha = 0.35f)
                     else -> MaterialTheme.colorScheme.outlineVariant
                 }
@@ -1275,7 +1275,7 @@ fun ProductDetailScreen(
                                     imageVector = Icons.Default.Inventory2,
                                     contentDescription = null,
                                     tint = when {
-                                        isOutOfStock -> TraderTheme.financial.debit
+                                        isOutOfStock -> MaterialTheme.colorScheme.error
                                         isLowStock -> TraderTheme.financial.warning
                                         else -> MaterialTheme.colorScheme.primary
                                     },
@@ -1314,7 +1314,7 @@ fun ProductDetailScreen(
                                         text = "${WesternFormatters.formatQuantity(product.stockCountExact)} ${product.stockUnit(lang)}",
                                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                                         color = when {
-                                            isOutOfStock -> TraderTheme.financial.debit
+                                            isOutOfStock -> MaterialTheme.colorScheme.error
                                             isLowStock -> TraderTheme.financial.warning
                                             else -> MaterialTheme.colorScheme.onSurface
                                         },
@@ -1753,9 +1753,8 @@ fun ProductDetailScreen(
         val parsedPrice = WesternFormatters.parseMoneyInput(newPriceText, state.businessInfo.defaultCurrencyMinorUnits) ?: BigDecimal.ZERO
         val isBelowCost = canViewCost && product.isStockTracked && parsedPrice > BigDecimal.ZERO && product.costExact?.let { parsedPrice < it } == true
 
-        AlertDialog(
+        TraderDialog(
             onDismissRequest = { if (!state.isActionBusy) isEditPriceOpen = false },
-            shape = RoundedCornerShape(16.dp),
             title = {
                 Text(
                     text = lang.tr("تعديل سعر البيع", "Edit Selling Price"),
@@ -1867,9 +1866,8 @@ fun ProductDetailScreen(
             )
         }
 
-        AlertDialog(
+        TraderDialog(
             onDismissRequest = { isAdjustStockOpen = false },
-            shape = RoundedCornerShape(16.dp),
             title = {
                 Text(
                     text = lang.tr("تسوية وتعديل رصيد المخزون", "Inventory Stock Adjustment"),
@@ -1924,9 +1922,7 @@ fun ProductDetailScreen(
                             qtyInputText = WesternFormatters.decimalEdit(it)
                         },
                         isError = qtyInputText.isNotBlank() && rawQty == 0,
-                        supportingText = if (qtyInputText.isNotBlank() && rawQty == 0) ({
-                            Text(lang.tr("أدخل عدداً صحيحاً أكبر من صفر", "Enter a whole quantity greater than zero"))
-                        }) else null,
+                        errorDescription = lang.tr("أدخل عدداً صحيحاً أكبر من صفر", "Enter a whole quantity greater than zero"),
                         label = {
                             Text(
                                 if (isAddingStock) lang.tr("الكمية المضافة", "Quantity to Add")
@@ -2081,7 +2077,7 @@ private fun PendingEditDialog(
             failed = true
         }
     }
-    AlertDialog(
+    TraderDialog(
         onDismissRequest = { if (!sending) close() },
         title = { Text(lang.tr("مراجعة التعديل السابق", "Review previous edit")) },
         text = {
@@ -2150,7 +2146,7 @@ private fun LiveProductEditor(
     }
     val original = snapshot
     if (original == null || save == null || !(original.canEditNames || original.canEditBarcode || original.canEditCost)) {
-        AlertDialog(
+        TraderDialog(
             onDismissRequest = close,
             text = { Text(when {
                 failed -> lang.tr("تعذر تحميل الصنف. حاول مجددًا.", "Could not load product. Try again.")
@@ -2191,7 +2187,7 @@ private fun LiveProductEditor(
             pending = null
         }
     }
-    AlertDialog(
+    TraderDialog(
         onDismissRequest = { if (!busy) close() },
         title = { Text(lang.tr("تعديل الصنف", "Edit product")) },
         text = {
@@ -2291,7 +2287,7 @@ internal fun ProductEditorDialog(
     val parsedMinStock = minStockText.toIntOrNull() ?: 3
     val canSubmit = nameAr.trim().length >= 2 && (!allowPriceAndUnitEdit || parsedPrice.signum() > 0) && validCost
 
-    AlertDialog(
+    TraderDialog(
         onDismissRequest = onDismiss,
         title = {
             Text(
@@ -2513,7 +2509,7 @@ private fun StockCountTransferPreviewDialog(
     val expiryTracked = remember(products) { products.filter { !it.expiryDate.isNullOrBlank() } }
     val weightedItems = remember(products) { products.filter { it.isWeightedDisplayOnly } }
 
-    AlertDialog(
+    TraderDialog(
         onDismissRequest = onDismiss,
         title = {
             Text(
@@ -2627,7 +2623,7 @@ private fun StockMovementRow(
                     style = MaterialTheme.typography.titleSmall.copy(
                         fontWeight = FontWeight.Bold
                     ),
-                    color = if (isPositive) TraderTheme.financial.income else TraderTheme.financial.debit
+                    color = if (isPositive) TraderTheme.financial.income else MaterialTheme.colorScheme.error
                 )
                 Text(
                     text = "${lang.tr("الرصيد:", "Stock:")} ${WesternFormatters.formatQuantity(sm.resultingStock)}",
@@ -2683,7 +2679,7 @@ private fun LiveStockMovementRow(
                     style = MaterialTheme.typography.titleSmall.copy(
                         fontWeight = FontWeight.Bold
                     ),
-                    color = if (isPositive) TraderTheme.financial.income else TraderTheme.financial.debit
+                    color = if (isPositive) TraderTheme.financial.income else MaterialTheme.colorScheme.error
                 )
                 Text(
                     text = "${lang.tr("الرصيد:", "Stock:")} $resultingStr",

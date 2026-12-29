@@ -47,6 +47,7 @@ internal fun TraderField(
     trailingIcon: @Composable (() -> Unit)? = null,
     supportingText: @Composable (() -> Unit)? = null,
     isError: Boolean = false,
+    errorDescription: String? = null,
     keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
     keyboardActions: KeyboardActions = KeyboardActions.Default,
     singleLine: Boolean = false,
@@ -54,7 +55,7 @@ internal fun TraderField(
     visualTransformation: VisualTransformation = VisualTransformation.None,
     interactionSource: MutableInteractionSource = remember { MutableInteractionSource() }
 ) {
-    FieldFrame(value.isEmpty(), enabled, isError, interactionSource, label, placeholder,
+    FieldFrame(value.isEmpty(), enabled, isError, errorDescription, interactionSource, label, placeholder,
         leadingIcon, trailingIcon, supportingText) { paint, semantics, decoration ->
         BasicTextField(
             value = value, onValueChange = onValueChange, modifier = modifier.then(semantics),
@@ -81,13 +82,14 @@ internal fun NumericEditor(
     trailingIcon: @Composable (() -> Unit)?,
     supportingText: @Composable (() -> Unit)?,
     isError: Boolean,
+    errorDescription: String?,
     keyboardOptions: KeyboardOptions,
     keyboardActions: KeyboardActions,
     singleLine: Boolean,
     maxLines: Int,
     interactionSource: MutableInteractionSource
 ) {
-    FieldFrame(value.text.isEmpty(), enabled, isError, interactionSource, label, placeholder,
+    FieldFrame(value.text.isEmpty(), enabled, isError, errorDescription, interactionSource, label, placeholder,
         leadingIcon, trailingIcon, supportingText) { paint, semantics, decoration ->
         BasicTextField(
             value = value, onValueChange = onValueChange, modifier = modifier.then(semantics),
@@ -107,6 +109,7 @@ private fun FieldFrame(
     empty: Boolean,
     enabled: Boolean,
     invalid: Boolean,
+    errorDescription: String?,
     interactions: MutableInteractionSource,
     label: @Composable (() -> Unit)?,
     placeholder: @Composable (() -> Unit)?,
@@ -119,7 +122,7 @@ private fun FieldFrame(
     val focused by interactions.collectIsFocusedAsState()
     val hovered by interactions.collectIsHoveredAsState()
     val paint = InkJade.fieldPaint(p, enabled, focused, invalid, hovered)
-    val correction = if (LocalLayoutDirection.current == LayoutDirection.Rtl)
+    val correction = errorDescription ?: if (LocalLayoutDirection.current == LayoutDirection.Rtl)
         "تحقّق من القيمة المدخلة" else "Check the entered value"
     val semantics = if (invalid) Modifier.semantics { error(correction) } else Modifier
     val selection = remember(p) { TextSelectionColors(p.caret, p.textSelection.copy(alpha = 0.36f)) }
@@ -134,7 +137,7 @@ private fun FieldFrame(
                 Row(
                     Modifier.fillMaxWidth().heightIn(min = InkJade.touchMin)
                         .background(paint.background, RoundedCornerShape(InkJade.fieldRadius))
-                        .padding(start = if (leading == null) 15.dp else 8.dp, end = if (trailing == null) 15.dp else 0.dp),
+                        .padding(start = if (leading == null) 15.dp else 8.dp, end = if (trailing == null) 15.dp else 8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     CompositionLocalProvider(LocalContentColor provides paint.icon) {

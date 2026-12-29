@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import com.example.ui.components.TraderDialog
 import com.example.ui.components.StitchPrimaryButton
 import com.example.ui.components.StitchTonalButton
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -412,7 +413,7 @@ private fun SalesReturnPreviewDialog(
     val txCurrency = receipt.normalizedCurrency
     val sampleReturnAmountExact = firstLine?.unitPriceExact ?: receipt.netTotalExact
     val sampleReturnFormatted = WesternFormatters.formatReceiptMoneyBidi(sampleReturnAmountExact, txCurrency, lang)
-    androidx.compose.material3.AlertDialog(
+    TraderDialog(
         onDismissRequest = onDismiss,
         title = {
             Text(

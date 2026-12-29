@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import com.example.ui.components.TraderDialog
 import com.example.ui.components.TraderFilter
 import com.example.ui.components.StitchPrimaryButton
 import com.example.ui.components.StitchTonalButton
@@ -32,18 +33,15 @@ import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.Search
 import com.example.data.ProductSearch
 import com.example.model.ProductCategory
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -69,7 +67,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.DialogProperties
 import com.example.model.AppLanguage
 import com.example.model.Product
 import com.example.model.PurchaseBill
@@ -195,17 +192,12 @@ fun PhysicalGoodsReceiptDialog(
     val remainingAfterThisExact = (maxReceivableQtyExact - (receivingQtyExact ?: BigDecimal.ZERO)).coerceAtLeast(BigDecimal.ZERO)
     val remainingAfterThis = remainingAfterThisExact.toInt()
 
-    AlertDialog(
-        // Measure against the display like BillDialog so the editable form can resize
-        // without cycling through platform wrap-content window constraints.
-        properties = DialogProperties(usePlatformDefaultWidth = false),
-        modifier = Modifier.padding(horizontal = 16.dp),
+    TraderDialog(
         onDismissRequest = {
             if (!isSubmittingGrn) {
                 closeReceipt()
             }
         },
-        shape = RoundedCornerShape(12.dp),
         title = {
             Text(
                 text = lang.tr(
@@ -808,10 +800,6 @@ private fun BillSupplierPicker(
                             }
                         },
                         shape = RoundedCornerShape(8.dp),
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = MaterialTheme.colorScheme.primary,
-                            selectedLabelColor = MaterialTheme.colorScheme.onPrimary
-                        ),
                         modifier = Modifier.heightIn(min = 48.dp).widthIn(max = 236.dp)
                             .testTag("purchase_supplier_chip_${supplier.id}")
                     )
@@ -935,11 +923,10 @@ fun ReceivePurchaseBillDialog(
     val payableText = money(payableAdded)
     val paidText = money(paidVal)
 
-    AlertDialog(
+    TraderDialog(
         onDismissRequest = {
             if (!isSubmitting) onDismiss()
         },
-        shape = RoundedCornerShape(12.dp),
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
@@ -1207,9 +1194,7 @@ fun ReceivePurchaseBillDialog(
                             SelectAllNumericField(
                                 value = linkedQuantityText,
                                 isError = invalidQty,
-                                supportingText = if (invalidQty) {
-                                    { Text(lang.tr("أدخل عددًا صحيحًا موجبًا مثل 1000", "Enter a positive whole number like 1000")) }
-                                } else null,
+                                errorDescription = lang.tr("أدخل عددًا صحيحًا موجبًا مثل 1000", "Enter a positive whole number like 1000"),
                                 onValueChange = {
                                     linkedQuantityText = it
                                     inlineError = null
@@ -1225,9 +1210,7 @@ fun ReceivePurchaseBillDialog(
                             SelectAllNumericField(
                                 value = unitCostText,
                                 isError = unitCostText.isNotBlank() && purchaseDecimal(unitCostText, 6) == null,
-                                supportingText = if (unitCostText.isNotBlank() && purchaseDecimal(unitCostText, 6) == null) {
-                                    { Text(numberHint) }
-                                } else null,
+                                errorDescription = numberHint,
                                 onValueChange = {
                                     unitCostText = it
                                     inlineError = null
@@ -1366,9 +1349,8 @@ fun ReceivePurchaseBillDialog(
                         onValueChange = { freeformTotal = it; inlineError = null },
                         enabled = !isSubmitting,
                         label = { Text(lang.tr("إجمالي الفاتورة ($currencyLabel) *", "Bill Total ($currencyLabel) *")) },
-                        supportingText = if (freeformTotal.isNotBlank() && purchaseDecimal(freeformTotal, minOf(2, minorUnits)) == null) {
-                            { Text(numberHint) }
-                        } else null,
+                        isError = freeformTotal.isNotBlank() && purchaseDecimal(freeformTotal, minOf(2, minorUnits)) == null,
+                        errorDescription = numberHint,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
                         textStyle = MaterialTheme.typography.titleMedium.copy(
@@ -1381,12 +1363,10 @@ fun ReceivePurchaseBillDialog(
                 SelectAllNumericField(
                     value = purchasePaid,
                     isError = !isPaidValid,
-                    supportingText = if (isPaidValid) null else ({
-                        Text(if (payment == null && ',' in purchasePaid) numberHint else if (payment == null) lang.tr(
+                    errorDescription = if (payment == null && ',' in purchasePaid) numberHint else if (payment == null) lang.tr(
                             "أدخل مبلغاً غير سالب بدقة العملة المسموحة",
                             "Enter a non-negative amount with up to ${minOf(2, minorUnits)} decimal places"
-                        ) else lang.tr("المدفوع يتجاوز إجمالي الفاتورة", "Payment exceeds bill total"))
-                    }),
+                        ) else lang.tr("المدفوع يتجاوز إجمالي الفاتورة", "Payment exceeds bill total"),
                     onValueChange = {
                         purchasePaid = it
                         inlineError = null
@@ -1575,9 +1555,8 @@ fun SupplierEditorDialog(
     var isSubmitting by rememberSaveable(initialSupplier?.id) { mutableStateOf(false) }
     val isValid = name.isNotBlank() || isRecovering
 
-    AlertDialog(
+    TraderDialog(
         onDismissRequest = { if (!isSubmitting) onDismiss() },
-        shape = RoundedCornerShape(12.dp),
         title = {
             Text(
                 text = if (initialSupplier == null) lang.tr("إضافة مورد جديد", "Add Supplier") else lang.tr("تعديل بيانات المورد", "Edit Supplier"),
@@ -1681,9 +1660,8 @@ fun PurchaseReturnPreviewDialog(
     lang: AppLanguage,
     onDismiss: () -> Unit
 ) {
-    AlertDialog(
+    TraderDialog(
         onDismissRequest = onDismiss,
-        shape = RoundedCornerShape(12.dp),
         title = {
             Text(
                 text = lang.tr("معاينة إرجاع مشتريات", "Purchase return preview"),
@@ -1934,7 +1912,7 @@ internal fun PurchaseRecoveryDialog(
 ) {
     val lang = state.language
     if (!state.currentSession.canRecordPurchase()) {
-        AlertDialog(
+        TraderDialog(
             onDismissRequest = dismiss,
             title = { Text(lang.tr("الشراء السابق", "Previous purchase")) },
             text = {
@@ -1949,7 +1927,7 @@ internal fun PurchaseRecoveryDialog(
     }
     val bill = state.recoveredPurchase
     val review = state.purchaseReview
-    AlertDialog(
+    TraderDialog(
         onDismissRequest = { if (!state.checkingPurchase) dismiss() },
         title = { Text(lang.tr("الشراء السابق", "Previous purchase")) },
         text = {

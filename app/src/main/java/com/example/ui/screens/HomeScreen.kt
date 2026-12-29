@@ -170,18 +170,16 @@ fun HomeScreen(
                                 ?.let { WesternFormatters.formatReceiptMoneyBidi(it, currency, lang) }
                         val count = if (demo) state.todayInvoiceCount else live?.salesTodayCount?.takeIf { session.canReadInvoices() }
                         SalesMetric(lang, sales, count)
-                        if (live != null) {
-                            val receivable = live.totalReceivables?.takeIf { "customers.view" in session.permissions.orEmpty() }
-                            val payable = live.totalPayables?.takeIf { session.canReadVendorBalances() }
-                            BalanceMetrics(lang, payable?.let { WesternFormatters.formatReceiptMoneyBidi(it, currency, lang) },
-                                receivable?.let { WesternFormatters.formatReceiptMoneyBidi(it, currency, lang) })
-                        }
                         if (expanded) {
                             HorizontalDivider()
                             if (demo) {
                                 AmountLine(lang.tr("مبيعات نقدية", "Cash sales"), WesternFormatters.formatIls(state.shiftCashSalesIls))
                                 AmountLine(lang.tr("مبيعات آجلة", "Credit sales"), WesternFormatters.formatIls(state.shiftCreditSalesIls))
                             } else {
+                                val receivable = live?.totalReceivables?.takeIf { "customers.view" in session.permissions.orEmpty() }
+                                val payable = live?.totalPayables?.takeIf { session.canReadVendorBalances() }
+                                BalanceMetrics(lang, payable?.let { WesternFormatters.formatReceiptMoneyBidi(it, currency, lang) },
+                                    receivable?.let { WesternFormatters.formatReceiptMoneyBidi(it, currency, lang) })
                                 val canViewCash = "money.cash.view" in session.permissions.orEmpty()
                                 if (canViewCash) {
                                     val cash = live?.cashInDrawer
@@ -189,7 +187,7 @@ fun HomeScreen(
                                     else AmountLine(lang.tr("الرصيد النقدي", "Cash balance"),
                                         WesternFormatters.formatReceiptMoneyBidi(cash, currency, lang))
                                 }
-                                if (!canViewCash) Text(lang.tr("الرصيد النقدي غير متاح.", "Cash balance unavailable."))
+                                if (!canViewCash && receivable == null && payable == null) Text(lang.tr("لا تتوفر أرصدة.", "Balances unavailable."))
                             }
                         }
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -382,9 +380,12 @@ private fun BalanceMetrics(lang: AppLanguage, payable: String?, receivable: Stri
             }
         }
     }
-    if (LocalDensity.current.fontScale > 1.15f || maxOf(payable.orEmpty().length, receivable.orEmpty().length) > 14) {
-        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) { content(Modifier.fillMaxWidth()) }
-    } else {
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) { content(Modifier.weight(1f)) }
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        if (maxWidth < 360.dp || LocalDensity.current.fontScale > 1.15f ||
+            maxOf(payable.orEmpty().length, receivable.orEmpty().length) > 12) {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) { content(Modifier.fillMaxWidth()) }
+        } else {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) { content(Modifier.weight(1f)) }
+        }
     }
 }

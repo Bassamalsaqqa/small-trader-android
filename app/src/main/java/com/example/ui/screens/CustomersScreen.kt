@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import com.example.ui.components.TraderDialog
 import com.example.ui.components.StitchPrimaryButton
 import com.example.ui.components.StitchTonalButton
 import com.example.ui.components.TraderField
@@ -48,7 +49,6 @@ import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.Phone
 import androidx.compose.material.icons.filled.PointOfSale
 import androidx.compose.material.icons.filled.Share
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -1042,9 +1042,8 @@ private fun EditCustomerDialog(
     val parsedLimitDouble = parsedLimitExact?.toDouble() ?: if (limitText.isBlank()) 0.0 else customer.creditLimitIls
     val canSave = nameText.trim().length >= 2 && isLimitValid
 
-    AlertDialog(
+    TraderDialog(
         onDismissRequest = onDismiss,
-        shape = RoundedCornerShape(12.dp),
         title = {
             Text(
                 text = lang.tr("تعديل بيانات الزبون وسقف الائتمان", "Edit Customer & Credit Limit"),
@@ -1120,7 +1119,7 @@ private fun EditCustomerDialog(
                         }
                     },
                     isError = !isLimitValid,
-                    supportingText = limitErrorMsg?.let { msg -> { Text(msg, color = MaterialTheme.colorScheme.error) } },
+                    errorDescription = limitErrorMsg,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
                     modifier = Modifier
@@ -1217,9 +1216,8 @@ private fun CustomerStatementShareDialog(
         }
     }
 
-    AlertDialog(
+    TraderDialog(
         onDismissRequest = ::dismiss,
-        shape = RoundedCornerShape(12.dp),
         title = { Text(title, style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1461,7 +1459,7 @@ fun AddCustomerDialog(
     permissionDenied: Boolean = false
 ) {
     if (permissionDenied) {
-        AlertDialog(
+        TraderDialog(
             onDismissRequest = onDismiss,
             title = { Text(lang.tr("تحتاج إلى صلاحية إضافة الزبائن", "Customer creation permission required")) },
             text = {
@@ -1494,9 +1492,8 @@ fun AddCustomerDialog(
     val isSubmitting = busy || submitting
     val canSubmit = !isSubmitting && newCustName.isNotBlank()
 
-    AlertDialog(
+    TraderDialog(
         onDismissRequest = { if (!isSubmitting) onDismiss() },
-        shape = RoundedCornerShape(12.dp),
         title = {
             Text(
                 text = lang.tr("إضافة زبون جديد", "New Customer"),

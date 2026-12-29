@@ -1,5 +1,6 @@
 package com.example.ui
 
+import com.example.ui.components.TraderDialog
 import com.example.ui.components.StitchPrimaryButton
 import com.example.ui.components.StitchTonalButton
 import android.net.ConnectivityManager
@@ -80,7 +81,7 @@ internal fun OfflinePilotControls(repository: ProductionTraderRepository, viewMo
     }
     val busy = preparing || state.isOfflineSyncing || state.isSubmittingSale
     val lease = state.activeOfflineSaleLease
-    AlertDialog(
+    TraderDialog(
         onDismissRequest = ::dismiss,
         title = { Text(lang.tr("المبيعات دون اتصال", "Offline sales")) },
         text = {

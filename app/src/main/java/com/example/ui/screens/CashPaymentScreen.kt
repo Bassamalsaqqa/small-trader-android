@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import com.example.ui.components.TraderDialog
 import com.example.ui.components.StitchPrimaryButton
 import com.example.ui.components.StitchTonalButton
 import androidx.compose.animation.AnimatedVisibility
@@ -35,6 +36,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -55,7 +57,6 @@ import androidx.compose.material.icons.filled.PersonSearch
 import androidx.compose.material.icons.filled.PriceCheck
 import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.WarningAmber
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -462,7 +463,7 @@ fun CashPaymentScreen(
                             value = state.cashInputText,
                             onValueChange = onUpdateCashText,
                             isError = state.hasInvalidTender,
-                            supportingText = if (state.hasInvalidTender) ({ Text(tenderHint) }) else null,
+                            errorDescription = tenderHint,
                             singleLine = true,
                             label = {
                                 Text(lang.tr("المقبوض ($currency)", "Cash received ($currency)"))
@@ -920,7 +921,7 @@ fun CashPaymentScreen(
                     border = BorderStroke(
                         width = 1.dp,
                         color = if (state.wouldCreditExceedCustomerLimit) {
-                            financial.debit.copy(alpha = 0.5f)
+                            MaterialTheme.colorScheme.error.copy(alpha = 0.5f)
                         } else {
                             MaterialTheme.colorScheme.outlineVariant
                         }
@@ -1131,7 +1132,7 @@ fun CashPaymentScreen(
                                                     fontWeight = FontWeight.Bold,
                                                     fontFamily = MonoFontFamily
                                                 ),
-                                                color = if (overLimit) financial.debit else MaterialTheme.colorScheme.primary
+                                                color = if (overLimit) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
                                             )
                                         }
 
@@ -1141,7 +1142,7 @@ fun CashPaymentScreen(
                                                 .fillMaxWidth()
                                                 .height(8.dp)
                                                 .clip(RoundedCornerShape(4.dp)),
-                                            color = if (overLimit) financial.debit else MaterialTheme.colorScheme.primary,
+                                            color = if (overLimit) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
                                             trackColor = MaterialTheme.colorScheme.surfaceVariant
                                         )
 
@@ -1205,7 +1206,7 @@ fun CashPaymentScreen(
                                             fontWeight = FontWeight.Bold,
                                             fontFamily = MonoFontFamily
                                         ),
-                                        color = if (overLimit) financial.debit else MaterialTheme.colorScheme.onSurface
+                                        color = if (overLimit) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
                                     )
                                 }
                             }
@@ -1214,8 +1215,8 @@ fun CashPaymentScreen(
                             if (overLimit) {
                                 Surface(
                                     shape = RoundedCornerShape(10.dp),
-                                    color = financial.debitContainer,
-                                    border = BorderStroke(1.dp, financial.debit.copy(alpha = 0.45f)),
+                                    color = MaterialTheme.colorScheme.errorContainer,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .testTag("payment_credit_limit_warning")
@@ -1230,7 +1231,7 @@ fun CashPaymentScreen(
                                         Icon(
                                             imageVector = Icons.Default.WarningAmber,
                                             contentDescription = null,
-                                            tint = financial.debit,
+                                            tint = MaterialTheme.colorScheme.error,
                                             modifier = Modifier.size(20.dp)
                                         )
                                         Text(
@@ -1242,7 +1243,7 @@ fun CashPaymentScreen(
                                                 fontSize = 12.sp,
                                                 fontWeight = FontWeight.SemiBold
                                             ),
-                                            color = financial.debit,
+                                            color = MaterialTheme.colorScheme.error,
                                             modifier = Modifier.weight(1f)
                                         )
                                     }
@@ -1684,7 +1685,7 @@ private fun PartialPaymentAction(
     if (reviewing && review != null) {
         val paid = StitchBidiUtils.formatHumanMoney2dp(review.cash, review.currency, lang)
         val due = StitchBidiUtils.reviewMoney(review.due, review.currency, lang)
-        AlertDialog(
+        TraderDialog(
             onDismissRequest = { reviewing = false },
             title = { Text(lang.tr("سداد جزئي", "Partial payment")) },
             text = {
@@ -1694,10 +1695,16 @@ private fun PartialPaymentAction(
                         partyReference(review.customer.id, review.customer.code, review.customer.phone),
                         style = MaterialTheme.typography.bodyMedium
                     )
-                    Text(lang.tr("المقبوض نقداً: $paid", "Cash received: $paid"))
-                    Text(lang.tr("المتبقي على حساب الزبون: $due", "Balance due on account: $due"),
-                        modifier = Modifier.fillMaxWidth().background(TraderTheme.palette.balance, MaterialTheme.shapes.small)
-                            .padding(12.dp), color = TraderTheme.palette.onBalance, fontWeight = FontWeight.SemiBold)
+                    Text(lang.tr("المقبوض نقداً:", "Cash received:"))
+                    Text(paid, Modifier.fillMaxWidth(), fontWeight = FontWeight.SemiBold)
+                    Surface(Modifier.fillMaxWidth(), color = TraderTheme.palette.balance,
+                        contentColor = TraderTheme.palette.onBalance, shape = MaterialTheme.shapes.small) {
+                        Column(Modifier.padding(12.dp)) {
+                            Text(lang.tr("المتبقي على حساب الزبون:", "Balance due on account:"))
+                            Text(due, Modifier.fillMaxWidth(), fontWeight = FontWeight.Bold,
+                                style = MaterialTheme.typography.titleLarge)
+                        }
+                    }
                 }
             },
             confirmButton = {
@@ -1719,16 +1726,20 @@ private fun PartialPaymentAction(
 @Composable
 private fun PaymentTotal(amount: String) {
     val measurer = rememberTextMeasurer()
-    val base = MaterialTheme.typography.displayLarge
+    val base = MaterialTheme.typography.displayLarge.copy(textDirection = TextDirection.Ltr,
+        textAlign = if (LocalLayoutDirection.current == LayoutDirection.Rtl) TextAlign.Right else TextAlign.Left)
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val density = LocalDensity.current
         val width = constraints.maxWidth
         val size = remember(amount, width, density, base, measurer) {
-            listOf(29, 26, 24, 22, 20, 18).firstOrNull { sp ->
+            listOf(29, 26, 24, 22, 20, 18, 16).firstOrNull { sp ->
                 measurer.measure(amount, style = base.copy(fontSize = sp.sp), softWrap = false).size.width <= width
-            } ?: 16
+            }
         }
-        Text(amount, Modifier.fillMaxWidth().testTag("payment_total_due_text"),
-            style = base.copy(fontSize = size.sp), color = TraderTheme.palette.onTotal)
+        // Reserve a scrollable, untruncated fallback for values wider than the whole card.
+        val overflow = if (size == null) Modifier.horizontalScroll(rememberScrollState()) else Modifier
+        Text(amount, Modifier.fillMaxWidth().then(overflow).testTag("payment_total_due_text"),
+            style = base.copy(fontSize = (size ?: 16).sp), color = TraderTheme.palette.onTotal,
+            softWrap = false, maxLines = 1)
     }
 }

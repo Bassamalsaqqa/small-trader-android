@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import com.example.ui.components.TraderDialog
 import com.example.ui.components.TraderFilter
 import com.example.ui.components.StitchPrimaryButton
 import com.example.ui.components.StitchTonalButton
@@ -59,19 +60,16 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.ShoppingBag
 import androidx.compose.material.icons.filled.SwitchAccount
 import androidx.compose.material.icons.filled.WarningAmber
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -416,9 +414,8 @@ fun InvoiceReviewScreen(
     }
 
     if (activePendingDraft != null && onResumeDraft != null) {
-        AlertDialog(
+        TraderDialog(
             onDismissRequest = { pendingReplaceDraftId = null },
-            shape = RoundedCornerShape(12.dp),
             modifier = Modifier.testTag("confirm_replace_basket_dialog"),
             title = {
                 Text(
@@ -797,7 +794,7 @@ private fun CustomerAndAccountImpactCard(
                                         Text(
                                             text = StitchBidiUtils.formatHumanMoney2dp(projectedBalanceIfCreditExact, currency, lang),
                                             style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
-                                            color = if (wouldCreditExceedLimit) financial.debit else MaterialTheme.colorScheme.onSurface
+                                            color = if (wouldCreditExceedLimit) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
                                         )
                                     }
                                 }
@@ -1210,10 +1207,9 @@ private fun LazyListScope.editableInvoiceLinesItems(
                                         "Reduce to available ($maxLineWithUnit)"
                                     )
                                     if (fullWidth) {
-                                        OutlinedButton(
+                                        StitchTonalButton(
                                             onClick = { onUpdateLineQuantity?.invoke(item.lineId, maxQtyForLine) },
                                             shape = RoundedCornerShape(10.dp),
-                                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
                                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                                             modifier = Modifier
                                                 .fillMaxWidth()
@@ -1427,9 +1423,8 @@ private fun EditLineQuantityDialog(
     val editMaxText = formatQuantityWithUnit(editMaxQty, editProduct, lang)
     val editUnitLabel = editProduct.unit(lang).trim()
 
-    AlertDialog(
+    TraderDialog(
         onDismissRequest = onDismiss,
-        shape = RoundedCornerShape(12.dp),
         modifier = Modifier.testTag("edit_line_quantity_dialog"),
         title = {
             Text(
@@ -1452,6 +1447,10 @@ private fun EditLineQuantityDialog(
                         )
                     },
                     isError = editingQuantityError != null,
+                    errorDescription = editingQuantityError,
+                    supportingText = editingQuantityError?.let { message ->
+                        { Text(message, Modifier.testTag("edit_line_quantity_error").semantics(mergeDescendants = true) {}) }
+                    },
                     keyboardOptions = KeyboardOptions(
                         keyboardType = if (editIsPackaged) KeyboardType.Number else KeyboardType.Decimal
                     ),
@@ -1469,14 +1468,7 @@ private fun EditLineQuantityDialog(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                if (editingQuantityError != null) {
-                    Text(
-                        text = editingQuantityError,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.error,
-                        modifier = Modifier.testTag("edit_line_quantity_error")
-                    )
-                }
+
             }
         },
         confirmButton = {
@@ -1790,10 +1782,6 @@ private fun DiscountAndRoundingCard(
                                         )
                                     },
                                     shape = RoundedCornerShape(10.dp),
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = MaterialTheme.colorScheme.primary,
-                                        selectedLabelColor = MaterialTheme.colorScheme.onPrimary
-                                    ),
                                     modifier = Modifier
                                         .heightIn(min = 40.dp)
                                         .testTag("discount_chip_${preset.name}")
@@ -1901,13 +1889,10 @@ private fun DraftsAndQuotationBar(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             if (onSaveDraft != null) {
-                OutlinedButton(
+                StitchTonalButton(
                     onClick = onSaveDraft,
                     enabled = !isResumingDraft,
                     shape = RoundedCornerShape(10.dp),
-                    colors = ButtonDefaults.outlinedButtonColors(
-                        contentColor = MaterialTheme.colorScheme.onSurface
-                    ),
                     modifier = Modifier
                         .weight(1f)
                         .heightIn(min = 48.dp)
@@ -1930,13 +1915,10 @@ private fun DraftsAndQuotationBar(
                     )
                 }
             }
-            OutlinedButton(
+            StitchTonalButton(
                 onClick = onOpenQuotation,
                 enabled = canOpenQuotation,
                 shape = RoundedCornerShape(10.dp),
-                colors = ButtonDefaults.outlinedButtonColors(
-                    contentColor = MaterialTheme.colorScheme.onSurface
-                ),
                 modifier = Modifier
                     .weight(1f)
                     .heightIn(min = 48.dp)
@@ -2202,9 +2184,8 @@ private fun QuotationPreviewDialog(
         }
     }
 
-    AlertDialog(
+    TraderDialog(
         onDismissRequest = ::dismiss,
-        shape = RoundedCornerShape(12.dp),
         title = {
             Text(
                 text = lang.tr("معاينة عرض سعر للزبون", "Customer Price Quotation Preview"),
@@ -2504,7 +2485,7 @@ private fun ReviewCheckoutDock(
                         "Please remove discount first to proceed to payment"
                     ),
                     style = MaterialTheme.typography.labelSmall,
-                    color = TraderTheme.financial.debit,
+                    color = MaterialTheme.colorScheme.error,
                     modifier = Modifier.testTag("dock_unsupported_discount_warning")
                 )
             }
@@ -2563,7 +2544,7 @@ private fun ReviewCheckoutDock(
             // Single Authoritative Net Total Due + Primary Continue Action
             Row(
                 modifier = Modifier.fillMaxWidth().background(TraderTheme.palette.nav, RoundedCornerShape(16.dp)).padding(12.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
@@ -2605,7 +2586,9 @@ private fun ReviewCheckoutDock(
                     shape = RoundedCornerShape(10.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = TraderTheme.palette.phoneAction,
-                        contentColor = TraderTheme.palette.onPhoneAction
+                        contentColor = TraderTheme.palette.onPhoneAction,
+                        disabledContainerColor = TraderTheme.palette.disabled,
+                        disabledContentColor = TraderTheme.palette.onDisabled
                     ),
                     modifier = Modifier.weight(1f)
                         .heightIn(min = 52.dp)
@@ -2894,7 +2877,7 @@ internal fun CustomerPickerModalSheet(
                                     Text(
                                         text = lang.tr("سيتجاوز الحد", "Exceeds limit"),
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = financial.debit,
+                                        color = MaterialTheme.colorScheme.error,
                                         fontWeight = FontWeight.Bold
                                     )
                                 }
