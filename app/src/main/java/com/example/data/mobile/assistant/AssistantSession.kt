@@ -247,6 +247,9 @@ internal class AssistantSession(
         accept(reply, null)
     }
 
+    private var withdrawalNotice: String? = null
+    fun takeWithdrawalNotice(): String? = withdrawalNotice.also { withdrawalNotice = null }
+
     fun consent(item: Json) {
         val recovering = pending != null
         val allowed = !item.require("allowed").asBoolean()
@@ -265,6 +268,8 @@ internal class AssistantSession(
             reply.card.require("allowed").asBoolean() == allowed)
         acknowledged[item.str("purpose")] = reply.card
         if (recovering) loadWithdrawals() else capabilities()
+        // A successful final withdrawal can legitimately leave no profile endpoint.
+        if (!allowed) withdrawalNotice = item.str("purpose")
     }
 
     fun forget() {
@@ -503,6 +508,7 @@ internal class AssistantSession(
         form = null
         prompt = null
         acknowledged.clear()
+        withdrawalNotice = null
         retained = null
         retryReview = null
         card = null

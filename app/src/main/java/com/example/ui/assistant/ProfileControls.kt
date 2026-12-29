@@ -11,8 +11,8 @@ import com.example.data.mobile.contract.StrictJsonNull
 import com.example.model.AppLanguage
 import com.example.ui.components.TraderField
 
-private fun permissionLabel(lang: AppLanguage, item: Json) = with(lang) {
-    when (item.str("purpose")) {
+internal fun permissionLabel(lang: AppLanguage, purpose: String) = with(lang) {
+    when (purpose) {
         "memory" -> tr("تذكّر سياق طلباتي", "Remember my request context")
         "audio" -> tr("تحويل تسجيلي إلى نص", "Transcribe my recordings")
         "vision" -> tr("قراءة صور المستندات", "Read document photos")
@@ -23,7 +23,7 @@ private fun permissionLabel(lang: AppLanguage, item: Json) = with(lang) {
 @Composable
 internal fun WithdrawPermission(lang: AppLanguage, item: Json, enabled: Boolean, run: RunTask) {
     OutlinedButton(onClick = { run { consent(item) } }, enabled = enabled) {
-        Text(lang.tr("سحب الإذن السابق · ", "Withdraw previous permission · ") + permissionLabel(lang, item))
+        Text(lang.tr("سحب الإذن السابق · ", "Withdraw previous permission · ") + permissionLabel(lang, item.str("purpose")))
     }
 }
 
@@ -50,7 +50,7 @@ internal fun ProfileControls(lang: AppLanguage, profiles: Json, enabled: Boolean
                 if (allowed) WithdrawPermission(lang, item, enabled, run)
                 continue
             }
-            val label = permissionLabel(lang, item)
+            val label = permissionLabel(lang, purpose)
             Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                 Text(label, Modifier.weight(1f))
                 Switch(checked = allowed, enabled = enabled, onCheckedChange = { run { consent(item) } },

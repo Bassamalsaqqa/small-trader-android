@@ -78,6 +78,18 @@ class AssistantComposeTest {
         compose.onNodeWithText("Forget private context").assertDoesNotExist()
     }
 
+    @Test fun finalWithdrawalRemainsVisibleWithNoProfileOrBaseControls() {
+        compose.setContent {
+            SmallTraderTheme(darkTheme = false, isRtl = true) {
+                AssistantScreen(AppLanguage.AR, "متجر", "موظف", Workspace(paused = true, withdrawn = "audio"),
+                    { error("Unexpected command") }, close = {})
+            }
+        }
+        compose.onNodeWithText("تم سحب الإذن · تحويل تسجيلي إلى نص").assertIsDisplayed()
+        compose.onNodeWithText("الخصوصية والتنبيهات").assertDoesNotExist()
+        compose.onNodeWithText("حاول مرة ثانية").assertDoesNotExist()
+    }
+
     @Test fun uncertainArabicNeedsCorrection() {
         val card = profileExample("media/review")
         var commands = 0

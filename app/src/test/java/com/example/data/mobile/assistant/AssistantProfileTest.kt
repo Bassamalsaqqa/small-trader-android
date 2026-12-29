@@ -177,6 +177,38 @@ class AssistantProfileTest {
         assertFalse("media.prepare" in machine.actions)
     }
 
+    @Test fun lastWithdrawalSurvivesProfileShutdownWithoutRestoringControls() {
+        paused = true
+        modify = { verb, card -> when (verb) {
+            "capabilities" -> Json(card.properties + ("actions" to StrictJsonArray(listOf(StrictJsonString("consent")))))
+            "consent" -> card.also { profileUnavailable = true }
+            else -> error("Unexpected action")
+        } }
+        machine.open()
+        val item = machine.profiles!!.rows("consent").single()
+        machine.consent(item)
+        assertEquals("memory", machine.takeWithdrawalNotice())
+        assertNull(machine.takeWithdrawalNotice())
+        assertNull(machine.profiles)
+        assertTrue(machine.actions.isEmpty())
+        assertThrows(IllegalStateException::class.java) { machine.consent(item) }
+        assertEquals(1, calls.count { it == "profiles/consent" })
+    }
+
+    @Test fun pendingEvidenceSurvivesLastWithdrawalWhenProfileRefreshReturns404() {
+        val review = sale.obj("revised")
+        val original = evidence(review, confirmation(review), 0L)
+        pendingEvidence = original
+        machine.open()
+        machine.loadWithdrawals()
+        modify = { verb, card -> card.also { if (verb == "consent") profileUnavailable = true } }
+        machine.consent(machine.withdrawals!!.single())
+        assertEquals("memory", machine.takeWithdrawalNotice())
+        assertTrue(machine.withdrawals!!.isEmpty())
+        assertSame(original, machine.pending)
+        assertEquals(listOf("profiles/capabilities", "profiles/consent", "profiles/capabilities"), calls)
+    }
+
     @Test fun withdrawalDuringRecoveryIsExplicitAndCannotDiscardOrReplaceThePendingEvent() {
         val review = sale.obj("revised")
         val original = evidence(review, confirmation(review), 0L)

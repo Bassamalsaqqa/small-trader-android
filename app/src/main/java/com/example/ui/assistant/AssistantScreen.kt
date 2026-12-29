@@ -70,6 +70,10 @@ internal fun AssistantScreen(
                 Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     if (compact) header()
+                    state.withdrawn?.let { purpose ->
+                        Text(tr("تم سحب الإذن · ", "Permission withdrawn · ") + permissionLabel(lang, purpose),
+                            Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+                    }
                     if (state.error != null) {
                         Text(when (state.error) {
                             "DENIED" -> tr("ما عندك صلاحية. ارجع لحسابك.", "Access denied. Return to your account.")

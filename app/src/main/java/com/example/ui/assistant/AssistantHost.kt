@@ -88,7 +88,7 @@ internal fun AssistantHost(model: StaffWorkspaceViewModel, merchant: Boolean, co
         }
         fun run(task: AssistantSession.() -> Unit) {
             if (expired || state.busy || !active()) return
-            state = state.copy(busy = true, error = null)
+            state = state.copy(busy = true, error = null, withdrawn = null)
             scope.launch {
                 val error = withContext(Dispatchers.IO) {
                     try {
@@ -108,7 +108,7 @@ internal fun AssistantHost(model: StaffWorkspaceViewModel, merchant: Boolean, co
                         machine.retryReview, BuildConfig.ASSISTANT_V2, machine.profiles, machine.prompt, machine.paused,
                         machine.workflows, machine.form, machine.pending?.takeIf { it.workflow }?.moneyAction(), machine.canDiscoverWork,
                         ready.bootstrap.approvedCashAccount.takeIf { it.currency == "ILS" }?.name.orEmpty(), machine.revisionLost, machine.documentStatus,
-                        machine.canWithdrawWhilePending, machine.withdrawals)
+                        machine.canWithdrawWhilePending, machine.withdrawals, machine.takeWithdrawalNotice())
                 } else {
                     language = null
                     state = Workspace()
@@ -132,14 +132,16 @@ internal fun AssistantHost(model: StaffWorkspaceViewModel, merchant: Boolean, co
             }
         } else null
         CompositionLocalProvider(LocalAssistant provides launcher, content = content)
+        fun dismiss() {
+            language = null
+            state = state.copy(withdrawn = null)
+        }
         language?.let { lang ->
-            Dialog(onDismissRequest = { language = null },
+            Dialog(onDismissRequest = ::dismiss,
                 properties = DialogProperties(usePlatformDefaultWidth = false, securePolicy = SecureFlagPolicy.SecureOn)) {
                 SmallTraderTheme(darkTheme = dark, isRtl = lang.isRtl, navyHeader = true) {
                     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-                        AssistantScreen(lang, ready.bootstrap.companyName, ready.bootstrap.staff.name, state, ::run, party) {
-                            language = null
-                        }
+                        AssistantScreen(lang, ready.bootstrap.companyName, ready.bootstrap.staff.name, state, ::run, party, ::dismiss)
                     }
                 }
             }
@@ -156,7 +158,8 @@ internal data class Workspace(
     val workflows: List<MoneyAction> = emptyList(), val form: MoneyForm? = null,
     val pendingWork: MoneyAction? = null, val workEnabled: Boolean = false, val cashAccount: String = "",
     val revisionLost: Boolean = false, val documentStatus: DocumentStatus? = null,
-    val canWithdrawWhilePending: Boolean = false, val withdrawals: List<Json>? = null
+    val canWithdrawWhilePending: Boolean = false, val withdrawals: List<Json>? = null,
+    val withdrawn: String? = null
 ) {
     val canReload get() = error != null && error != "DENIED" && error != "STOPPED"
 }
