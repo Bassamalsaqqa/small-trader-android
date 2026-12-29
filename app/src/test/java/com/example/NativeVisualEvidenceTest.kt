@@ -1296,8 +1296,13 @@ class NativeVisualEvidenceTest {
             val layout = mutableListOf<TextLayoutResult>()
             switchLabel.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layout) }
             val switchText = layout.single()
-            assertFalse("$lang switch ${switchText.size} vs ${switchText.multiParagraph.width} × ${switchText.multiParagraph.height}",
-                switchText.hasVisualOverflow)
+            // The intrinsic RTL paragraph can span the parent. Check the painted caption.
+            assertEquals(1, switchText.lineCount)
+            assertFalse(switchText.didOverflowHeight)
+            assertFalse(switchText.isLineEllipsized(0))
+            assertEquals(switchText.layoutInput.text.length, switchText.getLineEnd(0))
+            assertTrue(switchText.getLineLeft(0) >= -1f)
+            assertTrue(switchText.getLineRight(0) <= switchText.size.width + 1f)
             assertEquals(switchLabel.getUnclippedBoundsInRoot(), switchLabel.getBoundsInRoot())
             fullyVisible("sale_search_hint")
             checkControl("add_product_p_olive_oil")
