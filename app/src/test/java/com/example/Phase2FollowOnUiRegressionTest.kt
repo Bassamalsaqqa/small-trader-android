@@ -506,7 +506,7 @@ class Phase2FollowOnUiRegressionTest {
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("edit_customer_button").performClick()
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText("Credit Limit (JOD)", substring = true).assertIsDisplayed()
+        composeTestRule.onNodeWithText("Credit Limit (JOD)", substring = true).performScrollTo().assertIsDisplayed()
         assertEquals(0, composeTestRule.onAllNodesWithText("Credit Limit (₪)", substring = true).fetchSemanticsNodes().size)
     }
 }

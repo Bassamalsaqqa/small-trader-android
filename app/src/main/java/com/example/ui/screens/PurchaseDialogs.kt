@@ -209,8 +209,9 @@ fun PhysicalGoodsReceiptDialog(
             )
         },
         text = {
+            val formScroll = rememberScrollState()
             Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
+                modifier = Modifier.verticalScroll(formScroll),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 if (attempt != null && attempt.completed.isNotEmpty()) {
@@ -258,6 +259,7 @@ fun PhysicalGoodsReceiptDialog(
                     else -> grnInlineError ?: errorMessage
                 }
                 if (!currentError.isNullOrBlank()) {
+                    LaunchedEffect(currentError) { formScroll.scrollTo(0) }
                     Surface(
                         shape = RoundedCornerShape(8.dp),
                         color = MaterialTheme.colorScheme.errorContainer,
@@ -319,6 +321,28 @@ fun PhysicalGoodsReceiptDialog(
                     }
                 } else if (expectedProduct != null) {
                     val unitStr = selectedLine?.documentUnitName ?: expectedProduct.unit(lang)
+                    if (pending == null && maxReceivableQtyExact <= BigDecimal.ZERO) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 4.dp)
+                                .testTag("grn_line_fully_received_banner")
+                        ) {
+                            val prevDisplay = previouslyReceivedExact.stripTrailingZeros().toPlainString()
+                            val orderedDisplay = (selectedLine?.quantityExact ?: bill.expectedQuantityExact).stripTrailingZeros().toPlainString()
+                            Text(
+                                text = lang.tr(
+                                    "لا توجد كمية متبقية للاستلام (المستلم $prevDisplay من $orderedDisplay).",
+                                    "Nothing left to receive ($prevDisplay of $orderedDisplay received)."
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
+                    }
                     Surface(
                         shape = RoundedCornerShape(10.dp),
                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
@@ -420,27 +444,6 @@ fun PhysicalGoodsReceiptDialog(
                                 .fillMaxWidth()
                                 .testTag("grn_note_input")
                         )
-                    } else {
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 4.dp)
-                                .testTag("grn_line_fully_received_banner")
-                        ) {
-                            val prevDisplay = previouslyReceivedExact.stripTrailingZeros().toPlainString()
-                            val orderedDisplay = (selectedLine?.quantityExact ?: bill.expectedQuantityExact).stripTrailingZeros().toPlainString()
-                            Text(
-                                text = lang.tr(
-                                    "لا توجد كمية متبقية للاستلام (المستلم $prevDisplay من $orderedDisplay).",
-                                    "Nothing left to receive ($prevDisplay of $orderedDisplay received)."
-                                ),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(10.dp)
-                            )
-                        }
                     }
                 } else if (checkingProduct || (session != null && (attempt == null || attempt.loading))) {
                     Text(lang.tr("جارٍ التحقق من الاستلام…", "Checking receipt…"))
@@ -933,8 +936,9 @@ fun ReceivePurchaseBillDialog(
             if (!isSubmitting) onDismiss()
         },
         text = {
+            val formScroll = rememberScrollState()
             Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
+                modifier = Modifier.verticalScroll(formScroll),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 Text(
@@ -943,6 +947,7 @@ fun ReceivePurchaseBillDialog(
                 )
 
                 if (inlineError != null) {
+                    LaunchedEffect(inlineError) { formScroll.scrollTo(0) }
                     Surface(
                         shape = RoundedCornerShape(8.dp),
                         color = MaterialTheme.colorScheme.errorContainer,
@@ -1161,7 +1166,7 @@ fun ReceivePurchaseBillDialog(
                         }
                     } else {
                         LazyRow(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier.fillMaxWidth().testTag("purchase_bill_product_choices"),
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             items(filteredTrackedProducts, key = { it.id }) { p ->

@@ -347,7 +347,8 @@ class MerchantRound3ComposeUiTest {
 
         // Select tracked product chip
         val firstTracked = state.products.first { it.isStockTracked }
-        composeTestRule.onNodeWithTag("chip_product_${firstTracked.id}").performClick()
+        composeTestRule.onNodeWithTag("purchase_bill_product_choices").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("chip_product_${firstTracked.id}").performScrollTo().assertIsDisplayed().performClick()
         composeTestRule.waitForIdle()
 
         // Enter quantity and unit cost
@@ -367,7 +368,7 @@ class MerchantRound3ComposeUiTest {
         composeTestRule.onNodeWithTag("confirm_purchase_bill_button").performClick()
         composeTestRule.waitForIdle()
 
-        composeTestRule.onNodeWithTag("purchase_bill_inline_error").assertExists()
+        composeTestRule.onNodeWithTag("purchase_bill_inline_error").assertIsDisplayed()
         composeTestRule.onNodeWithTag("purchase_bill_inline_error").assertTextContains("غير مقبولة محاسبياً", substring = true)
         assertFalse("Dialog must not close on failure", isDismissed)
 
