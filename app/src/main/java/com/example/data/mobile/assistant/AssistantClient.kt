@@ -18,7 +18,9 @@ internal enum class Endpoint(val path: String, val request: Rule, val response: 
 }
 
 internal class AssistantFailure(val code: String, val scopedDenial: Boolean = false) : Exception()
-internal class Reply(val card: Json, val started: Long, val observed: Long)
+internal enum class DocumentStatus { Posted, Reversed }
+
+internal class Reply(val card: Json, val started: Long, val observed: Long, val documentStatus: DocumentStatus? = null)
 internal fun uuid() = UUID.randomUUID().toString()
 internal fun Json.parent() = pick("operation_ref", "review_ref", "revision")
 internal fun Json.event() = pick("operation_ref", "request_key", "client_event_id", "payload_digest")
@@ -137,7 +139,25 @@ internal class AssistantClient(
             require(scope.obj("company").str("id") == company && scope.obj("actor").str("id") == actor)
         }
         if (card["company_id"] != null) require(card.str("company_id") == company)
-        return Reply(card, start, end)
+        fun optionalHeader(name: String): String? {
+            val matches = response.headers.entries.filter { it.key.equals(name, true) }
+            require(matches.size <= 1)
+            return matches.singleOrNull()?.value
+        }
+        // Today's forms must match the company's calendar. Historical receipts keep their original date.
+        if (card.workflow && card.str("kind") == "work_review") {
+            val today = optionalHeader("X-Assistant-Shop-Date")
+            if (today != null && today != card.obj("terms").str("date")) throw AssistantFailure("STALE_REVIEW")
+        }
+        val status = if (card.workflow && card.str("kind") == "work_receipt") {
+            when (optionalHeader("X-Assistant-Document-Status")) {
+                null -> null
+                "posted" -> DocumentStatus.Posted
+                "reversed" -> DocumentStatus.Reversed
+                else -> throw IllegalArgumentException("Invalid document status")
+            }
+        } else null
+        return Reply(card, start, end, status)
     }
 }
 

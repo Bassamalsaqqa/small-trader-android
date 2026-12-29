@@ -72,6 +72,7 @@ class AssistantVisualTest {
             screens["work-$i"] = Workspace(card = review, form = review.formForTest())
             screens["document-$i"] = Workspace(card = workExample("confirm", i), pending = true, pendingWork = review.moneyAction())
         }
+        screens["reversed"] = screens.getValue("document-0").copy(documentStatus = DocumentStatus.Reversed)
         val selected = mutableStateOf("home")
         val language = mutableStateOf(AppLanguage.EN)
         val night = mutableStateOf(false)
@@ -104,6 +105,11 @@ class AssistantVisualTest {
                     approval.assertHeightIsAtLeast(48.dp)
                     if (output != null && scale > 1.3f) capture(File(output, "$prefix-approval.png"))
                 } else approval.assertDoesNotExist()
+                if (name == "reversed") {
+                    compose.onNodeWithText(lang.tr("رُحّلت الحركة ثم عُكست لاحقًا. لا تكرّرها.",
+                        "Posted, then reversed. Do not enter it again.")).performScrollTo().assertIsDisplayed()
+                    compose.onNodeWithText(lang.tr("تحقّق من الطلب الأصلي", "Check original request")).assertDoesNotExist()
+                }
                 if (name == "unknown") compose.onNodeWithText(lang.tr("تحقّق من الطلب الأصلي", "Check original request"))
                     .performScrollTo().assertIsDisplayed()
                 if (name == "receipt") compose.onNodeWithText("CASH-0086", substring = true).performScrollTo().assertIsDisplayed()

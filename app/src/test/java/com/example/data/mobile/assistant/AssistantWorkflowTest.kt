@@ -26,6 +26,7 @@ class AssistantWorkflowTest {
     private val calls = mutableListOf<String>()
     private var saved: Json? = null
     private var index = 0
+    private var headers = emptyMap<String, String>()
     private var drop = false
     private var absent = false
     private var change: (String, Json) -> Json = { _, card -> card }
@@ -72,7 +73,7 @@ class AssistantWorkflowTest {
             }
             val clock = "2026-12-29T" + time + "Z"
             return TransportResponse(200, mapOf("Content-Type" to "application/json", "Cache-Control" to "no-store",
-                "X-Assistant-Started-At" to clock, "X-Assistant-Time" to clock),
+                "X-Assistant-Started-At" to clock, "X-Assistant-Time" to clock) + headers,
                 CanonicalJsonSerializer.serialize(change(path, card)))
         }
     }
@@ -129,6 +130,7 @@ class AssistantWorkflowTest {
             reopened.open()
             reopened.lookup()
             assertEquals(listOf("workflows/status"), calls)
+            assertNull(reopened.documentStatus)
             assertEquals(review.obj("terms"), reopened.card!!.obj("terms"))
             assertEquals(i + 1, commands.size)
             reopened.done()
@@ -150,6 +152,46 @@ class AssistantWorkflowTest {
         assertEquals(commands.first(), commands.last())
         assertEquals(2, commands.size)
         assertEquals("work_receipt", session.card!!.str("kind"))
+    }
+
+    @Test fun todayUsesExactShopDateWhenProvidedEvenWithinPossibleUtcOffsets() {
+        val session = session()
+        session.open()
+        index = 2
+        val form = workExample("prepare", index).formForTest()
+        headers = mapOf("x-assistant-shop-date" to "2026-12-28")
+        assertEquals("STALE_REVIEW", assertThrows(AssistantFailure::class.java) {
+            session.prepareWork(form, true)
+        }.code)
+        assertNull(session.card)
+        assertTrue(commands.isEmpty())
+        headers = mapOf("X-Assistant-Shop-Date" to "2026-12-29")
+        session.prepareWork(form, true)
+        assertEquals("2026-12-29", session.card!!.obj("terms").str("date"))
+    }
+
+    @Test fun laterReversalDoesNotChangeTheOriginalReceiptOrAllowAnotherDispatch() {
+        val first = prepare()
+        headers = mapOf("X-Assistant-Document-Status" to "posted")
+        first.confirm(first.card!!)
+        assertEquals(DocumentStatus.Posted, first.documentStatus)
+        val proof = checkNotNull(saved)
+        val reopened = session(on = false)
+        reopened.open()
+        headers = mapOf("X-Assistant-Document-Status" to "posted, reversed")
+        assertThrows(IllegalArgumentException::class.java) { reopened.lookup() }
+        assertEquals(proof, saved)
+        headers = mapOf("X-Assistant-Shop-Date" to "2026-12-30", "x-assistant-document-status" to "reversed")
+        reopened.lookup()
+        assertEquals(DocumentStatus.Reversed, reopened.documentStatus)
+        assertEquals(first.card, reopened.card)
+        assertEquals("committed", reopened.card!!.str("state"))
+        assertEquals(proof, saved)
+        assertNull(reopened.retryReview)
+        assertThrows(IllegalStateException::class.java) { reopened.retry(reopened.card!!) }
+        assertEquals(1, commands.size)
+        reopened.done()
+        assertNull(reopened.documentStatus)
     }
 
     @Test fun mismatchedBeneficiaryAndOtherActionCannotReachApproval() {

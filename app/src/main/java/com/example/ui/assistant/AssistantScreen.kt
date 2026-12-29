@@ -94,7 +94,7 @@ internal fun AssistantScreen(
                                 Text(tr("استرجاع المراجعة", "Retrieve review"))
                             }
                         }
-                        kind == "work_receipt" && card != null -> MoneyDetails(lang, card)
+                        kind == "work_receipt" && card != null -> MoneyDetails(lang, card, status = state.documentStatus)
                         state.pendingWork != null -> MoneyRecovery(lang, state, run)
                         kind == "work_review" && card != null -> MoneyReview(lang, card, state, run)
                         state.pending && kind != "receipt" -> {

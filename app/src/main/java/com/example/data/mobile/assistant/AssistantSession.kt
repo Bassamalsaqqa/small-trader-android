@@ -32,6 +32,8 @@ internal class AssistantSession(
         private set
     var actions = emptyList<String>()
         private set
+    var documentStatus: DocumentStatus? = null
+        private set
     var card: Json? = null
         private set
     var pending: Json? = null
@@ -417,6 +419,7 @@ internal class AssistantSession(
             received = elapsed()
             retryReview = retained?.first
         }
+        documentStatus = reply.documentStatus
         card = result
         stale = false
     }
@@ -455,6 +458,7 @@ internal class AssistantSession(
             pending = null
         }
         card = null
+        documentStatus = null
         prompt = null
         form = null
         stale = false
@@ -462,6 +466,7 @@ internal class AssistantSession(
     }
 
     fun clear() {
+        documentStatus = null
         revision = null
         form = null
         prompt = null

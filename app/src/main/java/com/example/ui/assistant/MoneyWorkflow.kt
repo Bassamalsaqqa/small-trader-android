@@ -88,12 +88,19 @@ private fun MoneyEditor(lang: AppLanguage, initial: MoneyForm, parent: Json?, en
 }
 
 @Composable
-internal fun MoneyDetails(lang: AppLanguage, card: Json, stale: Boolean = false) {
+internal fun MoneyDetails(lang: AppLanguage, card: Json, stale: Boolean = false, status: DocumentStatus? = null) {
     val action = card.moneyAction()
     val terms = card.obj("terms")
     Text(action.title(lang), style = MaterialTheme.typography.titleLarge)
     if (card.str("kind") == "work_receipt") {
-        Text(lang.tr("تمّ الترحيل · مستند ", "Posted · Document ") + isolate(card.obj("document").str("number")))
+        when (status) {
+            DocumentStatus.Reversed -> Text(lang.tr("رُحّلت الحركة ثم عُكست لاحقًا. لا تكرّرها.",
+                "Posted, then reversed. Do not enter it again."), style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.error)
+            DocumentStatus.Posted -> Text(lang.tr("المستند مرحّل", "Document posted"))
+            null -> Unit
+        }
+        Text(lang.tr("المستند الأصلي ", "Original document ") + isolate(card.obj("document").str("number")))
         Text(isolate(card.str("posted_at")))
     } else if (stale) {
         Text(lang.tr("هذه المراجعة قديمة ولا يمكن اعتمادها.", "This outdated review cannot be approved."))
