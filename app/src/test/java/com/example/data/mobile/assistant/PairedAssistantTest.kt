@@ -154,7 +154,52 @@ class PairedAssistantTest {
         restored.lookup()
         val receipt = checkNotNull(restored.card)
         check(receipt.str("state") == "committed" && receipt == committed && approvals == 1)
-        File(file.parentFile, "assistant-result.json").writeText(CanonicalJsonSerializer.serialize(
-            receipt.pick("invoice_id", "payment_id", "invoice_number", "payment_receipt_number", "client_event_id")))
+        val results = mutableListOf<Json>()
+        handoff["workflows"]?.let { pin ->
+            require(pin.asString() == "c34fe5ae2fe23081323f69f4c886e80bf0ed73e9043da74e47ea952ca518f2e3")
+            restored.done()
+            val forms = listOf(
+                MoneyForm(MoneyAction.Receive, "50.00", "الصندوق - ILS", "الندى", "INV-1032"),
+                MoneyForm(MoneyAction.Pay, "25.00", "Cash - ILS", "Paper"),
+                MoneyForm(MoneyAction.Expense, "30.25", "Cash - ILS", "Electricity"),
+                MoneyForm(MoneyAction.Transfer, "20.00", "Cash - ILS", "Main Bank")
+            )
+            for ((index, input) in forms.withIndex()) {
+                val worker = AssistantSession(api(company), AssistantRecovery(file.parentFile!!, origin, device.value,
+                    actor, company, keys), "ILS", true, workflowsEnabled = true)
+                worker.open()
+                assertTrue(input.action in worker.workflows)
+                worker.prepareWork(input.copy(amount = "10.00"), index == 0)
+                val old = checkNotNull(worker.card)
+                worker.prepareWork(input, index == 0, old)
+                val revisedWork = checkNotNull(worker.card)
+                assertThrows(IllegalStateException::class.java) { worker.confirm(old) }
+                if (index == 0) {
+                    val invoice = revisedWork.obj("terms").rows("allocations").single()
+                    assertEquals(handoff.str("source"), invoice.str("id"))
+                    assertEquals("144.00", invoice.str("outstanding"))
+                }
+                assertThrows(IOException::class.java) { worker.confirm(revisedWork) }
+                // Original status must still work when new workflow discovery is disabled.
+                val recovery = session()
+                recovery.open()
+                val proof = checkNotNull(recovery.pending)
+                assertTrue(proof.workflow)
+                val rejected = assertThrows(AssistantFailure::class.java) {
+                    api(handoff.str("foreign")).work(Workflow.Status, proof.event() + ("lookup_id" to uuid()))
+                }
+                assertEquals("DENIED", rejected.code)
+                recovery.lookup()
+                val originalWork = checkNotNull(recovery.card)
+                assertEquals(committed, originalWork)
+                assertEquals(index + 2, approvals)
+                assertEquals(revisedWork.obj("terms"), originalWork.obj("terms"))
+                results += originalWork
+                recovery.done()
+            }
+        }
+        val summary = receipt.pick("invoice_id", "payment_id", "invoice_number", "payment_receipt_number",
+            "client_event_id", "operation_ref") + ("workflows" to results)
+        File(file.parentFile, "assistant-result.json").writeText(CanonicalJsonSerializer.serialize(summary))
     }
 }

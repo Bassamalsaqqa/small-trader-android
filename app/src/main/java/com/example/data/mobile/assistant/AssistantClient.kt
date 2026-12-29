@@ -64,6 +64,11 @@ internal class AssistantClient(
             if (e.httpStatusCode == 403) throw AssistantFailure("DENIED")
             throw e
         }
+        if (path == "workflows/capabilities" &&
+            (response.statusCode in setOf(404, 405, 429) || response.statusCode in 500..599)) {
+            token()
+            throw AssistantFailure("UNAVAILABLE")
+        }
         return decode(response, responseRule)
     }
 

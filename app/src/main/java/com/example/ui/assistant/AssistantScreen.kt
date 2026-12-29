@@ -87,6 +87,13 @@ internal fun AssistantScreen(
                         }
                     }
                     when {
+                        state.revisionLost -> {
+                            Text(tr("تعذّر تأكيد التعديل. استرجع المراجعة المحدّثة قبل المتابعة.",
+                                "The edit is unconfirmed. Retrieve the updated review before continuing."))
+                            Button(onClick = { run { recoverRevision() } }, enabled = enabled) {
+                                Text(tr("استرجاع المراجعة", "Retrieve review"))
+                            }
+                        }
                         kind == "work_receipt" && card != null -> MoneyDetails(lang, card)
                         state.pendingWork != null -> MoneyRecovery(lang, state, run)
                         kind == "work_review" && card != null -> MoneyReview(lang, card, state, run)

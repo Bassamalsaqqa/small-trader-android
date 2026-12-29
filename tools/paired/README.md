@@ -73,3 +73,13 @@ The Android test explicitly enables memory and audio, rejects an unchanged uncer
 corrects it to the fixture’s Arabic sale, revises the price, resumes through a one-use native ticket
 and confirms only the replacement review. It retains the same lost-response and reconciliation checks.
 The verifier requires revision three and no outstanding ticket. This does not test a device microphone.
+
+To include the four cash workflows, add
+`PAIRED_ASSISTANT_WORKFLOWS=c34fe5ae2fe23081323f69f4c886e80bf0ed73e9043da74e47ea952ca518f2e3`.
+The clean Account pin must include matching workflow files, routes and the testing-only
+`AssistantPlatformFixture::cashWorkflows` helper. This option works with either sale entry path.
+The test revises each amount from 10.00, then confirms a 50.00 customer receipt allocated to
+INV-1032, a 25.00 supplier payment on account, a 30.25 electricity expense and a 20.00 internal
+transfer. It drops each confirmation response, checks foreign-company denial and recovers
+the original receipt after disabling workflow discovery. The verifier checks the documents,
+accounts, allocations, operation identities, delivery intents and reconciliations.

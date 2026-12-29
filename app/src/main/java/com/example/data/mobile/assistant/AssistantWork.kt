@@ -44,7 +44,7 @@ internal fun Json.verifyWork(expected: MoneyAction) {
         require(terms["unallocated"] == terms["amount"])
     } else {
         val line = allocations.single()
-        require(terms["unallocated"] === StrictJsonNull && line.dec("amount") == amount &&
+        require(terms["unallocated"] == StrictJsonString("0.00") && line.dec("amount") == amount &&
             amount <= line.dec("outstanding"))
     }
 }

@@ -67,6 +67,10 @@ try {
         'PAIRED_ANDROID_SHA' => $androidSha,
     ];
     $assistant = getenv('PAIRED_ASSISTANT') === 'synthetic-only';
+    $workPin = getenv('PAIRED_ASSISTANT_WORKFLOWS');
+    if ($workPin !== false && (!$assistant || $workPin !== 'c34fe5ae2fe23081323f69f4c886e80bf0ed73e9043da74e47ea952ca518f2e3')) {
+        throw new RuntimeException('Unsupported cash workflow contract.');
+    }
     $profilePin = getenv('PAIRED_ASSISTANT_PROFILES');
     if ($profilePin !== false && (!$assistant || $profilePin !== '601d83ac8e2b6a393644e454748682b1d9fd2528a49f1f0dc4bf01eed29d02e8')) {
         throw new RuntimeException('Unsupported Assistant pairing profile.');
@@ -78,17 +82,21 @@ try {
             throw new RuntimeException('Assistant pairing requires clean sources and explicit protocol pin.');
         }
         (new Process(['python3', '-B', 'tools/validate-assistant-contract.py', '--peer', $root.'/contracts/assistant/v1'], $android))->mustRun();
-        if ($profilePin !== false) {
-            $profileDir = '/contracts/assistant/profiles/v1/';
-            foreach (['profiles.json', 'examples.json', 'README.md', 'manifest.sha256'] as $name) {
-                if (!is_file($root.$profileDir.$name) ||
-                    file_get_contents($root.$profileDir.$name) !== file_get_contents($android.$profileDir.$name)) {
-                    throw new RuntimeException('Account and Android profile contracts differ.');
+        foreach (['profiles' => $profilePin, 'workflows' => $workPin] as $extension => $pin) {
+            if ($pin === false) {
+                continue;
+            }
+            $folder = '/contracts/assistant/'.$extension.'/v1/';
+            foreach ([$extension.'.json', 'examples.json', 'README.md', 'manifest.sha256'] as $name) {
+                if (!is_file($root.$folder.$name) ||
+                    file_get_contents($root.$folder.$name) !== file_get_contents($android.$folder.$name)) {
+                    throw new RuntimeException('Account and Android extension contracts differ.');
                 }
             }
-            (new Process(['python3', '-OB', 'tools/validate-assistant-profiles.py'], $android))->mustRun();
-            $env['PAIRED_ASSISTANT_PROFILES'] = $profilePin;
+            (new Process(['python3', '-OB', 'tools/validate-assistant-'.$extension.'.py'], $android))->mustRun();
+            $env['PAIRED_ASSISTANT_'.strtoupper($extension)] = $pin;
         }
+        $env['ASSISTANT_WORKFLOWS_ENABLED'] = $workPin === false ? 'false' : 'true';
         $env += ['PAIRED_ASSISTANT' => 'synthetic-only', 'PAIRED_ASSISTANT_MANIFEST' => $manifest,
             'PAIRED_OWNED_SLOT' => '3342', 'ASSISTANT_PLATFORM_ENABLED' => 'true', 'ASSISTANT_PLATFORM_SOURCE' => 'synthetic'];
     }
@@ -208,6 +216,12 @@ try {
         }
         $writeArtifact('assistant-proof.json', $verify->getOutput());
         $pins['assistant_manifest'] = $manifest;
+        if ($workPin !== false) {
+            if (($result['cash_documents'] ?? null) !== 4) {
+                throw new RuntimeException('Four recovered cash documents required.');
+            }
+            $pins['assistant_workflows'] = $workPin;
+        }
         if ($profilePin !== false) {
             if (($result['resumed_audio_sale'] ?? null) !== true) {
                 throw new RuntimeException('Missing resumed audio proof.');

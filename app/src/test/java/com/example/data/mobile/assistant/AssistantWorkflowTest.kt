@@ -29,6 +29,7 @@ class AssistantWorkflowTest {
     private var drop = false
     private var absent = false
     private var change: (String, Json) -> Json = { _, card -> card }
+    private val revisions = mutableListOf<Json>()
     private val commands = mutableListOf<Json>()
     private val store = object : Recovery {
         override fun read() = saved
@@ -57,6 +58,7 @@ class AssistantWorkflowTest {
                         val reply = if (verb == "status" && absent) workExample("status") else workExample("confirm", index)
                         Json(reply.properties + input.properties.filterKeys { it in reply.properties })
                     }
+                    "revise" -> workExample("revise").also { revisions += input }
                     "prepare" -> workExample("prepare", index)
                     else -> workExample(verb)
                 }
@@ -175,20 +177,50 @@ class AssistantWorkflowTest {
         assertEquals(1, commands.size)
     }
 
+    @Test fun recoverLostRevisionWithoutApprovingOrChangingTheRequestKey() {
+        val session = session()
+        session.open()
+        session.prepareWork(workExample("prepare").formForTest(), false)
+        val before = session.card!!
+        change = { path, card -> if (path == "workflows/revise" && revisions.size == 1) throw IOException() else card }
+        assertThrows(IOException::class.java) { session.prepareWork(workExample("revise").formForTest(), false, before) }
+        assertTrue(session.revisionLost)
+        assertThrows(IllegalStateException::class.java) { session.confirm(before) }
+        assertThrows(IllegalStateException::class.java) { session.cancel(before) }
+        session.recoverRevision()
+        assertEquals(2, revisions.size)
+        assertEquals(revisions.first(), revisions.last())
+        assertFalse(session.revisionLost)
+        assertEquals(workExample("revise"), session.card)
+        assertTrue(commands.isEmpty())
+    }
+
+    @Test fun workflowOutageKeepsBaseGrantsButIdentityFailuresDoNot() {
+        val session = session()
+        change = { path, card -> if (path == "workflows/capabilities") throw IOException() else card }
+        session.open()
+        assertTrue(session.workflows.isEmpty())
+        assertTrue("record.balance" in session.actions && "sale.cash.partial" in session.actions)
+        change = { path, card -> if (path == "workflows/capabilities") throw AssistantFailure("DENIED") else card }
+        assertThrows(AssistantFailure::class.java) { session.open() }
+        assertTrue(session.actions.isEmpty())
+    }
+
     @Test fun invoiceAllocationMustBeExactAndWithinThePriorOutstanding() {
         val review = workExample("prepare")
         val terms = review.obj("terms")
         val form = review.formForTest().copy(invoice = "INV-1032")
-        fun withAllocation(outstanding: String): Json {
+        fun withAllocation(outstanding: String, invalidNull: Boolean = false): Json {
             val line = Json(terms.obj("counterparty").properties + mapOf(
                 "label" to StrictJsonString(form.invoice), "amount" to terms.require("amount"),
                 "outstanding" to StrictJsonString(outstanding)))
             val allocated = Json(terms.properties + mapOf("allocations" to StrictJsonArray(listOf(line)),
-                "unallocated" to StrictJsonNull))
+                "unallocated" to if (invalidNull) StrictJsonNull else StrictJsonString("0.00")))
             val digest = CanonicalJsonSerializer.computeDigest(mapOf("action" to review.str("action"), "terms" to allocated))
             return Json(review.properties + mapOf("terms" to allocated, "review_digest" to StrictJsonString(digest.value)))
         }
         form.verify(withAllocation("50.00"))
+        assertThrows(IllegalArgumentException::class.java) { form.verify(withAllocation("50.00", invalidNull = true)) }
         assertThrows(IllegalArgumentException::class.java) { form.verify(withAllocation("49.99")) }
         assertThrows(IllegalArgumentException::class.java) { form.copy(invoice = "OTHER").verify(withAllocation("80.00")) }
     }

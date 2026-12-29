@@ -1,6 +1,8 @@
 package com.example.data.mobile.assistant
 
 import android.os.SystemClock
+import com.example.data.mobile.readclient.http.HttpTransportException
+import java.io.IOException
 import com.example.data.mobile.contract.CanonicalJsonSerializer
 import com.example.data.mobile.contract.StrictJsonString
 
@@ -36,6 +38,9 @@ internal class AssistantSession(
         private set
     var stale = false
         private set
+    private data class Revision(val parent: Json, val input: MoneyForm, val payload: Body)
+    private var revision: Revision? = null
+    val revisionLost get() = revision != null
     private var retained: Pair<Json, Body>? = null
     var retryReview: Json? = null
         private set
@@ -103,13 +108,19 @@ internal class AssistantSession(
         return try {
             api.work(Workflow.Capabilities).card.strings("actions").map { MoneyAction.from(it) }
         } catch (e: AssistantFailure) {
-            if (!e.scopedDenial) throw e
+            if (!e.scopedDenial && e.code !in setOf("UNAVAILABLE", "RATE_LIMITED", "STOPPED")) throw e
+            emptyList()
+        } catch (e: HttpTransportException) {
+            if (e.category !in setOf(HttpTransportException.CATEGORY_NETWORK_IO, HttpTransportException.CATEGORY_TIMEOUT,
+                    HttpTransportException.CATEGORY_READ_TIMEOUT, HttpTransportException.CATEGORY_CONNECT_TIMEOUT)) throw e
+            emptyList()
+        } catch (_: IOException) {
             emptyList()
         }
     }
 
     fun prepareWork(input: MoneyForm, arabic: Boolean, parent: Json? = null) {
-        check(canDiscoverWork && card === parent)
+        check(canDiscoverWork && card === parent && revision == null)
         val prior = pending
         if (prior != null) {
             check(prior.workflow && parent != null && parent.workflow && parent.str("state") == "known_absent")
@@ -127,8 +138,30 @@ internal class AssistantSession(
             retryReview = null
             retained = null
         }
-        val reply = if (parent == null) api.work(Workflow.Prepare, payload)
-            else api.work(Workflow.Revise, parent.parent() + payload)
+        if (parent == null) {
+            acceptWork(api.work(Workflow.Prepare, payload), input, null)
+        } else {
+            revision = Revision(parent, input, parent.parent() + payload)
+            recoverRevision()
+        }
+    }
+
+    /** A lost reply may have rotated the review. Only replay its exact non-posting revision. */
+    fun recoverRevision() {
+        val attempt = checkNotNull(revision)
+        check(canDiscoverWork && card === attempt.parent && stale && store.read() == pending)
+        val reply = try {
+            api.work(Workflow.Revise, attempt.payload)
+        } catch (e: AssistantFailure) {
+            if (e.code in setOf("CANNOT_PREPARE", "STALE_REVIEW", "CONFLICT")) revision = null
+            throw e
+        }
+        acceptWork(reply, attempt.input, attempt.parent)
+        revision = null
+    }
+
+    private fun acceptWork(reply: Reply, input: MoneyForm, parent: Json?) {
+        val prior = pending
         val next = reply.card
         require(next.str("kind") == "work_review" && instant(next.str("expires_at")) > reply.observed)
         input.verify(next)
@@ -290,7 +323,7 @@ internal class AssistantSession(
     }
 
     fun cancel(parent: Json) {
-        check(parent === card && pending == null)
+        check(parent === card && pending == null && revision == null)
         stale = true
         val payload = parent.parent() + ("request_key" to uuid())
         val reply = if (parent.workflow) api.work(Workflow.Cancel, payload) else api.post(Endpoint.Cancel, payload)
@@ -344,6 +377,7 @@ internal class AssistantSession(
     }
 
     fun lookup() {
+        check(revision == null)
         val record = checkNotNull(pending)
         check(card?.get("state")?.asString() !in terminal)
         retryReview = null
@@ -411,6 +445,7 @@ internal class AssistantSession(
     }
 
     fun clear() {
+        revision = null
         form = null
         prompt = null
         acknowledged.clear()
