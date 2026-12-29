@@ -194,4 +194,19 @@ class AssistantSessionTest {
         assertEquals(2, calls.count { it == "confirm" })
         assertEquals("committed", machine.card!!.str("state"))
     }
+
+    @Test fun mismatchedCancellationReceiptCannotSeedRecovery() {
+        val ordinary = reply
+        reply = { path, input ->
+            if (path == "cancel") Json(sale.obj("receipt").properties +
+                ("payload_digest" to sale.obj("stale_confirm").require("payload_digest")))
+            else ordinary(path, input)
+        }
+        val machine = session()
+        machine.prepare()
+        machine.revise(machine.card!!, sale.obj("edit").obj("change").pick("kind", "choice_ref"))
+        assertThrows(IllegalArgumentException::class.java) { machine.cancel(machine.card!!) }
+        assertNull(saved)
+        assertTrue(machine.stale)
+    }
 }

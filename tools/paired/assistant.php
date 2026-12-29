@@ -1,0 +1,93 @@
+<?php
+
+declare(strict_types=1);
+
+use App\Models\{Company, CompanyMobileSetting, CustomerPayment, MobileEventReceipt, SalesInvoice, StockMovement, User};
+use App\Services\Accounting\{AccountingReconciliationService, Phase7ReconciliationService};
+use App\Services\Inventory\InventoryReconciliationService;
+use App\Services\Money\MoneyReconciliationService;
+use App\Services\Purchasing\PayablesReconciliationService;
+use App\Services\Sales\{CustomerCatalogService, SalesReconciliationService};
+use App\Support\Tenancy\CompanyContext;
+use Brick\Math\BigDecimal;
+use Illuminate\Support\Facades\DB;
+use Tests\Support\{AssistantPlatformFixture, AssistantSaleFixture};
+
+if (getenv('PAIRED_ASSISTANT') !== 'synthetic-only' || getenv('PAIRED_OWNED_SLOT') !== '3342') {
+    throw new RuntimeException('Missing owned Assistant pairing slot.');
+}
+require __DIR__.'/boot.php';
+set_exception_handler(static function (Throwable $error): never {
+    fwrite(STDERR, 'Assistant pairing failed ('.get_class($error).").\n");
+    exit(1);
+});
+$dir = getenv('PAIRED_PRIVATE_DIR');
+$path = $dir.'/assistant.json';
+if ($argv[1] === 'seed') {
+    $fixture = new class {
+        use AssistantSaleFixture;
+
+        public function actingAs(User $user): void
+        {
+            auth()->setUser($user);
+        }
+
+        public function seed(): array
+        {
+            $this->assistantSaleFixture();
+            AssistantPlatformFixture::enable($this->company);
+            $walkIn = app(CustomerCatalogService::class)->save($this->company, $this->owner, [
+                'name_ar' => 'نقدي', 'name_en' => 'Walk in', 'default_currency_code' => 'ILS',
+                'preferred_locale' => 'en', 'status' => 'active',
+            ]);
+            CompanyMobileSetting::updateOrCreate(['company_id' => $this->company->id], [
+                'walk_in_customer_id' => $walkIn->id, 'default_warehouse_id' => $this->warehouse->id,
+                'approved_cash_account_id' => $this->cash->id, 'offline_policy_enabled' => false,
+            ]);
+            $password = bin2hex(random_bytes(24));
+            $this->owner->forceFill(['password' => password_hash($password, PASSWORD_BCRYPT)])->save();
+
+            return ['company' => $this->company->public_id, 'actor' => $this->owner->public_id,
+                'email' => $this->owner->email, 'password' => $password, 'instruction' => self::SALE_EN,
+                'prior' => $this->priorInvoice->id];
+        }
+    };
+    $ordinary = json_decode(file_get_contents($dir.'/handoff.json'), true, flags: JSON_THROW_ON_ERROR);
+    $data = $fixture->seed() + ['foreign' => $ordinary['foreign_company'], 'expires' => time()+900,
+        'android' => getenv('PAIRED_ANDROID_SHA'), 'backend' => getenv('PAIRED_BACKEND_SHA'),
+        'manifest' => getenv('PAIRED_ASSISTANT_MANIFEST')];
+    file_put_contents($path, json_encode($data, JSON_THROW_ON_ERROR));
+    exit;
+}
+if ($argv[1] !== 'verify') {
+    throw new RuntimeException('Unknown fixture command.');
+}
+$data = json_decode(file_get_contents($path), true, flags: JSON_THROW_ON_ERROR);
+$receipt = json_decode(file_get_contents($dir.'/assistant-result.json'), true, flags: JSON_THROW_ON_ERROR);
+$company = Company::where('public_id', $data['company'])->sole();
+app(CompanyContext::class)->setCompany($company, User::where('public_id', $data['actor'])->sole());
+$invoice = SalesInvoice::where('company_id', $company->id)->where('id', '!=', $data['prior'])->sole();
+$payment = CustomerPayment::where('company_id', $company->id)->sole();
+$allocation = $payment->allocations()->sole();
+$event = MobileEventReceipt::where('company_id', $company->id)->sole();
+$operation = DB::table('assistant_operations')->where('company_id', $company->id)->sole();
+if ($invoice->status !== SalesInvoice::STATUS_POSTED || $payment->is_reversed ||
+    $invoice->public_id !== $receipt['invoice_id'] || $payment->public_id !== $receipt['payment_id'] ||
+    $invoice->invoice_number !== $receipt['invoice_number'] || $payment->payment_number !== $receipt['payment_receipt_number'] ||
+    $operation->state !== 'committed' || $operation->client_event_id !== $receipt['client_event_id'] ||
+    $event->status !== 'completed' || $event->client_event_id !== $receipt['client_event_id'] ||
+    !BigDecimal::of($invoice->grand_total_currency)->isEqualTo('168') || !BigDecimal::of($payment->amount)->isEqualTo('100') ||
+    $allocation->sales_invoice_id !== $invoice->id || !BigDecimal::of($allocation->allocated_amount)->isEqualTo('100') ||
+    StockMovement::where('company_id', $company->id)->where('movement_type', StockMovement::TYPE_SALE)->count() !== 4) {
+    throw new RuntimeException('Original settlement proof mismatch.');
+}
+foreach ([AccountingReconciliationService::class, SalesReconciliationService::class, MoneyReconciliationService::class,
+    Phase7ReconciliationService::class, PayablesReconciliationService::class] as $service) {
+    if (!app($service)->reconcile($company)->isHealthy) {
+        throw new RuntimeException('Unhealthy reconciliation.');
+    }
+}
+if (!app(InventoryReconciliationService::class)->auditCompany($company)->isHealthy) {
+    throw new RuntimeException('Inventory reconciliation failed.');
+}
+echo json_encode(['original_receipt' => true, 'healthy_reconciliations' => 6], JSON_THROW_ON_ERROR);

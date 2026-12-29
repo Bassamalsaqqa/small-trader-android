@@ -66,6 +66,17 @@ try {
         'PAIRED_BACKEND_SHA' => $sha,
         'PAIRED_ANDROID_SHA' => $androidSha,
     ];
+    $assistant = getenv('PAIRED_ASSISTANT') === 'synthetic-only';
+    if ($assistant) {
+        $manifest = getenv('PAIRED_ASSISTANT_MANIFEST');
+        if ($manifest !== '49b107fe2a3951c4a4a1f0c55d8d3c8f3db44bd1951d7c423085ab6584f05877'
+            || pairedGitOutput($root, 'status --porcelain') !== '' || pairedGitOutput($android, 'status --porcelain') !== '') {
+            throw new RuntimeException('Assistant pairing requires clean sources and explicit protocol pin.');
+        }
+        (new Process(['python3', '-B', 'tools/validate-assistant-contract.py', '--peer', $root.'/contracts/assistant/v1'], $android))->mustRun();
+        $env += ['PAIRED_ASSISTANT' => 'synthetic-only', 'PAIRED_ASSISTANT_MANIFEST' => $manifest,
+            'PAIRED_OWNED_SLOT' => '3342', 'ASSISTANT_PLATFORM_ENABLED' => 'true', 'ASSISTANT_PLATFORM_SOURCE' => 'synthetic'];
+    }
     $fixture = new Process([PHP_BINARY, __DIR__.'/fixture.php'], $root, $env);
     $fixture->setTimeout(120)->mustRun();
     $router = __DIR__.'/router.php';
@@ -154,7 +165,36 @@ try {
     if (($proof['foreign_company']['six_reconciliations_healthy'] ?? null) !== true || count($proof['reconciliations'] ?? []) !== 6) {
         throw new RuntimeException('Verifier did not produce complete reconciliation evidence.');
     }
-    $writeArtifact('source-pins.json', json_encode(['backend' => $sha, 'android' => $androidSha], JSON_PRETTY_PRINT | JSON_THROW_ON_ERROR));
+    $pins = ['backend' => $sha, 'android' => $androidSha];
+    if ($assistant) {
+        // A separate company and test run, only after every ordinary assertion above passed.
+        (new Process([PHP_BINARY, __DIR__.'/assistant.php', 'seed'], $root, $env))->setTimeout(120)->mustRun();
+        $class = 'com.example.data.mobile.assistant.PairedAssistantTest';
+        $report = $android.'/app/build/test-results/testDebugUnitTest/TEST-'.$class.'.xml';
+        if (is_file($report) && !unlink($report)) {
+            throw new RuntimeException('Cannot remove stale Assistant evidence.');
+        }
+        $gradleCommand[array_key_last($gradleCommand)] = $class;
+        unset($gradleEnv['SMALL_TRADER_FINANCIAL_PILOT_HANDOFF']);
+        $gradleEnv['PAIRED_ASSISTANT_HANDOFF'] = $dir.'/assistant.json';
+        $test = new Process($gradleCommand, $android, $gradleEnv);
+        $test->setTimeout(600)->run();
+        $writeArtifact('assistant-gradle.log', $test->getOutput().$test->getErrorOutput());
+        $junit = is_file($report) && !is_link($report) ? simplexml_load_file($report) : false;
+        if (!$test->isSuccessful() || !$junit || (int) $junit['tests'] !== 1 || (int) $junit['skipped'] !== 0
+            || (int) $junit['errors'] !== 0 || (int) $junit['failures'] !== 0 || !copy($report, $dir.'/assistant-junit.xml')) {
+            throw new RuntimeException('Missing fresh passing Assistant scenario.');
+        }
+        $verify = new Process([PHP_BINARY, __DIR__.'/assistant.php', 'verify'], $root, $env);
+        $verify->setTimeout(120)->mustRun();
+        $result = json_decode($verify->getOutput(), true, flags: JSON_THROW_ON_ERROR);
+        if (($result['original_receipt'] ?? null) !== true || ($result['healthy_reconciliations'] ?? null) !== 6) {
+            throw new RuntimeException('Incomplete Assistant evidence.');
+        }
+        $writeArtifact('assistant-proof.json', $verify->getOutput());
+        $pins['assistant_manifest'] = $manifest;
+    }
+    $writeArtifact('source-pins.json', json_encode($pins, JSON_PRETTY_PRINT | JSON_THROW_ON_ERROR));
     $succeeded = true;
     fwrite(STDOUT, "Paired repository smoke and six reconciliations passed.\n");
 } finally {

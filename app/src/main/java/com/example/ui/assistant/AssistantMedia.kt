@@ -173,8 +173,8 @@ internal fun MediaControls(lang: AppLanguage, enabled: Boolean, run: RunTask) = 
         TextButton(onClick = { attachment = null }, enabled = enabled) { Text(tr("إزالة", "Remove")) }
     } else {
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            TextButton(onClick = { permission.launch(Manifest.permission.CAMERA) }, enabled = enabled) { Text(tr("تصوير", "Camera")) }
-            TextButton(onClick = { picker.launch(arrayOf("image/jpeg", "image/png")) }, enabled = enabled) { Text(tr("صورة", "Photo")) }
+            if (com.example.BuildConfig.ASSISTANT_DOCUMENTS) TextButton(onClick = { permission.launch(Manifest.permission.CAMERA) }, enabled = enabled) { Text(tr("تصوير", "Camera")) }
+            if (com.example.BuildConfig.ASSISTANT_DOCUMENTS) TextButton(onClick = { picker.launch(arrayOf("image/jpeg", "image/png")) }, enabled = enabled) { Text(tr("صورة", "Photo")) }
             TextButton(onClick = { mic.launch(Manifest.permission.RECORD_AUDIO) }, enabled = enabled) { Text(tr("تسجيل", "Voice")) }
         }
     }

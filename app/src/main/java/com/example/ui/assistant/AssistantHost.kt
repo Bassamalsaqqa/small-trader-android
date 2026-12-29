@@ -11,6 +11,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.SecureFlagPolicy
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import com.example.BuildConfig
 import com.example.data.mobile.assistant.*
 import com.example.data.mobile.readclient.http.OkHttpTransport
@@ -68,11 +70,17 @@ internal fun AssistantHost(model: StaffWorkspaceViewModel, merchant: Boolean, co
         var language by remember { mutableStateOf<AppLanguage?>(null) }
         var party by remember { mutableStateOf<PartyHint?>(null) }
         var expired by remember { mutableStateOf(false) }
-        LaunchedEffect(session.expiresAtEpochMs) {
-            delay((session.expiresAtEpochMs - System.currentTimeMillis()).coerceAtLeast(0L))
+        fun expire() {
             expired = true
             language = null
             state = Workspace()
+        }
+        LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
+            if (!active() || System.currentTimeMillis() >= session.expiresAtEpochMs) expire()
+        }
+        LaunchedEffect(session.expiresAtEpochMs) {
+            delay((session.expiresAtEpochMs - System.currentTimeMillis()).coerceAtLeast(0L))
+            expire()
         }
         fun run(task: AssistantSession.() -> Unit) {
             if (expired || state.busy || !active()) return

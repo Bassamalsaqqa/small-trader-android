@@ -51,7 +51,8 @@ internal class AssistantSession(
         check(pending == null && card == null && "media.prepare" in actions)
         val input = api.upload(type, bytes)
         val reply = api.post(Endpoint.Turn, mapOf("request_key" to uuid(), "input" to input))
-        require(reply.card.str("operation_ref") == input["operation_ref"])
+        // A read-only Answer has no operation handle. Only operation-bearing cards can advance.
+        if (reply.card.str("kind") != "answer") require(reply.card.str("operation_ref") == input["operation_ref"])
         accept(reply, null)
     }
 
@@ -102,7 +103,7 @@ internal class AssistantSession(
         if (reply.card.str("kind") == "receipt") {
             // A different channel may have won. Trust only the matching authorized original.
             require(parent.str("kind") == "review" && reply.card["operation_ref"] == parent["operation_ref"])
-            val command = reply.card.event() + parent.parent() + parent.pick("review_digest")
+            val command = confirmation(parent, reply.card.str("request_key"), reply.card.str("client_event_id"))
             val record = evidence(parent, command, anchor)
             reply.outcome(record, null)
             store.replace(null, record)

@@ -1,0 +1,106 @@
+package com.example.data.mobile.assistant
+
+import com.example.data.mobile.contract.*
+import com.example.data.mobile.readclient.*
+import com.example.data.mobile.readclient.http.OkHttpTransport
+import com.example.data.mobile.session.JvmAesGcmCryptoEngine
+import java.io.File
+import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.attribute.PosixFilePermission
+import org.junit.Assert.*
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+/** Only the guarded disposable pairing harness supplies this private handoff. */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+class PairedAssistantTest {
+    private fun <T> success(result: ReadClientResult<T>): T {
+        check(result is ReadClientResult.Success)
+        return result.value
+    }
+
+    @Test fun editedSaleOriginalReceiptAndForeignDenial() {
+        val path = System.getenv("PAIRED_ASSISTANT_HANDOFF")
+        assumeTrue("Requires assigned synthetic paired slot", !path.isNullOrBlank())
+        val file = File(checkNotNull(path))
+        require(!Files.isSymbolicLink(file.toPath()) && Files.getPosixFilePermissions(file.toPath()).all {
+            it == PosixFilePermission.OWNER_READ || it == PosixFilePermission.OWNER_WRITE
+        })
+        val handoff = StrictJsonParser.parseObject(file.readText())
+        for (key in listOf("android", "backend")) {
+            require(handoff.str(key).matches(Regex("[a-f0-9]{40}")) &&
+                handoff.str(key) == System.getenv("PAIRED_" + key.uppercase() + "_SHA"))
+        }
+        require(handoff.str("manifest") == "49b107fe2a3951c4a4a1f0c55d8d3c8f3db44bd1951d7c423085ab6584f05877")
+        require(handoff.require("expires").asLong() > System.currentTimeMillis() / 1000)
+        val origin = "http://127.0.0.1:18400"
+        val upstream = OkHttpTransport(origin, allowHttpLoopback = true)
+        val device = ClientUuid.random()
+        val company = handoff.str("company")
+        val actor = handoff.str("actor")
+        val client = SmallTraderReadClient(upstream, origin, allowHttpLoopback = true)
+        fun login(): String {
+            val challenge = success(client.authChallenge(AuthChallengeRequest(device, "paired-test", "android")))
+            val result = success(client.authLogin(AuthLoginRequest(challengeId = challenge.challengeId,
+                nonce = challenge.nonce, deviceId = device, deviceName = "Synthetic Assistant",
+                email = handoff.str("email"), password = handoff.str("password"))))
+            check(result is AuthLoginResult.Success && result.response.actor.id.value == actor)
+            val token = result.response.token
+            val bootstrap = success(client.getBootstrap(token, ServerUlid(company), true))
+            check(bootstrap.staff.id.value == actor && bootstrap.companyId.value == company &&
+                bootstrap.currencyMinorUnits == 2 && bootstrap.baseCurrency == "ILS")
+            return token
+        }
+        var bearer = login()
+        val keys = JvmAesGcmCryptoEngine()
+        var committed: Json? = null
+        var approvals = 0
+        val wire = object : ReadClientTransport {
+            override fun execute(request: TransportRequest): TransportResponse {
+                val response = upstream.execute(request)
+                if (request.path.endsWith("/confirm")) {
+                    approvals++
+                    check(response.statusCode == 200)
+                    committed = StrictJsonParser.parseObject(response.body)
+                    throw IOException("Simulated response loss after server commit")
+                }
+                return response
+            }
+        }
+        fun api(shop: String) = AssistantClient(wire, origin, shop, actor, { bearer }, { error("Authentication failed") })
+        fun session() = AssistantSession(api(company),
+            AssistantRecovery(file.parentFile!!, origin, device.value, actor, company, keys), "ILS", true)
+        val first = session()
+        first.open()
+        first.turn(mapOf("kind" to "text", "text" to handoff.str("instruction")))
+        val before = checkNotNull(first.card)
+        assertEquals("172.00", before.obj("terms").str("total"))
+        val lines = before.obj("terms").rows("lines")
+        assertEquals(3, lines.size)
+        first.revise(before, lines.first().obj("offer").pick("choice_ref") + ("kind" to "choose"))
+        val review = checkNotNull(first.card)
+        val terms = review.obj("terms")
+        assertEquals("168.00", terms.str("total"))
+        assertEquals("100.00", terms.str("cash_received"))
+        assertEquals("68.00", terms.str("due"))
+        assertThrows(IOException::class.java) { first.confirm(review) }
+        bearer = login()
+        val restored = session()
+        restored.open()
+        val original = checkNotNull(restored.pending)
+        val denial = assertThrows(AssistantFailure::class.java) {
+            api(handoff.str("foreign")).post(Endpoint.Status, original.event() + ("lookup_id" to uuid()))
+        }
+        assertEquals("DENIED", denial.code)
+        restored.lookup()
+        val receipt = checkNotNull(restored.card)
+        check(receipt.str("state") == "committed" && receipt == committed && approvals == 1)
+        File(file.parentFile, "assistant-result.json").writeText(CanonicalJsonSerializer.serialize(
+            receipt.pick("invoice_id", "payment_id", "invoice_number", "payment_receipt_number", "client_event_id")))
+    }
+}

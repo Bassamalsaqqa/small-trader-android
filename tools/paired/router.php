@@ -46,6 +46,10 @@ if ($grn) {
     $initial = $readBalances();
     $payables = $fingerprint($financial);
 }
+// Represent TLS termination only in this nonce-guarded, disposable loopback fixture.
+if (getenv("PAIRED_ASSISTANT") === "synthetic-only" && str_starts_with($path, "/api/mobile/assistant/") && $_SERVER["REMOTE_ADDR"] === "127.0.0.1") {
+    $_SERVER["HTTPS"] = "on";
+}
 $app->handleRequest(Illuminate\Http\Request::capture());
 if ($count) {
     $proof = [

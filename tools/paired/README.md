@@ -52,3 +52,15 @@ php tools/paired/backend.php
 ## Qualification Boundary
 
 Injected JVM KeyStore backend, boot identity, and synthetic identity file are test seams; this harness does not establish hardware `AndroidKeyStore`, on-device `BOOT_COUNT`, physical process kill, or physical device acceptance.
+
+### Optional Assistant v1 scenario
+
+For the same guarded command above, add `PAIRED_ASSISTANT=synthetic-only` and
+`PAIRED_ASSISTANT_MANIFEST=49b107fe2a3951c4a4a1f0c55d8d3c8f3db44bd1951d7c423085ab6584f05877`.
+Use a clean compatible Account assistant commit containing the protocol, routes, operation migrations and synthetic fixtures.
+The existing financial proof must pass first. The extra scenario seeds its own company, logs in over loopback,
+reviews three lines, selects the prior price, loses a successful reply, signs in again on the same device,
+checks foreign-company denial and recovers the exact original sale and payment. The PHP verifier checks the
+persisted sale, allocation, stock leg count, mobile mapping and six reconciliations. The test router simulates
+TLS termination only inside the owned loopback harness. This does not qualify production transport, physical
+keystore behavior or a process kill. Keep the private handoff and logs out of source and public artifacts.
