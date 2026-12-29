@@ -191,6 +191,9 @@ fun ProductsCatalogScreen(
     }
     val isDebouncingOrSearching = state.isDebouncingOrSearchingProducts
 
+    val shortScreen = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp < 600
+    var toolsOpen by rememberSaveable { mutableStateOf(false) }
+    val showTools = !shortScreen || toolsOpen
     LazyColumn(
         state = listState,
         modifier = Modifier
@@ -200,13 +203,36 @@ fun ProductsCatalogScreen(
         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        ListControls {
+        ListControls(compact = shortScreen) {
             // Title, Live Pulse & Quick Add Action Row
-            ListHeader(title = {
+            val addProduct: @Composable () -> Unit = {
+                if (canEditProducts && (if (isDemo) onSaveProduct != null else onCreateLive != null)) {
+                    StitchPrimaryButton(
+                        onClick = ::create,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("add_product_button")
+                    ) {
+                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(lang.tr("إضافة صنف", "Add Product"), style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold))
+                    }
+                }
+            }
+            if (shortScreen) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = { toolsOpen = !toolsOpen },
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("catalog_tools")) {
+                        Text(if (toolsOpen) lang.tr("إخفاء الأدوات", "Hide tools") else lang.tr("أدوات المخزون", "Stock tools"))
+                    }
+                    addProduct()
+                }
+            }
+            if (showTools || (hasMoreCatalog && state.searchQuery.isBlank())) ListHeader(title = {
                 Column(
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    Text(
+                    if (!shortScreen) Text(
                         text = lang.tr("إدارة المخزون والمنتجات", "Inventory & Products"),
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                         color = MaterialTheme.colorScheme.onSurface
@@ -257,24 +283,83 @@ fun ProductsCatalogScreen(
                     }
                 }
             }) {
-                if (canEditProducts && (if (isDemo) onSaveProduct != null else onCreateLive != null)) {
-                    StitchPrimaryButton(
-                        onClick = ::create,
+                if (!shortScreen) addProduct()
+            }
+
+            val tools: @Composable () -> Unit = {
+                // Secondary Utility: Warehouses, Transfer & Expiry Preview
+                StitchTonalButton(
+                    onClick = { isStockTransferPreviewOpen = true },
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 44.dp)
+                        .testTag("open_stock_transfer_preview_button")
+                ) {
+                    Icon(Icons.Default.Inventory2, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = lang.tr("المستودعات والجرد والصلاحية", "Warehouses, Counts & Expiry"),
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                }
+
+                // Inward Goods / Purchases Banner (Strictly guarded for Supplier Managers)
+                if (state.currentSession.canManageSuppliers()) {
+                    val pendingReceiptBillsCount = remember(state.purchaseBills) {
+                        state.purchaseBills.count(PurchasesFilter.AWAITING_RECEIPT::matches)
+                    }
+                    Surface(
+                        onClick = onOpenPurchases,
                         shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
                         modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .testTag("add_product_button")
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 48.dp)
+                            .testTag("open_purchases_banner")
                     ) {
-                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = lang.tr("إضافة صنف", "Add Product"),
-                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
-                        )
+                        Box(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                            ListHeader(title = {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Inventory2,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Column {
+                                        Text(
+                                            text = lang.tr("فواتير المشتريات والتوريد", "Purchases & Inward Goods"),
+                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Text(
+                                            text = lang.tr("سجل فواتير الموردين ومتابعة استلام البضائع", "Supplier bills & goods receipt"),
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }) {
+                                if (state.hasCompletePurchaseHistory && pendingReceiptBillsCount > 0) {
+                                    StitchBadge(
+                                        text = lang.tr(
+                                            "${WesternFormatters.formatInt(pendingReceiptBillsCount)} بانتظار الاستلام",
+                                            "$pendingReceiptBillsCount awaiting receipt"
+                                        ),
+                                        tone = StitchBadgeTone.WARNING
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
 
+            if (shortScreen && toolsOpen) tools()
             // Integrated Search Field
             TraderField(
                 value = state.searchQuery,
@@ -431,76 +516,7 @@ fun ProductsCatalogScreen(
                 }
             }
 
-            // Secondary Utility: Warehouses, Transfer & Expiry Preview
-            StitchTonalButton(
-                onClick = { isStockTransferPreviewOpen = true },
-                shape = RoundedCornerShape(10.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 44.dp)
-                    .testTag("open_stock_transfer_preview_button")
-            ) {
-                Icon(Icons.Default.Inventory2, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = lang.tr("المستودعات والجرد والصلاحية", "Warehouses, Counts & Expiry"),
-                    style = MaterialTheme.typography.labelLarge
-                )
-            }
-
-            // Inward Goods / Purchases Banner (Strictly guarded for Supplier Managers)
-            if (state.currentSession.canManageSuppliers()) {
-                val pendingReceiptBillsCount = remember(state.purchaseBills) {
-                    state.purchaseBills.count(PurchasesFilter.AWAITING_RECEIPT::matches)
-                }
-                Surface(
-                    onClick = onOpenPurchases,
-                    shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .defaultMinSize(minHeight = 48.dp)
-                        .testTag("open_purchases_banner")
-                ) {
-                    Box(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
-                        ListHeader(title = {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Inventory2,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Column {
-                                    Text(
-                                        text = lang.tr("فواتير المشتريات والتوريد", "Purchases & Inward Goods"),
-                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
-                                    Text(
-                                        text = lang.tr("سجل فواتير الموردين ومتابعة استلام البضائع", "Supplier bills & goods receipt"),
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
-                        }) {
-                            if (state.hasCompletePurchaseHistory && pendingReceiptBillsCount > 0) {
-                                StitchBadge(
-                                    text = lang.tr(
-                                        "${WesternFormatters.formatInt(pendingReceiptBillsCount)} بانتظار الاستلام",
-                                        "$pendingReceiptBillsCount awaiting receipt"
-                                    ),
-                                    tone = StitchBadgeTone.WARNING
-                                )
-                            }
-                        }
-                    }
-                }
-            }
+            if (!shortScreen) tools()
 
             if (hasMoreCatalog && state.searchQuery.isBlank()) {
                 Surface(
@@ -535,10 +551,12 @@ fun ProductsCatalogScreen(
             }
         }
 
-        item {
+        // A partial catalog needs an explicit count. On short screens the stock filter
+        // already shows the full count, so give that space to the first result or retry.
+        if (!shortScreen || (hasMoreCatalog && state.searchQuery.isBlank())) item {
             // Section Title & Items Count
             ListHeader(title = {
-                Text(
+                if (!shortScreen) Text(
                     text = lang.tr("قائمة الأصناف المعروضة", "Catalog Products"),
                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -603,7 +621,7 @@ fun ProductsCatalogScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(24.dp),
+                        .padding(if (shortScreen) 4.dp else 24.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Column(

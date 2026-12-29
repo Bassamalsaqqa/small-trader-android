@@ -266,6 +266,7 @@ private fun ReceiptAmount(label: String, value: String, key: Boolean, total: Boo
     } else AmountLine(label, value, tag)
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ReceiptPaper(doc: ReviewedReceipt, lang: AppLanguage, widthMm: Int) {
     val currency = WesternFormatters.formatReceiptCurrencyTag(doc.amounts.txCurrency, lang)
@@ -289,9 +290,13 @@ private fun ReceiptPaper(doc: ReviewedReceipt, lang: AppLanguage, widthMm: Int) 
             Text(lang.tr("المبلغ ($currency)", "Amount ($currency)"), style = MaterialTheme.typography.labelLarge)
             doc.lines.forEachIndexed { index, row ->
                 Text("${index + 1}. ${row.productName}", fontWeight = FontWeight.SemiBold)
-                val price = WesternFormatters.formatReceiptMoneyBidi(row.unitPrice, doc.amounts.txCurrency, lang).replace(' ', '\u00a0')
-                val amount = WesternFormatters.formatReceiptMoneyBidi(row.lineTotal, doc.amounts.txCurrency, lang).replace(' ', '\u00a0')
-                Text("\u2066${WesternFormatters.formatQuantity(row.quantity)}\u2069${row.unitSuffix} × $price = $amount")
+                val price = WesternFormatters.formatReceiptMoneyBidi(row.unitPrice, doc.amounts.txCurrency, lang)
+                val amount = WesternFormatters.formatReceiptMoneyBidi(row.lineTotal, doc.amounts.txCurrency, lang)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("\u2066${WesternFormatters.formatQuantity(row.quantity)}\u2069${row.unitSuffix}")
+                    Text("× $price")
+                    Text("= $amount")
+                }
             }
             if (doc.lines.isNotEmpty()) HorizontalDivider()
             doc.footer.lineSequence().filter { it.isNotBlank() }.forEach { line ->
