@@ -42,6 +42,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
@@ -235,7 +236,12 @@ fun NewSaleScreen(
                         colors = ButtonDefaults.buttonColors(containerColor = TraderTheme.palette.phoneAction,
                             contentColor = TraderTheme.palette.onPhoneAction),
                         contentPadding = PaddingValues(4.dp), shape = RoundedCornerShape(10.dp)) {
-                        Text(lang.tr("مراجعة السلة", "Review Basket"), fontWeight = FontWeight.Bold)
+                        val caption = lang.tr("مراجعة السلة", "Review Basket")
+                        Text(
+                            if (LocalDensity.current.fontScale > 1.5f) lang.tr("مراجعة", "Review") else caption,
+                            Modifier.semantics { contentDescription = caption },
+                            fontWeight = FontWeight.Bold
+                        )
                     }
                     IconButton(onClick = onOpenSaleOptions,
                         modifier = Modifier.size(48.dp).testTag("open_sale_options_button")) {
@@ -510,7 +516,12 @@ private fun PosSearchAndCategoryHeader(
             TraderField(
                 value = state.searchQuery,
                 onValueChange = onSearchQueryChange,
-                label = { Text(lang.tr("اسم الصنف أو الباركود", "Product or barcode")) },
+                label = { Text(lang.tr("اسم الصنف أو الباركود", "Product or barcode"), Modifier.testTag("sale_search_label")) },
+                placeholder = {
+                    Text(lang.tr("بحث", "Search"), Modifier.testTag("sale_search_hint"),
+                        style = MaterialTheme.typography.bodySmall, maxLines = 1)
+                },
+                textStyle = if (shortWindow) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyLarge,
                 leadingIcon = { Icon(Icons.Default.Search, null, Modifier.size(20.dp)) },
                 trailingIcon = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -858,10 +869,22 @@ private fun ProductSaleCatalogRow(
         val unitPrice = if (selectedLine != null && pendingAmount == null) {
             StitchBidiUtils.formatHumanMoney2dp(selectedLine.unitPriceExact, currencyCode, lang)
         } else null
+        val priceBelowName = compact && !isSelected && !isOutOfStock
+        val price: @Composable () -> Unit = {
+            Text(
+                text = StitchBidiUtils.formatHumanMoney2dp(product.priceExact, currencyCode, lang),
+                modifier = Modifier.testTag("catalog_price_${product.id}"),
+                style = MaterialTheme.typography.titleMedium.copy(textDirection = TextDirection.Ltr),
+                fontWeight = FontWeight.Bold,
+                color = if (isOutOfStock) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface
+            )
+        }
         val selectedUnit: @Composable () -> Unit = {
             if (unitPrice != null) Text(
-                lang.tr("سعر الوحدة $unitPrice", "Unit price $unitPrice"),
-                Modifier.testTag("product_unit_price_${product.id}"),
+                if (compact) unitPrice else lang.tr("سعر الوحدة $unitPrice", "Unit price $unitPrice"),
+                Modifier.testTag("product_unit_price_${product.id}").semantics {
+                    contentDescription = lang.tr("سعر الوحدة $unitPrice", "Unit price $unitPrice")
+                },
                 style = MaterialTheme.typography.bodySmall, color = TraderTheme.palette.onSelection
             )
         }
@@ -870,7 +893,8 @@ private fun ProductSaleCatalogRow(
                 text = product.name(lang),
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
-                modifier = Modifier.testTag("catalog_name_${product.id}"),
+                modifier = Modifier.testTag("catalog_name_${product.id}")
+                    .then(if (compact) Modifier.horizontalScroll(rememberScrollState()) else Modifier),
                 color = if (isOutOfStock) {
                     MaterialTheme.colorScheme.onSurfaceVariant
                 } else {
@@ -897,6 +921,7 @@ private fun ProductSaleCatalogRow(
                 ) {
                     if (!wideName) {
                         productName()
+                        if (priceBelowName) price()
                         selectedUnit()
                     }
 
@@ -994,20 +1019,7 @@ private fun ProductSaleCatalogRow(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text(
-                            text = StitchBidiUtils.formatHumanMoney2dp(product.priceExact, currencyCode, lang),
-                            style = MaterialTheme.typography.titleMedium.copy(
-                                textDirection = TextDirection.Ltr
-                            ),
-                            fontWeight = FontWeight.Bold,
-                            color = if (isOutOfStock) {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            } else {
-                                MaterialTheme.colorScheme.onSurface
-                            },
-                            maxLines = 1,
-                            softWrap = false
-                        )
+                        if (!priceBelowName) price()
 
                         if (isOutOfStock) {
                             StitchBadge(
@@ -1137,6 +1149,7 @@ private fun TraderUiState.linePreview(item: BasketItem, unitSuffix: String): Str
  * - Primary button 'مراجعة السلة' invokes onProceedToPayment (navigates to Invoice Review).
  */
 @Composable
+@OptIn(ExperimentalLayoutApi::class)
 private fun BasketStickyBottomSheet(
     state: TraderUiState,
     isExpanded: Boolean,
@@ -1205,7 +1218,7 @@ private fun BasketStickyBottomSheet(
                             modifier = Modifier.testTag("basket_subtotal_text")
                         )
 
-                        Text(
+                        if (LocalDensity.current.fontScale <= 1.5f) Text(
                             text = lang.tr("مراجعة السلة", "Review Basket"),
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
@@ -1298,6 +1311,7 @@ private fun BasketStickyBottomSheet(
                                 "محتويات السلة ($summary)",
                                 "Basket Items ($summary)"
                             ),
+                            modifier = Modifier.weight(1f),
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onSurface
@@ -1337,7 +1351,7 @@ private fun BasketStickyBottomSheet(
                     LazyColumn(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(max = minOf(240.dp, (LocalConfiguration.current.screenHeightDp * 0.25f).dp)),
+                            .heightIn(max = 240.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         items(state.basket, key = { "basket_${it.lineId}" }) { item ->
@@ -1350,27 +1364,26 @@ private fun BasketStickyBottomSheet(
                             val tagKey = if ((productLineCounts[item.product.id] ?: 0) == 1) item.product.id else item.lineId
                             val unitLabel = item.product.unit(lang).trim()
                             val unitSuffix = if (unitLabel.isNotEmpty()) " $unitLabel" else ""
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 4.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                            val stacked = LocalConfiguration.current.screenWidthDp < 360 || LocalDensity.current.fontScale > 1.15f
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                                maxItemsInEachRow = if (stacked) 1 else 2,
+                                horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Column(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .padding(end = 8.dp),
+                                    modifier = if (stacked) Modifier.fillMaxWidth() else Modifier.weight(1f).padding(end = 8.dp),
                                     verticalArrangement = Arrangement.spacedBy(2.dp)
                                 ) {
                                     Text(
                                         text = item.product.name(lang),
+                                        modifier = Modifier.testTag("basket_name_$tagKey"),
                                         style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.SemiBold,
                                         color = MaterialTheme.colorScheme.onSurface
                                     )
                                     Text(
                                         text = state.linePreview(item, unitSuffix),
+                                        modifier = Modifier.testTag("basket_price_$tagKey"),
                                         style = MaterialTheme.typography.bodySmall.copy(
                                             textDirection = TextDirection.Ltr
                                         ),

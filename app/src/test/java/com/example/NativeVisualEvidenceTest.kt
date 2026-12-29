@@ -9,10 +9,13 @@ import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertHeightIsAtLeast
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasAnyDescendant
+import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToKey
+import androidx.compose.ui.test.performScrollToIndex
 
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsDisplayed
@@ -1233,6 +1236,96 @@ class NativeVisualEvidenceTest {
             }
             checkControl("dec_product_$id").performClick()
             checkControl("add_product_$id")
+        }
+    }
+
+    @Test @Config(sdk = [35], qualifiers = "w320dp-h470dp-port-mdpi")
+    fun phoneShellDoubleText() = checkLargeSaleShell(320, listOf(96, 240, 270))
+
+    @Test @Config(sdk = [35], qualifiers = "w640dp-h320dp-land-mdpi")
+    fun landscapeShellDoubleText() = checkLargeSaleShell(640, listOf(96))
+
+    private fun checkLargeSaleShell(width: Int, insets: List<Int>) {
+        val model = TraderViewModel(OfflineDemoTraderRepository())
+        val bottom = androidx.compose.runtime.mutableStateOf(0.dp)
+        composeTestRule.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 2f)) {
+                androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.padding(bottom = bottom.value)) {
+                    SmallTraderApp(traderViewModel = model)
+                }
+            }
+        }
+        composeTestRule.runOnIdle { model.navigateTo(TraderScreen.NEW_SALE) }
+        val product = model.uiState.value.products.first { it.id == "p_olive_oil" }
+        val search = composeTestRule.onNodeWithTag("product_search_input")
+        val list = composeTestRule.onNodeWithTag("product_catalog_list")
+        fun fullyVisible(tag: String, scroll: Boolean = false): SemanticsNodeInteraction {
+            val node = composeTestRule.onNodeWithTag(tag, useUnmergedTree = true)
+            if (scroll) {
+                // Scroll the outer drawer first. A nested list cannot uncover its own clipped viewport.
+                val scrollers = composeTestRule.onAllNodes(
+                    hasScrollAction() and hasAnyDescendant(hasTestTag(tag)), useUnmergedTree = true
+                )
+                repeat(scrollers.fetchSemanticsNodes().size) { index ->
+                    val viewport = scrollers[index]
+                    val offset = node.getUnclippedBoundsInRoot().top - viewport.getBoundsInRoot().top
+                    if (node.getBoundsInRoot() != node.getUnclippedBoundsInRoot()) {
+                        viewport.performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, offset.value) }
+                    }
+                }
+            }
+            node.assertIsDisplayed()
+            assertEquals(tag, node.getUnclippedBoundsInRoot(), node.getBoundsInRoot())
+            return node
+        }
+        for (lang in AppLanguage.entries) for (inset in insets) {
+            fun capture(stage: String) {
+                if (System.getenv("TRADER_VISUAL_OUTPUT_DIR") != null) {
+                    captureViewToPng("pos-${lang.code}-${width}dp-200-${inset}-$stage.png")
+                }
+            }
+            composeTestRule.runOnIdle {
+                model.setLanguage(lang)
+                model.clearSearchQuery()
+            }
+            search.performScrollTo().performClick().assertIsFocused()
+            composeTestRule.runOnIdle { bottom.value = inset.dp }
+            checkControl("sale_scan_barcode_button")
+            fullyVisible("sale_search_hint")
+            checkControl("add_product_p_olive_oil")
+            capture("empty")
+            val query = product.barcode
+            search.performTextInput(query)
+            composeTestRule.waitUntil(5000) { model.uiState.value.filteredProducts.singleOrNull()?.id == product.id }
+            fullyVisible("catalog_price_p_olive_oil", scroll = true).assertTextContains("38.00", substring = true)
+            list.performScrollToIndex(0)
+            checkControl("add_product_p_olive_oil").performClick()
+            checkControl("inc_product_p_olive_oil").performClick()
+            checkControl("dec_product_p_olive_oil").performClick()
+            fullyVisible("qty_product_p_olive_oil").assertTextContains("1")
+            checkControl("sale_scan_barcode_button")
+            checkControl("review_invoice_button")
+            search.assertIsFocused()
+            capture("selected")
+            fullyVisible("product_unit_price_p_olive_oil", scroll = true).assertTextContains("38.00", substring = true)
+            capture("price")
+            list.performScrollToIndex(0)
+            composeTestRule.runOnIdle { bottom.value = 0.dp }
+            search.assertIsFocused()
+            fullyVisible("basket_subtotal_text").assertTextContains("38.00", substring = true)
+            capture("restored")
+            checkControl("toggle_basket_drawer_button").performClick()
+            fullyVisible("basket_name_p_olive_oil", scroll = true).assertTextContains(product.name(lang))
+            capture("name")
+            fullyVisible("basket_price_p_olive_oil", scroll = true).assertTextContains("38.00", substring = true)
+            capture("details")
+            fullyVisible("basket_subtotal_text", scroll = true).assertTextContains("38.00", substring = true)
+            fullyVisible("toggle_basket_drawer_button", scroll = true).performClick()
+            checkControl("review_invoice_button")
+            assertEquals(query, model.uiState.value.searchQuery)
+            assertEquals(product.id, model.uiState.value.basket.single().product.id)
+            checkControl("dec_product_p_olive_oil").performClick()
+            checkControl("add_product_p_olive_oil")
         }
     }
 

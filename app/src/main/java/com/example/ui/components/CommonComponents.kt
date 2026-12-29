@@ -249,8 +249,10 @@ fun SmallTraderTopBar(
                                     else -> "Small Trader"
                                 }
                             ),
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                            maxLines = 2,
+                            style = if (state.currentScreen == TraderScreen.NEW_SALE)
+                                MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                            else MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            maxLines = if (state.currentScreen == TraderScreen.NEW_SALE) 1 else 2,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
