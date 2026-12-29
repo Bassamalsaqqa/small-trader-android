@@ -81,10 +81,33 @@ class PairedAssistantTest {
         val before = checkNotNull(first.card)
         assertEquals("172.00", before.obj("terms").str("total"))
         val lines = before.obj("terms").rows("lines")
-        assertEquals(3, lines.size)
-        first.revise(before, lines.first().obj("offer").pick("choice_ref") + ("kind" to "choose"))
+        val products = handoff.obj("products")
+        val paper = lines.single { it.obj("product").str("id") == products.str("ST-301") }
+        val offer = paper.obj("offer")
+        assertEquals(handoff.str("source"), offer.obj("source").str("source_invoice_id"))
+        first.revise(before, offer.pick("choice_ref") + ("kind" to "choose"))
         val review = checkNotNull(first.card)
         val terms = review.obj("terms")
+        val revised = terms.rows("lines")
+        val expected = mapOf("ST-301" to ("4" to "24.00"), "ST-302" to ("3" to "12.00"), "ST-303" to ("2" to "18.00"))
+        assertEquals(expected.size, lines.size)
+        assertEquals(expected.size, revised.size)
+        for ((sku, values) in expected) {
+            val (quantity, price) = values
+            val product = products.str(sku)
+            val initial = lines.single { it.obj("product").str("id") == product }
+            val edited = revised.single { it.obj("product").str("id") == product }
+            assertEquals(quantity, initial.str("quantity"))
+            assertEquals(if (sku == "ST-301") "25.00" else price, initial.str("unit_price"))
+            assertEquals(initial.str("line_ref"), edited.str("line_ref"))
+            assertEquals(initial.obj("unit"), edited.obj("unit"))
+            assertEquals(quantity, edited.str("quantity"))
+            assertEquals(price, edited.str("unit_price"))
+            if (sku == "ST-301") {
+                assertEquals("selected_prior", edited.obj("basis").str("kind"))
+                assertEquals(offer.obj("source"), edited.obj("basis").obj("source"))
+            }
+        }
         assertEquals("168.00", terms.str("total"))
         assertEquals("100.00", terms.str("cash_received"))
         assertEquals("68.00", terms.str("due"))

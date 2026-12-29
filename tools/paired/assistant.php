@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-use App\Models\{Company, CompanyMobileSetting, CustomerPayment, MobileEventReceipt, SalesInvoice, StockMovement, User};
+use App\Models\{Company, CompanyMobileSetting, CustomerPayment, MobileEventReceipt, Product, SalesInvoice, StockMovement, User};
 use App\Services\Accounting\{AccountingReconciliationService, Phase7ReconciliationService};
 use App\Services\Inventory\InventoryReconciliationService;
 use App\Services\Money\MoneyReconciliationService;
@@ -49,7 +49,8 @@ if ($argv[1] === 'seed') {
 
             return ['company' => $this->company->public_id, 'actor' => $this->owner->public_id,
                 'email' => $this->owner->email, 'password' => $password, 'instruction' => self::SALE_EN,
-                'prior' => $this->priorInvoice->id];
+                'prior' => $this->priorInvoice->id, 'source' => $this->priorInvoice->public_id,
+                'products' => collect($this->products)->pluck('public_id', 'sku')->all()];
         }
     };
     $ordinary = json_decode(file_get_contents($dir.'/handoff.json'), true, flags: JSON_THROW_ON_ERROR);
@@ -80,6 +81,27 @@ if ($invoice->status !== SalesInvoice::STATUS_POSTED || $payment->is_reversed ||
     $allocation->sales_invoice_id !== $invoice->id || !BigDecimal::of($allocation->allocated_amount)->isEqualTo('100') ||
     StockMovement::where('company_id', $company->id)->where('movement_type', StockMovement::TYPE_SALE)->count() !== 4) {
     throw new RuntimeException('Original settlement proof mismatch.');
+}
+$expected = ['ST-301' => ['4', '24.00'], 'ST-302' => ['3', '12.00'], 'ST-303' => ['2', '18.00']];
+$lines = $invoice->lines;
+if ($lines->count() !== count($expected)) {
+    throw new RuntimeException('Expected exactly three posted sale lines.');
+}
+foreach ($expected as $sku => [$quantity, $price]) {
+    $product = Product::where('company_id', $company->id)->where('sku', $sku)->sole();
+    $line = $lines->sole('product_id', $product->id);
+    $movement = StockMovement::where('company_id', $company->id)->whereKey($line->stock_movement_id)->sole();
+    if ($product->public_id !== $data['products'][$sku] || $line->product_sku !== $sku ||
+        (int) $line->company_id !== (int) $company->id ||
+        !BigDecimal::of($line->quantity)->isEqualTo($quantity) ||
+        !BigDecimal::of($line->quantity_base)->isEqualTo($quantity) ||
+        !BigDecimal::of($line->unit_price)->isEqualTo($price) ||
+        !BigDecimal::of($line->line_total)->isEqualTo(BigDecimal::of($price)->multipliedBy($quantity)) ||
+        $movement->movement_type !== StockMovement::TYPE_SALE || $movement->source_type !== 'sales_invoice' ||
+        (int) $movement->source_id !== (int) $invoice->id || (int) $movement->product_id !== (int) $product->id ||
+        !BigDecimal::of($movement->quantity_delta_base)->isEqualTo('-'.$quantity)) {
+        throw new RuntimeException("Incorrect posted sale or stock movement for {$sku}.");
+    }
 }
 foreach ([AccountingReconciliationService::class, SalesReconciliationService::class, MoneyReconciliationService::class,
     Phase7ReconciliationService::class, PayablesReconciliationService::class] as $service) {
