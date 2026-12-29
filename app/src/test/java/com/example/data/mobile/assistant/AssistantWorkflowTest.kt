@@ -19,11 +19,18 @@ internal fun Json.formForTest(): MoneyForm {
         terms.obj("counterparty").str("label"), terms.rows("allocations").singleOrNull()?.str("label").orEmpty())
 }
 
+internal fun shortExamples() = StrictJsonParser.parseObject(
+    checkNotNull(AssistantWorkflowTest::class.java.getResourceAsStream("/assistant/cash-short-v1.json"))
+        .bufferedReader().use { it.readText() }
+)
+
 class AssistantWorkflowTest {
     private val base = StrictJsonParser.parseObject(contractFile("v1/examples/sale.json")).obj("enabled")
     private val company = base.obj("company").str("id")
     private val actor = base.obj("actor").str("id")
     private val calls = mutableListOf<String>()
+    private var refusePreparation = false
+    private var shortRow: Json? = null
     private var saved: Json? = null
     private var index = 0
     private var headers = emptyMap<String, String>()
@@ -62,7 +69,13 @@ class AssistantWorkflowTest {
                         Json(reply.properties + input.properties.filterKeys { it in reply.properties })
                     }
                     "revise" -> workExample("revise").also { revisions += input }
-                    "prepare" -> workExample("prepare", index)
+                    "prepare" -> if (refusePreparation) {
+                        return TransportResponse(422, mapOf("Content-Type" to "application/json", "Cache-Control" to "no-store"),
+                            """{"protocol_version":1,"kind":"exception","code":"CANNOT_PREPARE"}""")
+                    } else shortRow?.let {
+                        assertEquals(it.obj("request").str("text"), input.str("text"))
+                        it.obj("response")
+                    } ?: workExample("prepare", index)
                     else -> workExample(verb)
                 }
             }
@@ -92,6 +105,89 @@ class AssistantWorkflowTest {
             assertThrows(IllegalStateException::class.java) { session.confirm(old) }
         }
         return session
+    }
+
+    @Test fun shortStatementsUseOnlyPrepareAndBindResolvedNamesBeforeAnyApproval() {
+        val fixture = shortExamples()
+        headers = mapOf("X-Assistant-Shop-Date" to fixture.str("shop_date"))
+        for (row in fixture.rows("prepare")) {
+            shortRow = row
+            val session = session()
+            session.open()
+            val before = calls.size
+            val statement = checkNotNull(ShortCashStatement.parse(row.obj("request").str("text")))
+            session.prepareShort(statement)
+            assertEquals(listOf("workflows/prepare"), calls.drop(before))
+            assertEquals(row.obj("response"), session.card)
+            assertEquals(row.obj("response").formForTest(), session.form)
+            assertEquals(statement.text, session.prompt)
+            assertNull(saved)
+            assertTrue(commands.isEmpty())
+        }
+    }
+
+    @Test fun ambiguousAccountOrCategoryCannotFallBackToAnotherWorkflow() {
+        refusePreparation = true
+        for (row in shortExamples().rows("prepare")) {
+            val session = session()
+            session.open()
+            val before = calls.size
+            val statement = checkNotNull(ShortCashStatement.parse(row.obj("request").str("text")))
+            val failure = assertThrows(AssistantFailure::class.java) { session.prepareShort(statement) }
+            assertEquals("CANNOT_PREPARE", failure.code)
+            assertEquals(listOf("workflows/prepare"), calls.drop(before))
+            assertNull(session.card)
+            assertNull(saved)
+        }
+    }
+
+    @Test fun shortAmountsStayEditableWithinTheNamedFormLimit() {
+        for (amount in listOf("999999999999.99", "1000000000000.00")) {
+            val accepted = amount == "999999999999.99"
+            val form = MoneyForm(MoneyAction.Transfer, amount, "Cash", "Bank")
+            assertEquals(accepted, form.instruction(false) != null)
+            assertEquals(accepted, ShortCashStatement.parse("Move $amount from cash to bank") != null)
+        }
+    }
+
+    @Test fun shortStatementsRejectExtraInstructionsAndMalformedAmounts() {
+        for (text in shortExamples().strings("rejected_text") + listOf(
+            "Paid 0 for delivery from cash", "Move 020 from cash to bank",
+            "Paid 1.2.3 for delivery from cash", "Paid 5 for delivery from cash\n",
+            "Paid 50 from the till", "Move 2 from bank to cash", "Paid 5 for delivery from cash yesterday"
+        )) assertNull(text, ShortCashStatement.parse(text))
+    }
+
+    @Test fun shortReviewNeedsGrantExactDateAmountActionDirectionCurrencyAndDescription() {
+        val row = shortExamples().rows("prepare").first()
+        shortRow = row
+        val statement = checkNotNull(ShortCashStatement.parse(row.obj("request").str("text")))
+        val staff = session(merchant = false)
+        staff.open()
+        assertThrows(IllegalStateException::class.java) { staff.prepareShort(statement) }
+        assertFalse("workflows/prepare" in calls)
+        val session = session()
+        session.open()
+        for (day in listOf(null, "2026-12-28")) {
+            headers = day?.let { mapOf("X-Assistant-Shop-Date" to it) }.orEmpty()
+            assertThrows(AssistantFailure::class.java) { session.prepareShort(statement) }
+        }
+        headers = mapOf("X-Assistant-Shop-Date" to "2026-12-29")
+        for ((field, value) in listOf("amount" to "201.00", "currency" to "USD", "direction" to "out",
+            "description" to "External transfer")) {
+            change = { _, card ->
+                val terms = Json(card.obj("terms").properties + (field to StrictJsonString(value)))
+                val commitment = Json(mapOf("action" to card.require("action"), "terms" to terms))
+                Json(card.properties + ("terms" to terms) +
+                    ("review_digest" to StrictJsonString(CanonicalJsonSerializer.computeDigest(commitment).value)))
+            }
+            assertThrows(IllegalArgumentException::class.java) { session.prepareShort(statement) }
+            assertNull(session.card)
+        }
+        change = { _, _ -> shortExamples().rows("prepare").last().obj("response") }
+        assertThrows(IllegalArgumentException::class.java) { session.prepareShort(statement) }
+        assertNull(session.card)
+        assertNull(saved)
     }
 
     @Test fun examplesAreClosedAndConfirmationDigestsMatchForAllFourActions() {

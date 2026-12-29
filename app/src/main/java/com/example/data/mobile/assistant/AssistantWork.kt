@@ -5,7 +5,7 @@ import com.example.data.mobile.contract.StrictJsonNull
 import com.example.data.mobile.contract.StrictJsonString
 
 
-/** A server grant is also the operator's explicit mode. Free-form turns never select this path. */
+/** Both explicit forms and complete short statements require the corresponding server grant. */
 internal enum class MoneyAction(val key: String, val direction: String) {
     Receive("customer.receipt", "in"),
     Pay("vendor.payment", "out"),
@@ -49,6 +49,8 @@ internal fun Json.verifyWork(expected: MoneyAction) {
     }
 }
 
+internal const val CASH_INTEGER_DIGITS = 12
+
 private val namePattern = Regex("""(?=.*[\p{L}\p{N}])[^"\p{C}<>]{1,120}""")
 
 internal data class MoneyForm(
@@ -66,7 +68,7 @@ internal data class MoneyForm(
         }
         val source = quoted(account) ?: return null
         val target = quoted(party) ?: return null
-        if (amount.substringBefore('.').length > 12 || !AssistantSchema.Money(StrictJsonString(amount)) || amount.toBigDecimal().signum() <= 0) return null
+        if (amount.substringBefore('.').length > CASH_INTEGER_DIGITS || !AssistantSchema.Money(StrictJsonString(amount)) || amount.toBigDecimal().signum() <= 0) return null
         if (!action.allocates && invoice.isNotBlank()) return null
         val allocation = if (invoice.isBlank()) {
             if (arabic) "على الحساب" else "unallocated"

@@ -20,7 +20,7 @@ internal enum class Endpoint(val path: String, val request: Rule, val response: 
 internal class AssistantFailure(val code: String, val scopedDenial: Boolean = false) : Exception()
 internal enum class DocumentStatus { Posted, Reversed }
 
-internal class Reply(val card: Json, val started: Long, val observed: Long, val documentStatus: DocumentStatus? = null)
+internal class Reply(val card: Json, val started: Long, val observed: Long, val documentStatus: DocumentStatus? = null, val shopDate: String? = null)
 internal fun uuid() = UUID.randomUUID().toString()
 internal fun Json.parent() = pick("operation_ref", "review_ref", "revision")
 internal fun Json.event() = pick("operation_ref", "request_key", "client_event_id", "payload_digest")
@@ -149,10 +149,8 @@ internal class AssistantClient(
             return matches.singleOrNull()?.value
         }
         // Today's forms must match the company's calendar. Historical receipts keep their original date.
-        if (card.workflow && card.str("kind") == "work_review") {
-            val today = optionalHeader("X-Assistant-Shop-Date")
-            if (today != null && today != card.obj("terms").str("date")) throw AssistantFailure("STALE_REVIEW")
-        }
+        val today = if (card.workflow && card.str("kind") == "work_review") optionalHeader("X-Assistant-Shop-Date") else null
+        if (today != null && today != card.obj("terms").str("date")) throw AssistantFailure("STALE_REVIEW")
         val status = if (card["kind"]?.asString() in setOf("receipt", "work_receipt")) {
             when (optionalHeader("X-Assistant-Document-Status")) {
                 null -> null
@@ -161,7 +159,7 @@ internal class AssistantClient(
                 else -> throw IllegalArgumentException("Invalid document status")
             }
         } else null
-        return Reply(card, start, end, status)
+        return Reply(card, start, end, status, today)
     }
 }
 

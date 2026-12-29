@@ -34,6 +34,9 @@ internal fun AssistantScreen(
     val terms = card?.get("terms")?.asObject()
     var hint by remember { mutableStateOf(party) }
     var message by remember { mutableStateOf(party?.question(lang).orEmpty()) }
+    LaunchedEffect(card) {
+        if (kind == "work_review" && state.prompt != null) message = ""
+    }
     val sent = state.prompt
     val enabled = !state.busy
     val editing = remember(card) { mutableStateOf<String?>(null) }
@@ -85,7 +88,7 @@ internal fun AssistantScreen(
                             else -> tr("تعذّر التحقق. تأكد من الاتصال.", "Couldn’t verify the result. Check your connection.")
                         }, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = MaterialTheme.colorScheme.error)
                     }
-                    if (!sent.isNullOrBlank() && card != null && kind in setOf("answer", "review", "choice", "insight")) {
+                    if (!sent.isNullOrBlank() && card != null && kind in setOf("answer", "review", "choice", "insight", "work_review")) {
                         Surface(color = MaterialTheme.colorScheme.primaryContainer, shape = MaterialTheme.shapes.large) {
                             Text(sent, Modifier.padding(12.dp))
                         }
@@ -156,12 +159,16 @@ internal fun AssistantScreen(
                                     hint = null
                                     message = tr("اعرض تقرير ", "Show a report for ")
                                 }) { Text(tr("اسأل عن تقرير", "Ask about a report")) }
+                                val statement = remember(message) { ShortCashStatement.parse(message) }
+                                val allowed = if (statement != null) statement.action in state.workflows
+                                    else canAsk || state.actions.isNotEmpty()
                                 fun send() {
-                                    if (message.isBlank() || !enabled) return
+                                    if (message.isBlank() || !enabled || !allowed) return
                                     val input = message.trim()
                                     val expected = hint?.id
                                     run {
-                                        if (canAsk && expected == null) ask(input)
+                                        if (statement != null) prepareShort(statement)
+                                        else if (canAsk && expected == null) ask(input)
                                         else turn(mapOf("kind" to "text", "text" to input), expected)
                                     }
                                 }
@@ -169,7 +176,12 @@ internal fun AssistantScreen(
                                     enabled = enabled, label = { Text(tr("اكتب طلبك", "Your request")) },
                                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                                     keyboardActions = KeyboardActions(onSend = { send() }))
-                                Button(onClick = { send() }, enabled = enabled && message.isNotBlank()) { Text(tr("إرسال", "Send")) }
+                                if (!allowed && message.isNotBlank()) {
+                                    Text(tr("استخدم إحدى الحركات المتاحة أدناه.", "Use an available transaction below."))
+                                }
+                                Button(onClick = { send() }, enabled = enabled && allowed && message.isNotBlank()) {
+                                    Text(if (statement != null) tr("تحضير للمراجعة", "Prepare for review") else tr("إرسال", "Send"))
+                                }
                             }
                         }
                         kind == "answer" && card != null -> {

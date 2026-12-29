@@ -32,6 +32,32 @@ class AssistantComposeTest {
     @Test @Config(qualifiers = "w320dp-h640dp")
     fun narrowLargeArabic() = review(AppLanguage.AR, 2f)
 
+    @Test fun shortTransferShowsBothNamesAndRequiresAnotherTap() =
+        shortReview(AppLanguage.EN, 1, "From account · Cash - ILS", "To account · Main Bank", "Approve internal transfer")
+
+    @Test fun shortDeliveryShowsDrawerAndCategoryInArabic() =
+        shortReview(AppLanguage.AR, 2, "من حساب · الصندوق - ILS", "فئة المصروف · خدمات التوصيل والشحن", "اعتماد المصروف")
+
+    private fun shortReview(lang: AppLanguage, index: Int, source: String, target: String, approval: String) {
+        val row = shortExamples().rows("prepare")[index]
+        val review = row.obj("response")
+        val state = androidx.compose.runtime.mutableStateOf(Workspace(workflows = listOf(review.moneyAction())))
+        var commands = 0
+        compose.setContent {
+            SmallTraderTheme(darkTheme = false, isRtl = lang.isRtl) {
+                AssistantScreen(lang, "Shop", "Operator", state.value, { commands++ }, close = {})
+            }
+        }
+        compose.onNode(hasSetTextAction()).performTextInput(row.obj("request").str("text"))
+        compose.onNodeWithText(lang.tr("تحضير للمراجعة", "Prepare for review")).performScrollTo().performClick()
+        assertEquals(1, commands)
+        compose.runOnIdle { state.value = Workspace(card = review, form = review.formForTest()) }
+        compose.onNodeWithText(source).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText(target).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText(approval, substring = true).assertIsEnabled()
+        assertEquals(1, commands)
+    }
+
     @Test fun cashWorkflowModesRequireExplicitReviewAndEditingRemovesApproval() {
         val review = workExample("prepare")
         val state = androidx.compose.runtime.mutableStateOf(Workspace(workflows = listOf(MoneyAction.Receive)))

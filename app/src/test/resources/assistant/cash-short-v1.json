@@ -1,0 +1,209 @@
+{
+  "shop_date": "2026-12-29",
+  "time": "2026-12-29T08:02:00Z",
+  "prepare": [
+    {
+      "request": {
+        "protocol_version": 1,
+        "workflow_version": 1,
+        "request_key": "a1fee531-5923-4c54-8ef4-000000009001",
+        "text": "حط ٢٠٠ من الصندوق بالبنك"
+      },
+      "response": {
+        "protocol_version": 1,
+        "workflow_version": 1,
+        "kind": "work_review",
+        "state": "awaiting_confirmation",
+        "action": "account.transfer",
+        "terms": {
+          "direction": "transfer",
+          "amount": "200.00",
+          "currency": "ILS",
+          "date": "2026-12-29",
+          "account": {
+            "id": "01JSZX6QRP3T8X14AA00000010",
+            "label": "الصندوق - ILS"
+          },
+          "counterparty": {
+            "id": "01JSZX6QRP3T8X14AA00000003",
+            "label": "البنك الرئيسي"
+          },
+          "description": "تحويل داخلي",
+          "allocations": [],
+          "unallocated": null
+        },
+        "company": {
+          "id": "01JSZX6QRP3T8X14AA00000001",
+          "label": "مكتبة الساحة"
+        },
+        "actor": {
+          "id": "01JSZX6QRP3T8X14AA00000002",
+          "label": "موظف التجربة"
+        },
+        "operation_ref": "a1fee531-5923-4c54-8ef4-000000009002",
+        "review_ref": "a1fee531-5923-4c54-8ef4-000000009003",
+        "revision": 1,
+        "expires_at": "2026-12-29T08:05:00Z",
+        "action_ref": "D1nTKIJXZrZrG0C1DnPpTQOzHQ3o3-8j72yN9Je6BQc",
+        "review_digest": "sha256:948fa592c503d68e7771e120071582b7aa2359f0ec594cc0b61ea940d157ffa0"
+      }
+    },
+    {
+      "request": {
+        "protocol_version": 1,
+        "workflow_version": 1,
+        "request_key": "a1fee531-5923-4c54-8ef4-000000009101",
+        "text": "Move 200.00 ILS from the cash drawer into the bank today"
+      },
+      "response": {
+        "protocol_version": 1,
+        "workflow_version": 1,
+        "kind": "work_review",
+        "state": "awaiting_confirmation",
+        "action": "account.transfer",
+        "terms": {
+          "direction": "transfer",
+          "amount": "200.00",
+          "currency": "ILS",
+          "date": "2026-12-29",
+          "account": {
+            "id": "01JSZX6QRP3T8X14AA00000010",
+            "label": "Cash - ILS"
+          },
+          "counterparty": {
+            "id": "01JSZX6QRP3T8X14AA00000003",
+            "label": "Main Bank"
+          },
+          "description": "Internal transfer",
+          "allocations": [],
+          "unallocated": null
+        },
+        "company": {
+          "id": "01JSZX6QRP3T8X14AA00000001",
+          "label": "مكتبة الساحة"
+        },
+        "actor": {
+          "id": "01JSZX6QRP3T8X14AA00000002",
+          "label": "موظف التجربة"
+        },
+        "operation_ref": "a1fee531-5923-4c54-8ef4-000000009102",
+        "review_ref": "a1fee531-5923-4c54-8ef4-000000009103",
+        "revision": 1,
+        "expires_at": "2026-12-29T08:05:00Z",
+        "action_ref": "D1nTKIJXZrZrG0C1DnPpTQOzHQ3o3-8j72yN9Je6BQc",
+        "review_digest": "sha256:f9c4ae4c88c8c09d699193bb8d861543ec0e665ed2a74993408f7826dd700f96"
+      }
+    },
+    {
+      "request": {
+        "protocol_version": 1,
+        "workflow_version": 1,
+        "request_key": "a1fee531-5923-4c54-8ef4-000000009201",
+        "text": "دفعت ٣٠ توصيل من الدرج"
+      },
+      "response": {
+        "protocol_version": 1,
+        "workflow_version": 1,
+        "kind": "work_review",
+        "state": "awaiting_confirmation",
+        "action": "expense.cash",
+        "terms": {
+          "direction": "out",
+          "amount": "30.00",
+          "currency": "ILS",
+          "date": "2026-12-29",
+          "account": {
+            "id": "01JSZX6QRP3T8X14AA00000010",
+            "label": "الصندوق - ILS"
+          },
+          "counterparty": {
+            "id": "01JSZX6QRP3T8X14AA00000002",
+            "label": "خدمات التوصيل والشحن"
+          },
+          "description": "خدمات التوصيل والشحن",
+          "allocations": [],
+          "unallocated": null
+        },
+        "company": {
+          "id": "01JSZX6QRP3T8X14AA00000001",
+          "label": "مكتبة الساحة"
+        },
+        "actor": {
+          "id": "01JSZX6QRP3T8X14AA00000002",
+          "label": "موظف التجربة"
+        },
+        "operation_ref": "a1fee531-5923-4c54-8ef4-000000009202",
+        "review_ref": "a1fee531-5923-4c54-8ef4-000000009203",
+        "revision": 1,
+        "expires_at": "2026-12-29T08:05:00Z",
+        "action_ref": "D1nTKIJXZrZrG0C1DnPpTQOzHQ3o3-8j72yN9Je6BQc",
+        "review_digest": "sha256:d6c56d7d765c16f1ba1d1d9ffcd6a5ea6809b9e1d596c950e0442efd83ccb7ed"
+      }
+    },
+    {
+      "request": {
+        "protocol_version": 1,
+        "workflow_version": 1,
+        "request_key": "a1fee531-5923-4c54-8ef4-000000009301",
+        "text": "I paid 30 for delivery from the till"
+      },
+      "response": {
+        "protocol_version": 1,
+        "workflow_version": 1,
+        "kind": "work_review",
+        "state": "awaiting_confirmation",
+        "action": "expense.cash",
+        "terms": {
+          "direction": "out",
+          "amount": "30.00",
+          "currency": "ILS",
+          "date": "2026-12-29",
+          "account": {
+            "id": "01JSZX6QRP3T8X14AA00000010",
+            "label": "Cash - ILS"
+          },
+          "counterparty": {
+            "id": "01JSZX6QRP3T8X14AA00000002",
+            "label": "Delivery & Shipping"
+          },
+          "description": "Delivery & Shipping",
+          "allocations": [],
+          "unallocated": null
+        },
+        "company": {
+          "id": "01JSZX6QRP3T8X14AA00000001",
+          "label": "مكتبة الساحة"
+        },
+        "actor": {
+          "id": "01JSZX6QRP3T8X14AA00000002",
+          "label": "موظف التجربة"
+        },
+        "operation_ref": "a1fee531-5923-4c54-8ef4-000000009302",
+        "review_ref": "a1fee531-5923-4c54-8ef4-000000009303",
+        "revision": 1,
+        "expires_at": "2026-12-29T08:05:00Z",
+        "action_ref": "D1nTKIJXZrZrG0C1DnPpTQOzHQ3o3-8j72yN9Je6BQc",
+        "review_digest": "sha256:bddeb45ea4b3a23e6214c5403002ada6b92801091430b5cbfe03c54e9cceb7ea"
+      }
+    }
+  ],
+  "rejected_text": [
+    "ما دفعت ٣٠ توصيل من الدرج",
+    "حط ٢٠٠ من الصندوق بالبنك مع عمولة",
+    "دفعت ٣٠ توصيل من البنك",
+    "حط ٢٠٠ دولار من الصندوق بالبنك",
+    "دفعت ٣٠٫٠٠١ توصيل من الدرج",
+    "Put 200 from cash into the bank and send it",
+    "Move 200 from cash to an external bank",
+    "Move 200 USD from cash to the bank",
+    "Do not move 200 from cash to the bank"
+  ],
+  "server_refusal": [
+    "another eligible cash drawer (same or different currency with omitted currency)",
+    "two eligible banks",
+    "two eligible delivery categories",
+    "a category whose localized name is unrelated",
+    "stale shop date or changed account",
+    "unable to see the bank account type"
+  ]
+}

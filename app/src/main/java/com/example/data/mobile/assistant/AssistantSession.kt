@@ -121,6 +121,15 @@ internal class AssistantSession(
         }
     }
 
+    fun prepareShort(statement: ShortCashStatement) {
+        check(canDiscoverWork && statement.action in workflows && card == null && revision == null)
+        check(pending == null && store.read() == null)
+        val reply = api.work(Workflow.Prepare, mapOf("request_key" to uuid(), "text" to statement.text))
+        if (reply.shopDate == null) throw AssistantFailure("STALE_REVIEW")
+        acceptWork(reply, statement.resolvedForm(reply.card), null)
+        prompt = statement.text
+    }
+
     fun prepareWork(input: MoneyForm, arabic: Boolean, parent: Json? = null) {
         check(canDiscoverWork && card === parent && revision == null)
         val prior = pending
