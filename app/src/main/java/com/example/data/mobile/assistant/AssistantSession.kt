@@ -52,19 +52,24 @@ internal class AssistantSession(
         val reply = try {
             api.post(Endpoint.Capabilities, mapOf("card_versions" to listOf(1)))
         } catch (e: AssistantFailure) {
-            if (!profilesEnabled || e.code != "STOPPED") throw e
-            paused = true
+            if (!profilesEnabled || (e.code != "STOPPED" && !e.scopedDenial)) throw e
+            paused = e.code == "STOPPED"
             null
         }
         if (profilesEnabled) {
             val result = api.profile(Profile.Capabilities).card
             val choices = result.rows("consent")
             require(choices.distinctBy { it.str("purpose") }.size == choices.size)
-            if (paused) require(result.strings("actions").all { it in setOf("consent", "forget") })
+            if (reply == null) {
+                val grants = result.strings("actions")
+                require(grants.all { it in setOf("consent", "forget", "ask", "media/review", "media/accept") })
+                if (paused) require(grants.all { it == "consent" || it == "forget" })
+                paused = "ask" !in grants
+            }
             for ((purpose, expected) in acknowledged) {
                 val current = choices.singleOrNull { it.str("purpose") == purpose }
                 // A stopped account omits withdrawn purposes. Omission grants no capability.
-                if (current == null && !expected.require("allowed").asBoolean()) continue
+                if (current == null && (paused || !expected.require("allowed").asBoolean())) continue
                 require(current != null && current["allowed"] == expected["allowed"] &&
                     current["revision"] == expected["revision"])
             }
@@ -139,6 +144,7 @@ internal class AssistantSession(
         check(card == null)
         val reply = api.profile(Profile.Ask, mapOf("text" to text))
         if (reply.card.str("kind") != "insight") {
+            require(actions.isNotEmpty())
             accept(reply, null)
             prompt = text
             return

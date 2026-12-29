@@ -17,7 +17,7 @@ internal enum class Endpoint(val path: String, val request: Rule, val response: 
     Media("media/prepare", AssistantSchema.PrepareMediaRequest, AssistantSchema.MediaPermit)
 }
 
-internal class AssistantFailure(val code: String) : Exception()
+internal class AssistantFailure(val code: String, val scopedDenial: Boolean = false) : Exception()
 internal class Reply(val card: Json, val started: Long, val observed: Long)
 internal fun uuid() = UUID.randomUUID().toString()
 internal fun Json.parent() = pick("operation_ref", "review_ref", "revision")
@@ -80,15 +80,22 @@ internal class AssistantClient(
 
     private fun decode(response: TransportResponse, schema: Rule): Reply {
         token() // discard a completion from a different workspace
+        fun header(name: String) = response.headers.entries.single { it.key.equals(name, true) }.value
+        fun verifiedBody(): Json {
+            require(header("Cache-Control").split(',').any { it.trim().equals("no-store", true) })
+            require(header("Content-Type").substringBefore(';').trim().equals("application/json", true))
+            require(response.body.toByteArray().size <= 1048576)
+            return StrictJsonParser.parseObject(response.body)
+        }
         when (response.statusCode) {
             401 -> { denied(); throw AssistantFailure("DENIED") }
-            403 -> throw AssistantFailure("DENIED")
+            403 -> {
+                // Only a verified closed denial may lead to separate profile discovery.
+                val valid = try { AssistantSchema.Error403(verifiedBody()) } catch (_: Exception) { false }
+                throw AssistantFailure("DENIED", scopedDenial = valid)
+            }
         }
-        fun header(name: String) = response.headers.entries.single { it.key.equals(name, true) }.value
-        require(header("Cache-Control").split(',').any { it.trim().equals("no-store", true) })
-        require(header("Content-Type").substringBefore(';').trim().equals("application/json", true))
-        require(response.body.toByteArray().size <= 1048576)
-        val card = StrictJsonParser.parseObject(response.body)
+        val card = verifiedBody()
         if (response.statusCode != 200) {
             val rule = when (response.statusCode) {
                 409 -> AssistantSchema.Error409

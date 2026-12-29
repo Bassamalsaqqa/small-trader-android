@@ -82,7 +82,8 @@ class AssistantHttpTest {
         session.media("audio/mp4", byteArrayOf(1, 2))
         val transcript = checkNotNull(session.card)
         assertThrows(IllegalArgumentException::class.java) { session.acceptTranscript(transcript, transcript.str("text")) }
-        for (bad in listOf("text\u202e", "سعر\u2066")) {
+        for (bad in listOf("text\u202e", "سعر\u2066", transcript.str("text").replace(" ", "  "),
+            transcript.str("text") + "\u200f")) {
             assertThrows(IllegalArgumentException::class.java) { session.acceptTranscript(transcript, bad) }
             assertFalse(session.stale)
         }

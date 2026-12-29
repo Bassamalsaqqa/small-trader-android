@@ -4,7 +4,9 @@ import com.example.data.mobile.contract.StrictJsonString
 
 internal fun validTranscript(card: Json, input: String): Boolean {
     val text = input.trim()
-    if (card.require("uncertain").asBoolean() && text == card.str("text").trim()) return false
+    fun spoken(value: String) = value.filterNot { it.isWhitespace() || it.category == CharCategory.FORMAT }
+    if (spoken(text).isEmpty()) return false
+    if (card.require("uncertain").asBoolean() && spoken(text) == spoken(card.str("text"))) return false
     return transcriptText(StrictJsonString(text))
 }
 

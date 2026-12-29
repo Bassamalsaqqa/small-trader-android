@@ -18,6 +18,7 @@ class AssistantProfileTest {
     private val company = sale.obj("enabled").obj("company").str("id")
     private val actor = sale.obj("enabled").obj("actor").str("id")
     private var paused = false
+    private var denial: TransportResponse? = null
     private val calls = mutableListOf<String>()
     private var modify: (String, Json) -> Json = { _, json -> json }
     private val transport = object : ReadClientTransport {
@@ -26,6 +27,7 @@ class AssistantProfileTest {
             val path = request.path.removePrefix("/api/mobile/assistant/v1/companies/$company/")
             val input = StrictJsonParser.parseObject(checkNotNull(request.body))
             calls += path
+            if (path == "capabilities") denial?.let { return it }
             if (paused && path == "capabilities") throw AssistantFailure("STOPPED")
             val output = if (path == "capabilities") sale.obj("enabled") else {
                 val verb = path.removePrefix("profiles/")
@@ -38,7 +40,7 @@ class AssistantProfileTest {
             }
             return TransportResponse(200, mapOf("Content-Type" to "application/json", "Cache-Control" to "no-store",
                 "X-Assistant-Started-At" to "2026-12-29T08:02:00Z", "X-Assistant-Time" to "2026-12-29T08:02:01Z"),
-                com.example.data.mobile.contract.CanonicalJsonSerializer.serialize(output.plain()))
+                com.example.data.mobile.contract.CanonicalJsonSerializer.serialize(output))
         }
     }
     private val machine = AssistantSession(
@@ -48,6 +50,32 @@ class AssistantProfileTest {
             override fun replace(expected: Json?, next: Json?) = error("No financial dispatch allowed")
         }, "ILS", true, mediaQualified = true, profilesEnabled = true, elapsed = { 0L }
     )
+
+    @Test fun independentProfileAccessRequiresVerifiedDenialAndNeverFollows401() {
+        val denied = TransportResponse(403, mapOf("Content-Type" to "application/json", "Cache-Control" to "no-store"),
+            com.example.data.mobile.contract.CanonicalJsonSerializer.serialize(sale.obj("denied").plain()))
+        for (bad in listOf(denied.copy(statusCode = 401), denied.copy(body = "{}"), denied.copy(headers = emptyMap()))) {
+            denial = bad
+            assertThrows(AssistantFailure::class.java) { machine.open() }
+            assertNull(machine.profiles)
+            assertFalse(calls.contains("profiles/capabilities"))
+        }
+        denial = denied
+        modify = { verb, card ->
+            if (verb == "capabilities") Json(card.properties + ("actions" to StrictJsonArray(
+                listOf("ask", "consent", "forget").map(::StrictJsonString))))
+            else sale.obj("prior")
+        }
+        machine.open()
+        assertTrue(machine.actions.isEmpty())
+        assertTrue(machine.profiles!!.allows(Profile.Ask))
+        assertThrows(IllegalArgumentException::class.java) { machine.ask("Sales today") }
+        assertNull(machine.card)
+        modify = { _, card -> Json(card.properties + ("as_of" to StrictJsonString("2026-12-29T08:01:00Z"))) }
+        machine.ask("Sales today")
+        assertEquals("insight", machine.card!!.str("kind"))
+        assertEquals("168.00", machine.card!!.rows("rows").last().str("value"))
+    }
 
     @Test fun allAccountExamplesAreClosedAndVersioned() {
         val fixtures = StrictJsonParser.parseObject(contractFile("profiles/v1/examples.json"))
