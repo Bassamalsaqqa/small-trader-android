@@ -125,8 +125,11 @@ fun ReceiptScreen(
                 }
                 if (!expanded) {
                     doc.lines.take(3).forEach {
-                        Text("${it.productName} (${WesternFormatters.formatQuantity(it.quantity)}×)",
-                            style = MaterialTheme.typography.bodyMedium)
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(it.productName, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                            Text("\u2066× ${WesternFormatters.formatQuantity(it.quantity)}\u2069",
+                                style = MaterialTheme.typography.bodyMedium)
+                        }
                     }
                     if (doc.lines.size > 3) Text(lang.tr("و\u2066${doc.lines.size - 3}\u2069 أصناف أخرى", "And ${doc.lines.size - 3} more items"))
                 }
@@ -286,8 +289,8 @@ private fun ReceiptPaper(doc: ReviewedReceipt, lang: AppLanguage, widthMm: Int) 
             Text(lang.tr("المبلغ ($currency)", "Amount ($currency)"), style = MaterialTheme.typography.labelLarge)
             doc.lines.forEachIndexed { index, row ->
                 Text("${index + 1}. ${row.productName}", fontWeight = FontWeight.SemiBold)
-                val price = WesternFormatters.formatReceiptMoneyBidi(row.unitPrice, doc.amounts.txCurrency, lang)
-                val amount = WesternFormatters.formatReceiptMoneyBidi(row.lineTotal, doc.amounts.txCurrency, lang)
+                val price = WesternFormatters.formatReceiptMoneyBidi(row.unitPrice, doc.amounts.txCurrency, lang).replace(' ', '\u00a0')
+                val amount = WesternFormatters.formatReceiptMoneyBidi(row.lineTotal, doc.amounts.txCurrency, lang).replace(' ', '\u00a0')
                 Text("\u2066${WesternFormatters.formatQuantity(row.quantity)}\u2069${row.unitSuffix} × $price = $amount")
             }
             if (doc.lines.isNotEmpty()) HorizontalDivider()

@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import com.example.ui.components.filterScrollHints
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
@@ -337,7 +338,7 @@ private fun PosCatalogResultsBody(
             lang = lang,
             searchQuery = state.searchQuery,
             onRetrySearch = onSearchQueryChange,
-            modifier = modifier
+            modifier = modifier.verticalScroll(rememberScrollState())
         )
     } else if (state.searchQuery.isBlank() && state.products.isEmpty() && catalogStatus != ReadStatus.READY) {
         Box(
@@ -521,8 +522,9 @@ private fun PosSearchAndCategoryHeader(
                     Text(lang.tr("بحث", "Search"), Modifier.testTag("sale_search_hint"),
                         style = MaterialTheme.typography.bodySmall, maxLines = 1)
                 },
-                textStyle = if (shortWindow) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyLarge,
-                leadingIcon = { Icon(Icons.Default.Search, null, Modifier.size(20.dp)) },
+                textStyle = (if (shortWindow) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyLarge)
+                    .copy(textDirection = if (hasActiveQuery && state.searchQuery.all { it.isDigit() }) TextDirection.Ltr else TextDirection.Content),
+                leadingIcon = if (hasActiveQuery) null else ({ Icon(Icons.Default.Search, null, Modifier.size(20.dp)) }),
                 trailingIcon = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         if (isSearching) CircularProgressIndicator(
@@ -579,8 +581,10 @@ private fun PosSearchAndCategoryHeader(
             )
 
             // Category Filter Pills & Custom Item Trigger (ST-06 horizontal scroll)
+            val categoriesScroll = androidx.compose.foundation.lazy.rememberLazyListState()
             LazyRow(
-                modifier = Modifier.fillMaxWidth(),
+                state = categoriesScroll,
+                modifier = Modifier.fillMaxWidth().filterScrollHints(categoriesScroll),
                 contentPadding = PaddingValues(0.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically

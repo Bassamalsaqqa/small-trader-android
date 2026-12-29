@@ -520,14 +520,7 @@ fun SupplierDetailScreen(
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     if (state.hasCompletePurchaseHistory) StitchBadge(
-                        text = when (bills.size) {
-                            1 -> lang.tr("فاتورة واحدة", "1 bill")
-                            2 -> lang.tr("فاتورتان", "2 bills")
-                            else -> {
-                                val count = WesternFormatters.formatInt(bills.size)
-                                lang.tr(if (bills.size % 100 in 3..10) "$count فواتير" else "$count فاتورة", "$count bills")
-                            }
-                        },
+                        text = purchaseBillCount(lang, bills.size),
                         tone = StitchBadgeTone.NEUTRAL,
                         shape = RoundedCornerShape(6.dp)
                     )

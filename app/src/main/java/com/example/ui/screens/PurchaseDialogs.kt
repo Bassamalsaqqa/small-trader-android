@@ -1821,7 +1821,7 @@ fun PurchaseBillRow(
 
                 Text(
                     text = bill.date,
-                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily, textDirection = androidx.compose.ui.text.style.TextDirection.Ltr),
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
@@ -1914,7 +1914,7 @@ fun SupplierPaymentRow(
                 )
                 Text(
                     text = payment.date,
-                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily, textDirection = androidx.compose.ui.text.style.TextDirection.Ltr),
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }

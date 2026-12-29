@@ -48,6 +48,10 @@ import com.example.model.TraderScreen
 
 import com.example.ui.screens.CashPaymentScreen
 import com.example.ui.screens.CustomersScreen
+import com.example.data.mobile.merchantread.LiveShiftSummary
+import com.example.data.mobile.merchantread.LiveTreasurySummary
+import com.example.data.mobile.merchantread.TreasuryAccountItem
+import com.example.data.mobile.contract.ServerUlid
 import com.example.data.mobile.merchantread.LiveHomeMetrics
 import com.example.data.mobile.merchantread.HomeBusinessInfo
 import com.example.ui.screens.HomeScreen
@@ -902,6 +906,12 @@ class NativeVisualEvidenceTest {
         )
     }
 
+    @Test @Config(sdk = [35], qualifiers = "en-rUS-w360dp-h780dp-mdpi")
+    fun navEnglishDoubleSize() {
+        verifyNavigationBarBottomScaffold("nav-en-360dp-200", 2f, AppLanguage.EN, false, 360, 780,
+            "nav-en-360dp-200.png")
+    }
+
     @Test
     @Config(sdk = [35], qualifiers = "en-rUS-w393dp-h852dp-xxhdpi")
     fun capture_18_nav_393dp_font1_5_en() {
@@ -1076,6 +1086,15 @@ class NativeVisualEvidenceTest {
                     state.invoices.any { it.invoiceNumber == entry.invoiceNumber }
             }
             composeTestRule.onNode(hasScrollToIndexAction()).performScrollToKey(tx.id)
+            val label = tx.type(lang)
+            val reference = "#INV-${tx.invoiceNumber}"
+            assertTrue(label.contains(reference))
+            composeTestRule.onNode(hasText(label.replace(reference, "\u2066$reference\u2069")),
+                useUnmergedTree = true).assertExists()
+            val date = mutableListOf<TextLayoutResult>()
+            composeTestRule.onNode(hasText(tx.date) and hasAnyAncestor(hasTestTag("customer_tx_${tx.id}")),
+                useUnmergedTree = true).performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(date) }
+            assertEquals(androidx.compose.ui.text.style.ResolvedTextDirection.Ltr, date.single().getParagraphDirection(0))
             val link = composeTestRule.onAllNodesWithTag(tag)[0].performScrollTo()
                 .assertHasClickAction().assertHeightIsAtLeast(48.dp).assertIsDisplayed()
             assertEquals(link.getUnclippedBoundsInRoot(), link.getBoundsInRoot())
@@ -1387,6 +1406,143 @@ class NativeVisualEvidenceTest {
         }
     }
 
+    @Test @Config(sdk = [35], qualifiers = "w320dp-h720dp-port-mdpi")
+    fun directoryFiltersScrollWithResultsAtDoubleText() {
+        val model = TraderViewModel(OfflineDemoTraderRepository())
+        val bottom = androidx.compose.runtime.mutableStateOf(0.dp)
+        val current = androidx.compose.runtime.mutableStateOf(AppLanguage.EN to "catalog")
+        val list = androidx.compose.foundation.lazy.LazyListState()
+        composeTestRule.setContent {
+            val (lang, prefix) = current.value
+            val data = model.uiState.value.copy(language = lang)
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 2f)) {
+                SmallTraderTheme(isRtl = lang.isRtl, darkTheme = false) {
+                    androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.padding(bottom = bottom.value)) {
+                        when (prefix) {
+                            "catalog" -> com.example.ui.screens.ProductsCatalogScreen(data, {}, {}, {},
+                                onSaveProduct = { _, _, _, _, _, _, _, _, _, _, _, _, _ -> }, listState = list)
+                            "expenses" -> com.example.ui.screens.ExpensesScreen(data, {}, listState = list)
+                            else -> com.example.ui.screens.PurchasesScreen(data, {}, {}, listState = list)
+                        }
+                    }
+                }
+            }
+        }
+        // Snap to the actual control offset. Smooth scroll prefetch loops under Robolectric's virtual vsync.
+        fun reveal(tag: String): SemanticsNodeInteraction {
+            val node = composeTestRule.onNodeWithTag(tag)
+            val top = node.getUnclippedBoundsInRoot().top.value.toInt()
+            composeTestRule.runOnIdle {
+                list.requestScrollToItem(0, (list.firstVisibleItemScrollOffset + top - 24).coerceAtLeast(0))
+            }
+            return node.assertIsDisplayed()
+        }
+        for (lang in AppLanguage.entries) {
+            for ((prefix, action) in listOf("catalog" to "add_product_button",
+                "expenses" to "add_expense_button", "purchases" to "new_purchase_button")) {
+                composeTestRule.runOnIdle {
+                    list.requestScrollToItem(0)
+                    bottom.value = 0.dp
+                    current.value = lang to prefix
+                }
+                checkControl(action)
+                val search = "${prefix}_search_input"
+                reveal(search).performClick().assertIsFocused()
+                composeTestRule.runOnIdle { bottom.value = 200.dp }
+                reveal(search).assertIsFocused()
+                val filter = if (prefix == "catalog") "catalog_stock_filter_ALL" else "${prefix}_filter_ALL"
+                reveal(filter)
+                checkControl(filter)
+                if (System.getenv("TRADER_VISUAL_OUTPUT_DIR") != null) {
+                    captureViewToPng("directory-${lang.code}-$prefix-320dp-200.png")
+                }
+                if (prefix == "catalog") {
+                    reveal("open_purchases_banner")
+                    checkControl("open_purchases_banner")
+                }
+            }
+        }
+    }
+
+    @Test @Config(sdk = [35], qualifiers = "w390dp-h844dp-port-mdpi")
+    fun syntheticReportsShowAuthorizedDataAndClearItOnFailureOrRestriction() {
+        val shiftSummary = LiveShiftSummary(
+            shiftDate = "2026-11-19",
+            currency = "USD",
+            currencyMinorUnits = 2,
+            openingFloat = BigDecimal("200.00"),
+            cashSales = BigDecimal("1500.00"),
+            cashCollections = BigDecimal("350.00"),
+            cashDisbursements = BigDecimal("100.00"),
+            operatingExpenses = BigDecimal("50.00"),
+            expectedCash = BigDecimal("1900.00"),
+            salesCount = 14
+        )
+
+        val treasurySummary = LiveTreasurySummary(
+            cashAccounts = listOf(
+                TreasuryAccountItem(
+                    publicId = ServerUlid.parse("01ARZ3NDEKTSV4RRFFQ69G5FC1"),
+                    name = "Main POS Drawer",
+                    accountType = "CASH",
+                    currencyCode = "USD",
+                    baseCurrencyCode = "USD",
+                    balanceBase = BigDecimal("1900.00"),
+                    balanceCurrency = BigDecimal("1900.00"),
+                    currencyBalanceAvailable = true,
+                    isActive = true,
+                    bankName = null
+                )
+            ),
+            bankAccounts = emptyList(),
+            totalCashBase = BigDecimal("1900.00"),
+            totalBankBase = BigDecimal.ZERO
+        )
+
+        val session = TraderUiState().currentSession.copy(isDemoSession = false, permissions = setOf(
+            "reports.financial.view", "customers.view", "money.cash.view", "vendors.view",
+            "purchasing.cost.view", "vendors.statement.view", "sales.invoice.view"
+        ))
+        val home = LiveHomeMetrics(shiftSummary.shiftDate, 14, BigDecimal("1500.00"), BigDecimal("1500.00"),
+            null, BigDecimal("72.00"), BigDecimal("43.10"), emptyList(),
+            HomeBusinessInfo("محل", "Shop", "", "", "", "", "USD", 2))
+        val base = TraderUiState(currentSession = session, liveHomeMetrics = home,
+            liveShiftSummary = shiftSummary, liveTreasurySummary = treasurySummary)
+        val state = androidx.compose.runtime.mutableStateOf(base)
+        composeTestRule.setContent {
+            SmallTraderTheme(isRtl = state.value.language.isRtl) {
+                androidx.compose.material3.Surface(androidx.compose.ui.Modifier.fillMaxSize(),
+                    color = androidx.compose.material3.MaterialTheme.colorScheme.background) {
+                    com.example.ui.screens.FinancialReportsScreen(state.value)
+                }
+            }
+        }
+        for (lang in AppLanguage.entries) {
+            fun frame(stage: String) {
+                if (System.getenv("TRADER_VISUAL_OUTPUT_DIR") != null)
+                    captureViewToPng("reports-${lang.code}-390dp-$stage.png")
+            }
+            val ready = base.copy(language = lang, readStatus = mapOf(
+                TraderScreen.FINANCIAL_REPORTS to com.example.viewmodel.ReadStatus.READY))
+            composeTestRule.runOnIdle { state.value = ready }
+            composeTestRule.onNodeWithTag("reports_today_sales_total").assertIsDisplayed()
+            composeTestRule.onNodeWithTag("reports_customer_receivables").assertIsDisplayed()
+            frame("sales")
+            composeTestRule.onNodeWithTag("financial_reports_screen").performScrollToKey("treasury")
+            composeTestRule.onNode(hasText("Main POS Drawer")).assertIsDisplayed()
+            frame("cash")
+            composeTestRule.runOnIdle { state.value = ready.copy(readStatus = mapOf(
+                TraderScreen.FINANCIAL_REPORTS to com.example.viewmodel.ReadStatus.FAILED)) }
+            composeTestRule.onNode(hasText(lang.tr("أعد المحاولة", "Try again"))).assertIsDisplayed()
+            composeTestRule.onNodeWithTag("reports_today_sales_total").assertDoesNotExist()
+            frame("retry")
+            composeTestRule.runOnIdle { state.value = ready.copy(currentSession = session.copy(permissions = emptySet())) }
+            composeTestRule.onNodeWithTag("financial_reports_screen").assertIsDisplayed()
+            composeTestRule.onNodeWithTag("reports_customer_receivables").assertDoesNotExist()
+            frame("restricted")
+        }
+    }
+
     // Exercise the real shell and navigation policy. The offline demo is a local fixture only.
     private fun captureDestinations() {
         val model = TraderViewModel(OfflineDemoTraderRepository())
@@ -1438,6 +1594,16 @@ class NativeVisualEvidenceTest {
                 }
                 composeTestRule.waitForIdle()
                 composeTestRule.onNodeWithTag(tag).assertIsDisplayed()
+                if (width == 320) when (screen) {
+                    TraderScreen.PRODUCTS_CATALOG -> {
+                        checkControl("catalog_category_ALL")
+                        checkControl("catalog_stock_filter_ALL")
+                        checkControl("open_purchases_banner")
+                    }
+                    TraderScreen.EXPENSES -> checkControl("expenses_filter_ALL")
+                    TraderScreen.PURCHASES -> checkControl("purchases_filter_ALL")
+                    else -> Unit
+                }
                 if (screen == TraderScreen.CUSTOMER_DETAIL) {
                     val badge = lang.tr("ذمة قائمة", "Outstanding Debt")
                     val result = mutableListOf<TextLayoutResult>()
@@ -1457,6 +1623,13 @@ class NativeVisualEvidenceTest {
                 }
                 val name = "shell-${lang.code}-${if (dark) "dark" else "light"}-${width}dp-${screen.name}"
                 if (System.getenv("TRADER_VISUAL_OUTPUT_DIR") != null) captureViewToPng("$name.png")
+                if (screen == TraderScreen.RECEIPT && width == 390) {
+                    val toggle = composeTestRule.onNodeWithTag("toggle_invoice_details_button")
+                    toggle.performScrollTo().performClick()
+                    composeTestRule.onNodeWithTag("thermal_receipt_paper").performScrollTo().assertIsDisplayed()
+                    if (System.getenv("TRADER_VISUAL_OUTPUT_DIR") != null) captureViewToPng("$name-expanded.png")
+                    toggle.performScrollTo().performClick()
+                }
             }
         }
     }

@@ -18,6 +18,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import com.example.ui.components.filterScrollHints
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -30,6 +31,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -93,6 +96,7 @@ import com.example.ui.components.StitchBadge
 import com.example.ui.components.StitchBadgeTone
 import com.example.ui.components.StitchBidiUtils
 import com.example.ui.components.ListControls
+import com.example.ui.components.ListHeader
 import com.example.ui.theme.MonoFontFamily
 import com.example.ui.theme.TraderTheme
 import com.example.viewmodel.TraderUiState
@@ -121,7 +125,8 @@ fun ProductsCatalogScreen(
     onLowStockConsumed: () -> Unit = {},
     onSaveProduct: ((productId: String?, nameAr: String, category: ProductCategory, unitAr: String, barcode: String, priceIls: BigDecimal, costIls: BigDecimal?, minStockThreshold: Int, initialStock: Int, warehouseAr: String, lotBatchCode: String, expiryDate: String?, isWeightedDisplayOnly: Boolean) -> Unit)? = null,
     onRetryRefresh: (() -> Unit)? = null,
-    onCreateLive: (() -> Unit)? = null
+    onCreateLive: (() -> Unit)? = null,
+    listState: LazyListState = rememberLazyListState()
 ) {
     val createDraft = rememberSaveableStateHolder()
     val readStatus = state.readStatusFor(TraderScreen.PRODUCTS_CATALOG)
@@ -186,21 +191,19 @@ fun ProductsCatalogScreen(
     }
     val isDebouncingOrSearching = state.isDebouncingOrSearchingProducts
 
-    Column(
+    LazyColumn(
+        state = listState,
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
-            .testTag("products_catalog_screen")
+            .testTag("products_catalog_screen"),
+        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         ListControls {
             // Title, Live Pulse & Quick Add Action Row
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+            ListHeader(title = {
                 Column(
-                    modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     Text(
@@ -253,7 +256,7 @@ fun ProductsCatalogScreen(
                         }
                     }
                 }
-
+            }) {
                 if (canEditProducts && (if (isDemo) onSaveProduct != null else onCreateLive != null)) {
                     StitchPrimaryButton(
                         onClick = ::create,
@@ -331,119 +334,12 @@ fun ProductsCatalogScreen(
 
             )
 
-            // Secondary Utility: Warehouses, Transfer & Expiry Preview
-            StitchTonalButton(
-                onClick = { isStockTransferPreviewOpen = true },
-                shape = RoundedCornerShape(10.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 44.dp)
-                    .testTag("open_stock_transfer_preview_button")
-            ) {
-                Icon(Icons.Default.Inventory2, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = lang.tr("المستودعات والجرد والصلاحية", "Warehouses, Counts & Expiry"),
-                    style = MaterialTheme.typography.labelLarge,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-
-            // Inward Goods / Purchases Banner (Strictly guarded for Supplier Managers)
-            if (state.currentSession.canManageSuppliers()) {
-                val pendingReceiptBillsCount = remember(state.purchaseBills) {
-                    state.purchaseBills.count(PurchasesFilter.AWAITING_RECEIPT::matches)
-                }
-                Surface(
-                    onClick = onOpenPurchases,
-                    shape = RoundedCornerShape(10.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .defaultMinSize(minHeight = 44.dp)
-                        .testTag("open_purchases_banner")
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Inventory2,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Column {
-                                Text(
-                                    text = lang.tr("فواتير المشتريات والتوريد", "Purchases & Inward Goods"),
-                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                Text(
-                                    text = lang.tr("سجل فواتير الموردين ومتابعة استلام البضائع", "Supplier bills & goods receipt"),
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                        if (state.hasCompletePurchaseHistory && pendingReceiptBillsCount > 0) {
-                            StitchBadge(
-                                text = lang.tr(
-                                    "${WesternFormatters.formatInt(pendingReceiptBillsCount)} بانتظار الاستلام",
-                                    "$pendingReceiptBillsCount awaiting receipt"
-                                ),
-                                tone = StitchBadgeTone.WARNING
-                            )
-                        }
-                    }
-                }
-            }
-
-            if (hasMoreCatalog && state.searchQuery.isBlank()) {
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.3f)),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("catalog_limited_banner")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Info,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.secondary,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Text(
-                            text = lang.tr(
-                                "يتم عرض أول ${WesternFormatters.formatInt(activeProducts.size)} صنفاً مسجلاً فقط — استخدم البحث للوصول المباشر إلى بقية الأصناف على الخادم.",
-                                "Showing the first ${WesternFormatters.formatInt(activeProducts.size)} registered items only — use search to query the full server catalog."
-                            ),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSecondaryContainer
-                        )
-                    }
-                }
-            }
-
             // Category Browsing Filter Chips (hide unmapped categories in production when none can match)
             if (state.currentSession.isDemoSession || visibleCategories.size > 1) {
+                val categoryScroll = androidx.compose.foundation.lazy.rememberLazyListState()
                 LazyRow(
-                    modifier = Modifier.fillMaxWidth(),
+                    state = categoryScroll,
+                    modifier = Modifier.fillMaxWidth().filterScrollHints(categoryScroll),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     items(visibleCategories, key = { it.name }) { cat ->
@@ -459,8 +355,10 @@ fun ProductsCatalogScreen(
 
             // Inventory Availability Filter Chips
             if (!state.isScopeInvalidated) {
+                val stockScroll = androidx.compose.foundation.lazy.rememberLazyListState()
                 LazyRow(
-                    modifier = Modifier.fillMaxWidth(),
+                    state = stockScroll,
+                    modifier = Modifier.fillMaxWidth().filterScrollHints(stockScroll),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     item {
@@ -532,131 +430,224 @@ fun ProductsCatalogScreen(
                     }
                 }
             }
-        }
 
-        // Section Title & Items Count
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = lang.tr("قائمة الأصناف المعروضة", "Catalog Products"),
-                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-            if (!state.isScopeInvalidated) {
-                val categoryTotal = remember(
-                    state.isScopeInvalidated,
-                    state.searchQuery,
-                    stockFilter,
-                    state.products,
-                    effectiveSelectedCategory
+            // Secondary Utility: Warehouses, Transfer & Expiry Preview
+            StitchTonalButton(
+                onClick = { isStockTransferPreviewOpen = true },
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 44.dp)
+                    .testTag("open_stock_transfer_preview_button")
+            ) {
+                Icon(Icons.Default.Inventory2, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = lang.tr("المستودعات والجرد والصلاحية", "Warehouses, Counts & Expiry"),
+                    style = MaterialTheme.typography.labelLarge
+                )
+            }
+
+            // Inward Goods / Purchases Banner (Strictly guarded for Supplier Managers)
+            if (state.currentSession.canManageSuppliers()) {
+                val pendingReceiptBillsCount = remember(state.purchaseBills) {
+                    state.purchaseBills.count(PurchasesFilter.AWAITING_RECEIPT::matches)
+                }
+                Surface(
+                    onClick = onOpenPurchases,
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("open_purchases_banner")
                 ) {
-                    if (state.searchQuery.isBlank() && stockFilter == CatalogStockFilter.ALL) {
-                        state.categoryProductCount(effectiveSelectedCategory)
-                    } else {
-                        0
+                    Box(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                        ListHeader(title = {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Inventory2,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Column {
+                                    Text(
+                                        text = lang.tr("فواتير المشتريات والتوريد", "Purchases & Inward Goods"),
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = lang.tr("سجل فواتير الموردين ومتابعة استلام البضائع", "Supplier bills & goods receipt"),
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }) {
+                            if (state.hasCompletePurchaseHistory && pendingReceiptBillsCount > 0) {
+                                StitchBadge(
+                                    text = lang.tr(
+                                        "${WesternFormatters.formatInt(pendingReceiptBillsCount)} بانتظار الاستلام",
+                                        "$pendingReceiptBillsCount awaiting receipt"
+                                    ),
+                                    tone = StitchBadgeTone.WARNING
+                                )
+                            }
+                        }
                     }
                 }
-                Text(
-                    text = if (state.searchQuery.isBlank() && stockFilter == CatalogStockFilter.ALL) {
-                        val total = categoryTotal
-                        val totalSuffix = if (hasMoreCatalog) "+" else ""
-                        if (total > displayedProducts.size) lang.tr(
-                            "عرض ${WesternFormatters.formatInt(displayedProducts.size)} من أصل ${WesternFormatters.formatInt(total)}$totalSuffix",
-                            "Showing ${WesternFormatters.formatInt(displayedProducts.size)} of ${WesternFormatters.formatInt(total)}$totalSuffix"
-                        ) else lang.tr(
-                            "${WesternFormatters.formatInt(displayedProducts.size)}$totalSuffix صنف",
-                            "${WesternFormatters.formatInt(displayedProducts.size)}$totalSuffix items"
+            }
+
+            if (hasMoreCatalog && state.searchQuery.isBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.3f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("catalog_limited_banner")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Info,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.secondary,
+                            modifier = Modifier.size(16.dp)
                         )
-                    } else lang.tr(
-                        "${WesternFormatters.formatInt(displayedProducts.size)} صنف",
-                        "${WesternFormatters.formatInt(displayedProducts.size)} items"
-                    ),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                        Text(
+                            text = lang.tr(
+                                "يتم عرض أول ${WesternFormatters.formatInt(activeProducts.size)} صنفاً مسجلاً فقط — استخدم البحث للوصول المباشر إلى بقية الأصناف على الخادم.",
+                                "Showing the first ${WesternFormatters.formatInt(activeProducts.size)} registered items only — use search to query the full server catalog."
+                            ),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                    }
+                }
             }
         }
 
-        HorizontalDivider(
-            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
-            modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp)
-        )
+        item {
+            // Section Title & Items Count
+            ListHeader(title = {
+                Text(
+                    text = lang.tr("قائمة الأصناف المعروضة", "Catalog Products"),
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }) {
+                if (!state.isScopeInvalidated) {
+                    val categoryTotal = remember(
+                        state.isScopeInvalidated,
+                        state.searchQuery,
+                        stockFilter,
+                        state.products,
+                        effectiveSelectedCategory
+                    ) {
+                        if (state.searchQuery.isBlank() && stockFilter == CatalogStockFilter.ALL) {
+                            state.categoryProductCount(effectiveSelectedCategory)
+                        } else {
+                            0
+                        }
+                    }
+                    Text(
+                        text = if (state.searchQuery.isBlank() && stockFilter == CatalogStockFilter.ALL) {
+                            val total = categoryTotal
+                            val totalSuffix = if (hasMoreCatalog) "+" else ""
+                            if (total > displayedProducts.size) lang.tr(
+                                "عرض ${WesternFormatters.formatInt(displayedProducts.size)} من أصل ${WesternFormatters.formatInt(total)}$totalSuffix",
+                                "Showing ${WesternFormatters.formatInt(displayedProducts.size)} of ${WesternFormatters.formatInt(total)}$totalSuffix"
+                            ) else lang.tr(
+                                "${WesternFormatters.formatInt(displayedProducts.size)}$totalSuffix صنف",
+                                "${WesternFormatters.formatInt(displayedProducts.size)}$totalSuffix items"
+                            )
+                        } else lang.tr(
+                            "${WesternFormatters.formatInt(displayedProducts.size)} صنف",
+                            "${WesternFormatters.formatInt(displayedProducts.size)} items"
+                        ),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            HorizontalDivider(
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp)
+            )
+        }
 
         // Scannable Product Directory List (Lower area preserved as approved; keeps matching results during debounce)
         val guardState = state.catalogGuardState(hasDisplayedProducts = displayedProducts.isNotEmpty())
         if (guardState != null) {
-            CatalogGuardNotice(
-                guardState = guardState,
-                lang = lang,
-                searchQuery = state.searchQuery,
-                onRetrySearch = onSearchChange,
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-            )
+            item {
+                CatalogGuardNotice(
+                    guardState = guardState,
+                    lang = lang,
+                    searchQuery = state.searchQuery,
+                    onRetrySearch = onSearchChange,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                )
+            }
         } else if (displayedProducts.isEmpty()) {
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState())
-                    .padding(24.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+            item {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(24.dp),
+                    contentAlignment = Alignment.Center
                 ) {
-                    if (state.searchQuery.isBlank() && state.products.isEmpty() && readStatus != ReadStatus.READY) {
-                        CatalogLoadStatus(readStatus, lang, onRetryRefresh)
-                    } else {
-                        Text(
-                            text = lang.tr(
-                                "لا توجد أصناف مطابقة للبحث أو التصنيف المحدد",
-                                "No products match the current search or filter"
-                            ),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        if (state.searchQuery.isNotBlank() ||
-                            effectiveSelectedCategory != ProductCategory.ALL ||
-                            stockFilter != CatalogStockFilter.ALL
-                        ) {
-                            TextButton(
-                                onClick = {
-                                    onSearchChange("")
-                                    onCategorySelect(ProductCategory.ALL)
-                                    stockFilter = CatalogStockFilter.ALL
-                                }
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (state.searchQuery.isBlank() && state.products.isEmpty() && readStatus != ReadStatus.READY) {
+                            CatalogLoadStatus(readStatus, lang, onRetryRefresh)
+                        } else {
+                            Text(
+                                text = lang.tr(
+                                    "لا توجد أصناف مطابقة للبحث أو التصنيف المحدد",
+                                    "No products match the current search or filter"
+                                ),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            if (state.searchQuery.isNotBlank() ||
+                                effectiveSelectedCategory != ProductCategory.ALL ||
+                                stockFilter != CatalogStockFilter.ALL
                             ) {
-                                Text(lang.tr("إعادة ضبط الفلاتر وعرض الكل", "Reset Filters & Show All"))
+                                TextButton(
+                                    onClick = {
+                                        onSearchChange("")
+                                        onCategorySelect(ProductCategory.ALL)
+                                        stockFilter = CatalogStockFilter.ALL
+                                    }
+                                ) {
+                                    Text(lang.tr("إعادة ضبط الفلاتر وعرض الكل", "Reset Filters & Show All"))
+                                }
                             }
                         }
                     }
                 }
             }
         } else {
-            LazyColumn(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth(),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                items(displayedProducts, key = { it.id }) { product ->
-                    CatalogDirectoryRow(
-                        product = product,
-                        lang = lang,
-                        canViewCost = canViewCost,
-                        currency = state.businessInfo.defaultCurrency,
-                        onClick = { onProductClick(product) }
-                    )
-                }
+            items(displayedProducts, key = { it.id }) { product ->
+                CatalogDirectoryRow(
+                    product = product,
+                    lang = lang,
+                    canViewCost = canViewCost,
+                    currency = state.businessInfo.defaultCurrency,
+                    onClick = { onProductClick(product) }
+                )
             }
         }
     }
@@ -2597,7 +2588,7 @@ private fun StockMovementRow(
                 )
                 Text(
                     text = sm.date,
-                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily, textDirection = androidx.compose.ui.text.style.TextDirection.Ltr),
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
@@ -2653,7 +2644,7 @@ private fun LiveStockMovementRow(
                 )
                 Text(
                     text = item.date,
-                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily, textDirection = androidx.compose.ui.text.style.TextDirection.Ltr),
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
@@ -2699,7 +2690,6 @@ internal fun CatalogGuardNotice(
 ) {
     Box(
         modifier = modifier
-            .verticalScroll(rememberScrollState())
             .padding(24.dp),
         contentAlignment = Alignment.Center
     ) {
