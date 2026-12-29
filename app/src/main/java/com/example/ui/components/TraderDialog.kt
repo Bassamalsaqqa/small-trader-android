@@ -58,10 +58,11 @@ internal fun TraderDialog(
                     shape = if (phone) RoundedCornerShape(topStart = InkJade.dialogRadius, topEnd = InkJade.dialogRadius)
                         else MaterialTheme.shapes.large
                 ) {
+                    val available = maxHeight
                     val constrained = maxHeight < 480.dp && density.fontScale > 1.15f
                     Column {
                         if (title != null) Box(Modifier.fillMaxWidth().background(p.overlayTitle)
-                            .heightIn(max = maxHeight * 0.25f).verticalScroll(rememberScrollState())
+                            .heightIn(max = available * 0.25f).verticalScroll(rememberScrollState())
                             .padding(horizontal = 24.dp, vertical = 16.dp).semantics { heading() }) {
                             ProvideTextStyle(MaterialTheme.typography.titleLarge, title)
                         }
@@ -73,7 +74,7 @@ internal fun TraderDialog(
                         }
                         FlowRow(
                             modifier = Modifier.fillMaxWidth().background(p.tray)
-                                .heightIn(max = maxHeight * 0.35f).verticalScroll(rememberScrollState())
+                                .heightIn(max = available * 0.35f).verticalScroll(rememberScrollState())
                                 .padding(horizontal = 16.dp, vertical = if (constrained) 4.dp else 16.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                             verticalArrangement = Arrangement.spacedBy(8.dp)

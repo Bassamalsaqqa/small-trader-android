@@ -281,6 +281,7 @@ fun InvoiceReviewScreen(
                             onChoose = if (state.currentSession.canReadCustomers()) ({ isCustomerPickerOpen = true }) else null
                         )
                     } else CustomerAndAccountImpactCard(
+                        demo = state.currentSession.isDemoSession,
                         selectedCustomer = state.selectedCustomer,
                         projectedBalanceIfCreditExact = state.projectedCustomerBalanceIfCreditExact,
                         wouldCreditExceedLimit = state.wouldCreditExceedCustomerLimit,
@@ -595,6 +596,7 @@ private fun EmptyReviewBasketState(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun CustomerAndAccountImpactCard(
+    demo: Boolean,
     selectedCustomer: Customer?,
     projectedBalanceIfCreditExact: BigDecimal? = null,
     wouldCreditExceedLimit: Boolean,
@@ -693,7 +695,7 @@ private fun CustomerAndAccountImpactCard(
                                 lang.tr("بيع نقدي مباشر", "Direct cash sale")
                             } else {
                                 val balanceText = StitchBidiUtils.formatHumanMoney2dp(selectedCustomer.balanceExact, currency, lang)
-                                val reference = partyReference(selectedCustomer.id, selectedCustomer.code, selectedCustomer.phone, state.currentSession.isDemoSession)
+                                val reference = partyReference(selectedCustomer.id, selectedCustomer.code, selectedCustomer.phone, demo)
                                 "$balanceText • $reference"
                             },
                             style = MaterialTheme.typography.bodySmall,
