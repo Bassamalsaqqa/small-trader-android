@@ -4,6 +4,8 @@
 set -euo pipefail
 
 repo=https://repo.maven.apache.org/maven2/org/robolectric/android-all-instrumented
+mirror=https://maven-central.storage-download.googleapis.com/maven2/org/robolectric/android-all-instrumented
+manifest="$(dirname "$0")/robolectric-4.16.1.sha512"
 cache="$HOME/.m2/repository/org/robolectric/android-all-instrumented"
 download() {
   local result
@@ -12,7 +14,10 @@ download() {
     --location --proto-redir '=https' --max-redirs 4 \
     --max-time 180 --retry 5 --retry-delay 15 --retry-max-time 300 \
     --write-out '%{response_code} bytes=%{size_download} redirects=%{num_redirects}' \
-    --output "$2" "$1")
+    --output "$2" "$1") || {
+      printf '%s HTTP %s\n' "$2" "$result" >&2
+      return 1
+    }
   printf '%s HTTP %s\n' "$2" "$result"
   [[ "$result" == '200 '* ]]
 }
@@ -20,17 +25,17 @@ download() {
 # API 34, 35 and the default target SDK 36, in that order.
 for version in 14-robolectric-10818077-i7 15-robolectric-13954326-i7 16-robolectric-13921718-i7; do
   mkdir -p "$cache/$version"
-  (
-    cd "$cache/$version"
-    for extension in pom jar; do
-      file="android-all-instrumented-$version.$extension"
-      url="$repo/$version/$file"
-      download "$url.sha512" "$file.sha512"
-      digest=$(tr -d '[:space:]' < "$file.sha512")
-      [[ "$digest" =~ ^[[:xdigit:]]{128}$ ]] || { echo "Invalid SHA-512 for $file" >&2; exit 1; }
-      download "$url" "$file.part"
-      printf '%s  %s\n' "$digest" "$file.part" | sha512sum --check --strict
-      mv "$file.part" "$file"
-    done
-  )
+  for extension in pom jar; do
+    file="android-all-instrumented-$version.$extension"
+    path="$version/$file"
+    # Pins were checked against Maven Central and the working local SDKs.
+    digest=$(grep -F "  $path" "$manifest" | cut -d" " -f1)
+    [[ "$digest" =~ ^[[:xdigit:]]{128}$ ]] || { echo "Invalid SHA-512 for $file" >&2; exit 1; }
+    # The alternate Maven Central transport never supplies its own checksum.
+    if ! download "$repo/$path" "$cache/$path.part"; then
+      download "$mirror/$path" "$cache/$path.part"
+    fi
+    printf '%s  %s\n' "$digest" "$cache/$path.part" | sha512sum --check --strict
+    mv "$cache/$path.part" "$cache/$path"
+  done
 done
