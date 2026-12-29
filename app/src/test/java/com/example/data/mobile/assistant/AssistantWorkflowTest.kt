@@ -1,0 +1,206 @@
+package com.example.data.mobile.assistant
+
+import com.example.data.mobile.contract.CanonicalJsonSerializer
+import com.example.data.mobile.contract.StrictJsonParser
+import com.example.data.mobile.contract.StrictJsonNull
+import com.example.data.mobile.contract.StrictJsonArray
+import com.example.data.mobile.contract.StrictJsonString
+import com.example.data.mobile.readclient.*
+import java.io.IOException
+import org.junit.Assert.*
+import org.junit.Test
+
+internal fun workExample(verb: String, index: Int = 0, side: String = "response") =
+    StrictJsonParser.parseObject(contractFile("workflows/v1/examples.json")).rows(verb)[index].obj(side)
+
+internal fun Json.formForTest(): MoneyForm {
+    val terms = obj("terms")
+    return MoneyForm(moneyAction(), terms.str("amount"), terms.obj("account").str("label"),
+        terms.obj("counterparty").str("label"), terms.rows("allocations").singleOrNull()?.str("label").orEmpty())
+}
+
+class AssistantWorkflowTest {
+    private val base = StrictJsonParser.parseObject(contractFile("v1/examples/sale.json")).obj("enabled")
+    private val company = base.obj("company").str("id")
+    private val actor = base.obj("actor").str("id")
+    private val calls = mutableListOf<String>()
+    private var saved: Json? = null
+    private var index = 0
+    private var drop = false
+    private var absent = false
+    private var change: (String, Json) -> Json = { _, card -> card }
+    private val commands = mutableListOf<Json>()
+    private val store = object : Recovery {
+        override fun read() = saved
+        override fun replace(expected: Json?, next: Json?) {
+            check(expected == saved)
+            saved = next
+        }
+    }
+    private val transport = object : ReadClientTransport {
+        override fun execute(request: TransportRequest): TransportResponse {
+            EndpointSecurity.validateMethodAndPath(request.method, request.path)
+            val path = request.path.removePrefix("/api/mobile/assistant/v1/companies/$company/")
+            calls += path
+            val input = StrictJsonParser.parseObject(checkNotNull(request.body))
+            val verb = path.removePrefix("workflows/")
+            val card = if (path == "capabilities") base else {
+                assertEquals("workflows/$verb", path)
+                assertTrue(Workflow.entries.single { it.path == verb }.request(input))
+                when (verb) {
+                    "confirm", "status" -> {
+                        assertEquals(checkNotNull(saved).event(), input.event())
+                        if (verb == "confirm") {
+                            commands += input
+                            if (drop) throw IOException()
+                        }
+                        val reply = if (verb == "status" && absent) workExample("status") else workExample("confirm", index)
+                        Json(reply.properties + input.properties.filterKeys { it in reply.properties })
+                    }
+                    "prepare" -> workExample("prepare", index)
+                    else -> workExample(verb)
+                }
+            }
+            val time = when (verb) {
+                "status" -> "08:02:05"
+                "confirm" -> "08:02:00"
+                else -> "08:01:00"
+            }
+            val clock = "2026-12-29T" + time + "Z"
+            return TransportResponse(200, mapOf("Content-Type" to "application/json", "Cache-Control" to "no-store",
+                "X-Assistant-Started-At" to clock, "X-Assistant-Time" to clock),
+                CanonicalJsonSerializer.serialize(change(path, card)))
+        }
+    }
+
+    private fun session(on: Boolean = true, merchant: Boolean = true) = AssistantSession(
+        AssistantClient(transport, "https://example.invalid", company, actor, { "synthetic" }, {}),
+        store, "ILS", merchant, enabled = on, workflowsEnabled = on, elapsed = { 0L })
+
+    private fun prepare(): AssistantSession {
+        val session = session()
+        session.open()
+        session.prepareWork(workExample("prepare", index).formForTest(), false)
+        if (index == 0) {
+            val old = checkNotNull(session.card)
+            session.prepareWork(workExample("revise").formForTest(), false, old)
+            assertThrows(IllegalStateException::class.java) { session.confirm(old) }
+        }
+        return session
+    }
+
+    @Test fun examplesAreClosedAndConfirmationDigestsMatchForAllFourActions() {
+        val fixtures = StrictJsonParser.parseObject(contractFile("workflows/v1/examples.json"))
+        assertEquals(fixtures.properties.keys, Workflow.entries.map { it.path }.toSet())
+        for (verb in Workflow.entries) for (row in fixtures.rows(verb.path)) {
+            for ((name, rule) in listOf("request" to verb.request, "response" to verb.response)) {
+                val message = row.obj(name)
+                assertTrue(name, rule(message))
+                assertFalse(rule(Json(message.properties + ("extra" to StrictJsonString("bad")))))
+                assertFalse(rule(Json(message.properties - "workflow_version")))
+            }
+        }
+        for (i in 0..3) {
+            val review = if (i == 0) workExample("revise") else workExample("prepare", i)
+            val expected = workExample("confirm", i, "request")
+            val command = confirmation(review, expected.str("request_key"), expected.str("client_event_id"))
+            assertEquals(expected, StrictJsonParser.parseObject(CanonicalJsonSerializer.serialize(command)))
+            review.verifyWork(MoneyAction.entries[i])
+        }
+    }
+
+    @Test fun everyLostReplyReopensOnlyOriginalStatusEvenAfterRollback() {
+        drop = true
+        for (i in 0..3) {
+            index = i
+            val first = prepare()
+            assertEquals(i, commands.size)
+            val review = checkNotNull(first.card)
+            assertThrows(IOException::class.java) { first.confirm(review) }
+            assertNull(saved!!["terms"])
+            assertNull(saved!!["action_ref"])
+            assertTrue(saved!!.workflow)
+            val reopened = session(on = false)
+            calls.clear()
+            reopened.open()
+            reopened.lookup()
+            assertEquals(listOf("workflows/status"), calls)
+            assertEquals(review.obj("terms"), reopened.card!!.obj("terms"))
+            assertEquals(i + 1, commands.size)
+            reopened.done()
+            assertNull(saved)
+        }
+    }
+
+    @Test fun onlyVerifiedAbsenceCanRetryTheIdenticalConfirmation() {
+        val session = prepare()
+        val review = checkNotNull(session.card)
+        drop = true
+        assertThrows(IOException::class.java) { session.confirm(review) }
+        assertThrows(IllegalStateException::class.java) { session.retry(review) }
+        absent = true
+        session.lookup()
+        assertEquals(1, commands.size)
+        drop = false
+        session.retry(checkNotNull(session.retryReview))
+        assertEquals(commands.first(), commands.last())
+        assertEquals(2, commands.size)
+        assertEquals("work_receipt", session.card!!.str("kind"))
+    }
+
+    @Test fun mismatchedBeneficiaryAndOtherActionCannotReachApproval() {
+        val session = session()
+        session.open()
+        val input = workExample("prepare").formForTest()
+        for (invalid in listOf(input.copy(party = "Another customer"), input.copy(account = "Other"),
+            input.copy(amount = "50.01"), input.copy(action = MoneyAction.Pay), input.copy(invoice = "INV-1032"))) {
+            assertThrows(IllegalArgumentException::class.java) { session.prepareWork(invalid, false) }
+            assertNull(session.card)
+        }
+        assertTrue(commands.isEmpty())
+        assertNull(saved)
+    }
+
+    @Test fun changedReceiptAndUnavailableGrantsNeverStartAnotherCommand() {
+        val first = prepare()
+        change = { path, card -> if (path == "workflows/confirm")
+            Json(card.properties + ("terms" to workExample("prepare").obj("terms"))) else card }
+        assertThrows(IllegalArgumentException::class.java) { first.confirm(first.card!!) }
+        val evidence = saved
+        assertNotNull(evidence)
+        val next = session()
+        next.open()
+        assertThrows(IllegalStateException::class.java) { next.prepareWork(workExample("prepare").formForTest(), true) }
+        assertEquals(evidence, saved)
+        assertEquals(1, commands.size)
+    }
+
+    @Test fun invoiceAllocationMustBeExactAndWithinThePriorOutstanding() {
+        val review = workExample("prepare")
+        val terms = review.obj("terms")
+        val form = review.formForTest().copy(invoice = "INV-1032")
+        fun withAllocation(outstanding: String): Json {
+            val line = Json(terms.obj("counterparty").properties + mapOf(
+                "label" to StrictJsonString(form.invoice), "amount" to terms.require("amount"),
+                "outstanding" to StrictJsonString(outstanding)))
+            val allocated = Json(terms.properties + mapOf("allocations" to StrictJsonArray(listOf(line)),
+                "unallocated" to StrictJsonNull))
+            val digest = CanonicalJsonSerializer.computeDigest(mapOf("action" to review.str("action"), "terms" to allocated))
+            return Json(review.properties + mapOf("terms" to allocated, "review_digest" to StrictJsonString(digest.value)))
+        }
+        form.verify(withAllocation("50.00"))
+        assertThrows(IllegalArgumentException::class.java) { form.verify(withAllocation("49.99")) }
+        assertThrows(IllegalArgumentException::class.java) { form.copy(invoice = "OTHER").verify(withAllocation("80.00")) }
+    }
+
+    @Test fun staffCannotPrepareAndArabicInputRequiresExplicitQuotedNames() {
+        val session = session(merchant = false)
+        session.open()
+        val form = MoneyForm(MoneyAction.Receive, "50.00", "الصندوق - ILS", "الندى", "INV-1032")
+        assertEquals("قبضت 50.00 شيكل نقدا من العميل \"الندى\" في \"الصندوق - ILS\" اليوم لفاتورة \"INV-1032\"", form.instruction(true))
+        assertNull(form.copy(party = "A\"B").instruction(false))
+        assertNull(form.copy(amount = "0.00").instruction(true))
+        assertThrows(IllegalStateException::class.java) { session.prepareWork(form, true) }
+        assertEquals(listOf("capabilities"), calls)
+    }
+}

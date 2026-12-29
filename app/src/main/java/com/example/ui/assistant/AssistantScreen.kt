@@ -48,7 +48,7 @@ internal fun AssistantScreen(
         }
     }
     val approval: @Composable () -> Unit = {
-        if (card != null && terms != null && !state.stale) {
+        if (kind == "review" && card != null && terms != null && !state.stale) {
             Surface(color = MaterialTheme.colorScheme.secondaryContainer) {
                 Column(Modifier.fillMaxWidth().padding(12.dp)) {
                     Text(tr("المتبقي على الزبون ", "Customer owes ") + terms.money("due"), style = MaterialTheme.typography.titleMedium)
@@ -87,6 +87,9 @@ internal fun AssistantScreen(
                         }
                     }
                     when {
+                        kind == "work_receipt" && card != null -> MoneyDetails(lang, card)
+                        state.pendingWork != null -> MoneyRecovery(lang, state, run)
+                        kind == "work_review" && card != null -> MoneyReview(lang, card, state, run)
                         state.pending && kind != "receipt" -> {
                             val status = card?.str("state")
                             Text(when (status) {
@@ -122,40 +125,41 @@ internal fun AssistantScreen(
                                 "Assistant paused. You can withdraw consent or clear your context."))
                             ProfileControls(lang, profiles, enabled, run, paused = true)
                         }
-                        card == null && (state.actions.isNotEmpty() || profiles != null) -> {
+                        card == null && (state.actions.isNotEmpty() || profiles != null || state.workflows.isNotEmpty()) -> {
                             Text(tr("شو بدك تعمل؟", "What would you like to do?"), style = MaterialTheme.typography.headlineSmall)
-                            hint?.let {
-                                InputChip(selected = true, onClick = { hint = null; message = "" },
-                                    label = { Text(it.label + tr(" · إزالة", " · Clear")) })
-                            }
-                            if ("record.balance" in state.actions) TextButton(onClick = {
-                                message = hint?.question(lang) ?: tr("كم رصيد ", "What is the balance for ")
-                            }) { Text(tr("استعلام عن رصيد", "Check a balance")) }
-                            if ("sale.cash.partial" in state.actions) TextButton(onClick = {
-                                hint = null
-                                message = tr("بعت ل", "Sell ")
-                            }) { Text(tr("بيع مع قبض جزئي", "Sale with partial payment")) }
-                            if ("media.prepare" in state.actions && profiles != null) MediaControls(lang, enabled, run, profiles)
-                            val canAsk = profiles?.allows(Profile.Ask) == true
-                            if (profiles != null && canAsk && profiles.strings("metrics").isNotEmpty()) TextButton(onClick = {
-                                hint = null
-                                message = tr("اعرض تقرير ", "Show a report for ")
-                            }) { Text(tr("اسأل عن تقرير", "Ask about a report")) }
-                            fun send() {
-                                if (message.isBlank() || !enabled) return
-                                val input = message.trim()
-                                val expected = hint?.id
-                                run {
-                                    if (canAsk && expected == null) ask(input)
-                                    else turn(mapOf("kind" to "text", "text" to input), expected)
+                            MoneyStart(lang, state, run) {
+                                hint?.let {
+                                    InputChip(selected = true, onClick = { hint = null; message = "" },
+                                        label = { Text(it.label + tr(" · إزالة", " · Clear")) })
                                 }
+                                if ("record.balance" in state.actions) TextButton(onClick = {
+                                    message = hint?.question(lang) ?: tr("كم رصيد ", "What is the balance for ")
+                                }) { Text(tr("استعلام عن رصيد", "Check a balance")) }
+                                if ("sale.cash.partial" in state.actions) TextButton(onClick = {
+                                    hint = null
+                                    message = tr("بعت ل", "Sell ")
+                                }) { Text(tr("بيع مع قبض جزئي", "Sale with partial payment")) }
+                                if ("media.prepare" in state.actions && profiles != null) MediaControls(lang, enabled, run, profiles)
+                                val canAsk = profiles?.allows(Profile.Ask) == true
+                                if (profiles != null && canAsk && profiles.strings("metrics").isNotEmpty()) TextButton(onClick = {
+                                    hint = null
+                                    message = tr("اعرض تقرير ", "Show a report for ")
+                                }) { Text(tr("اسأل عن تقرير", "Ask about a report")) }
+                                fun send() {
+                                    if (message.isBlank() || !enabled) return
+                                    val input = message.trim()
+                                    val expected = hint?.id
+                                    run {
+                                        if (canAsk && expected == null) ask(input)
+                                        else turn(mapOf("kind" to "text", "text" to input), expected)
+                                    }
+                                }
+                                TraderField(message, { if (it.length <= 4096) { hint = null; message = it } }, Modifier.fillMaxWidth(),
+                                    enabled = enabled, label = { Text(tr("اكتب طلبك", "Your request")) },
+                                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                                    keyboardActions = KeyboardActions(onSend = { send() }))
+                                Button(onClick = { send() }, enabled = enabled && message.isNotBlank()) { Text(tr("إرسال", "Send")) }
                             }
-                            TraderField(message, { if (it.length <= 4096) { hint = null; message = it } }, Modifier.fillMaxWidth(),
-                                enabled = enabled, label = { Text(tr("اكتب طلبك", "Your request")) },
-                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                                keyboardActions = KeyboardActions(onSend = { send() }))
-                            Button(onClick = { send() }, enabled = enabled && message.isNotBlank()) { Text(tr("إرسال", "Send")) }
-                            if (profiles != null) ProfileControls(lang, profiles, enabled, run)
                         }
                         kind == "answer" && card != null -> {
                             Text(card.money("balance"), style = MaterialTheme.typography.headlineMedium)
@@ -203,7 +207,7 @@ internal fun AssistantScreen(
                             TextButton(onClick = { run { cancel(card) } }, enabled = enabled) { Text(tr("إلغاء", "Cancel")) }
                         }
                     }
-                    if (card != null && (profileCard || kind == "answer" || kind == "receipt" ||
+                    if (card != null && (profileCard || kind == "work_receipt" || kind == "answer" || kind == "receipt" ||
                             (kind == "status" && card.str("state") in listOf("rejected", "cancelled")))) {
                         Button(onClick = { hint = null; message = ""; run { done() } }, enabled = enabled) {
                             Text(if (kind == "transcript") tr("أعد التسجيل أو اكتب طلبك", "Record again or type instead")

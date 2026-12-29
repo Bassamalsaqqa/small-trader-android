@@ -14,6 +14,7 @@ internal class AssistantSession(
     private val mediaQualified: Boolean = false,
     private val profilesEnabled: Boolean = false,
     private val documentsEnabled: Boolean = false,
+    private val workflowsEnabled: Boolean = false,
     private val elapsed: () -> Long = { SystemClock.elapsedRealtime() }
 ) {
     private val acknowledged = mutableMapOf<String, Json>()
@@ -22,6 +23,10 @@ internal class AssistantSession(
     var paused = false
         private set
     var profiles: Json? = null
+        private set
+    var workflows = emptyList<MoneyAction>()
+        private set
+    var form: MoneyForm? = null
         private set
     var actions = emptyList<String>()
         private set
@@ -46,16 +51,19 @@ internal class AssistantSession(
 
     private fun capabilities() {
         profiles = null
+        workflows = emptyList()
         actions = emptyList()
         if (!enabled) return
         paused = false
         val reply = try {
             api.post(Endpoint.Capabilities, mapOf("card_versions" to listOf(1)))
         } catch (e: AssistantFailure) {
-            if (!profilesEnabled || (e.code != "STOPPED" && !e.scopedDenial)) throw e
+            if (!(profilesEnabled && e.code == "STOPPED") &&
+                !(e.scopedDenial && (profilesEnabled || canDiscoverWork))) throw e
             paused = e.code == "STOPPED"
             null
         }
+        val work = if (canDiscoverWork && !paused) workGrants() else emptyList()
         if (profilesEnabled) {
             val result = api.profile(Profile.Capabilities).card
             val choices = result.rows("consent")
@@ -64,7 +72,7 @@ internal class AssistantSession(
                 val grants = result.strings("actions")
                 require(grants.all { it in setOf("consent", "forget", "ask", "media/review", "media/accept") })
                 if (paused) require(grants.all { it == "consent" || it == "forget" })
-                paused = "ask" !in grants
+                paused = "ask" !in grants && work.isEmpty()
             }
             for ((purpose, expected) in acknowledged) {
                 val current = choices.singleOrNull { it.str("purpose") == purpose }
@@ -75,6 +83,7 @@ internal class AssistantSession(
             }
             profiles = result
         }
+        workflows = work
         if (reply == null) return
         actions = reply.card.strings("actions").filter {
             when (it) {
@@ -85,6 +94,60 @@ internal class AssistantSession(
                 else -> true
             }
         }
+    }
+
+    val canDiscoverWork get() = workflowsEnabled && enabled && allowSale && currency == "ILS"
+
+    private fun workGrants(): List<MoneyAction> {
+        check(canDiscoverWork)
+        return try {
+            api.work(Workflow.Capabilities).card.strings("actions").map { MoneyAction.from(it) }
+        } catch (e: AssistantFailure) {
+            if (!e.scopedDenial) throw e
+            emptyList()
+        }
+    }
+
+    fun prepareWork(input: MoneyForm, arabic: Boolean, parent: Json? = null) {
+        check(canDiscoverWork && card === parent)
+        val prior = pending
+        if (prior != null) {
+            check(prior.workflow && parent != null && parent.workflow && parent.str("state") == "known_absent")
+            check(prior.moneyAction() == input.action && store.read() == prior)
+            workflows = workGrants()
+        } else {
+            check(store.read() == null)
+            if (parent != null) check(parent.str("kind") == "work_review" && parent.moneyAction() == input.action)
+        }
+        check(input.action in workflows)
+        val text = requireNotNull(input.instruction(arabic))
+        val payload = mapOf("request_key" to uuid(), "text" to text)
+        if (parent != null) {
+            stale = true
+            retryReview = null
+            retained = null
+        }
+        val reply = if (parent == null) api.work(Workflow.Prepare, payload)
+            else api.work(Workflow.Revise, parent.parent() + payload)
+        val next = reply.card
+        require(next.str("kind") == "work_review" && instant(next.str("expires_at")) > reply.observed)
+        input.verify(next)
+        // Bootstrap does not carry a shop timezone. Reject dates impossible in any UTC offset.
+        val day = instant(next.obj("terms").str("date") + "T00:00:00Z")
+        require(day <= reply.observed + 14 * 3600000L && day + 86400000L > reply.started - 12 * 3600000L)
+        if (parent != null) {
+            require(next["operation_ref"] == parent["operation_ref"] && next["review_ref"] != parent["review_ref"] &&
+                next["action_ref"] != parent["action_ref"] &&
+                next.require("revision").asLong() == parent.require("revision").asLong() + 1)
+        }
+        if (prior != null) store.replace(prior, null)
+        pending = null
+        card = next
+        form = input
+        prompt = null
+        stale = false
+        anchor = reply.observed
+        received = elapsed()
     }
 
     private fun requireProfile(profile: Profile): Json {
@@ -114,7 +177,8 @@ internal class AssistantSession(
         val reply = api.profile(Profile.Resume, ticket.card.pick("operation_ref", "handoff_ref"))
         require(reply.card["operation_ref"] == item["operation_ref"] && reply.card["review_ref"] != item["review_ref"] &&
             reply.card.require("revision").asLong() > item.require("revision").asLong())
-        if (item.str("state") == "needs_choice") require(reply.card.str("kind") == "choice")
+        // A freshly authorized workspace handoff can recalculate a choice into a review or vice versa.
+        require(reply.card["review_ref"] != item["operation_ref"])
         accept(reply, null)
     }
 
@@ -123,6 +187,7 @@ internal class AssistantSession(
         val allowed = !item.require("allowed").asBoolean()
         check(!paused || !allowed)
         profiles = null
+        workflows = emptyList()
         actions = emptyList()
         val reply = api.profile(Profile.Consent, item.pick("purpose", "revision") + ("allowed" to allowed))
         require(reply.card["purpose"] == item["purpose"] && reply.card["revision"] != item["revision"] &&
@@ -135,6 +200,7 @@ internal class AssistantSession(
         requireProfile(Profile.Forget)
         check(card == null)
         profiles = null
+        workflows = emptyList()
         actions = emptyList()
         card = api.profile(Profile.Forget).card
     }
@@ -205,6 +271,7 @@ internal class AssistantSession(
     }
 
     fun revise(parent: Json, change: Body) {
+        check(!parent.workflow)
         val refresh = change["kind"] == "refresh"
         check(parent === card && (refresh || (!stale && pending == null)))
         check(enabled)
@@ -225,10 +292,11 @@ internal class AssistantSession(
     fun cancel(parent: Json) {
         check(parent === card && pending == null)
         stale = true
-        val reply = api.post(Endpoint.Cancel, parent.parent() + ("request_key" to uuid()))
-        if (reply.card.str("kind") == "receipt") {
+        val payload = parent.parent() + ("request_key" to uuid())
+        val reply = if (parent.workflow) api.work(Workflow.Cancel, payload) else api.post(Endpoint.Cancel, payload)
+        if (reply.card.str("kind") in setOf("receipt", "work_receipt")) {
             // A different channel may have won. Trust only the matching authorized original.
-            require(parent.str("kind") == "review" && reply.card["operation_ref"] == parent["operation_ref"])
+            require(parent.str("kind") in setOf("review", "work_review") && reply.card["operation_ref"] == parent["operation_ref"])
             val command = confirmation(parent, reply.card.str("request_key"), reply.card.str("client_event_id"))
             val record = evidence(parent, command, anchor)
             reply.outcome(record, null)
@@ -240,12 +308,19 @@ internal class AssistantSession(
         require(reply.card.str("state") == "cancelled" && reply.card.parent() == parent.parent())
         card = null
         prompt = null
+        form = null
         stale = false
     }
 
+    private fun authorized(review: Json) = if (review.workflow)
+        review.str("kind") == "work_review" && review.moneyAction() in workflows
+    else review.str("kind") == "review" && "sale.cash.partial" in actions
+
+    private fun dispatch(command: Body) = if ("workflow_version" in command)
+        api.work(Workflow.Confirm, command) else api.post(Endpoint.Confirm, command)
+
     fun confirm(review: Json) {
-        check(review === card && !stale && pending == null && "sale.cash.partial" in actions)
-        check(review.str("kind") == "review")
+        check(review === card && !stale && pending == null && authorized(review))
         val sent = anchor + (elapsed() - received).coerceAtLeast(0) / 1000 * 1000
         stale = true
         if (sent >= instant(review.str("expires_at"))) throw AssistantFailure("STALE_REVIEW")
@@ -256,9 +331,9 @@ internal class AssistantSession(
         retained = review to command
         card = null
         try {
-            resolve(api.post(Endpoint.Confirm, command), record, null)
+            resolve(dispatch(command), record, null)
         } catch (e: AssistantFailure) {
-            if (e.code == "STALE_REVIEW") {
+            if (e.code == "STALE_REVIEW" && !review.workflow) {
                 store.replace(record, null)
                 pending = null
                 retained = null
@@ -274,7 +349,9 @@ internal class AssistantSession(
         retryReview = null
         val lookup = uuid()
         card = null
-        resolve(api.post(Endpoint.Status, record.event() + ("lookup_id" to lookup)), record, lookup)
+        val payload = record.event() + ("lookup_id" to lookup)
+        val reply = if (record.workflow) api.work(Workflow.Status, payload) else api.post(Endpoint.Status, payload)
+        resolve(reply, record, lookup)
     }
 
     private fun resolve(reply: Reply, record: Json, lookup: String?) {
@@ -284,11 +361,11 @@ internal class AssistantSession(
         val previous = record["terminal"]?.asString()
         if (previous != null) {
             require(previous == state)
-            if (state == "committed") require(record.str("receipt_digest") == CanonicalJsonSerializer.computeDigest(result.plain()).value)
+            if (state == "committed") require(record.str("receipt_digest") == CanonicalJsonSerializer.computeDigest(result).value)
         } else if (state in terminal) {
             val fields = record.properties.toMutableMap()
             fields["terminal"] = StrictJsonString(state)
-            if (state == "committed") fields["receipt_digest"] = StrictJsonString(CanonicalJsonSerializer.computeDigest(result.plain()).value)
+            if (state == "committed") fields["receipt_digest"] = StrictJsonString(CanonicalJsonSerializer.computeDigest(result).value)
             val updated = Json(fields)
             store.replace(record, updated)
             pending = updated
@@ -308,18 +385,18 @@ internal class AssistantSession(
         val (review, command) = checkNotNull(retained)
         check(visible === retryReview && visible === review && card?.str("state") == "known_absent")
         retryReview = null
-        capabilities()
-        check("sale.cash.partial" in actions && store.read() == record)
+        if (record.workflow) workflows = workGrants() else capabilities()
+        check(authorized(review) && store.read() == record)
         check(anchor + (elapsed() - received) < instant(record.str("expires_at")))
         card = null
-        resolve(api.post(Endpoint.Confirm, command), record, null)
+        resolve(dispatch(command), record, null)
     }
 
     private val terminal = setOf("committed", "cancelled", "rejected")
 
     fun done() {
         val current = checkNotNull(card)
-        check(current.str("kind") in setOf("answer", "receipt", "status", "workspace", "forgotten",
+        check(current.str("kind") in setOf("answer", "receipt", "work_receipt", "status", "workspace", "forgotten",
             "transcript", "invoice_document", "insight"))
         if (pending != null) {
             check(current.str("state") in setOf("committed", "rejected", "cancelled"))
@@ -328,17 +405,20 @@ internal class AssistantSession(
         }
         card = null
         prompt = null
+        form = null
         stale = false
         capabilities()
     }
 
     fun clear() {
+        form = null
         prompt = null
         acknowledged.clear()
         retained = null
         retryReview = null
         card = null
         profiles = null
+        workflows = emptyList()
         actions = emptyList()
         pending = null
         stale = true

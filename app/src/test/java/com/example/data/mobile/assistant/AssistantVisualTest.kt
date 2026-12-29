@@ -67,6 +67,11 @@ class AssistantVisualTest {
             "audio" to Workspace(card = profileExample("media/review")),
             "report" to Workspace(card = profileExample("ask"))
         )
+        for (i in 0..3) {
+            val review = workExample("prepare", i)
+            screens["work-$i"] = Workspace(card = review, form = review.formForTest())
+            screens["document-$i"] = Workspace(card = workExample("confirm", i), pending = true, pendingWork = review.moneyAction())
+        }
         val selected = mutableStateOf("home")
         val language = mutableStateOf(AppLanguage.EN)
         val night = mutableStateOf(false)

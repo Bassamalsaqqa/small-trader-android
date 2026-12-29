@@ -102,6 +102,21 @@ class AssistantProfileTest {
             "profiles/handoff", "profiles/resume"), calls)
     }
 
+    @Test fun resumedChoiceCanBecomeFreshReviewWithoutAutomaticApproval() {
+        modify = { verb, card ->
+            if (verb != "workspace") card else {
+                val pending = card.rows("pending").single()
+                val choice = Json(pending.properties + ("state" to StrictJsonString("needs_choice")))
+                Json(card.properties + ("pending" to StrictJsonArray(listOf(choice))))
+            }
+        }
+        machine.open()
+        machine.workspace()
+        machine.resume(machine.card!!.rows("pending").single())
+        assertEquals(sale.obj("revised"), machine.card)
+        assertFalse(calls.any { it.endsWith("confirm") })
+    }
+
     @Test fun wrongTicketOrOldReviewCannotBeApproved() {
         machine.open()
         for (bad in listOf("handoff", "resume")) {

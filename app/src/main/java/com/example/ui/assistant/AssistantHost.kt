@@ -66,7 +66,8 @@ internal fun AssistantHost(model: StaffWorkspaceViewModel, merchant: Boolean, co
             AssistantSession(client, recovery, ready.bootstrap.baseCurrency,
                 merchant && ready.bootstrap.currencyMinorUnits == 2,
                 enabled = BuildConfig.ASSISTANT_V2, mediaQualified = BuildConfig.ASSISTANT_MEDIA,
-                profilesEnabled = BuildConfig.ASSISTANT_PROFILES, documentsEnabled = BuildConfig.ASSISTANT_DOCUMENTS)
+                profilesEnabled = BuildConfig.ASSISTANT_PROFILES, documentsEnabled = BuildConfig.ASSISTANT_DOCUMENTS,
+                workflowsEnabled = BuildConfig.ASSISTANT_WORKFLOWS)
         }
         var state by remember { mutableStateOf(Workspace()) }
         var language by remember { mutableStateOf<AppLanguage?>(null) }
@@ -104,7 +105,9 @@ internal fun AssistantHost(model: StaffWorkspaceViewModel, merchant: Boolean, co
                 }
                 if (!expired && active()) {
                     state = Workspace(machine.actions, machine.card, machine.pending != null, machine.stale, false, error,
-                        machine.retryReview, BuildConfig.ASSISTANT_V2, machine.profiles, machine.prompt, machine.paused)
+                        machine.retryReview, BuildConfig.ASSISTANT_V2, machine.profiles, machine.prompt, machine.paused,
+                        machine.workflows, machine.form, machine.pending?.takeIf { it.workflow }?.moneyAction(), machine.canDiscoverWork,
+                        ready.bootstrap.approvedCashAccount.takeIf { it.currency == "ILS" }?.name.orEmpty())
                 } else {
                     language = null
                     state = Workspace()
@@ -117,7 +120,7 @@ internal fun AssistantHost(model: StaffWorkspaceViewModel, merchant: Boolean, co
                 pruneAssistantMedia(cache, System.currentTimeMillis())
             }
         }
-        val launcher: OpenAssistant? = if (!expired && (state.pending || state.card != null || state.profiles != null || state.actions.isNotEmpty() ||
+        val launcher: OpenAssistant? = if (!expired && (state.pending || state.workflows.isNotEmpty() || state.card != null || state.profiles != null || state.actions.isNotEmpty() ||
             (state.canReload && BuildConfig.ASSISTANT_V2))) {
             { lang, night, hint ->
                 if (active()) {
@@ -148,7 +151,9 @@ internal data class Workspace(
     val pending: Boolean = false, val stale: Boolean = false,
     val busy: Boolean = false, val error: String? = null,
     val retryReview: Json? = null, val enabled: Boolean = true, val profiles: Json? = null,
-    val prompt: String? = null, val paused: Boolean = false
+    val prompt: String? = null, val paused: Boolean = false,
+    val workflows: List<MoneyAction> = emptyList(), val form: MoneyForm? = null,
+    val pendingWork: MoneyAction? = null, val workEnabled: Boolean = false, val cashAccount: String = ""
 ) {
     val canReload get() = error != null && error != "DENIED" && error != "STOPPED"
 }

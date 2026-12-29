@@ -26,7 +26,9 @@ internal fun Json.amounts() = pick("total", "cash_received", "due", "currency", 
 
 internal fun confirmation(review: Json, key: String = uuid(), event: String = uuid()): Body {
     require(key != event)
-    val body = review.parent() + review.pick("action_ref", "review_digest") +
+    if (review.workflow) require(setOf(key, event, review.str("operation_ref"), review.str("review_ref")).size == 4)
+    val version = if (review.workflow) mapOf("workflow_version" to 1) else emptyMap()
+    val body = version + review.parent() + review.pick("action_ref", "review_digest") +
         mapOf("protocol_version" to 1, "request_key" to key, "client_event_id" to event)
     return body + ("payload_digest" to Canonical.computeDigest(body).value)
 }
@@ -40,6 +42,9 @@ internal class AssistantClient(
     private val denied: () -> Unit
 ) {
     fun post(endpoint: Endpoint, payload: Body) = send(endpoint.path, endpoint.request, endpoint.response, payload)
+
+    fun work(endpoint: Workflow, payload: Body = emptyMap()): Reply =
+        send("workflows/" + endpoint.path, endpoint.request, endpoint.response, payload + ("workflow_version" to 1))
 
     fun profile(endpoint: Profile, payload: Body = emptyMap()): Reply {
         val request = payload + ("profile_version" to 1)
@@ -108,10 +113,15 @@ internal class AssistantClient(
             throw AssistantFailure(card.str("code"))
         }
         require(schema(card))
+        if (card.workflow) {
+            val ids = listOf("request_key", "operation_ref", "review_ref", "client_event_id", "lookup_id")
+                .mapNotNull { card[it]?.asString() }
+            require(ids.toSet().size == ids.size)
+        }
         val start = instant(header("X-Assistant-Started-At"))
         val end = instant(header("X-Assistant-Time"))
         require(start <= end)
-        val scope = card["terms"]?.asObject() ?: card
+        val scope = if (card["company"] != null) card else card["terms"]?.asObject() ?: card
         if (scope["company"] != null) {
             require(scope.obj("company").str("id") == company && scope.obj("actor").str("id") == actor)
         }
@@ -149,18 +159,28 @@ internal fun Reply.proposal(parent: Json?, actions: List<String>): Json {
 
 internal fun evidence(review: Json, command: Body, dispatched: Long): Json {
     val terms = review.obj("terms")
-    val record = command - "action_ref" + terms.amounts() + review.pick("expires_at") +
-        mapOf("company_id" to terms.obj("company").str("id"), "dispatched" to dispatched)
+    val details = if (review.workflow) review.pick("action") + terms.pick("amount", "currency") else terms.amounts()
+    val owner = if (review.workflow) review else terms
+    val record = command - "action_ref" + details + review.pick("expires_at") +
+        mapOf("company_id" to owner.obj("company").str("id"), "dispatched" to dispatched)
     return StrictJsonParser.parseObject(Canonical.serialize(record))
 }
 
 internal fun Reply.outcome(original: Json, lookup: String?): Json {
     val sent = original.require("dispatched").asLong()
+    require(original.workflow == card.workflow)
     require(sent <= started && original.event() == card.event() && original["company_id"] == card["company_id"])
     if (card.str("state") == "committed") {
         require(instant(card.str("posted_at")) in sent..observed &&
-            original.amounts() == card.amounts() && original["review_digest"] == card["review_digest"] &&
-            card["invoice_id"] != card["payment_id"] && card["invoice_number"] != card["payment_receipt_number"])
+            original["review_digest"] == card["review_digest"])
+        if (original.workflow) {
+            require(card.str("kind") == "work_receipt")
+            card.verifyWork(original.moneyAction())
+            require(original.pick("amount", "currency") == card.obj("terms").pick("amount", "currency"))
+        } else {
+            require(original.amounts() == card.amounts() && card["invoice_id"] != card["payment_id"] &&
+                card["invoice_number"] != card["payment_receipt_number"])
+        }
     } else {
         require(instant(card.str("checked_at")) in started..observed)
         if (card.str("state") == "known_absent") {

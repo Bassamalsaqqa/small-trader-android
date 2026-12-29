@@ -32,6 +32,27 @@ class AssistantComposeTest {
     @Test @Config(qualifiers = "w320dp-h640dp")
     fun narrowLargeArabic() = review(AppLanguage.AR, 2f)
 
+    @Test fun cashWorkflowModesRequireExplicitReviewAndEditingRemovesApproval() {
+        val review = workExample("prepare")
+        val state = androidx.compose.runtime.mutableStateOf(Workspace(workflows = listOf(MoneyAction.Receive)))
+        var commands = 0
+        compose.setContent {
+            SmallTraderTheme(darkTheme = false, isRtl = false) {
+                AssistantScreen(AppLanguage.EN, "Shop", "Operator", state.value, { commands++ }, close = {})
+            }
+        }
+        compose.onNodeWithText("Pay a supplier").assertDoesNotExist()
+        compose.onNodeWithText("Receive from a customer").performScrollTo().performClick()
+        compose.onNodeWithText("Prepare for review").assertIsNotEnabled()
+        compose.onNodeWithText("Approve receipt", substring = true).assertDoesNotExist()
+        compose.runOnIdle { state.value = Workspace(card = review, form = review.formForTest()) }
+        compose.onNodeWithText("Approve receipt", substring = true).assertIsEnabled()
+        compose.onNodeWithText("Edit").performScrollTo().performClick()
+        compose.onNodeWithText("Approve receipt", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("Prepare for review").performScrollTo().performClick()
+        assertEquals(1, commands)
+    }
+
     @Test fun uncertainArabicNeedsCorrection() {
         val card = profileExample("media/review")
         var commands = 0
