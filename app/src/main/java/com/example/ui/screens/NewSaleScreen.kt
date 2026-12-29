@@ -435,10 +435,9 @@ private fun PosSearchAndCategoryHeader(
     val scroll = rememberScrollState()
     var searchFocused by remember { mutableStateOf(false) }
     val editorRow = remember { BringIntoViewRequester() }
-    val compactHeaderPx = with(LocalDensity.current) { 128.dp.roundToPx() }
-    LaunchedEffect(searchFocused, scroll.viewportSize, compactHeaderPx) {
+    LaunchedEffect(searchFocused, scroll.viewportSize, bannerMsg) {
         // The persistent label can be taller than the viewport. Reveal the row with the caret.
-        if (scroll.viewportSize > 0 && (searchFocused || (bannerMsg == null && scroll.viewportSize < compactHeaderPx))) {
+        if (scroll.viewportSize > 0 && (searchFocused || bannerMsg == null)) {
             editorRow.bringIntoView()
         }
     }
