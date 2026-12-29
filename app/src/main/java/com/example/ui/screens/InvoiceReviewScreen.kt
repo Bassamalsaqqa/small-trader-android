@@ -932,8 +932,8 @@ private fun LazyListScope.editableInvoiceLinesItems(
                     )
                     Text(
                         text = lang.tr(
-                            "$summary\nالمجموع ${StitchBidiUtils.formatHumanMoney2dp(subtotal, currency, lang)}",
-                            "$summary\nTotal ${StitchBidiUtils.formatHumanMoney2dp(subtotal, currency, lang)}"
+                            "$summary • المجموع\n${StitchBidiUtils.formatHumanMoney2dp(subtotal, currency, lang)}",
+                            "$summary • Total\n${StitchBidiUtils.formatHumanMoney2dp(subtotal, currency, lang)}"
                         ),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
