@@ -18,6 +18,7 @@ class AssistantSessionTest {
     private val headers = mapOf("Content-Type" to "application/json", "Cache-Control" to "private, no-store",
         "X-Assistant-Started-At" to "2026-12-29T08:02:00Z", "X-Assistant-Time" to "2026-12-29T08:02:00Z")
     private val calls = mutableListOf<String>()
+    private var bearer = "first-session"
     private var saved: Json? = null
     private val recovery = object : Recovery {
         override fun read() = saved
@@ -41,6 +42,7 @@ class AssistantSessionTest {
     private val transport = object : ReadClientTransport {
         override fun execute(request: TransportRequest): TransportResponse {
             EndpointSecurity.validateMethodAndPath(request.method, request.path)
+            assertEquals("Bearer $bearer", request.headers["Authorization"])
             val path = request.path.substringAfterLast('/')
             assertEquals("/api/mobile/assistant/v1/companies/$company/$path", request.path)
             assertTrue(request.queryParams.isEmpty())
@@ -51,8 +53,8 @@ class AssistantSessionTest {
         }
     }
     private fun session(write: Boolean = true) = AssistantSession(
-        AssistantClient(transport, "https://example.invalid", company, actor, { "synthetic" }, {}),
-        recovery, "ILS", write, { 0L }
+        AssistantClient(transport, "https://example.invalid", company, actor, { bearer }, {}),
+        recovery, "ILS", write, elapsed = { 0L }
     )
     private fun AssistantSession.prepare() {
         open()
@@ -73,6 +75,7 @@ class AssistantSessionTest {
         assertThrows(IOException::class.java) { machine.confirm(second) }
         assertThrows(IllegalStateException::class.java) { machine.confirm(second) }
         assertNull(saved!!["action_ref"])
+        bearer = "reauthorized-same-device"
         val reopened = session()
         reopened.open()
         reopened.lookup()
@@ -117,5 +120,78 @@ class AssistantSessionTest {
         assertEquals("100.00", normalizeAmount("١٠٠٫٠", false))
         assertEquals("2.000001", normalizeAmount("۲٫۰۰۰۰۰۱", true))
         for (bad in listOf("1.001", "1,00", "-1", "1e2")) assertNull(normalizeAmount(bad, false))
+    }
+
+    @Test fun refreshNeverResolvesAnUnselectedChoice() {
+        val choice = StrictJsonParser.parseObject(
+            listOf(File(".."), File(".")).map { File(it, "contracts/assistant/v1/examples/other.json") }.first { it.exists() }.readText()
+        ).obj("choice")
+        val ordinary = reply
+        reply = { path, input ->
+            if (path == "turn") Json(choice.properties + sale.obj("prior").properties.filterKeys {
+                it in listOf("operation_ref", "review_ref", "revision")
+            }) else ordinary(path, input)
+        }
+        val machine = session()
+        machine.prepare()
+        val parent = machine.card!!
+        assertThrows(IllegalArgumentException::class.java) { machine.revise(parent, mapOf("kind" to "refresh")) }
+        assertTrue(machine.stale)
+        assertSame(parent, machine.card)
+        assertFalse("confirm" in calls)
+    }
+
+    @Test fun cancellationRaceKeepsVerifiedReceiptEvenAfterRestartWithAssistantOff() {
+        val ordinary = reply
+        reply = { path, input -> if (path == "cancel") sale.obj("receipt") else ordinary(path, input) }
+        val machine = session()
+        machine.prepare()
+        machine.revise(machine.card!!, sale.obj("edit").obj("change").pick("kind", "choice_ref"))
+        machine.cancel(machine.card!!)
+        assertEquals("committed", saved!!.str("terminal"))
+        assertEquals("EX-2099", machine.card!!.str("invoice_number"))
+        val restarted = AssistantSession(AssistantClient(transport, "https://example.invalid", company, actor,
+            { bearer }, {}), recovery, "ILS", false, enabled = false)
+        calls.clear()
+        restarted.open()
+        assertNull(restarted.card)
+        assertTrue(calls.isEmpty())
+        reply = { _, _ -> Json(sale.obj("rejected").properties + ("checked_at" to StrictJsonString("2026-12-29T08:02:00Z"))) }
+        assertThrows(IllegalArgumentException::class.java) { restarted.lookup() }
+        assertEquals("committed", saved!!.str("terminal"))
+        reply = ordinary
+        restarted.lookup()
+        assertEquals("CASH-0086", restarted.card!!.str("payment_receipt_number"))
+        restarted.done()
+        assertEquals(listOf("status", "status"), calls)
+        assertNull(saved)
+    }
+
+    @Test fun provenAbsenceOnlyAllowsDeliberateIdenticalRetry() {
+        val ordinary = reply
+        var first: Json? = null
+        reply = { path, input ->
+            when (path) {
+                "confirm" -> {
+                    if (first == null) { first = input; throw IOException() }
+                    assertEquals(first, input)
+                    ordinary("status", input)
+                }
+                "status" -> Json(sale.obj("absent").properties + input.properties +
+                    ("checked_at" to StrictJsonString("2026-12-29T08:02:00Z")))
+                else -> ordinary(path, input)
+            }
+        }
+        val machine = session()
+        machine.prepare()
+        machine.revise(machine.card!!, sale.obj("edit").obj("change").pick("kind", "choice_ref"))
+        val review = machine.card!!
+        assertThrows(IOException::class.java) { machine.confirm(review) }
+        assertThrows(IllegalStateException::class.java) { machine.retry(review) }
+        machine.lookup()
+        assertEquals(1, calls.count { it == "confirm" })
+        machine.retry(machine.retryReview!!)
+        assertEquals(2, calls.count { it == "confirm" })
+        assertEquals("committed", machine.card!!.str("state"))
     }
 }

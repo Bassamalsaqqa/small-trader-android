@@ -19,19 +19,24 @@ import com.example.model.AppLanguage
 import com.example.ui.staff.StaffWorkspaceViewModel
 import kotlinx.coroutines.*
 
-internal val LocalAssistant = staticCompositionLocalOf<((AppLanguage) -> Unit)?> { null }
+internal data class PartyHint(val id: String, val label: String, val supplier: Boolean) {
+    fun question(lang: AppLanguage) = (if (supplier) lang.tr("كم رصيد المورد ", "Balance for supplier ")
+        else lang.tr("كم رصيد الزبون ", "Balance for customer ")) + label
+}
+
+internal typealias OpenAssistant = (AppLanguage, PartyHint?) -> Unit
+internal val LocalAssistant = staticCompositionLocalOf<OpenAssistant?> { null }
 
 @Composable
-internal fun AssistantButton(lang: AppLanguage) {
+internal fun AssistantButton(lang: AppLanguage, party: PartyHint? = null) {
     val open = LocalAssistant.current ?: return
-    IconButton(onClick = { open(lang) }, modifier = Modifier.size(48.dp)) {
+    IconButton(onClick = { open(lang, party) }, modifier = Modifier.size(48.dp)) {
         Icon(Icons.Default.Chat, lang.tr("مساعد التاجر", "Merchant assistant"))
     }
 }
 
 @Composable
 internal fun AssistantHost(model: StaffWorkspaceViewModel, merchant: Boolean, content: @Composable () -> Unit) {
-    if (!BuildConfig.ASSISTANT_V2) return content()
     val coordinator = model.getCoordinator() ?: return content()
     val ready = coordinator.authState as? StaffAuthState.ReadReady ?: return content()
     val transport = coordinator.transport as? OkHttpTransport ?: return content()
@@ -39,6 +44,7 @@ internal fun AssistantHost(model: StaffWorkspaceViewModel, merchant: Boolean, co
     val company = ready.bootstrap.companyId
     val session = ready.session
     val directory = LocalContext.current.noBackupFilesDir
+    val cache = LocalContext.current.cacheDir
     key(coordinator, generation, ready) {
         val scope = rememberCoroutineScope()
         fun active() = scope.isActive && model.getCoordinator() === coordinator &&
@@ -55,12 +61,21 @@ internal fun AssistantHost(model: StaffWorkspaceViewModel, merchant: Boolean, co
             val recovery = AssistantRecovery(directory, transport.validatedOrigin, session.deviceUuid.value,
                 session.actorUlid.value, company.value)
             AssistantSession(client, recovery, ready.bootstrap.baseCurrency,
-                merchant && ready.bootstrap.currencyMinorUnits == 2)
+                merchant && ready.bootstrap.currencyMinorUnits == 2,
+                enabled = BuildConfig.ASSISTANT_V2, mediaQualified = BuildConfig.ASSISTANT_MEDIA)
         }
         var state by remember { mutableStateOf(Workspace()) }
         var language by remember { mutableStateOf<AppLanguage?>(null) }
+        var party by remember { mutableStateOf<PartyHint?>(null) }
+        var expired by remember { mutableStateOf(false) }
+        LaunchedEffect(session.expiresAtEpochMs) {
+            delay((session.expiresAtEpochMs - System.currentTimeMillis()).coerceAtLeast(0L))
+            expired = true
+            language = null
+            state = Workspace()
+        }
         fun run(task: AssistantSession.() -> Unit) {
-            if (state.busy || !active()) return
+            if (expired || state.busy || !active()) return
             state = state.copy(busy = true, error = null)
             scope.launch {
                 val error = withContext(Dispatchers.IO) {
@@ -76,24 +91,36 @@ internal fun AssistantHost(model: StaffWorkspaceViewModel, merchant: Boolean, co
                         "UNAVAILABLE"
                     }
                 }
-                if (active()) {
-                    state = Workspace(machine.actions, machine.card, machine.pending != null, machine.stale, false, error)
+                if (!expired && active()) {
+                    state = Workspace(machine.actions, machine.card, machine.pending != null, machine.stale, false, error,
+                        machine.retryReview, BuildConfig.ASSISTANT_V2)
                 } else {
                     language = null
                     state = Workspace()
                 }
             }
         }
-        LaunchedEffect(machine) { run { open() } }
-        val launcher: ((AppLanguage) -> Unit)? = if (state.pending || state.actions.isNotEmpty()) {
-            { lang -> if (active()) language = lang }
+        LaunchedEffect(machine) {
+            run { open() }
+            if (BuildConfig.ASSISTANT_MEDIA) withContext(Dispatchers.IO) {
+                pruneAssistantMedia(cache, System.currentTimeMillis())
+            }
+        }
+        val launcher: OpenAssistant? = if (!expired && (state.pending || state.actions.isNotEmpty() ||
+            (state.error == "UNAVAILABLE" && BuildConfig.ASSISTANT_V2))) {
+            { lang, hint ->
+                if (active()) {
+                    party = hint?.takeIf { state.card == null && !state.pending && "record.balance" in state.actions }
+                    language = lang
+                }
+            }
         } else null
         CompositionLocalProvider(LocalAssistant provides launcher, content = content)
         language?.let { lang ->
             Dialog(onDismissRequest = { language = null },
                 properties = DialogProperties(usePlatformDefaultWidth = false, securePolicy = SecureFlagPolicy.SecureOn)) {
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-                    AssistantScreen(lang, ready.bootstrap.companyName, ready.bootstrap.staff.name, state, ::run) {
+                    AssistantScreen(lang, ready.bootstrap.companyName, ready.bootstrap.staff.name, state, ::run, party) {
                         language = null
                     }
                 }
@@ -105,5 +132,6 @@ internal fun AssistantHost(model: StaffWorkspaceViewModel, merchant: Boolean, co
 internal data class Workspace(
     val actions: List<String> = emptyList(), val card: Json? = null,
     val pending: Boolean = false, val stale: Boolean = false,
-    val busy: Boolean = false, val error: String? = null
+    val busy: Boolean = false, val error: String? = null,
+    val retryReview: Json? = null, val enabled: Boolean = true
 )

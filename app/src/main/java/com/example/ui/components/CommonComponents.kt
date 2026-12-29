@@ -265,7 +265,18 @@ fun SmallTraderTopBar(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                if (!state.isScopeInvalidated) com.example.ui.assistant.AssistantButton(lang)
+                if (!state.isScopeInvalidated && com.example.ui.assistant.LocalAssistant.current != null) {
+                    val party = when (state.currentScreen) {
+                        TraderScreen.CUSTOMER_DETAIL -> state.selectedCustomerForDetail?.let {
+                            com.example.ui.assistant.PartyHint(it.id, it.name(lang), false)
+                        }
+                        TraderScreen.SUPPLIER_DETAIL -> state.selectedSupplierForDetail?.let {
+                            com.example.ui.assistant.PartyHint(it.id, it.name(lang), true)
+                        }
+                        else -> null
+                    }
+                    com.example.ui.assistant.AssistantButton(lang, party)
+                }
                 // ALWAYS easily reachable >=48dp AR/EN language button invoking existing onToggleLanguage
                 Surface(
                     onClick = onToggleLanguage,

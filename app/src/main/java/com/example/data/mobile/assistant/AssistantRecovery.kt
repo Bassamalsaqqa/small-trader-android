@@ -4,6 +4,7 @@ import android.util.AtomicFile
 import com.example.data.mobile.contract.CanonicalJsonSerializer as Canonical
 import com.example.data.mobile.contract.StrictJsonParser
 import com.example.data.mobile.session.AndroidKeyStoreCryptoEngine
+import com.example.data.mobile.session.SessionCryptoEngine
 import java.io.File
 
 internal interface Recovery {
@@ -12,11 +13,13 @@ internal interface Recovery {
 }
 
 /** One unresolved dispatch per installation, origin, operator and company. No bearer or action. */
-internal class AssistantRecovery(directory: File, origin: String, device: String, actor: String, company: String) : Recovery {
+internal class AssistantRecovery(
+    directory: File, origin: String, device: String, actor: String, company: String,
+    private val crypto: SessionCryptoEngine = AndroidKeyStoreCryptoEngine("smalltrader.assistant.recovery.v1")
+) : Recovery {
     private val scope = listOf("assistant-v1", origin, device, actor, company)
     private val aad = Canonical.serializeToUtf8Bytes(scope)
     private val file = AtomicFile(File(directory, Canonical.computeDigest(scope).value.substringAfter(':') + ".assistant"))
-    private val crypto = AndroidKeyStoreCryptoEngine("smalltrader.assistant.recovery.v1")
 
     override fun read(): Json? = synchronized(lock) {
         val bytes = try {

@@ -26,6 +26,15 @@ import kotlinx.coroutines.*
 
 private const val LIMIT = 2097152
 
+// Only these app-owned, random capture names can survive an interrupted process.
+internal fun pruneAssistantMedia(cache: File, now: Long) {
+    for ((directory, suffix) in listOf("assistant-camera" to ".jpg", "assistant-voice" to ".m4a")) {
+        val folder = File(cache, directory)
+        folder.listFiles()?.filter { it.isFile && it.name.endsWith(suffix) && now - it.lastModified() > 300000L }
+            ?.forEach { it.delete() }
+    }
+}
+
 private fun photo(input: InputStream): ByteArray {
     val output = ByteArrayOutputStream()
     val buffer = ByteArray(8192)
@@ -40,7 +49,7 @@ private fun photo(input: InputStream): ByteArray {
     BitmapFactory.decodeByteArray(bytes, 0, bytes.size, info)
     require(info.outMimeType in setOf("image/jpeg", "image/png") && info.outWidth in 1..4096 &&
         info.outHeight in 1..4096 && info.outWidth * info.outHeight <= 8000000)
-    val orientation = ExifInterface(bytes.inputStream()).getAttributeInt(ExifInterface.TAG_ORIENTATION, 1)
+    val orientation = if (info.outMimeType == "image/jpeg") ExifInterface(bytes.inputStream()).getAttributeInt(ExifInterface.TAG_ORIENTATION, 1) else 1
     val matrix = Matrix().apply {
         when (orientation) {
             2 -> setScale(-1f, 1f)
@@ -134,7 +143,8 @@ internal fun MediaControls(lang: AppLanguage, enabled: Boolean, run: RunTask) = 
         else try {
             failed = false
             seconds = 0
-            val file = File.createTempFile("voice", ".m4a", context.cacheDir)
+            val dir = File(context.cacheDir, "assistant-voice").apply { mkdirs() }
+            val file = File.createTempFile("voice", ".m4a", dir)
             audio = file
             val device = MediaRecorder()
             recorder = device
