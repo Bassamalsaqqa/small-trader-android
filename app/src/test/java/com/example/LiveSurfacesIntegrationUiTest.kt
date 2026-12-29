@@ -747,7 +747,8 @@ class LiveSurfacesIntegrationUiTest {
         composeTestRule.onNodeWithTag("receipt_historical_banner").assertIsDisplayed()
 
         // Server snapshot line item and quantity
-        composeTestRule.onNodeWithText("Server Grade Olive Oil 1L (3×)", substring = true).assertIsDisplayed()
+        composeTestRule.onNodeWithText("Server Grade Olive Oil 1L").assertIsDisplayed()
+        composeTestRule.onNodeWithText("\u2066× 3\u2069").assertIsDisplayed()
 
         composeTestRule.onNodeWithText("Customer: Al-Quds Mart").assertExists()
         composeTestRule.onNodeWithText("Local item", substring = true).assertDoesNotExist()

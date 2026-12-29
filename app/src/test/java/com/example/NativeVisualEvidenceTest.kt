@@ -1543,6 +1543,30 @@ class NativeVisualEvidenceTest {
         }
     }
 
+    @Test @Config(sdk = [35], qualifiers = "w320dp-h470dp-port-mdpi")
+    fun shortCatalogKeepsStockToolsAndResultsReachable() {
+        val model = TraderViewModel(OfflineDemoTraderRepository())
+        val language = androidx.compose.runtime.mutableStateOf(AppLanguage.AR)
+        composeTestRule.setContent {
+            val lang = language.value
+            SmallTraderTheme(isRtl = lang.isRtl, darkTheme = false) {
+                com.example.ui.screens.ProductsCatalogScreen(model.uiState.value.copy(language = lang), {}, {}, {})
+            }
+        }
+        for (lang in AppLanguage.entries) {
+            composeTestRule.runOnIdle { language.value = lang }
+            checkControl("catalog_tools").performClick()
+            checkControl("open_purchases_banner")
+            if (System.getenv("TRADER_VISUAL_OUTPUT_DIR") != null)
+                captureViewToPng("tools-${lang.code}-320dp-open.png")
+            checkControl("catalog_tools").performClick()
+            composeTestRule.onNodeWithTag("open_purchases_banner").assertDoesNotExist()
+            checkControl("catalog_stock_filter_ALL")
+            if (System.getenv("TRADER_VISUAL_OUTPUT_DIR") != null)
+                captureViewToPng("tools-${lang.code}-320dp-results.png")
+        }
+    }
+
     // Exercise the real shell and navigation policy. The offline demo is a local fixture only.
     private fun captureDestinations() {
         val model = TraderViewModel(OfflineDemoTraderRepository())

@@ -123,12 +123,12 @@ object StitchBidiUtils {
 }
 
 /** Scroll with the results, including when the keyboard resizes the list. */
-internal fun LazyListScope.ListControls(content: @Composable () -> Unit) {
+internal fun LazyListScope.ListControls(compact: Boolean = false, content: @Composable () -> Unit) {
     item {
         Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.medium) {
             Column(
-                Modifier.padding(horizontal = 8.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                Modifier.padding(horizontal = 8.dp, vertical = if (compact) 6.dp else 12.dp),
+                verticalArrangement = Arrangement.spacedBy(if (compact) 6.dp else 10.dp)
             ) { content() }
         }
     }
