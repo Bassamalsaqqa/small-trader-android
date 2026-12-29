@@ -1295,7 +1295,9 @@ class NativeVisualEvidenceTest {
                 hasAnyAncestor(hasTestTag("top_bar_language_button")), useUnmergedTree = true)
             val layout = mutableListOf<TextLayoutResult>()
             switchLabel.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layout) }
-            assertFalse(layout.single().hasVisualOverflow)
+            val switchText = layout.single()
+            assertFalse("$lang switch ${switchText.size} vs ${switchText.multiParagraph.width} × ${switchText.multiParagraph.height}",
+                switchText.hasVisualOverflow)
             assertEquals(switchLabel.getUnclippedBoundsInRoot(), switchLabel.getBoundsInRoot())
             fullyVisible("sale_search_hint")
             checkControl("add_product_p_olive_oil")

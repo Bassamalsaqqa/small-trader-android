@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.lazy.LazyColumn
@@ -271,7 +272,7 @@ fun SmallTraderTopBar(
                     color = TraderTheme.palette.navHover,
                     modifier = Modifier
                         .height(48.dp)
-                        .width(if (lang == AppLanguage.EN && androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.5f) 64.dp else 48.dp)
+                        .widthIn(min = 48.dp)
                         .semantics {
                             contentDescription = lang.tr(
                                 "تبديل لغة الواجهة إلى الإنجليزية",
@@ -283,10 +284,13 @@ fun SmallTraderTopBar(
                     Box(contentAlignment = Alignment.Center) {
                         Text(
                             text = if (lang == AppLanguage.AR) "EN" else "عربي",
+                            modifier = Modifier.padding(horizontal = 6.dp),
+                            maxLines = 1,
                             style = MaterialTheme.typography.labelMedium.copy(
                                 fontWeight = FontWeight.Bold,
                                 color = TraderTheme.palette.navText,
-                                fontSize = 13.sp
+                                fontSize = 12.sp,
+                                lineHeight = 16.sp
                             )
                         )
                     }
