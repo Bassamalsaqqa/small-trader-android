@@ -178,7 +178,8 @@ fun NewSaleScreen(
         // Size the header from the space left after the basket, including when the IME is open.
         val catalog: @Composable (Modifier) -> Unit = { pane ->
             BoxWithConstraints(pane) {
-                val catalogSpace = minOf(132.dp, maxHeight * 0.55f)
+                // Keep a complete 48dp product action below the scanner and divider.
+                val catalogSpace = (maxHeight * 0.55f).coerceIn(53.dp, 132.dp)
                 val headerLimit = maxOf(48.dp, maxHeight - catalogSpace).coerceAtMost(maxHeight)
                 Column(Modifier.fillMaxSize()) {
                     PosSearchAndCategoryHeader(
@@ -199,6 +200,7 @@ fun NewSaleScreen(
                     )
 
                     PosCatalogResultsBody(
+                        compact = catalogSpace < 110.dp || (shortPane && LocalDensity.current.fontScale > 1.15f),
                         state = state,
                         showBarcodeInRows = showBarcodeInRows,
                         lang = lang,
@@ -294,6 +296,7 @@ fun NewSaleScreen(
             }
         } else {
             val basketLimit = if (isBasketExpanded) maxHeight * 0.65f
+                else if (maxHeight < 210.dp) (maxHeight - 104.dp).coerceAtLeast(48.dp)
                 else maxOf(96.dp, maxHeight * 0.5f).coerceAtMost(maxHeight)
             Column(modifier = Modifier.fillMaxSize()) {
                 catalog(Modifier.weight(1f).fillMaxWidth())
@@ -307,6 +310,7 @@ fun NewSaleScreen(
 
 @Composable
 private fun PosCatalogResultsBody(
+    compact: Boolean,
     state: TraderUiState,
     showBarcodeInRows: Boolean,
     lang: AppLanguage,
@@ -362,13 +366,14 @@ private fun PosCatalogResultsBody(
         val basketByProduct = remember(state.basket) { state.basket.groupBy { it.product.id } }
         LazyColumn(
             modifier = modifier.testTag("product_catalog_list"),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = if (compact) 1.dp else 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             items(filteredProducts, key = { it.id }) { product ->
                 val selectedLines = basketByProduct[product.id].orEmpty()
                 val availability = state.scopedAvailabilityFor(product)
                 ProductSaleCatalogRow(
+                    compact = compact,
                     product = product,
                     isStockTracked = availability.isStockTracked,
                     availableStockExact = availability.availableQuantityExact,
@@ -430,9 +435,12 @@ private fun PosSearchAndCategoryHeader(
     val scroll = rememberScrollState()
     var searchFocused by remember { mutableStateOf(false) }
     val editorRow = remember { BringIntoViewRequester() }
-    LaunchedEffect(searchFocused, scroll.viewportSize) {
+    val compactHeaderPx = with(LocalDensity.current) { 128.dp.roundToPx() }
+    LaunchedEffect(searchFocused, scroll.viewportSize, compactHeaderPx) {
         // The persistent label can be taller than the viewport. Reveal the row with the caret.
-        if (searchFocused && scroll.viewportSize > 0) editorRow.bringIntoView()
+        if (scroll.viewportSize > 0 && (searchFocused || (bannerMsg == null && scroll.viewportSize < compactHeaderPx))) {
+            editorRow.bringIntoView()
+        }
     }
 
     Surface(
@@ -504,7 +512,7 @@ private fun PosSearchAndCategoryHeader(
                 value = state.searchQuery,
                 onValueChange = onSearchQueryChange,
                 label = { Text(lang.tr("اسم الصنف أو الباركود", "Product or barcode")) },
-                leadingIcon = { Icon(Icons.Default.Search, null, Modifier.size(20.dp).bringIntoViewRequester(editorRow)) },
+                leadingIcon = { Icon(Icons.Default.Search, null, Modifier.size(20.dp)) },
                 trailingIcon = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         if (isSearching) CircularProgressIndicator(
@@ -518,7 +526,7 @@ private fun PosSearchAndCategoryHeader(
                             Icon(Icons.Default.Clear, lang.tr("مسح البحث", "Clear search"), Modifier.size(20.dp))
                         }
                         IconButton(onClick = onOpenScanner,
-                            modifier = Modifier.size(48.dp).testTag("sale_scan_barcode_button")) {
+                            modifier = Modifier.size(48.dp).bringIntoViewRequester(editorRow).testTag("sale_scan_barcode_button")) {
                             Icon(Icons.Default.QrCodeScanner, lang.tr("إدخال باركود", "Enter barcode"), Modifier.size(22.dp))
                         }
                     }
@@ -809,6 +817,7 @@ private fun ZeroResultCatalogState(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ProductSaleCatalogRow(
+    compact: Boolean,
     product: Product,
     isStockTracked: Boolean = product.isStockTracked,
     availableStockExact: BigDecimal = product.stockCountExact,
@@ -846,7 +855,7 @@ private fun ProductSaleCatalogRow(
             .clickable(enabled = canAddCatalogUnit) { onAdd() }
             .testTag("product_card_${product.id}")
     ) {
-        val wideName = LocalDensity.current.fontScale > 1.15f || isOutOfStock
+        val wideName = !compact && (LocalDensity.current.fontScale > 1.15f || isOutOfStock)
         val unitPrice = if (selectedLine != null && pendingAmount == null) {
             StitchBidiUtils.formatHumanMoney2dp(selectedLine.unitPriceExact, currencyCode, lang)
         } else null
@@ -870,7 +879,7 @@ private fun ProductSaleCatalogRow(
                 }
             )
         }
-        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp)) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = if (compact) 1.dp else 10.dp)) {
             if (wideName) {
                 productName()
                 selectedUnit()
@@ -878,7 +887,7 @@ private fun ProductSaleCatalogRow(
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = if (compact) Alignment.Top else Alignment.CenterVertically
             ) {
                 // Product Information Column (RTL Start)
                 Column(
@@ -1483,12 +1492,13 @@ private fun BasketStickyBottomSheet(
                 val isCompactOrLargeFont = maxWidth < 380.dp || fontScale > 1.15f || maxHeight < 160.dp
                 val bounded = constraints.hasBoundedHeight
                 val largeType = fontScale > 1.5f
+                val amountOnly = bounded && maxHeight < 140.dp
 
                 if (isCompactOrLargeFont) {
                     // Stacked 2-tier layout: Summary + Quiet Options on top, Full-width Review below
                     Column(
                         modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                        verticalArrangement = Arrangement.spacedBy(if (amountOnly) 0.dp else 8.dp)
                     ) {
                         Row(
                             modifier = if (bounded) {
@@ -1511,7 +1521,7 @@ private fun BasketStickyBottomSheet(
                                     .padding(end = 4.dp)
                                     .testTag("toggle_basket_drawer_button")
                             ) {
-                                if (!largeType) Surface(
+                                if (!largeType && !amountOnly) Surface(
                                     shape = RoundedCornerShape(10.dp),
                                     color = TraderTheme.palette.navHover,
                                     modifier = Modifier
@@ -1531,13 +1541,17 @@ private fun BasketStickyBottomSheet(
                                     }
                                 }
 
-                                if (!largeType) Spacer(modifier = Modifier.width(8.dp))
+                                if (!largeType && !amountOnly) Spacer(modifier = Modifier.width(8.dp))
+                                if (amountOnly) Icon(
+                                    Icons.Default.KeyboardArrowUp, lang.tr("عرض السلة", "Show basket"),
+                                    tint = TraderTheme.palette.totalCaption
+                                )
 
                                 Column(
                                     modifier = Modifier.weight(1f),
                                     verticalArrangement = Arrangement.spacedBy(1.dp)
                                 ) {
-                                    Row(
+                                    if (!amountOnly) Row(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(3.dp)
                                     ) {

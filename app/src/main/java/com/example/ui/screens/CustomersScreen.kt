@@ -71,6 +71,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -745,7 +746,7 @@ fun CustomerDetailScreen(
             if (!statementAllowed || (!isDemo && liveStatement == null && !isStatementLoading && statementError == null)) {
                 return@LazyColumn
             }
-            item {
+            item(key = "transaction_history_heading") {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -759,6 +760,7 @@ fun CustomerDetailScreen(
                     ) {
                         Text(
                             text = lang.tr("سجل الفواتير والحركات", "Transaction History"),
+                            modifier = Modifier.semantics { heading() },
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                             color = MaterialTheme.colorScheme.onSurface
                         )

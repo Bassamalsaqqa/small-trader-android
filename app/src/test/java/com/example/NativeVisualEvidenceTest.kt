@@ -1064,6 +1064,8 @@ class NativeVisualEvidenceTest {
         }
         for (lang in AppLanguage.entries) for (dark in listOf(false, true)) for (scale in listOf(1f, 1.5f, 2f)) {
             composeTestRule.runOnIdle { settings.value = Triple(lang, dark, scale) }
+            composeTestRule.onNode(hasScrollToIndexAction()).performScrollToKey("transaction_history_heading")
+            assertHeading(lang.tr("سجل الفواتير والحركات", "Transaction History"))
             val tag = "balance_invoice_link"
             val state = model.uiState.value
             val tx = state.customerTransactions.first { entry ->
@@ -1163,7 +1165,12 @@ class NativeVisualEvidenceTest {
                 }
                 review.assertIsDisplayed().assertIsEnabled().assertHeightIsAtLeast(48.dp)
                 assertEquals(review.getUnclippedBoundsInRoot(), review.getBoundsInRoot())
-                composeTestRule.onNodeWithTag("product_catalog_list").assertIsDisplayed()
+                val subtotal = composeTestRule.onNodeWithTag("basket_subtotal_text", useUnmergedTree = true)
+                    .assertIsDisplayed()
+                assertEquals("subtotal", subtotal.getUnclippedBoundsInRoot(), subtotal.getBoundsInRoot())
+                checkControl("inc_product_p_olive_oil")
+                checkControl("dec_product_p_olive_oil")
+                checkControl("sale_scan_barcode_button")
                 if (System.getenv("TRADER_VISUAL_OUTPUT_DIR") != null) {
                     val stage = if (resized) "resized" else "rest"
                     captureViewToPng("basket-${lang.code}-${if (dark) "dark" else "light"}-${width}dp-200-$stage.png")
@@ -1181,6 +1188,21 @@ class NativeVisualEvidenceTest {
     @Test @Config(sdk = [35], qualifiers = "w320dp-h470dp-port-mdpi")
     fun narrowShellRetainsReviewWithKeyboard() = checkSaleShell(270)
 
+    private fun assertHeading(text: String) {
+        composeTestRule.onNode(hasText(text) and SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading))
+            .assertIsDisplayed()
+    }
+
+    private fun checkControl(tag: String): SemanticsNodeInteraction {
+        val button = composeTestRule.onNodeWithTag(tag, useUnmergedTree = true)
+            .assertIsDisplayed().assertHasClickAction().assertIsEnabled().assertHeightIsAtLeast(48.dp)
+        assertEquals(tag, button.getUnclippedBoundsInRoot(), button.getBoundsInRoot())
+        return button
+    }
+
+    @Test @Config(sdk = [35], qualifiers = "w640dp-h320dp-land-mdpi")
+    fun landscapeShellRetainsControlsWithKeyboard() = checkSaleShell(96)
+
     private fun checkSaleShell(insetDp: Int) {
         val model = TraderViewModel(OfflineDemoTraderRepository())
         val bottom = androidx.compose.runtime.mutableStateOf(0.dp)
@@ -1189,23 +1211,28 @@ class NativeVisualEvidenceTest {
                 SmallTraderApp(traderViewModel = model)
             }
         }
-        composeTestRule.runOnIdle {
-            model.navigateTo(TraderScreen.NEW_SALE)
-            model.addProductToBasket(model.uiState.value.products.first { it.id == "p_olive_oil" }, 1)
-        }
+        composeTestRule.runOnIdle { model.navigateTo(TraderScreen.NEW_SALE) }
         val search = composeTestRule.onNodeWithTag("product_search_input")
         search.performScrollTo().performClick().assertIsFocused()
+        val id = model.uiState.value.filteredProducts.first().id
         for (space in listOf(0, insetDp, 0)) {
             composeTestRule.runOnIdle { bottom.value = space.dp }
             search.assertIsDisplayed().assertIsFocused()
-            composeTestRule.onNodeWithTag("sale_scan_barcode_button").assertIsDisplayed()
-            val button = composeTestRule.onNodeWithTag("review_invoice_button")
-                .assertIsDisplayed().assertIsEnabled().assertHeightIsAtLeast(48.dp)
-            assertEquals(button.getUnclippedBoundsInRoot(), button.getBoundsInRoot())
-            composeTestRule.onNodeWithTag("product_catalog_list").assertIsDisplayed()
+            checkControl("sale_scan_barcode_button")
+            val add = checkControl("add_product_$id")
+            if (space > 0 && System.getenv("TRADER_VISUAL_OUTPUT_DIR") != null) {
+                captureViewToPng("sale-shell-empty-inset-$space.png")
+            }
+            add.performClick()
+            checkControl("inc_product_$id").performClick()
+            checkControl("dec_product_$id").performClick()
+            checkControl("review_invoice_button")
+            checkControl("sale_scan_barcode_button")
             if (space > 0 && System.getenv("TRADER_VISUAL_OUTPUT_DIR") != null) {
                 captureViewToPng("sale-shell-inset-$space.png")
             }
+            checkControl("dec_product_$id").performClick()
+            checkControl("add_product_$id")
         }
     }
 
@@ -1227,6 +1254,7 @@ class NativeVisualEvidenceTest {
         for (lang in AppLanguage.entries) {
             composeTestRule.runOnIdle { language.value = lang }
             composeTestRule.onNode(hasScrollToIndexAction()).performScrollToKey("purchase_bill_heading")
+            assertHeading(lang.tr("فواتير الشراء المسجلة", "Purchase Bills"))
             val bill = composeTestRule.onNode(hasText(lang.tr("فاتورة واحدة", "1 bill")), useUnmergedTree = true)
             bill.assertIsDisplayed()
             assertEquals(bill.getUnclippedBoundsInRoot(), bill.getBoundsInRoot())

@@ -192,15 +192,19 @@ class InkJadeCheckoutVisualTest {
             val button = rule.onNodeWithTag("review_partial_payment")
             if (scale == 2f) {
                 for (stale in listOf(normal.copy(cashInputText = "101"), normal.copy(isActionBusy = true),
+                    normal.copy(isSubmittingSale = true),
                     normal.copy(customers = listOf(normal.customers.single().copy(creditLimitExact = BigDecimal("71")))),
                     normal.copy(selectedCustomerId = null))) {
                     button.performClick()
                     rule.onNodeWithTag("confirm_partial_payment").assertIsDisplayed()
                     rule.runOnIdle { changed.value = stale }
                     rule.onNodeWithTag("confirm_partial_payment").assertDoesNotExist()
-                    if (stale.isActionBusy) {
+                    rule.onNodeWithText(lang.tr("استلم كامل المبلغ", "Collect full amount"), substring = true).assertDoesNotExist()
+                    if (stale.isActionBusy || stale.isSubmittingSale) {
                         button.assertIsDisplayed().assertIsNotEnabled()
-                        capture("$name-busy")
+                        rule.onNodeWithTag("payment_mode_credit_tab").assertIsNotEnabled()
+                        rule.onNodeWithTag("convert_to_credit_sale_button").assertDoesNotExist()
+                        capture(if (stale.isSubmittingSale) "$name-submitting" else "$name-busy")
                     }
                     if (stale.selectedCustomerId == null) {
                         rule.onNodeWithTag("partial_payment_choose_customer").assertIsDisplayed().assertIsEnabled().performClick()

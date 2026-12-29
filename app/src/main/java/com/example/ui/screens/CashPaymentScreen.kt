@@ -170,6 +170,7 @@ fun CashPaymentScreen(
     var isCustomerPickerOpen by rememberSaveable(state.saleSessionId) { mutableStateOf(false) }
 
     val canChooseCredit = state.canChooseCredit
+    val paymentBusy = state.isSubmittingSale || state.isActionBusy || state.isResumingDraft
     var selectedMode by rememberSaveable(state.saleSessionId, canChooseCredit) { mutableStateOf(PaymentMode.CASH) }
     val paymentMode = if (canChooseCredit) selectedMode else PaymentMode.CASH
     var isKeypadVisible by rememberSaveable(state.saleSessionId) { mutableStateOf(false) }
@@ -344,6 +345,7 @@ fun CashPaymentScreen(
                 ) {
                     // Cash tab
                     Surface(
+                        enabled = !paymentBusy,
                         onClick = {
                             selectedMode = PaymentMode.CASH
                             focusManager.clearFocus()
@@ -385,6 +387,7 @@ fun CashPaymentScreen(
 
                     // Credit tab
                     Surface(
+                        enabled = !paymentBusy,
                         onClick = {
                             selectedMode = PaymentMode.CREDIT
                             focusManager.clearFocus()
@@ -703,7 +706,8 @@ fun CashPaymentScreen(
                         }
                     }
                 } else if (!state.hasInvalidTender && cashTotalFitsEntry &&
-                    (onCompletePartialSale == null || state.partialSaleReview() == null)) {
+                    !paymentBusy &&
+                    (onCompletePartialSale == null || !state.hasPartialTender)) {
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = financial.warningContainer,
@@ -871,7 +875,7 @@ fun CashPaymentScreen(
                     state.selectedCustomer?.takeUnless { it.isWalkIn }?.let { customer ->
                         TextButton(
                             onClick = { focusManager.clearFocus(); isCustomerPickerOpen = true },
-                            enabled = !state.isSubmittingSale && !state.isActionBusy,
+                            enabled = !paymentBusy,
                             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("partial_payment_customer")
                         ) {
                             Text(lang.tr("تغيير الزبون: ${customer.name(lang)}", "Change customer: ${customer.name(lang)}"))
@@ -881,7 +885,7 @@ fun CashPaymentScreen(
 
                 // Quick secondary option: Convert to Credit Sale (ST-10 Section 4)
                 val convertToCreditLabel = lang.tr("تحويل إلى بيع آجل (على الحساب)", "Convert to Credit Sale")
-                if (canChooseCredit) Surface(
+                if (canChooseCredit && !paymentBusy) Surface(
                     onClick = {
                         selectedMode = PaymentMode.CREDIT
                         focusManager.clearFocus()
