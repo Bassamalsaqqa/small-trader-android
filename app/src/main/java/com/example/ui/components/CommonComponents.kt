@@ -460,95 +460,97 @@ fun SmallTraderBottomBar(
         modifier = Modifier
             .fillMaxWidth()
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .windowInsetsPadding(WindowInsets.navigationBars)
-                .heightIn(min = navBarHeight)
-                .height(IntrinsicSize.Min)
-                .selectableGroup(),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            // Slot 1: رئيسية (Home)
-            val isHomeSelected = state.currentScreen == TraderScreen.HOME
-            SmallTraderNavSlot(
-                selected = isHomeSelected,
-                onClick = { onSelectScreen(TraderScreen.HOME) },
-                icon = Icons.Default.Home,
-                label = lang.tr("رئيسية", "Home"),
-                contentDescription = lang.tr("الرئيسية", "Home"),
-                tabTestTag = "nav_home_tab",
-                labelTestTag = "nav_home_label",
-                modifier = Modifier.weight(1f)
-            )
-
-            // Slot 2: مبيعات (Sales / Invoices)
-            val isSalesSelected = state.currentScreen == TraderScreen.INVOICES_HISTORY
-            SmallTraderNavSlot(
-                selected = isSalesSelected,
-                onClick = { onSelectScreen(TraderScreen.INVOICES_HISTORY) },
-                icon = Icons.AutoMirrored.Filled.ReceiptLong,
-                label = lang.tr("مبيعات", "Sales"),
-                contentDescription = lang.tr("المبيعات", "Sales"),
-                tabTestTag = "nav_invoices_tab",
-                labelTestTag = "nav_invoices_label",
-                modifier = Modifier.weight(1f)
-            )
-
-            // Slot 3: Quick Action [+] Center Elevated Button (Stitch ST-01 / ST-03)
-            Box(
+        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+            Row(
                 modifier = Modifier
-                    .width(48.dp)
-                    .padding(vertical = 6.dp)
-            .fillMaxHeight()
-                    .testTag("nav_quick_add_container"),
-                contentAlignment = Alignment.Center
+                    .widthIn(max = 600.dp).fillMaxWidth()
+                    .windowInsetsPadding(WindowInsets.navigationBars)
+                    .heightIn(min = navBarHeight)
+                    .height(IntrinsicSize.Min)
+                    .selectableGroup(),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Surface(
-                    onClick = onOpenQuickActions,
-                    shape = CircleShape,
-                    color = TraderTheme.palette.navSelected,
-                    shadowElevation = 0.dp,
+                // Slot 1: رئيسية (Home)
+                val isHomeSelected = state.currentScreen == TraderScreen.HOME
+                SmallTraderNavSlot(
+                    selected = isHomeSelected,
+                    onClick = { onSelectScreen(TraderScreen.HOME) },
+                    icon = Icons.Default.Home,
+                    label = lang.tr("رئيسية", "Home"),
+                    contentDescription = lang.tr("الرئيسية", "Home"),
+                    tabTestTag = "nav_home_tab",
+                    labelTestTag = "nav_home_label",
+                    modifier = Modifier.weight(1f)
+                )
+
+                // Slot 2: مبيعات (Sales / Invoices)
+                val isSalesSelected = state.currentScreen == TraderScreen.INVOICES_HISTORY
+                SmallTraderNavSlot(
+                    selected = isSalesSelected,
+                    onClick = { onSelectScreen(TraderScreen.INVOICES_HISTORY) },
+                    icon = Icons.AutoMirrored.Filled.ReceiptLong,
+                    label = lang.tr("مبيعات", "Sales"),
+                    contentDescription = lang.tr("المبيعات", "Sales"),
+                    tabTestTag = "nav_invoices_tab",
+                    labelTestTag = "nav_invoices_label",
+                    modifier = Modifier.weight(1f)
+                )
+
+                // Slot 3: Quick Action [+] Center Elevated Button (Stitch ST-01 / ST-03)
+                Box(
                     modifier = Modifier
-                        .size(48.dp)
-                        .testTag("nav_quick_add")
+                        .width(48.dp)
+                        .padding(vertical = 6.dp)
+                .fillMaxHeight()
+                        .testTag("nav_quick_add_container"),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Default.Add,
-                            contentDescription = lang.tr("إجراء سريع جديد", "Quick action"),
-                            tint = TraderTheme.palette.onNavSelected,
-                            modifier = Modifier.size(28.dp)
-                        )
+                    Surface(
+                        onClick = onOpenQuickActions,
+                        shape = CircleShape,
+                        color = TraderTheme.palette.navSelected,
+                        shadowElevation = 0.dp,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("nav_quick_add")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.Add,
+                                contentDescription = lang.tr("إجراء سريع جديد", "Quick action"),
+                                tint = TraderTheme.palette.onNavSelected,
+                                modifier = Modifier.size(28.dp)
+                            )
+                        }
                     }
                 }
+
+                // Slot 4: مخزون (Inventory / Stock)
+                val isInventorySelected = state.currentScreen == TraderScreen.PRODUCTS_CATALOG
+                SmallTraderNavSlot(
+                    selected = isInventorySelected,
+                    onClick = { onSelectScreen(TraderScreen.PRODUCTS_CATALOG) },
+                    icon = Icons.Default.Inventory2,
+                    label = lang.tr("مخزون", "Stock"),
+                    contentDescription = lang.tr("المخزون", "Inventory"),
+                    tabTestTag = "nav_inventory_tab",
+                    labelTestTag = "nav_inventory_label",
+                    modifier = Modifier.weight(1f)
+                )
+
+                // Slot 5: حسابات (Accounts / People)
+                val isPeopleSelected = state.currentScreen == TraderScreen.PEOPLE || state.currentScreen == TraderScreen.PURCHASES
+                SmallTraderNavSlot(
+                    selected = isPeopleSelected,
+                    onClick = { onSelectScreen(TraderScreen.PEOPLE) },
+                    icon = Icons.Default.People,
+                    label = lang.tr("حسابات", "People"),
+                    contentDescription = lang.tr("الحسابات", "People"),
+                    tabTestTag = "nav_people_tab",
+                    labelTestTag = "nav_people_label",
+                    modifier = Modifier.weight(1f)
+                )
             }
-
-            // Slot 4: مخزون (Inventory / Stock)
-            val isInventorySelected = state.currentScreen == TraderScreen.PRODUCTS_CATALOG
-            SmallTraderNavSlot(
-                selected = isInventorySelected,
-                onClick = { onSelectScreen(TraderScreen.PRODUCTS_CATALOG) },
-                icon = Icons.Default.Inventory2,
-                label = lang.tr("مخزون", "Stock"),
-                contentDescription = lang.tr("المخزون", "Inventory"),
-                tabTestTag = "nav_inventory_tab",
-                labelTestTag = "nav_inventory_label",
-                modifier = Modifier.weight(1f)
-            )
-
-            // Slot 5: حسابات (Accounts / People)
-            val isPeopleSelected = state.currentScreen == TraderScreen.PEOPLE || state.currentScreen == TraderScreen.PURCHASES
-            SmallTraderNavSlot(
-                selected = isPeopleSelected,
-                onClick = { onSelectScreen(TraderScreen.PEOPLE) },
-                icon = Icons.Default.People,
-                label = lang.tr("حسابات", "People"),
-                contentDescription = lang.tr("الحسابات", "People"),
-                tabTestTag = "nav_people_tab",
-                labelTestTag = "nav_people_label",
-                modifier = Modifier.weight(1f)
-            )
         }
     }
 }
@@ -587,7 +589,7 @@ private fun SmallTraderNavSlot(
             verticalArrangement = Arrangement.Center,
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 0.dp, vertical = 4.dp)
+                .padding(horizontal = 4.dp, vertical = 4.dp)
         ) {
             Box(
                 contentAlignment = Alignment.Center,
@@ -602,9 +604,16 @@ private fun SmallTraderNavSlot(
                 )
             }
             Spacer(modifier = Modifier.height(2.dp))
+            val density = androidx.compose.ui.platform.LocalDensity.current
+            val measurer = androidx.compose.ui.text.rememberTextMeasurer()
+            val labelStyle = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp, lineHeight = 16.sp)
+            val width = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.dp
+            val available = with(density) { ((width - 48.dp) / 4 - 9.dp).toPx() }
+            val measured = measurer.measure(label, style = labelStyle, softWrap = false).size.width
+            val scale = (available / measured).coerceIn(0.75f, 1f)
             Text(
                 text = label,
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp, lineHeight = 16.sp),
+                style = labelStyle.copy(fontSize = 12.sp * scale),
                 color = color,
                 textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                 maxLines = 2,

@@ -14,10 +14,9 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.MaterialTheme
@@ -32,6 +31,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.foundation.gestures.ScrollableState
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -119,16 +122,53 @@ object StitchBidiUtils {
     }
 }
 
-/** Leave room for results when the keyboard is open or text is enlarged. */
-@Composable
-internal fun ListControls(content: @Composable () -> Unit) {
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
-        Surface(Modifier.fillMaxWidth().heightIn(max = maxHeight * 0.6f)) {
+/** Scroll with the results, including when the keyboard resizes the list. */
+internal fun LazyListScope.ListControls(content: @Composable () -> Unit) {
+    item {
+        Surface(Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.medium) {
             Column(
-                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
+                Modifier.padding(horizontal = 8.dp, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) { content() }
         }
+    }
+}
+
+@Composable
+internal fun ListHeader(title: @Composable () -> Unit, action: @Composable () -> Unit) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        if (maxWidth < 300.dp * LocalDensity.current.fontScale) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                title()
+                action()
+            }
+        } else {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.weight(1f)) { title() }
+                action()
+            }
+        }
+    }
+}
+
+/** Show the available swipe directions without obscuring any of the chips. */
+@Composable
+internal fun Modifier.filterScrollHints(state: ScrollableState): Modifier {
+    val tint = MaterialTheme.colorScheme.onSurfaceVariant
+    return padding(horizontal = 10.dp).drawWithContent {
+        drawContent()
+        fun hint(right: Boolean) {
+            val edge = if (right) size.width else 0f
+            val unit = if (right) 1.dp.toPx() else -1.dp.toPx()
+            val tip = Offset(edge + 8 * unit, center.y)
+            for (dy in listOf(-5, 5)) {
+                drawLine(tint, Offset(edge + 3 * unit, center.y + dy.dp.toPx()), tip, 2.dp.toPx())
+            }
+        }
+        val rtl = layoutDirection == LayoutDirection.Rtl
+        if (state.canScrollBackward) hint(rtl)
+        if (state.canScrollForward) hint(!rtl)
     }
 }
 

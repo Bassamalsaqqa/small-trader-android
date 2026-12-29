@@ -1258,6 +1258,11 @@ private fun CustomerStatementShareDialog(
     )
 }
 
+private val statementReference = Regex("""(?<!\u2066)#INV-[0-9]+""")
+
+internal fun statementLabel(label: String): String =
+    statementReference.replace(label) { "\u2066${it.value}\u2069" }
+
 @Composable
 @OptIn(ExperimentalLayoutApi::class)
 private fun CustomerStatementRow(
@@ -1309,13 +1314,13 @@ private fun CustomerStatementRow(
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
                     Text(
-                        text = tx.type(lang),
+                        text = statementLabel(tx.type(lang)),
                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
                         text = tx.date,
-                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily, textDirection = androidx.compose.ui.text.style.TextDirection.Ltr),
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     if (tx.note.isNotBlank()) {

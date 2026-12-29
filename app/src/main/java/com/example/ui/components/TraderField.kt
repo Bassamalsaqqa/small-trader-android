@@ -127,7 +127,7 @@ private fun FieldFrame(
     val correction = errorDescription ?: if (LocalLayoutDirection.current == LayoutDirection.Rtl)
         "تحقّق من القيمة المدخلة" else "Check the entered value"
     val semantics = if (invalid) Modifier.semantics { error(correction) } else Modifier
-    val selection = remember(p) { TextSelectionColors(p.caret, p.textSelection.copy(alpha = 0.36f)) }
+    val selection = remember(p) { TextSelectionColors(p.caret, p.textSelection.copy(alpha = 0.27f)) }
     CompositionLocalProvider(LocalTextSelectionColors provides selection) {
         editor(paint, semantics) { input ->
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
