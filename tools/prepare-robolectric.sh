@@ -6,9 +6,15 @@ set -euo pipefail
 repo=https://repo.maven.apache.org/maven2/org/robolectric/android-all-instrumented
 cache="$HOME/.m2/repository/org/robolectric/android-all-instrumented"
 download() {
-  curl --fail --silent --show-error --proto '=https' --connect-timeout 15 \
+  local result
+  # A redirect body is not an artifact, even when curl considers it a success.
+  result=$(curl --fail --silent --show-error --proto '=https' --connect-timeout 15 \
+    --location --proto-redir '=https' --max-redirs 4 \
     --max-time 180 --retry 5 --retry-delay 15 --retry-max-time 300 \
-    --output "$2" "$1"
+    --write-out '%{response_code} bytes=%{size_download} redirects=%{num_redirects}' \
+    --output "$2" "$1")
+  printf '%s HTTP %s\n' "$2" "$result"
+  [[ "$result" == '200 '* ]]
 }
 
 # API 34, 35 and the default target SDK 36, in that order.
