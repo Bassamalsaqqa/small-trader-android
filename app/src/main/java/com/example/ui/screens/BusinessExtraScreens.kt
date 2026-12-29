@@ -377,8 +377,13 @@ fun ExpensesScreen(
                                 )
                                 Text(
                                     text = lang.tr(
-                                        "${todayExpenses.size} سندات مقيدة بالوردية",
-                                        "${todayExpenses.size} shift vouchers"
+                                        when (todayExpenses.size) {
+                                            1 -> "سند واحد بالوردية"
+                                            2 -> "سندان بالوردية"
+                                            in 3..10 -> "${todayExpenses.size} سندات بالوردية"
+                                            else -> "${todayExpenses.size} سند بالوردية"
+                                        },
+                                        if (todayExpenses.size == 1) "1 shift voucher" else "${todayExpenses.size} shift vouchers"
                                     ),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -398,8 +403,13 @@ fun ExpensesScreen(
                                 )
                                 Text(
                                     text = lang.tr(
-                                        "${state.expenses.size} سند إجمالي",
-                                        "${state.expenses.size} total entries"
+                                        when (state.expenses.size) {
+                                            1 -> "سند واحد إجمالاً"
+                                            2 -> "سندان إجمالاً"
+                                            in 3..10 -> "${state.expenses.size} سندات إجمالاً"
+                                            else -> "${state.expenses.size} سند إجمالاً"
+                                        },
+                                        if (state.expenses.size == 1) "1 total entry" else "${state.expenses.size} total entries"
                                     ),
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant

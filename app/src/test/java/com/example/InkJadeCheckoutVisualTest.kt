@@ -10,6 +10,7 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.ui.unit.dp
 import androidx.compose.material3.Surface
@@ -304,15 +305,17 @@ class InkJadeCheckoutVisualTest {
                         title = { Text("Review changes") },
                         text = { Text("Check the details") },
                         dismissButton = {
-                            TextButton({ clicks.add("cancel") }, Modifier.testTag("cancel")) { Text("Discard changes") }
+                            TextButton({ clicks.add("cancel") }, Modifier.fillMaxWidth().testTag("cancel")) { Text("Discard changes") }
                         },
                         confirmButton = {
-                            TextButton({ clicks.add("confirm") }, Modifier.testTag("confirm")) { Text("Save changes") }
+                            TextButton({ clicks.add("confirm") }, Modifier.fillMaxWidth().testTag("confirm")) { Text("Save changes") }
                         }
                     )
                 }
             }
         }
+        val last = rule.onNodeWithTag("confirm")
+        assertNotEquals(last.getUnclippedBoundsInRoot(), last.getBoundsInRoot())
         for (action in listOf("cancel", "confirm")) {
             val button = rule.onNodeWithTag(action).performScrollTo().assertIsDisplayed()
             assertEquals(button.getUnclippedBoundsInRoot(), button.getBoundsInRoot())

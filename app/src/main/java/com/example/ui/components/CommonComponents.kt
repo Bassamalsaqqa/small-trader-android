@@ -284,7 +284,9 @@ fun SmallTraderTopBar(
                     Box(contentAlignment = Alignment.Center) {
                         Text(
                             text = if (lang == AppLanguage.AR) "EN" else "عربي",
-                            modifier = Modifier.padding(horizontal = 6.dp).width(IntrinsicSize.Max),
+                            modifier = Modifier.padding(horizontal = 6.dp)
+                                .padding(bottom = if (lang == AppLanguage.EN) 4.dp else 0.dp)
+                                .width(IntrinsicSize.Max),
                             maxLines = 1,
                             style = MaterialTheme.typography.labelMedium.copy(
                                 fontWeight = FontWeight.Bold,
