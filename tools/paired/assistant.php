@@ -167,6 +167,7 @@ if ($cashEnabled) {
         $terms = $result['terms'];
         if ($doc->public_id !== $result['document']['id'] || $doc->$number !== $result['document']['number']
             || !$doc->posting_batch_id || (int) $doc->created_by !== (int) $owner->id
+            || ($class !== CustomerPayment::class && (int) $doc->posted_by !== (int) $owner->id)
             || ($class === Expense::class ? $doc->status !== Expense::STATUS_POSTED : $doc->is_reversed)
             || !BigDecimal::of($transfer ? $doc->from_amount : $doc->amount)->isEqualTo($amount)
             || ($transfer ? $doc->from_currency_code : $doc->currency_code) !== 'ILS'
@@ -175,6 +176,10 @@ if ($cashEnabled) {
             || $drawer->public_id !== $terms['account']['id'] || $terms['amount'] !== $amount
             || ($transfer && ($doc->to_currency_code !== 'ILS' || !BigDecimal::of($doc->to_amount)->isEqualTo($amount)))) {
             throw new RuntimeException('Recovered cash document does not match posted records.');
+        }
+        if (($transfer || $class === Expense::class) && ($terms['allocations'] !== []
+            || !array_key_exists('unallocated', $terms) || $terms['unallocated'] !== null)) {
+            throw new RuntimeException('Unexpected allocation on expense or internal transfer.');
         }
         if ($class === CustomerPayment::class) {
             $applied = $doc->allocations()->sole();

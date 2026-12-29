@@ -80,6 +80,7 @@ The clean Account pin must include matching workflow files, routes and the testi
 `AssistantPlatformFixture::cashWorkflows` helper. This option works with either sale entry path.
 The test revises each amount from 10.00, then confirms a 50.00 customer receipt allocated to
 INV-1032, a 25.00 supplier payment on account, a 30.25 electricity expense and a 20.00 internal
-transfer. It drops each confirmation response, checks foreign-company denial and recovers
+transfer. It discards the first customer receipt revision response and requires an identical
+review on replay. It drops each confirmation response, checks foreign-company denial and recovers
 the original receipt after disabling workflow discovery. The verifier checks the documents,
 accounts, allocations, operation identities, delivery intents and reconciliations.

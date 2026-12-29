@@ -64,12 +64,7 @@ internal class AssistantClient(
             if (e.httpStatusCode == 403) throw AssistantFailure("DENIED")
             throw e
         }
-        if (path == "workflows/capabilities" &&
-            (response.statusCode in setOf(404, 405, 429) || response.statusCode in 500..599)) {
-            token()
-            throw AssistantFailure("UNAVAILABLE")
-        }
-        return decode(response, responseRule)
+        return decode(response, responseRule, optionalWork = path == "workflows/capabilities")
     }
 
     fun upload(type: String, bytes: ByteArray): Body {
@@ -88,7 +83,7 @@ internal class AssistantClient(
         return result.card.pick("media_ref", "operation_ref") + ("kind" to "media")
     }
 
-    private fun decode(response: TransportResponse, schema: Rule): Reply {
+    private fun decode(response: TransportResponse, schema: Rule, optionalWork: Boolean = false): Reply {
         token() // discard a completion from a different workspace
         fun header(name: String) = response.headers.entries.single { it.key.equals(name, true) }.value
         fun verifiedBody(): Json {
@@ -104,6 +99,17 @@ internal class AssistantClient(
                 val valid = try { AssistantSchema.Error403(verifiedBody()) } catch (_: Exception) { false }
                 throw AssistantFailure("DENIED", scopedDenial = valid)
             }
+        }
+        if (optionalWork && (response.statusCode in setOf(404, 405, 429) || response.statusCode in 500..599)) {
+            // A verified platform stop supersedes earlier grants. Proxy outages affect only this extension.
+            if (response.statusCode == 503) {
+                val stopped = try {
+                    val error = verifiedBody()
+                    AssistantSchema.Error503(error) && error.str("code") == "STOPPED"
+                } catch (_: Exception) { false }
+                if (stopped) throw AssistantFailure("STOPPED")
+            }
+            throw AssistantFailure("UNAVAILABLE")
         }
         val card = verifiedBody()
         if (response.statusCode != 200) {

@@ -29,6 +29,7 @@ class AssistantWorkflowTest {
     private var drop = false
     private var absent = false
     private var change: (String, Json) -> Json = { _, card -> card }
+    private var discovery: TransportResponse? = null
     private val revisions = mutableListOf<Json>()
     private val commands = mutableListOf<Json>()
     private val store = object : Recovery {
@@ -43,6 +44,7 @@ class AssistantWorkflowTest {
             EndpointSecurity.validateMethodAndPath(request.method, request.path)
             val path = request.path.removePrefix("/api/mobile/assistant/v1/companies/$company/")
             calls += path
+            if (path == "workflows/capabilities") discovery?.let { return it }
             val input = StrictJsonParser.parseObject(checkNotNull(request.body))
             val verb = path.removePrefix("workflows/")
             val card = if (path == "capabilities") base else {
@@ -225,6 +227,38 @@ class AssistantWorkflowTest {
         assertEquals(1, commands.size)
         reopened.done()
         assertNull(saved)
+    }
+
+    @Test fun retiredUnsentDraftCanBeDismissedWithoutCallingCancelOrClearingEvidence() {
+        val session = prepare()
+        val old = checkNotNull(session.card)
+        assertThrows(IllegalStateException::class.java) { session.dismissStaleWork(old) }
+        change = { path, card -> if (path == "workflows/revise") throw AssistantFailure("STALE_REVIEW") else card }
+        assertThrows(AssistantFailure::class.java) { session.prepareWork(old.formForTest(), false, old) }
+        assertTrue(session.stale)
+        calls.clear()
+        saved = old
+        assertThrows(IllegalStateException::class.java) { session.dismissStaleWork(old) }
+        assertEquals(old, saved)
+        saved = null
+        session.dismissStaleWork(old)
+        assertNull(session.card)
+        assertNull(session.form)
+        assertEquals(listOf("capabilities", "workflows/capabilities"), calls)
+        assertTrue(commands.isEmpty())
+    }
+
+    @Test fun platformStopDuringDiscoverySupersedesBaseGrantsWhileProxyOutagesDoNot() {
+        val session = session()
+        for (code in listOf(404, 429, 503)) {
+            discovery = TransportResponse(code, emptyMap(), "")
+            session.open()
+            assertTrue("sale.cash.partial" in session.actions && session.workflows.isEmpty())
+        }
+        discovery = TransportResponse(503, mapOf("Content-Type" to "application/json", "Cache-Control" to "no-store"),
+            """{"protocol_version":1,"kind":"exception","code":"STOPPED"}""")
+        assertEquals("STOPPED", assertThrows(AssistantFailure::class.java) { session.open() }.code)
+        assertTrue(session.actions.isEmpty() && session.workflows.isEmpty())
     }
 
     @Test fun workflowOutageKeepsBaseGrantsButIdentityFailuresDoNot() {

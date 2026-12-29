@@ -60,9 +60,15 @@ class PairedAssistantTest {
         val keys = JvmAesGcmCryptoEngine()
         var committed: Json? = null
         var approvals = 0
+        var lostRevision: Json? = null
         val wire = object : ReadClientTransport {
             override fun execute(request: TransportRequest): TransportResponse {
                 val response = upstream.execute(request)
+                if (request.path.endsWith("/workflows/revise") && lostRevision == null) {
+                    check(response.statusCode == 200)
+                    lostRevision = StrictJsonParser.parseObject(response.body)
+                    throw IOException("Simulated lost revision reply")
+                }
                 if (request.path.endsWith("/confirm")) {
                     approvals++
                     check(response.statusCode == 200)
@@ -171,7 +177,15 @@ class PairedAssistantTest {
                 assertTrue(input.action in worker.workflows)
                 worker.prepareWork(input.copy(amount = "10.00"), index == 0)
                 val old = checkNotNull(worker.card)
-                worker.prepareWork(input, index == 0, old)
+                if (index == 0) {
+                    assertThrows(IOException::class.java) { worker.prepareWork(input, true, old) }
+                    assertTrue(worker.revisionLost)
+                    assertThrows(IllegalStateException::class.java) { worker.confirm(old) }
+                    worker.recoverRevision()
+                    assertEquals(checkNotNull(lostRevision), worker.card)
+                } else {
+                    worker.prepareWork(input, false, old)
+                }
                 val revisedWork = checkNotNull(worker.card)
                 assertThrows(IllegalStateException::class.java) { worker.confirm(old) }
                 if (index == 0) {

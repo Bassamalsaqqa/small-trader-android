@@ -88,13 +88,15 @@ private fun MoneyEditor(lang: AppLanguage, initial: MoneyForm, parent: Json?, en
 }
 
 @Composable
-internal fun MoneyDetails(lang: AppLanguage, card: Json) {
+internal fun MoneyDetails(lang: AppLanguage, card: Json, stale: Boolean = false) {
     val action = card.moneyAction()
     val terms = card.obj("terms")
     Text(action.title(lang), style = MaterialTheme.typography.titleLarge)
     if (card.str("kind") == "work_receipt") {
         Text(lang.tr("تمّ الترحيل · مستند ", "Posted · Document ") + isolate(card.obj("document").str("number")))
         Text(isolate(card.str("posted_at")))
+    } else if (stale) {
+        Text(lang.tr("هذه المراجعة قديمة ولا يمكن اعتمادها.", "This outdated review cannot be approved."))
     } else {
         Text(lang.tr("بانتظار اعتمادك · مراجعة ", "Awaiting approval · Review ") + card.require("revision").asInt())
     }
@@ -118,7 +120,12 @@ internal fun MoneyReview(lang: AppLanguage, card: Json, state: Workspace, run: R
     if (editing) {
         MoneyEditor(lang, entry, card, !state.busy, run) { editing = false }
     } else {
-        MoneyDetails(lang, card)
+        MoneyDetails(lang, card, state.stale)
+        if (state.stale) {
+            TextButton(onClick = { run { dismissStaleWork(card) } }, enabled = !state.busy) {
+                Text(lang.tr("إغلاق المراجعة القديمة", "Dismiss outdated review"))
+            }
+        }
         OutlinedButton(onClick = { editing = true }, enabled = !state.busy) { Text(lang.tr("تعديل", "Edit")) }
         if (!state.stale) {
             Button(onClick = { run { confirm(card) } }, enabled = !state.busy,

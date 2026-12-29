@@ -60,7 +60,7 @@ internal class AssistantSession(
         actions = emptyList()
         if (!enabled) return
         paused = false
-        val reply = try {
+        var reply = try {
             api.post(Endpoint.Capabilities, mapOf("card_versions" to listOf(1)))
         } catch (e: AssistantFailure) {
             if (!(profilesEnabled && e.code == "STOPPED") &&
@@ -68,7 +68,14 @@ internal class AssistantSession(
             paused = e.code == "STOPPED"
             null
         }
-        val work = if (canDiscoverWork && !paused) workGrants() else emptyList()
+        val work = try {
+            if (canDiscoverWork && !paused) workGrants() else emptyList()
+        } catch (e: AssistantFailure) {
+            if (e.code != "STOPPED" || !profilesEnabled) throw e
+            paused = true
+            reply = null
+            emptyList()
+        }
         if (profilesEnabled) {
             val result = api.profile(Profile.Capabilities).card
             val choices = result.rows("consent")
@@ -108,7 +115,7 @@ internal class AssistantSession(
         return try {
             api.work(Workflow.Capabilities).card.strings("actions").map { MoneyAction.from(it) }
         } catch (e: AssistantFailure) {
-            if (!e.scopedDenial && e.code !in setOf("UNAVAILABLE", "RATE_LIMITED", "STOPPED")) throw e
+            if (!e.scopedDenial && e.code !in setOf("UNAVAILABLE", "RATE_LIMITED")) throw e
             emptyList()
         } catch (e: HttpTransportException) {
             if (e.category !in setOf(HttpTransportException.CATEGORY_NETWORK_IO, HttpTransportException.CATEGORY_TIMEOUT,
@@ -427,6 +434,16 @@ internal class AssistantSession(
     }
 
     private val terminal = setOf("committed", "cancelled", "rejected")
+
+    /** Dismiss only a local, unusable draft. Never claim a server cancellation. */
+    fun dismissStaleWork(review: Json) {
+        check(review === card && review.str("kind") == "work_review" && stale && revision == null)
+        check(pending == null && store.read() == null)
+        card = null
+        form = null
+        stale = false
+        capabilities()
+    }
 
     fun done() {
         val current = checkNotNull(card)
