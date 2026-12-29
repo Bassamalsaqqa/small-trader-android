@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import com.example.ui.components.DetailLine
 import com.example.ui.components.TraderDialog
 import com.example.ui.components.TraderFilter
 import com.example.ui.components.StitchPrimaryButton
@@ -720,7 +721,7 @@ private fun CatalogDirectoryRow(
 
     val stockBadgeTextColor = when {
         !product.isStockTracked -> MaterialTheme.colorScheme.onSurfaceVariant
-        isOutOfStock -> TraderTheme.financial.onDebitContainer
+        isOutOfStock -> MaterialTheme.colorScheme.onErrorContainer
         isLowStock -> TraderTheme.financial.onWarningContainer
         else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
@@ -753,38 +754,19 @@ private fun CatalogDirectoryRow(
                     overflow = TextOverflow.Ellipsis
                 )
 
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
+                DetailLine {
                     Text(
-                        text = product.unit(lang),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Text(
-                        text = "•",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.outline
-                    )
-                    Text(
-                        text = product.category.label(lang),
+                        text = listOf(product.unit(lang), product.category.label(lang))
+                            .filter { it.isNotBlank() }.joinToString(" • "),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     if (product.barcode.isNotBlank()) {
-                        Text(
-                            text = "•",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.outline
-                        )
                         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                             Text(
                                 text = product.barcode,
                                 style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
@@ -2148,7 +2130,7 @@ private fun LiveProductEditor(
     if (original == null || save == null || !(original.canEditNames || original.canEditBarcode || original.canEditCost)) {
         TraderDialog(
             onDismissRequest = close,
-            text = { Text(when {
+            text = { Text(modifier = Modifier.verticalScroll(rememberScrollState()), text = when {
                 failed -> lang.tr("تعذر تحميل الصنف. حاول مجددًا.", "Could not load product. Try again.")
                 original == null -> lang.tr("جارٍ التحميل…", "Loading…")
                 else -> lang.tr("التعديل متاح عبر الويب فقط.", "Edit this product on the web.")
@@ -2202,13 +2184,14 @@ private fun LiveProductEditor(
                     singleLine = true, label = { Text(lang.tr("الباركود", "Barcode")) })
                 if (original.canEditCost) SelectAllNumericField(
                     value = cost, enabled = !busy, isError = badCost,
+                    errorDescription = if (clearingCost) lang.tr("لا يمكن مسح التكلفة. أعد القيمة أو أدخل تكلفة جديدة.",
+                        "Cost cannot be cleared. Restore it or enter a new cost.") else costHint(lang),
                     onValueChange = { cost = WesternFormatters.decimalEdit(it) },
                     label = { Text(lang.tr("تكلفة الوحدة الأساسية", "Base unit cost") +
                         " (\u2066${WesternFormatters.formatReceiptCurrencyTag(currency, lang)}\u2069)") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
                 )
-                if (clearingCost) Text(lang.tr("لا يمكن مسح التكلفة. أعد القيمة أو أدخل تكلفة جديدة.", "Cost cannot be cleared. Restore it or enter a new cost."), color = MaterialTheme.colorScheme.error)
-                else if (badInput) Text(lang.tr("راجع الحقول المعدّلة.", "Check the edited fields."), color = MaterialTheme.colorScheme.error)
+                if (!badCost && badInput) Text(lang.tr("راجع الحقول المعدّلة.", "Check the edited fields."), color = MaterialTheme.colorScheme.error)
                 if (failed) Text(lang.tr("لم يتم تأكيد الحفظ. أعد فتح التعديل لمراجعة الطلب.", "Save unconfirmed. Reopen the editor to review the request."), color = MaterialTheme.colorScheme.error)
             }
         },
@@ -2345,6 +2328,7 @@ internal fun ProductEditorDialog(
                         },
                         label = { Text(if (allowPriceAndUnitEdit) lang.tr("التكلفة (₪) *", "Unit cost (₪) *") else lang.tr("التكلفة (اختياري)", "Unit cost (optional)")) },
                         isError = costText.isNotBlank() && !validCost,
+                        errorDescription = costHint(lang),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
                         modifier = Modifier
@@ -2798,3 +2782,8 @@ internal fun CatalogLoadStatus(readStatus: ReadStatus, lang: AppLanguage, onRetr
         }
     }
 }
+
+private fun costHint(lang: AppLanguage) = lang.tr(
+    "أدخل تكلفة غير سالبة بمنزلتين عشريتين كحد أقصى.",
+    "Enter a non-negative cost with up to two decimal places."
+)

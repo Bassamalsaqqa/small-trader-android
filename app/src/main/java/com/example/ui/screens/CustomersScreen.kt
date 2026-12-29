@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import com.example.ui.components.DetailLine
 import com.example.ui.components.TraderDialog
 import com.example.ui.components.StitchPrimaryButton
 import com.example.ui.components.StitchTonalButton
@@ -435,11 +436,7 @@ fun CustomerDetailScreen(
                                     modifier = Modifier.padding(16.dp),
                                     verticalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
+                                    DetailLine {
                                         Text(
                                             text = when {
                                                 isDebtorLive -> lang.tr("رصيد مستحق ($currCode)", "Outstanding Debt ($currCode)")
@@ -508,11 +505,7 @@ fun CustomerDetailScreen(
                             modifier = Modifier.padding(16.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
+                            DetailLine {
                                 Text(
                                     text = lang.tr("رصيد أمانة مقدم للزبون", "Customer Advance Deposit"),
                                     style = MaterialTheme.typography.bodySmall,
@@ -566,11 +559,7 @@ fun CustomerDetailScreen(
                             modifier = Modifier.padding(16.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
+                            DetailLine {
                                 Text(
                                     text = if (isDebtor) {
                                         lang.tr("إجمالي الرصيد المستحق (لنا بذمته)", "Total Outstanding Debt (Owed to Store)")
@@ -604,10 +593,7 @@ fun CustomerDetailScreen(
                                     .padding(top = 4.dp),
                                 verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
+                                DetailLine {
                                     Text(
                                         text = "${lang.tr("سقف الائتمان:", "Credit Limit:")} ${if (limitExact != null) StitchBidiUtils.formatHumanMoney2dp(limitExact, currency, lang) else lang.tr("غير محدد", "Not set")}",
                                         style = MaterialTheme.typography.bodySmall,
@@ -640,7 +626,7 @@ fun CustomerDetailScreen(
                                             .fillMaxHeight()
                                             .testTag("customer_detail_credit_usage_fill")
                                             .background(
-                                                if (creditUsagePercent > 0.85f) financial.debit
+                                                if (creditUsagePercent > 0.85f) financial.warning
                                                 else MaterialTheme.colorScheme.primary
                                             )
                                     )

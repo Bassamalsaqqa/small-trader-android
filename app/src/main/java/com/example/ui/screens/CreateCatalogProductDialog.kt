@@ -96,7 +96,7 @@ internal fun CreateCatalogProductDialog(
     val amountHint = lang.tr("أدخل مبلغاً موجباً أو صفراً بمنزلتين عشريتين كحد أقصى", "Enter zero or more, with up to two decimal places")
     TraderDialog(
         onDismissRequest = { if (!busy) onDismiss() },
-        modifier = Modifier.imePadding().testTag("catalog_create"),
+        modifier = Modifier.testTag("catalog_create"),
         title = { Text(if (pending != null) lang.tr("راجع الصنف المحفوظ", "Review saved product")
             else lang.tr("إضافة صنف", "Add product")) },
         text = {
@@ -125,9 +125,9 @@ internal fun CreateCatalogProductDialog(
                         { if (it.length <= 255) { edit(if (arabic) entry.copy(ar = it) else entry.copy(en = it)) } },
                         Modifier.fillMaxWidth().testTag("catalog_create_name"), enabled = editable,
                         label = { Text(lang.tr("اسم الصنف", "Product name")) }, singleLine = true,
-                        isError = validate && missingName
+                        isError = validate && missingName,
+                        errorDescription = lang.tr("أدخل اسماً", "Enter a name")
                     )
-                    if (validate && missingName) Text(lang.tr("أدخل اسماً", "Enter a name"), color = MaterialTheme.colorScheme.error)
                     if (units.size == 1 && selected != null && pending == null) {
                         Text(lang.tr("وحدة البيع", "Sale unit") + " · ${selected.name} · \u2066${selected.code}\u2069",
                             Modifier.testTag("catalog_create_unit"),
@@ -149,15 +149,13 @@ internal fun CreateCatalogProductDialog(
                     if (validate && selected == null && pending == null) Text(lang.tr("اختر الوحدة", "Select a unit"), color = MaterialTheme.colorScheme.error)
                     TraderField(priceText, { edit(entry.copy(price = it)) }, Modifier.fillMaxWidth().testTag("catalog_create_price"),
                         enabled = editable, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true,
-                        label = { Text(lang.tr("سعر البيع", "Sale price") + " \u2066$currency\u2069") }, isError = validate && price == null)
-                    if (validate && price == null) Text(amountHint, color = MaterialTheme.colorScheme.error)
+                        label = { Text(lang.tr("سعر البيع", "Sale price") + " \u2066$currency\u2069") }, isError = validate && price == null, errorDescription = amountHint)
                     TraderField(barcode, { if (it.length <= 128) edit(entry.copy(barcode = it)) }, Modifier.fillMaxWidth().testTag("catalog_create_barcode"),
                         enabled = editable, label = { Text(lang.tr("الباركود (اختياري)", "Barcode (optional)")) }, singleLine = true)
                     if (session.canViewCost()) {
                         TraderField(costText, { edit(entry.copy(cost = it)) }, Modifier.fillMaxWidth().testTag("catalog_create_cost"),
                             enabled = editable, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true,
-                            label = { Text(lang.tr("التكلفة (اختياري)", "Cost (optional)") + " \u2066$currency\u2069") }, isError = validate && badCost)
-                        if (validate && badCost) Text(amountHint, color = MaterialTheme.colorScheme.error)
+                            label = { Text(lang.tr("التكلفة (اختياري)", "Cost (optional)") + " \u2066$currency\u2069") }, isError = validate && badCost, errorDescription = amountHint)
                     }
                     TraderField(if (arabic) en else ar,
                         { if (it.length <= 255) { edit(if (arabic) entry.copy(en = it) else entry.copy(ar = it)) } },

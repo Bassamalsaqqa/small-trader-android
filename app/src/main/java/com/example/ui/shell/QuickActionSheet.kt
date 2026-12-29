@@ -188,7 +188,6 @@ fun QuickPartyPickerDialog(
                                 "ابحث بالاسم، رقم الهاتف، أو الكود...",
                                 "Search by name, phone, or code..."
                             ),
-                            style = MaterialTheme.typography.bodySmall,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -378,6 +377,7 @@ fun QuickPartyPickerDialog(
                     LazyColumn(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .weight(1f, fill = false)
                             .heightIn(max = 320.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {

@@ -2,6 +2,8 @@ package com.example.ui.components
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -326,4 +328,15 @@ internal fun TraderFilter(
         modifier = modifier.heightIn(min = 48.dp), enabled = enabled, leadingIcon = leadingIcon,
         shape = shape, colors = colors, border = null
     )
+}
+
+/** Wrap whole labels, amounts and badges instead of squeezing the last item into a sliver. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun DetailLine(content: @Composable () -> Unit) {
+    FlowRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) { content() }
 }

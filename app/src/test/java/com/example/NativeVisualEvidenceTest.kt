@@ -1091,6 +1091,23 @@ class NativeVisualEvidenceTest {
                 }
                 composeTestRule.waitForIdle()
                 composeTestRule.onNodeWithTag(tag).assertIsDisplayed()
+                if (screen == TraderScreen.CUSTOMER_DETAIL) {
+                    val badge = lang.tr("ذمة قائمة", "Outstanding Debt")
+                    val result = mutableListOf<TextLayoutResult>()
+                    composeTestRule.onNode(hasText(badge), useUnmergedTree = true)
+                        .assertIsDisplayed().performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(result) }
+                    assertEquals("Badge squeezed on a ${width}dp screen", 1, result.single().lineCount)
+                    assertFalse(result.single().isLineEllipsized(0))
+                }
+                if (screen == TraderScreen.SUPPLIER_DETAIL && width == 320) {
+                    val data = model.uiState.value
+                    val supplier = requireNotNull(data.selectedSupplierForDetail)
+                    val date = data.purchaseBills.first { it.supplierId == supplier.id }.date
+                    val result = mutableListOf<TextLayoutResult>()
+                    composeTestRule.onNode(hasText(date), useUnmergedTree = true)
+                        .assertIsDisplayed().performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(result) }
+                    assertEquals("Supplier bill date must stay together", 1, result.single().lineCount)
+                }
                 val name = "shell-${lang.code}-${if (dark) "dark" else "light"}-${width}dp-${screen.name}"
                 if (System.getenv("TRADER_VISUAL_OUTPUT_DIR") != null) captureViewToPng("$name.png")
             }

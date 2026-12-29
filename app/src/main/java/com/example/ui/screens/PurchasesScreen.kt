@@ -530,7 +530,7 @@ private fun PurchaseBillLedgerCard(
             // Header: Supplier Identity & Total Amount
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.Top
             ) {
                 Row(
@@ -556,9 +556,7 @@ private fun PurchaseBillLedgerCard(
                         Text(
                             text = supplierName,
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            color = MaterialTheme.colorScheme.onSurface
                         )
                         if (supplierCompany.isNotBlank()) {
                             Text(

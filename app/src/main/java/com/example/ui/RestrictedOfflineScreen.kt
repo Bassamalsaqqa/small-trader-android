@@ -1,5 +1,7 @@
 package com.example.ui
 
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import com.example.ui.components.TraderDialog
 import com.example.ui.components.StitchPrimaryButton
 import com.example.ui.components.StitchTonalButton
@@ -102,7 +104,7 @@ internal fun RestrictedOfflineScreen(
         TraderDialog(
             onDismissRequest = { leaving = null },
             title = { Text(lang.tr("مغادرة البيع؟", "Leave this sale?")) },
-            text = { Text(lang.tr("ستفقد السلة الحالية فقط.", "Only this unsaved basket will be lost.")) },
+            text = { Text(modifier = Modifier.verticalScroll(rememberScrollState()), text = lang.tr("ستفقد السلة الحالية فقط.", "Only this unsaved basket will be lost.")) },
             confirmButton = { TextButton(onClick = { leaving = null; action() }) { Text(lang.tr("مغادرة", "Leave")) } },
             dismissButton = { TextButton(onClick = { leaving = null }) { Text(lang.tr("متابعة البيع", "Keep editing")) } }
         )
@@ -283,6 +285,7 @@ private fun RestrictedCashSale(
                         }
                     },
                     isError = offlineDecimal(value, cash = false) == null,
+                    errorDescription = lang.tr("أدخل كمية موجبة حتى ٦ منازل عشرية.", "Enter a positive quantity with up to six decimal places."),
                     label = { Text(lang.tr("الكمية", "Quantity")) }
                 )
                 TextButton(enabled = !busy, onClick = {
@@ -301,6 +304,7 @@ private fun RestrictedCashSale(
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     onValueChange = { if (it.length <= 32 && paymentBlock() == null) tender = it },
                     isError = tender.isNotEmpty() && cash == null,
+                    errorDescription = lang.tr("أدخل مبلغاً موجباً حتى منزلتين عشريتين.", "Enter a positive amount with up to two decimal places."),
                     label = { Text(lang.tr("كم استلمت؟", "Cash received")) }
                 )
             }

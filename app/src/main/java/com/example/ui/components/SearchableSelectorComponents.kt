@@ -481,7 +481,6 @@ fun <T> SearchableTypeaheadField(
             placeholder = {
                 Text(
                     text = placeholder,
-                    style = MaterialTheme.typography.bodySmall,
                     color = androidx.compose.material3.LocalContentColor.current
                 )
             },

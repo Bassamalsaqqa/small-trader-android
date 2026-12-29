@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import com.example.ui.components.DetailLine
 import com.example.ui.components.TraderDialog
 import com.example.ui.components.TraderFilter
 import com.example.ui.components.StitchPrimaryButton
@@ -588,10 +589,7 @@ fun ExpensesScreen(
                                         maxLines = 2,
                                         overflow = TextOverflow.Ellipsis
                                     )
-                                    Row(
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
+                                    DetailLine {
                                         Surface(
                                             shape = RoundedCornerShape(6.dp),
                                             color = MaterialTheme.colorScheme.surfaceVariant
@@ -931,7 +929,7 @@ fun AddExpenseDialog(
                     Text(
                         text = localError!!,
                         style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = financial.debit
+                        color = MaterialTheme.colorScheme.error
                     )
                 }
             }
@@ -2066,6 +2064,7 @@ fun BusinessSettingsScreen(
             },
             text = {
                 Text(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
                     text = lang.tr(
                         "سيؤدي هذا الإجراء إلى مسح العمليات المخزنة محلياً للجلسة الحالية وإعادة تهيئة السجلات.",
                         "This action will clear locally stored transactions for the current session and reinitialize records."

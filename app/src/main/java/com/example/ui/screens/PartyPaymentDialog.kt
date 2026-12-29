@@ -211,12 +211,11 @@ private fun PaymentDialog(
                             PaymentField(
                                 if (isRecovering && review.total != null) money(review.total) else entry.amount,
                                 if (isRecovering) amountLabel else "$amountLabel $currency",
-                                if (collecting) "payment_amount_input" else "supplier_pay_amount_input", editable, badAmount
+                                if (collecting) "payment_amount_input" else "supplier_pay_amount_input", editable,
+                                if (badAmount) lang.tr("أدخل مبلغًا موجبًا بدقة العملة وبخانتين عشريتين كحد أقصى.",
+                                    "Enter a positive amount in this currency, with at most two decimal places.") else null,
+                                "payment_amount_precision_error"
                             ) { update(entry.copy(amount = it, amountEdited = true)) }
-                            if (badAmount) PaymentNotice(
-                                lang.tr("أدخل مبلغًا موجبًا بدقة العملة وبخانتين عشريتين كحد أقصى.", "Enter a positive amount in this currency, with at most two decimal places."),
-                                "payment_amount_precision_error", true
-                            )
                             if (balance != null && review.total != null && !isRecovering) {
                                 val after = balance - review.total
                                 val value = money(after.abs())
@@ -322,14 +321,19 @@ private fun PaymentField(
     label: String,
     tag: String,
     editable: Boolean,
-    invalid: Boolean,
+    correction: String?,
+    errorTag: String,
     edit: (String) -> Unit
 ) {
     SelectAllNumericField(
         value = value,
         onValueChange = { edit(WesternFormatters.decimalEdit(it)) },
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-        enabled = editable, isError = invalid, label = { Text(label) },
+        enabled = editable, isError = correction != null, label = { Text(label) },
+        errorDescription = correction,
+        supportingText = correction?.let { message ->
+            { Text(message, Modifier.testTag(errorTag).semantics(mergeDescendants = true) {}) }
+        },
         textStyle = MaterialTheme.typography.titleMedium.copy(textDirection = TextDirection.Ltr),
         modifier = Modifier.fillMaxWidth().testTag(tag)
     )
@@ -454,28 +458,27 @@ private fun SettlementBills(
             if (selected) {
                 val text = entry.links.getValue(link)
                 val unit = WesternFormatters.formatReceiptCurrencyTag(target.currency, lang)
+                val paid = cashValue(text, minorUnits)
+                val precisionHint = paid == null && due.cashText(minorUnits) == null
+                val correction = when {
+                    precisionHint -> lang.tr("أدخل مبلغًا بخانتين دون تجاوز المستحق.",
+                        "Enter up to two decimals without exceeding the amount due.")
+                    paid == null || paid > due || link in review.invalid ->
+                        lang.tr("أدخل مبلغًا أكبر من صفر لا يتجاوز $remaining.", "Enter more than zero and no more than $remaining.")
+                    else -> null
+                }
                 PaymentField(
                     text, lang.tr("المخصص $unit", "Alloc $unit"), "target_allocation_input_$suffix",
-                    editable, link in review.invalid
+                    editable, correction, if (precisionHint) "target_2dp_hint_$suffix" else "target_error_$suffix"
                 ) { next ->
                     val links = entry.links + (link to next)
                     onEntry(if (review.unavailable) entry.copy(links = links) else entry.linked(links, minorUnits))
                 }
-                val paid = cashValue(text, minorUnits)
-                when {
-                    paid == null && due.cashText(minorUnits) == null ->
-                        PaymentNotice(lang.tr("أدخل مبلغًا بخانتين دون تجاوز المستحق.", "Enter up to two decimals without exceeding the amount due."),
-                            "target_2dp_hint_$suffix")
-                    paid == null || paid > due -> PaymentNotice(
-                        lang.tr("أدخل مبلغًا أكبر من صفر لا يتجاوز $remaining.", "Enter more than zero and no more than $remaining."),
-                        "target_error_$suffix", true
-                    )
-                    !review.unavailable -> {
-                        val after = StitchBidiUtils.formatHumanMoney2dp(due - paid, target.currency, lang)
-                        Text(lang.tr("المتبقي على المستند بعد الدفعة $after", "Document after payment $after"),
-                            Modifier.padding(vertical = 6.dp).testTag("target_remainder_$suffix"),
-                            style = MaterialTheme.typography.bodyMedium)
-                    }
+                if (paid != null && correction == null && !review.unavailable) {
+                    val after = StitchBidiUtils.formatHumanMoney2dp(due - paid, target.currency, lang)
+                    Text(lang.tr("المتبقي على المستند بعد الدفعة $after", "Document after payment $after"),
+                        Modifier.padding(vertical = 6.dp).testTag("target_remainder_$suffix"),
+                        style = MaterialTheme.typography.bodyMedium)
                 }
             }
         }

@@ -425,6 +425,7 @@ fun InvoiceReviewScreen(
             },
             text = {
                 Text(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
                     text = lang.tr(
                         "سيتم استبدال أصناف السلة الحالية بمسودة «${activePendingDraft.titleAr}».",
                         "Your current basket items will be replaced with \"${activePendingDraft.titleEn}\"."
@@ -916,7 +917,7 @@ private fun LazyListScope.editableInvoiceLinesItems(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 14.dp, vertical = 12.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
@@ -928,8 +929,8 @@ private fun LazyListScope.editableInvoiceLinesItems(
                     )
                     Text(
                         text = lang.tr(
-                            "$summary • المجموع ${StitchBidiUtils.formatHumanMoney2dp(subtotal, currency, lang)}",
-                            "$summary • Total ${StitchBidiUtils.formatHumanMoney2dp(subtotal, currency, lang)}"
+                            "$summary\nالمجموع ${StitchBidiUtils.formatHumanMoney2dp(subtotal, currency, lang)}",
+                            "$summary\nTotal ${StitchBidiUtils.formatHumanMoney2dp(subtotal, currency, lang)}"
                         ),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1099,9 +1100,7 @@ private fun LazyListScope.editableInvoiceLinesItems(
                                         text = product.name(lang),
                                         style = MaterialTheme.typography.titleMedium,
                                         fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis
+                                        color = MaterialTheme.colorScheme.onSurface
                                     )
                                 }
 

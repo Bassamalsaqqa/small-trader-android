@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import com.example.ui.components.DetailLine
 import com.example.ui.components.TraderDialog
 import com.example.ui.components.TraderFilter
 import com.example.ui.components.StitchPrimaryButton
@@ -400,6 +401,10 @@ fun PhysicalGoodsReceiptDialog(
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             singleLine = true,
                             isError = !isQtyValid && receivingQtyText.isNotBlank(),
+                            errorDescription = if (onConfirmGrnExactWithResult == null && onConfirmGrnExactResult == null)
+                                lang.tr("أدخل عدداً صحيحاً موجباً لا يتجاوز المتبقي.", "Enter a positive whole number up to the remaining quantity.")
+                            else lang.tr("أدخل كمية موجبة لا تتجاوز المتبقي، حتى ٦ منازل عشرية.",
+                                "Enter a positive quantity up to the remainder, with up to six decimal places."),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("grn_qty_input")
@@ -1752,53 +1757,44 @@ fun PurchaseBillRow(
             modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = StitchBidiUtils.formatBillCode(bill.billNumber, lang.tr("شراء", "Bill")),
-                        style = MaterialTheme.typography.labelLarge.copy(
-                            fontFamily = MonoFontFamily,
-                            fontWeight = FontWeight.Bold
-                        ),
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    val hasExpectedSku = bill.effectiveLines.isNotEmpty()
-                    val pending = bill.effectiveLines.joinToString(" • ") {
-                        "${it.pendingQuantityExact.stripTrailingZeros().toPlainString()} ${it.documentUnitName.orEmpty()}".trim()
-                    }
-
-                    StitchBadge(
-                        text = when {
-                            !bill.isPosted -> lang.billStatus(bill.status)
-                            bill.isReceived -> lang.tr("تم استلام البضاعة (GRN)", "Goods Received (GRN)")
-                            bill.isPartiallyReceived -> lang.tr(
-                                "استلام جزئي (المتبقي $pending)",
-                                "Partial GRN ($pending pending)"
-                            )
-                            bill.summaryOnly -> lang.tr("افتح الفاتورة لتفاصيل الاستلام", "Open bill for receipt details")
-                            hasExpectedSku -> lang.tr(
-                                "بانتظار استلام ($pending)",
-                                "Pending GRN ($pending)"
-                            )
-                            else -> lang.tr("قيد مالي فقط", "Financial only")
-                        },
-                        tone = when {
-                            !bill.isPosted -> StitchBadgeTone.NEUTRAL
-                            bill.isReceived -> StitchBadgeTone.SUCCESS
-                            bill.isPartiallyReceived -> StitchBadgeTone.WARNING
-                            hasExpectedSku -> StitchBadgeTone.WARNING
-                            else -> StitchBadgeTone.NEUTRAL
-                        },
-                        shape = RoundedCornerShape(6.dp)
-                    )
+            DetailLine {
+                Text(
+                    text = StitchBidiUtils.formatBillCode(bill.billNumber, lang.tr("شراء", "Bill")),
+                    style = MaterialTheme.typography.labelLarge.copy(
+                        fontFamily = MonoFontFamily,
+                        fontWeight = FontWeight.Bold
+                    ),
+                    color = MaterialTheme.colorScheme.primary
+                )
+                val hasExpectedSku = bill.effectiveLines.isNotEmpty()
+                val pending = bill.effectiveLines.joinToString(" • ") {
+                    "${it.pendingQuantityExact.stripTrailingZeros().toPlainString()} ${it.documentUnitName.orEmpty()}".trim()
                 }
+
+                StitchBadge(
+                    text = when {
+                        !bill.isPosted -> lang.billStatus(bill.status)
+                        bill.isReceived -> lang.tr("تم استلام البضاعة (GRN)", "Goods Received (GRN)")
+                        bill.isPartiallyReceived -> lang.tr(
+                            "استلام جزئي (المتبقي $pending)",
+                            "Partial GRN ($pending pending)"
+                        )
+                        bill.summaryOnly -> lang.tr("افتح الفاتورة لتفاصيل الاستلام", "Open bill for receipt details")
+                        hasExpectedSku -> lang.tr(
+                            "بانتظار استلام ($pending)",
+                            "Pending GRN ($pending)"
+                        )
+                        else -> lang.tr("قيد مالي فقط", "Financial only")
+                    },
+                    tone = when {
+                        !bill.isPosted -> StitchBadgeTone.NEUTRAL
+                        bill.isReceived -> StitchBadgeTone.SUCCESS
+                        bill.isPartiallyReceived -> StitchBadgeTone.WARNING
+                        hasExpectedSku -> StitchBadgeTone.WARNING
+                        else -> StitchBadgeTone.NEUTRAL
+                    },
+                    shape = RoundedCornerShape(6.dp)
+                )
 
                 Text(
                     text = bill.date,
@@ -1916,7 +1912,7 @@ internal fun PurchaseRecoveryDialog(
             onDismissRequest = dismiss,
             title = { Text(lang.tr("الشراء السابق", "Previous purchase")) },
             text = {
-                Text(lang.tr(
+                Text(modifier = Modifier.verticalScroll(rememberScrollState()), text = lang.tr(
                     "حُفظ طلب الشراء على هذا الجهاز. اطلب من المسؤول استعادة صلاحيات الشراء وعرض التكلفة قبل المتابعة. لا تُدخل الشراء مرة أخرى.",
                     "The purchase request is saved on this device. Ask an administrator to restore purchase and cost access before continuing. Do not enter it again."
                 ))
