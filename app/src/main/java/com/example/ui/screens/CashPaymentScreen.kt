@@ -604,30 +604,31 @@ fun CashPaymentScreen(
                                         .widthIn(min = 48.dp)
                                         .testTag("cash_bill_$bill")
                                 ) {
-                                    Column(
-                                        modifier = Modifier
-                                            .padding(horizontal = 4.dp, vertical = 4.dp),
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.Center
-                                    ) {
-                                        Text(
-                                            text = WesternFormatters.formatHumanDecimal2dp(billExact),
-                                            style = MaterialTheme.typography.titleSmall.copy(
-                                                fontWeight = if (isSelectedBill || coversDue) FontWeight.Bold else FontWeight.Medium,
-                                                fontFamily = MonoFontFamily
-                                            ),
-                                            color = when {
-                                                isSelectedBill -> MaterialTheme.colorScheme.onPrimaryContainer
-                                                coversDue -> MaterialTheme.colorScheme.onSurface
-                                                else -> MaterialTheme.colorScheme.onSurfaceVariant
-                                            }
-                                        )
-                                        Text(
-                                            text = currencyShortTag,
-                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
-                                            color = if (isSelectedBill) MaterialTheme.colorScheme.primary
-                                                else MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
+                                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                                        Row(
+                                            modifier = Modifier.width(IntrinsicSize.Max).padding(6.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = WesternFormatters.formatHumanDecimal2dp(billExact),
+                                                style = MaterialTheme.typography.titleSmall.copy(
+                                                    fontWeight = if (isSelectedBill || coversDue) FontWeight.Bold else FontWeight.Medium,
+                                                    fontFamily = MonoFontFamily
+                                                ),
+                                                color = when {
+                                                    isSelectedBill -> MaterialTheme.colorScheme.onPrimaryContainer
+                                                    coversDue -> MaterialTheme.colorScheme.onSurface
+                                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                                }
+                                            )
+                                            Text(
+                                                text = currencyShortTag,
+                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
+                                                color = if (isSelectedBill) MaterialTheme.colorScheme.primary
+                                                    else MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
                                     }
                                 }
                             }

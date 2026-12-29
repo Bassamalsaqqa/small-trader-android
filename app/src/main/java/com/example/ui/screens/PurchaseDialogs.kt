@@ -67,6 +67,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextDirection
@@ -262,16 +263,18 @@ fun PhysicalGoodsReceiptDialog(
                     session != null -> null
                     else -> grnInlineError ?: errorMessage
                 }
-                if (!currentError.isNullOrBlank()) {
-                    LaunchedEffect(currentError, receiptSubmission, isSubmittingGrn) {
-                        if (!isSubmittingGrn) formScroll.scrollTo(0)
-                    }
+                if (!currentError.isNullOrBlank() && !isSubmittingGrn) {
+                    LaunchedEffect(currentError, receiptSubmission) { formScroll.scrollTo(0) }
                     Surface(
                         shape = RoundedCornerShape(8.dp),
                         color = MaterialTheme.colorScheme.errorContainer,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }
+                            .semantics(mergeDescendants = true) {
+                                liveRegion = LiveRegionMode.Polite
+                                // A synchronous retry can return the same message in one frame.
+                                if (receiptSubmission > 1) stateDescription = lang.tr("المحاولة $receiptSubmission", "Attempt $receiptSubmission")
+                            }
                             .testTag("goods_receipt_inline_error")
                     ) {
                         Text(
@@ -954,14 +957,18 @@ fun ReceivePurchaseBillDialog(
                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
                 )
 
-                if (inlineError != null) {
+                if (inlineError != null && !isSubmitting) {
                     LaunchedEffect(inlineError, billSubmission) { formScroll.scrollTo(0) }
                     Surface(
                         shape = RoundedCornerShape(8.dp),
                         color = MaterialTheme.colorScheme.errorContainer,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }
+                            .semantics(mergeDescendants = true) {
+                                liveRegion = LiveRegionMode.Polite
+                                // A synchronous retry can return the same message in one frame.
+                                if (billSubmission > 1) stateDescription = lang.tr("المحاولة $billSubmission", "Attempt $billSubmission")
+                            }
                             .testTag("purchase_bill_inline_error")
                     ) {
                         Text(

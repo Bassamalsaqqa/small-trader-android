@@ -66,6 +66,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
@@ -286,6 +288,7 @@ private fun PurchasesListView(
                         color = if (countAwaitingReceipt > 0) TraderTheme.financial.warningContainer.copy(alpha = 0.5f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
                         modifier = Modifier
                             .weight(1f)
+                            .semantics { selected = selectedFilter == PurchasesFilter.AWAITING_RECEIPT }
                             .clickable { selectedFilter = PurchasesFilter.AWAITING_RECEIPT }
                     ) {
                         Column(
@@ -314,6 +317,7 @@ private fun PurchasesListView(
                         color = if (selectedFilter == PurchasesFilter.OPEN_PAYABLES) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
                         modifier = Modifier
                             .weight(1f)
+                            .semantics { selected = selectedFilter == PurchasesFilter.OPEN_PAYABLES }
                             .clickable { selectedFilter = PurchasesFilter.OPEN_PAYABLES }
                             .testTag("purchases_metric_open_payables")
                     ) {
@@ -663,7 +667,9 @@ private fun PurchaseBillLedgerCard(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     fun amountLabel(amount: BigDecimal) =
-                        StitchBidiUtils.formatHumanMoney2dp(amount, bill.currency, lang).replace(' ', '\u00A0')
+                        StitchBidiUtils.formatHumanMoney2dp(amount, bill.currency, lang).let { label ->
+                            if (bill.currency.isNullOrBlank()) label else label.replace(' ', '\u00A0')
+                        }
                     val (financialText, financialTone) = when {
                         bill.remainingPayableExact.signum() == 0 && (bill.paidExact < bill.totalExact || bill.totalExact.signum() == 0) -> lang.tr("لا يوجد رصيد مستحق", "Nothing due") to StitchBadgeTone.SUCCESS
                         bill.remainingPayableExact <= BigDecimal.ZERO -> lang.tr("مدفوعة بالكامل", "Fully Paid") to StitchBadgeTone.SUCCESS

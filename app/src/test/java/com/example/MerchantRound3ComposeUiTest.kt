@@ -1,5 +1,7 @@
 package com.example
 
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.onNodeWithText
@@ -252,7 +254,7 @@ class MerchantRound3ComposeUiTest {
                     onConfirmGrnResult = { opId, prodId, qty, note ->
                         callCount++
                         recordedOpId = opId
-                        if (callCount == 1) {
+                        if (callCount <= 2) {
                             Result.failure(IllegalArgumentException("الكمية المدخلة تتجاوز رصيد الفاتورة"))
                         } else {
                             Result.success(
@@ -293,7 +295,14 @@ class MerchantRound3ComposeUiTest {
         assertTrue("GRN submission ID must be generated", !firstOpId.isNullOrBlank())
         assertFalse("Dialog must not close on failure", isDismissed)
 
-        // Second attempt: succeeds
+        // The same error must update the visible live region even for a synchronous retry.
+        composeTestRule.onNodeWithTag("confirm_grn_submit_button").performClick()
+        val retry = composeTestRule.onNodeWithTag("goods_receipt_inline_error").assertIsDisplayed().fetchSemanticsNode()
+        assertEquals(LiveRegionMode.Polite, retry.config[SemanticsProperties.LiveRegion])
+        assertEquals("المحاولة 2", retry.config[SemanticsProperties.StateDescription])
+        assertFalse(isDismissed)
+
+        // Third attempt succeeds
         composeTestRule.onNodeWithTag("confirm_grn_submit_button").performClick()
         composeTestRule.waitForIdle()
 
@@ -320,7 +329,7 @@ class MerchantRound3ComposeUiTest {
                     onConfirmStructuredBill = { supplierId, lines, paidNow, note ->
                         callCount++
                         submittedLinesCount = lines.size
-                        if (callCount == 1) {
+                        if (callCount <= 2) {
                             Result.failure(IllegalArgumentException("بيانات الفاتورة غير مقبولة محاسبياً"))
                         } else {
                             Result.success(
@@ -372,7 +381,14 @@ class MerchantRound3ComposeUiTest {
         composeTestRule.onNodeWithTag("purchase_bill_inline_error").assertTextContains("غير مقبولة محاسبياً", substring = true)
         assertFalse("Dialog must not close on failure", isDismissed)
 
-        // Retry succeeds
+        // The same error must update the visible live region even for a synchronous retry.
+        composeTestRule.onNodeWithTag("confirm_purchase_bill_button").performClick()
+        val retry = composeTestRule.onNodeWithTag("purchase_bill_inline_error").assertIsDisplayed().fetchSemanticsNode()
+        assertEquals(LiveRegionMode.Polite, retry.config[SemanticsProperties.LiveRegion])
+        assertEquals("المحاولة 2", retry.config[SemanticsProperties.StateDescription])
+        assertFalse(isDismissed)
+
+        // Third attempt succeeds
         composeTestRule.onNodeWithTag("confirm_purchase_bill_button").performClick()
         composeTestRule.waitForIdle()
 
