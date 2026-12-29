@@ -573,7 +573,7 @@ fun CashPaymentScreen(
                         val currencyShortTag = WesternFormatters.formatReceiptCurrencyTag(currency, lang)
                         FlowRow(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             bills.forEach { bill ->
@@ -606,15 +606,14 @@ fun CashPaymentScreen(
                                 ) {
                                     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                                         Row(
-                                            modifier = Modifier.width(IntrinsicSize.Max).padding(6.dp),
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+                                            modifier = Modifier.width(IntrinsicSize.Max).padding(horizontal = 2.dp, vertical = 6.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterHorizontally),
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
                                             Text(
                                                 text = WesternFormatters.formatHumanDecimal2dp(billExact),
-                                                style = MaterialTheme.typography.titleSmall.copy(
-                                                    fontWeight = if (isSelectedBill || coversDue) FontWeight.Bold else FontWeight.Medium,
-                                                    fontFamily = MonoFontFamily
+                                                style = MaterialTheme.typography.labelLarge.copy(
+                                                    fontWeight = if (isSelectedBill || coversDue) FontWeight.Bold else FontWeight.Medium
                                                 ),
                                                 color = when {
                                                     isSelectedBill -> MaterialTheme.colorScheme.onPrimaryContainer
