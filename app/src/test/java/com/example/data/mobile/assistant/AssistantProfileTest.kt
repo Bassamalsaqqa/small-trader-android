@@ -1,0 +1,107 @@
+package com.example.data.mobile.assistant
+
+import com.example.data.mobile.contract.StrictJsonParser
+import com.example.data.mobile.contract.StrictJsonString
+import com.example.data.mobile.readclient.*
+import java.io.File
+import org.junit.Assert.*
+import org.junit.Test
+
+internal fun contractFile(path: String) = listOf(File(".."), File("."))
+    .map { File(it, "contracts/assistant/$path") }.first { it.exists() }.readText()
+internal fun profileExample(verb: String, index: Int = 0) =
+    StrictJsonParser.parseObject(contractFile("profiles/v1/examples.json")).rows(verb)[index].obj("response")
+
+class AssistantProfileTest {
+    private val sale = StrictJsonParser.parseObject(contractFile("v1/examples/sale.json"))
+    private val company = sale.obj("enabled").obj("company").str("id")
+    private val actor = sale.obj("enabled").obj("actor").str("id")
+    private val calls = mutableListOf<String>()
+    private var modify: (String, Json) -> Json = { _, json -> json }
+    private val transport = object : ReadClientTransport {
+        override fun execute(request: TransportRequest): TransportResponse {
+            EndpointSecurity.validateMethodAndPath(request.method, request.path)
+            val path = request.path.removePrefix("/api/mobile/assistant/v1/companies/$company/")
+            val input = StrictJsonParser.parseObject(checkNotNull(request.body))
+            calls += path
+            val output = if (path == "capabilities") sale.obj("enabled") else {
+                val verb = path.removePrefix("profiles/")
+                val profile = Profile.entries.single { it.path == verb }
+                assertTrue(profile.request(input))
+                if (verb == "resume") assertEquals(profileExample("handoff")["handoff_ref"], input["handoff_ref"])
+                if (verb == "handoff") assertEquals("native", input.str("destination"))
+                if (verb == "consent") assertFalse(input.require("allowed").asBoolean())
+                modify(verb, profileExample(verb))
+            }
+            return TransportResponse(200, mapOf("Content-Type" to "application/json", "Cache-Control" to "no-store",
+                "X-Assistant-Started-At" to "2026-12-29T08:02:00Z", "X-Assistant-Time" to "2026-12-29T08:02:01Z"),
+                com.example.data.mobile.contract.CanonicalJsonSerializer.serialize(output.plain()))
+        }
+    }
+    private val machine = AssistantSession(
+        AssistantClient(transport, "https://example.invalid", company, actor, { "test" }, {}),
+        object : Recovery {
+            override fun read(): Json? = null
+            override fun replace(expected: Json?, next: Json?) = error("No financial dispatch allowed")
+        }, "ILS", true, mediaQualified = true, profilesEnabled = true, elapsed = { 0L }
+    )
+
+    @Test fun allAccountExamplesAreClosedAndVersioned() {
+        val fixtures = StrictJsonParser.parseObject(contractFile("profiles/v1/examples.json"))
+        assertEquals(Profile.entries.map { it.path }.toSet(), fixtures.properties.keys)
+        for (verb in Profile.entries) for (item in fixtures.rows(verb.path)) {
+            for ((name, rule) in listOf("request" to verb.request, "response" to verb.response)) {
+                val example = item.obj(name)
+                assertTrue(verb.path + name, rule(example))
+                assertFalse(rule(Json(example.properties + ("extra" to StrictJsonString("bad")))))
+                assertFalse(rule(Json(example.properties - "protocol_version")))
+            }
+        }
+    }
+
+    @Test fun ownedRequestRequiresFreshReviewAndNeverAutoConfirms() {
+        machine.open()
+        assertFalse("media.prepare" in machine.actions)
+        machine.workspace()
+        val item = machine.card!!.rows("pending").single()
+        machine.resume(item)
+        assertEquals(sale.obj("revised"), machine.card)
+        assertThrows(IllegalStateException::class.java) { machine.resume(item) }
+        assertEquals(listOf("capabilities", "profiles/capabilities", "profiles/workspace",
+            "profiles/handoff", "profiles/resume"), calls)
+    }
+
+    @Test fun wrongTicketOrOldReviewCannotBeApproved() {
+        machine.open()
+        for (bad in listOf("handoff", "resume")) {
+            modify = { verb, card -> when {
+                verb != bad -> card
+                verb == "handoff" -> Json(card.properties + ("operation_ref" to StrictJsonString(uuid())))
+                else -> sale.obj("prior")
+            } }
+            machine.workspace()
+            val item = machine.card!!.rows("pending").single()
+            assertThrows(IllegalArgumentException::class.java) { machine.resume(item) }
+            assertNull(machine.card)
+        }
+        assertFalse(calls.any { it.endsWith("confirm") })
+    }
+
+    @Test fun crossCompanyReplyIsNeverVisible() {
+        machine.open()
+        modify = { _, card -> Json(card.properties + ("company" to card.obj("actor"))) }
+        assertThrows(IllegalArgumentException::class.java) { machine.workspace() }
+        assertNull(machine.card)
+    }
+
+    @Test fun consentUsesVisibleRevisionAndForgetHasNoReceiptWrite() {
+        machine.open()
+        val item = machine.profiles!!.rows("consent").first { it.str("purpose") == "memory" }
+        machine.consent(item)
+        assertThrows(IllegalStateException::class.java) { machine.consent(item) }
+        machine.forget()
+        assertEquals("forgotten", machine.card!!.str("kind"))
+        assertNull(machine.profiles)
+        assertTrue(machine.actions.isEmpty())
+    }
+}

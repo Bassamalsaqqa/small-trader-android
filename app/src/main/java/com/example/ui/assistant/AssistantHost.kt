@@ -64,7 +64,8 @@ internal fun AssistantHost(model: StaffWorkspaceViewModel, merchant: Boolean, co
                 session.actorUlid.value, company.value)
             AssistantSession(client, recovery, ready.bootstrap.baseCurrency,
                 merchant && ready.bootstrap.currencyMinorUnits == 2,
-                enabled = BuildConfig.ASSISTANT_V2, mediaQualified = BuildConfig.ASSISTANT_MEDIA)
+                enabled = BuildConfig.ASSISTANT_V2, mediaQualified = BuildConfig.ASSISTANT_MEDIA,
+                profilesEnabled = BuildConfig.ASSISTANT_PROFILES, documentsEnabled = BuildConfig.ASSISTANT_DOCUMENTS)
         }
         var state by remember { mutableStateOf(Workspace()) }
         var language by remember { mutableStateOf<AppLanguage?>(null) }
@@ -101,7 +102,7 @@ internal fun AssistantHost(model: StaffWorkspaceViewModel, merchant: Boolean, co
                 }
                 if (!expired && active()) {
                     state = Workspace(machine.actions, machine.card, machine.pending != null, machine.stale, false, error,
-                        machine.retryReview, BuildConfig.ASSISTANT_V2)
+                        machine.retryReview, BuildConfig.ASSISTANT_V2, machine.profiles)
                 } else {
                     language = null
                     state = Workspace()
@@ -114,7 +115,7 @@ internal fun AssistantHost(model: StaffWorkspaceViewModel, merchant: Boolean, co
                 pruneAssistantMedia(cache, System.currentTimeMillis())
             }
         }
-        val launcher: OpenAssistant? = if (!expired && (state.pending || state.actions.isNotEmpty() ||
+        val launcher: OpenAssistant? = if (!expired && (state.pending || state.card != null || state.profiles != null || state.actions.isNotEmpty() ||
             (state.error == "UNAVAILABLE" && BuildConfig.ASSISTANT_V2))) {
             { lang, hint ->
                 if (active()) {
@@ -141,5 +142,5 @@ internal data class Workspace(
     val actions: List<String> = emptyList(), val card: Json? = null,
     val pending: Boolean = false, val stale: Boolean = false,
     val busy: Boolean = false, val error: String? = null,
-    val retryReview: Json? = null, val enabled: Boolean = true
+    val retryReview: Json? = null, val enabled: Boolean = true, val profiles: Json? = null
 )

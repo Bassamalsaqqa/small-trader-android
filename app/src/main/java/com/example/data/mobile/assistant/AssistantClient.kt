@@ -39,10 +39,18 @@ internal class AssistantClient(
     private val token: () -> String,
     private val denied: () -> Unit
 ) {
-    fun post(endpoint: Endpoint, payload: Body): Reply {
+    fun post(endpoint: Endpoint, payload: Body) = send(endpoint.path, endpoint.request, endpoint.response, payload)
+
+    fun profile(endpoint: Profile, payload: Body = emptyMap()): Reply {
+        val request = payload + ("profile_version" to 1)
+        return send("profiles/" + endpoint.path, endpoint.request, endpoint.response,
+            if (endpoint.mutation) request + ("request_key" to uuid()) else request)
+    }
+
+    private fun send(path: String, requestRule: Rule, responseRule: Rule, payload: Body): Reply {
         val body = Canonical.serialize(payload + ("protocol_version" to 1))
-        require(body.toByteArray().size <= 1048576 && endpoint.request(StrictJsonParser.parse(body)))
-        val request = TransportRequest(HttpMethod.POST, "/api/mobile/assistant/v1/companies/$company/" + endpoint.path,
+        require(body.toByteArray().size <= 1048576 && requestRule(StrictJsonParser.parse(body)))
+        val request = TransportRequest(HttpMethod.POST, "/api/mobile/assistant/v1/companies/$company/" + path,
             origin, headers = mapOf("Accept" to "application/json", "Content-Type" to "application/json",
                 "Authorization" to "Bearer " + token()), body = body)
         val response = try {
@@ -51,7 +59,7 @@ internal class AssistantClient(
             if (e.httpStatusCode == 403) throw AssistantFailure("DENIED")
             throw e
         }
-        return decode(response, endpoint.response)
+        return decode(response, responseRule)
     }
 
     fun upload(type: String, bytes: ByteArray): Body {

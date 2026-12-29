@@ -9,6 +9,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -18,7 +19,7 @@ import com.example.ui.components.TraderField
 import com.example.ui.theme.TraderTheme
 
 internal typealias RunTask = (AssistantSession.() -> Unit) -> Unit
-private fun isolate(value: String) = "\u2066$value\u2069"
+internal fun isolate(value: String) = "\u2066$value\u2069"
 private fun Json.label(name: String) = obj(name).str("label")
 private fun Json.money(field: String) = isolate(str(field) + " " + str("currency"))
 
@@ -27,14 +28,16 @@ internal fun AssistantScreen(
     lang: AppLanguage, shop: String, actor: String, state: Workspace, run: RunTask, party: PartyHint? = null, close: () -> Unit
 ) = with(lang) {
     val card = state.card
+    val profiles = state.profiles
     val kind = card?.str("kind")
+    val profileCard = kind in setOf("insight", "transcript", "invoice_document", "workspace", "forgotten")
     val terms = card?.get("terms")?.asObject()
     var hint by remember { mutableStateOf(party) }
     var message by remember { mutableStateOf(party?.question(lang).orEmpty()) }
     var sent by remember { mutableStateOf("") }
     val enabled = !state.busy
     val editing = remember(card) { mutableStateOf<String?>(null) }
-    Column(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
+    val header: @Composable () -> Unit = {
         Row(Modifier.fillMaxWidth().background(TraderTheme.palette.nav).padding(12.dp)) {
             Column(Modifier.weight(1f)) {
                 Text(tr("مساعد التاجر", "Merchant assistant"), color = TraderTheme.palette.navText,
@@ -43,136 +46,8 @@ internal fun AssistantScreen(
             }
             TextButton(onClick = close) { Text(tr("رجوع", "Back"), color = TraderTheme.palette.navText) }
         }
-        if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-        key(card) {
-            Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (state.error != null) {
-                    Text(when (state.error) {
-                        "DENIED" -> tr("ما عندك صلاحية. ارجع لحسابك.", "Access denied. Return to your account.")
-                        "STOPPED" -> tr("المساعد متوقف حاليًا.", "The assistant is paused.")
-                        "STALE_REVIEW" -> tr("تغيّرت التفاصيل. راجعها من جديد.", "Details changed. Review them again.")
-                        "CANNOT_PREPARE" -> tr("راجع الأسماء والكميات والمبلغ.", "Check names, quantities and amount.")
-                        "RATE_LIMITED" -> tr("استنى شوي وحاول مرة ثانية.", "Wait a moment and try again.")
-                        else -> tr("تعذّر التحقق. تأكد من الاتصال.", "Couldn’t verify the result. Check your connection.")
-                    }, color = MaterialTheme.colorScheme.error)
-                }
-                if (sent.isNotBlank() && card != null && kind != "receipt") {
-                    Surface(color = MaterialTheme.colorScheme.primaryContainer, shape = MaterialTheme.shapes.large) {
-                        Text(sent, Modifier.padding(12.dp))
-                    }
-                }
-                when {
-                    state.pending && kind != "receipt" -> {
-                        val status = card?.str("state")
-                        Text(when (status) {
-                            "rejected" -> tr("رُفض البيع.", "Sale rejected.")
-                            "cancelled" -> tr("أُلغي الطلب.", "Request cancelled.")
-                            "known_absent" -> tr("لم يُسجّل البيع. راجع التفاصيل قبل الاعتماد.", "Sale not posted. Review before approving.")
-                            "in_progress" -> tr("الطلب قيد المعالجة.", "Still processing.")
-                            else -> tr("نتيجة البيع غير مؤكدة. لا تكرر البيع.", "Sale unconfirmed. Don’t enter it again.")
-                        })
-                        if (status == "known_absent" && card != null && state.enabled) {
-                            state.retryReview?.let { review ->
-                                val sale = review.obj("terms")
-                                Text(sale.label("customer") + " · " + sale.money("total"))
-                                Text(tr("المقبوض ", "Received ") + sale.money("cash_received"))
-                                Text(tr("المتبقي ", "Due ") + sale.money("due"))
-                                Button(onClick = { run { retry(review) } }, enabled = enabled) {
-                                    Text(tr("أعد إرسال البيع نفسه", "Retry the same sale"))
-                                }
-                            }
-                            Button(onClick = { run { revise(card, mapOf("kind" to "refresh")) } }, enabled = enabled) {
-                                Text(tr("مراجعة جديدة", "Get fresh review"))
-                            }
-                        }
-                        if (status !in listOf("rejected", "cancelled")) {
-                            Button(onClick = { run { lookup() } }, enabled = enabled) {
-                                Text(tr("تحقّق من الطلب الأصلي", "Check original request"))
-                            }
-                        }
-                    }
-                    card == null && state.actions.isNotEmpty() -> {
-                        Text(tr("شو بدك تعمل؟", "What would you like to do?"), style = MaterialTheme.typography.headlineSmall)
-                        hint?.let {
-                            InputChip(selected = true, onClick = { hint = null; message = "" },
-                                label = { Text(it.label + tr(" · إزالة", " · Clear")) })
-                        }
-                        if ("record.balance" in state.actions) TextButton(onClick = {
-                            message = hint?.question(lang) ?: tr("كم رصيد ", "What is the balance for ")
-                        }) { Text(tr("استعلام عن رصيد", "Check a balance")) }
-                        if ("sale.cash.partial" in state.actions) TextButton(onClick = {
-                            hint = null
-                            message = tr("بعت ل", "Sell ")
-                        }) { Text(tr("بيع مع قبض جزئي", "Sale with partial payment")) }
-                        if ("media.prepare" in state.actions) MediaControls(lang, enabled, run)
-                        fun send() {
-                            if (message.isBlank() || !enabled) return
-                            val input = message.trim()
-                            sent = input
-                            val expected = hint?.id
-                            run { turn(mapOf("kind" to "text", "text" to input), expected) }
-                        }
-                        TraderField(message, { if (it.length <= 4096) { hint = null; message = it } }, Modifier.fillMaxWidth(),
-                            enabled = enabled, label = { Text(tr("اكتب طلبك", "Your request")) },
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                            keyboardActions = KeyboardActions(onSend = { send() }))
-                        Button(onClick = { send() }, enabled = enabled && message.isNotBlank()) { Text(tr("إرسال", "Send")) }
-                    }
-                    kind == "answer" && card != null -> {
-                        Text(card.money("balance"), style = MaterialTheme.typography.headlineMedium)
-                        Text(card.label("record") + " · " + when (card.str("direction")) {
-                            "owed_to_shop" -> tr("عليه للمحل", "Owes the shop")
-                            "owed_by_shop" -> tr("له على المحل", "Owed by the shop")
-                            else -> tr("مسدّد", "Settled")
-                        })
-                        Text(tr("حسب القيود المرحّلة حتى ", "Posted ledger as of ") + isolate(card.str("as_of")))
-                    }
-                    kind == "receipt" && card != null -> {
-                        Text(tr("تمّ تسجيل البيع والقبض", "Sale and payment posted"), style = MaterialTheme.typography.titleLarge)
-                        Text(tr("الفاتورة ", "Invoice ") + isolate(card.str("invoice_number")))
-                        Text(tr("سند القبض ", "Receipt ") + isolate(card.str("payment_receipt_number")))
-                        Text(isolate(card.str("posted_at")))
-                        Text(tr("المجموع ", "Total ") + card.money("total"))
-                        Text(tr("المقبوض ", "Received ") + card.money("cash_received"))
-                        Text(tr("المتبقي ", "Due ") + card.money("due"))
-                    }
-                    card == null && state.error == "UNAVAILABLE" -> {
-                        Button(onClick = { run { open() } }, enabled = enabled) {
-                            Text(tr("حاول مرة ثانية", "Try again"))
-                        }
-                    }
-                    card != null -> {
-                        if (state.stale) {
-                            Button(onClick = { run { revise(card, mapOf("kind" to "refresh")) } }, enabled = enabled) {
-                                Text(tr("تحديث المراجعة", "Refresh review"))
-                            }
-                        } else if (terms != null) {
-                            SaleReview(lang, card, enabled, run, editing)
-                        } else {
-                            Text(when (card.str("field")) {
-                                "customer" -> tr("أي زبون؟", "Which customer?")
-                                "unit" -> tr("أي وحدة؟", "Which unit?")
-                                "warehouse" -> tr("أي مستودع؟", "Which warehouse?")
-                                "cash_account" -> tr("أي صندوق؟", "Which cash account?")
-                                else -> tr("أي صنف؟", "Which product?")
-                            })
-                            for (option in card.rows("options")) {
-                                FilledTonalButton(onClick = { run { revise(card, option.pick("choice_ref") + ("kind" to "choose")) } },
-                                    enabled = enabled) { Text(option.str("label")) }
-                            }
-                        }
-                        TextButton(onClick = { run { cancel(card) } }, enabled = enabled) { Text(tr("إلغاء", "Cancel")) }
-                    }
-                }
-                if (card != null && (kind == "answer" || kind == "receipt" ||
-                        (kind == "status" && card.str("state") in listOf("rejected", "cancelled")))) {
-                    Button(onClick = { hint = null; message = ""; sent = ""; run { done() } }, enabled = enabled) {
-                        Text(tr("طلب جديد", "New request"))
-                    }
-                }
-            }
-        }
+    }
+    val approval: @Composable () -> Unit = {
         if (card != null && terms != null && !state.stale) {
             Surface(color = MaterialTheme.colorScheme.secondaryContainer) {
                 Column(Modifier.fillMaxWidth().padding(12.dp)) {
@@ -182,6 +57,157 @@ internal fun AssistantScreen(
                     }
                 }
             }
+        }
+    }
+    BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
+        val compact = maxHeight < 480.dp || androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.3f ||
+            shop.length + actor.length > 52
+        Column(Modifier.fillMaxSize()) {
+            if (!compact) header()
+            if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+            key(card) {
+                Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    if (compact) header()
+                    if (state.error != null) {
+                        Text(when (state.error) {
+                            "DENIED" -> tr("ما عندك صلاحية. ارجع لحسابك.", "Access denied. Return to your account.")
+                            "STOPPED" -> tr("المساعد متوقف حاليًا.", "The assistant is paused.")
+                            "STALE_REVIEW" -> tr("تغيّرت التفاصيل. راجعها من جديد.", "Details changed. Review them again.")
+                            "CANNOT_PREPARE" -> tr("راجع الأسماء والكميات والمبلغ.", "Check names, quantities and amount.")
+                            "RATE_LIMITED" -> tr("استنى شوي وحاول مرة ثانية.", "Wait a moment and try again.")
+                            else -> tr("تعذّر التحقق. تأكد من الاتصال.", "Couldn’t verify the result. Check your connection.")
+                        }, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, color = MaterialTheme.colorScheme.error)
+                    }
+                    if (sent.isNotBlank() && card != null && kind in setOf("answer", "review", "choice", "insight")) {
+                        Surface(color = MaterialTheme.colorScheme.primaryContainer, shape = MaterialTheme.shapes.large) {
+                            Text(sent, Modifier.padding(12.dp))
+                        }
+                    }
+                    when {
+                        state.pending && kind != "receipt" -> {
+                            val status = card?.str("state")
+                            Text(when (status) {
+                                "rejected" -> tr("رُفض البيع.", "Sale rejected.")
+                                "cancelled" -> tr("أُلغي الطلب.", "Request cancelled.")
+                                "known_absent" -> tr("لم يُسجّل البيع. راجع التفاصيل قبل الاعتماد.", "Sale not posted. Review before approving.")
+                                "in_progress" -> tr("الطلب قيد المعالجة.", "Still processing.")
+                                else -> tr("نتيجة البيع غير مؤكدة. لا تكرر البيع.", "Sale unconfirmed. Don’t enter it again.")
+                            })
+                            if (status == "known_absent" && card != null && state.enabled) {
+                                state.retryReview?.let { review ->
+                                    val sale = review.obj("terms")
+                                    Text(sale.label("customer") + " · " + sale.money("total"))
+                                    Text(tr("المقبوض ", "Received ") + sale.money("cash_received"))
+                                    Text(tr("المتبقي ", "Due ") + sale.money("due"))
+                                    Button(onClick = { run { retry(review) } }, enabled = enabled) {
+                                        Text(tr("أعد إرسال البيع نفسه", "Retry the same sale"))
+                                    }
+                                }
+                                Button(onClick = { run { revise(card, mapOf("kind" to "refresh")) } }, enabled = enabled) {
+                                    Text(tr("مراجعة جديدة", "Get fresh review"))
+                                }
+                            }
+                            if (status !in listOf("rejected", "cancelled")) {
+                                Button(onClick = { run { lookup() } }, enabled = enabled) {
+                                    Text(tr("تحقّق من الطلب الأصلي", "Check original request"))
+                                }
+                            }
+                        }
+                        profileCard && card != null -> ProfileCard(lang, card, state, run)
+                        card == null && (state.actions.isNotEmpty() || profiles != null) -> {
+                            Text(tr("شو بدك تعمل؟", "What would you like to do?"), style = MaterialTheme.typography.headlineSmall)
+                            hint?.let {
+                                InputChip(selected = true, onClick = { hint = null; message = "" },
+                                    label = { Text(it.label + tr(" · إزالة", " · Clear")) })
+                            }
+                            if ("record.balance" in state.actions) TextButton(onClick = {
+                                message = hint?.question(lang) ?: tr("كم رصيد ", "What is the balance for ")
+                            }) { Text(tr("استعلام عن رصيد", "Check a balance")) }
+                            if ("sale.cash.partial" in state.actions) TextButton(onClick = {
+                                hint = null
+                                message = tr("بعت ل", "Sell ")
+                            }) { Text(tr("بيع مع قبض جزئي", "Sale with partial payment")) }
+                            if ("media.prepare" in state.actions && profiles != null) MediaControls(lang, enabled, run, profiles)
+                            val canAsk = profiles?.allows(Profile.Ask) == true
+                            if (profiles != null && canAsk && profiles.strings("metrics").isNotEmpty()) TextButton(onClick = {
+                                hint = null
+                                message = tr("اعرض تقرير ", "Show a report for ")
+                            }) { Text(tr("اسأل عن تقرير", "Ask about a report")) }
+                            fun send() {
+                                if (message.isBlank() || !enabled) return
+                                val input = message.trim()
+                                sent = input
+                                val expected = hint?.id
+                                run {
+                                    if (canAsk && expected == null) ask(input)
+                                    else turn(mapOf("kind" to "text", "text" to input), expected)
+                                }
+                            }
+                            TraderField(message, { if (it.length <= 4096) { hint = null; message = it } }, Modifier.fillMaxWidth(),
+                                enabled = enabled, label = { Text(tr("اكتب طلبك", "Your request")) },
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                                keyboardActions = KeyboardActions(onSend = { send() }))
+                            Button(onClick = { send() }, enabled = enabled && message.isNotBlank()) { Text(tr("إرسال", "Send")) }
+                            if (profiles != null) ProfileControls(lang, profiles, enabled, run)
+                        }
+                        kind == "answer" && card != null -> {
+                            Text(card.money("balance"), style = MaterialTheme.typography.headlineMedium)
+                            Text(card.label("record") + " · " + when (card.str("direction")) {
+                                "owed_to_shop" -> tr("عليه للمحل", "Owes the shop")
+                                "owed_by_shop" -> tr("له على المحل", "Owed by the shop")
+                                else -> tr("مسدّد", "Settled")
+                            })
+                            Text(tr("حسب القيود المرحّلة حتى ", "Posted ledger as of ") + isolate(card.str("as_of")))
+                        }
+                        kind == "receipt" && card != null -> {
+                            Text(tr("تمّ تسجيل البيع والقبض", "Sale and payment posted"), style = MaterialTheme.typography.titleLarge)
+                            Text(tr("الفاتورة ", "Invoice ") + isolate(card.str("invoice_number")))
+                            Text(tr("سند القبض ", "Receipt ") + isolate(card.str("payment_receipt_number")))
+                            Text(isolate(card.str("posted_at")))
+                            Text(tr("المجموع ", "Total ") + card.money("total"))
+                            Text(tr("المقبوض ", "Received ") + card.money("cash_received"))
+                            Text(tr("المتبقي ", "Due ") + card.money("due"))
+                        }
+                        card == null && state.error == "UNAVAILABLE" -> {
+                            Button(onClick = { run { open() } }, enabled = enabled) {
+                                Text(tr("حاول مرة ثانية", "Try again"))
+                            }
+                        }
+                        card != null -> {
+                            if (state.stale) {
+                                Button(onClick = { run { revise(card, mapOf("kind" to "refresh")) } }, enabled = enabled) {
+                                    Text(tr("تحديث المراجعة", "Refresh review"))
+                                }
+                            } else if (terms != null) {
+                                SaleReview(lang, card, enabled, run, editing)
+                            } else {
+                                Text(when (card.str("field")) {
+                                    "customer" -> tr("أي زبون؟", "Which customer?")
+                                    "unit" -> tr("أي وحدة؟", "Which unit?")
+                                    "warehouse" -> tr("أي مستودع؟", "Which warehouse?")
+                                    "cash_account" -> tr("أي صندوق؟", "Which cash account?")
+                                    else -> tr("أي صنف؟", "Which product?")
+                                })
+                                for (option in card.rows("options")) {
+                                    FilledTonalButton(onClick = { run { revise(card, option.pick("choice_ref") + ("kind" to "choose")) } },
+                                        enabled = enabled) { Text(option.str("label")) }
+                                }
+                            }
+                            TextButton(onClick = { run { cancel(card) } }, enabled = enabled) { Text(tr("إلغاء", "Cancel")) }
+                        }
+                    }
+                    if (card != null && (profileCard || kind == "answer" || kind == "receipt" ||
+                            (kind == "status" && card.str("state") in listOf("rejected", "cancelled")))) {
+                        Button(onClick = { hint = null; message = ""; sent = ""; run { done() } }, enabled = enabled) {
+                            Text(if (kind == "transcript") tr("أعد التسجيل أو اكتب طلبك", "Record again or type instead")
+                                else tr("طلب جديد", "New request"))
+                        }
+                    }
+                    if (compact) approval()
+                }
+            }
+            if (!compact) approval()
         }
     }
 }

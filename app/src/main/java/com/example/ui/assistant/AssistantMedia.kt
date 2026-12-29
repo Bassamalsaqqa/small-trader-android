@@ -19,6 +19,8 @@ import androidx.core.content.FileProvider
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import com.example.model.AppLanguage
+import com.example.data.mobile.assistant.Json
+import com.example.data.mobile.assistant.permitsMedia
 import java.io.File
 import java.io.InputStream
 import java.io.ByteArrayOutputStream
@@ -74,7 +76,7 @@ private fun photo(input: InputStream): ByteArray {
 @Suppress("DEPRECATION")
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun MediaControls(lang: AppLanguage, enabled: Boolean, run: RunTask) = with(lang) {
+internal fun MediaControls(lang: AppLanguage, enabled: Boolean, run: RunTask, profiles: Json) = with(lang) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var attachment by remember { mutableStateOf<Pair<String, ByteArray>?>(null) }
@@ -173,9 +175,9 @@ internal fun MediaControls(lang: AppLanguage, enabled: Boolean, run: RunTask) = 
         TextButton(onClick = { attachment = null }, enabled = enabled) { Text(tr("إزالة", "Remove")) }
     } else {
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (com.example.BuildConfig.ASSISTANT_DOCUMENTS) TextButton(onClick = { permission.launch(Manifest.permission.CAMERA) }, enabled = enabled) { Text(tr("تصوير", "Camera")) }
-            if (com.example.BuildConfig.ASSISTANT_DOCUMENTS) TextButton(onClick = { picker.launch(arrayOf("image/jpeg", "image/png")) }, enabled = enabled) { Text(tr("صورة", "Photo")) }
-            TextButton(onClick = { mic.launch(Manifest.permission.RECORD_AUDIO) }, enabled = enabled) { Text(tr("تسجيل", "Voice")) }
+            if (com.example.BuildConfig.ASSISTANT_DOCUMENTS && profiles.permitsMedia("vision")) TextButton(onClick = { permission.launch(Manifest.permission.CAMERA) }, enabled = enabled) { Text(tr("تصوير", "Camera")) }
+            if (com.example.BuildConfig.ASSISTANT_DOCUMENTS && profiles.permitsMedia("vision")) TextButton(onClick = { picker.launch(arrayOf("image/jpeg", "image/png")) }, enabled = enabled) { Text(tr("صورة", "Photo")) }
+            if (profiles.permitsMedia("audio")) TextButton(onClick = { mic.launch(Manifest.permission.RECORD_AUDIO) }, enabled = enabled) { Text(tr("تسجيل", "Voice")) }
         }
     }
 }

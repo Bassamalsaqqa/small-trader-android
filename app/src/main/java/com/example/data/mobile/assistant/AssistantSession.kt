@@ -12,8 +12,12 @@ internal class AssistantSession(
     private val allowSale: Boolean,
     private val enabled: Boolean = true,
     private val mediaQualified: Boolean = false,
+    private val profilesEnabled: Boolean = false,
+    private val documentsEnabled: Boolean = false,
     private val elapsed: () -> Long = { SystemClock.elapsedRealtime() }
 ) {
+    var profiles: Json? = null
+        private set
     var actions = emptyList<String>()
         private set
     var card: Json? = null
@@ -35,24 +39,109 @@ internal class AssistantSession(
     }
 
     private fun capabilities() {
+        profiles = null
         actions = emptyList()
         if (!enabled) return
         val reply = api.post(Endpoint.Capabilities, mapOf("card_versions" to listOf(1)))
+        if (profilesEnabled) {
+            val result = api.profile(Profile.Capabilities).card
+            val choices = result.rows("consent")
+            require(choices.distinctBy { it.str("purpose") }.size == choices.size)
+            profiles = result
+        }
         actions = reply.card.strings("actions").filter {
             when (it) {
                 "sale.cash.partial" -> allowSale
-                "media.prepare" -> mediaQualified
+                "media.prepare" -> mediaQualified && profiles?.let {
+                    it.permitsMedia("audio") || (documentsEnabled && it.permitsMedia("vision"))
+                } == true
                 else -> true
             }
         }
     }
 
+    private fun requireProfile(profile: Profile): Json {
+        check(enabled && profilesEnabled && pending == null && store.read() == null)
+        return checkNotNull(profiles).also { check(it.allows(profile)) }
+    }
+
+    fun workspace() {
+        requireProfile(Profile.Workspace)
+        check(card == null || card?.str("kind") == "workspace")
+        card = null
+        val reply = api.profile(Profile.Workspace)
+        val items = reply.card.rows("pending")
+        require(items.distinctBy { it.str("operation_ref") }.size == items.size)
+        require(items.all { instant(it.str("expires_at")) > reply.observed })
+        card = reply.card
+    }
+
+    fun resume(item: Json) {
+        requireProfile(Profile.Handoff)
+        requireProfile(Profile.Resume)
+        check(card?.str("kind") == "workspace" && card!!.rows("pending").any { it === item })
+        card = null
+        val ticket = api.profile(Profile.Handoff, item.parent() + ("destination" to "native"))
+        require(ticket.card["operation_ref"] == item["operation_ref"] && ticket.card.str("destination") == "native" &&
+            instant(ticket.card.str("expires_at")) > ticket.observed)
+        val reply = api.profile(Profile.Resume, ticket.card.pick("operation_ref", "handoff_ref"))
+        require(reply.card["operation_ref"] == item["operation_ref"] && reply.card["review_ref"] != item["review_ref"] &&
+            reply.card.require("revision").asLong() > item.require("revision").asLong())
+        if (item.str("state") == "needs_choice") require(reply.card.str("kind") == "choice")
+        accept(reply, null)
+    }
+
+    fun consent(item: Json) {
+        check(card == null && requireProfile(Profile.Consent).rows("consent").any { it === item })
+        val allowed = !item.require("allowed").asBoolean()
+        profiles = null
+        actions = emptyList()
+        val reply = api.profile(Profile.Consent, item.pick("purpose", "revision") + ("allowed" to allowed))
+        require(reply.card["purpose"] == item["purpose"] && reply.card["revision"] != item["revision"] &&
+            reply.card.require("allowed").asBoolean() == allowed)
+        capabilities()
+    }
+
+    fun forget() {
+        requireProfile(Profile.Forget)
+        check(card == null)
+        profiles = null
+        actions = emptyList()
+        card = api.profile(Profile.Forget).card
+    }
+
+    fun ask(text: String) {
+        val grants = requireProfile(Profile.Ask)
+        check(card == null)
+        val reply = api.profile(Profile.Ask, mapOf("text" to text))
+        if (reply.card.str("kind") != "insight") return accept(reply, null)
+        require(reply.card.str("metric") in grants.strings("metrics") && instant(reply.card.str("as_of")) <= reply.observed)
+        card = reply.card
+    }
+
     fun media(type: String, bytes: ByteArray) {
-        check(pending == null && card == null && "media.prepare" in actions)
+        val grants = requireProfile(Profile.MediaReview)
+        check(card == null && "media.prepare" in actions)
+        val audio = type == "audio/mp4"
+        check(if (audio) grants.permitsMedia("audio") else documentsEnabled && type == "image/jpeg" && grants.permitsMedia("vision"))
         val input = api.upload(type, bytes)
-        val reply = api.post(Endpoint.Turn, mapOf("request_key" to uuid(), "input" to input))
-        // A read-only Answer has no operation handle. Only operation-bearing cards can advance.
-        if (reply.card.str("kind") != "answer") require(reply.card.str("operation_ref") == input["operation_ref"])
+        val reply = api.profile(Profile.MediaReview, input - "kind")
+        require(reply.card.str("operation_ref") == input["operation_ref"] && instant(reply.card.str("expires_at")) > reply.observed)
+        require(reply.card.str("kind") == if (audio) "transcript" else "invoice_document")
+        card = reply.card
+        anchor = reply.observed
+        received = elapsed()
+        stale = false
+    }
+
+    fun acceptTranscript(parent: Json, text: String) {
+        check(requireProfile(Profile.MediaAccept).permitsMedia("audio"))
+        check(card === parent && !stale && parent.str("kind") == "transcript" && text.isNotBlank())
+        if (parent.require("uncertain").asBoolean()) require(text.trim() != parent.str("text").trim())
+        stale = true
+        if (anchor + (elapsed() - received) >= instant(parent.str("expires_at"))) throw AssistantFailure("STALE_REVIEW")
+        val reply = api.profile(Profile.MediaAccept, parent.parent() + ("text" to text.trim()))
+        if (reply.card.str("kind") != "answer") require(reply.card["operation_ref"] == parent["operation_ref"])
         accept(reply, null)
     }
 
@@ -192,13 +281,15 @@ internal class AssistantSession(
 
     fun done() {
         val current = checkNotNull(card)
-        check(current["terms"] == null && current["options"] == null)
+        check(current.str("kind") in setOf("answer", "receipt", "status", "workspace", "forgotten",
+            "transcript", "invoice_document", "insight"))
         if (pending != null) {
             check(current.str("state") in setOf("committed", "rejected", "cancelled"))
             store.replace(pending, null)
             pending = null
         }
         card = null
+        stale = false
         capabilities()
     }
 
@@ -206,6 +297,7 @@ internal class AssistantSession(
         retained = null
         retryReview = null
         card = null
+        profiles = null
         actions = emptyList()
         pending = null
         stale = true

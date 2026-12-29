@@ -1,5 +1,8 @@
 package com.example.data.mobile.assistant
 
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import com.example.data.mobile.contract.StrictJsonParser
@@ -23,23 +26,67 @@ class AssistantComposeTest {
     @Test fun englishReview() = review(AppLanguage.EN)
     @Test fun arabicReview() = review(AppLanguage.AR)
 
-    private fun review(lang: AppLanguage) {
+    @Test @Config(qualifiers = "w640dp-h320dp-land")
+    fun landscapeLargeEnglish() = review(AppLanguage.EN, 1.5f)
+
+    @Test @Config(qualifiers = "w320dp-h640dp")
+    fun narrowLargeArabic() = review(AppLanguage.AR, 2f)
+
+    @Test fun uncertainArabicNeedsCorrection() {
+        val card = profileExample("media/review")
+        var commands = 0
+        compose.setContent {
+            SmallTraderTheme(darkTheme = false, isRtl = true) {
+                AssistantScreen(AppLanguage.AR, "متجر", "موظف", Workspace(card = card), { commands++ }, close = {})
+            }
+        }
+        val prepare = compose.onNodeWithText("تحضير الطلب للمراجعة")
+        prepare.assertIsNotEnabled()
+        compose.onNode(hasSetTextAction()).performTextReplacement("قبضت 100 شيكل")
+        prepare.assertIsEnabled().performScrollTo().performClick()
+        assertEquals(1, commands)
+        compose.onNodeWithText("اعتماد البيع", substring = true).assertDoesNotExist()
+    }
+
+    @Test fun workspaceNeverDisplaysOrApprovesTicket() {
+        val card = profileExample("workspace")
+        val profiles = profileExample("capabilities")
+        var commands = 0
+        compose.setContent {
+            SmallTraderTheme(darkTheme = true, isRtl = false) {
+                AssistantScreen(AppLanguage.EN, "Shop", "Operator", Workspace(card = card, profiles = profiles),
+                    { commands++ }, close = {})
+            }
+        }
+        compose.onNodeWithText("Review request 1").performScrollTo().performClick()
+        assertEquals(1, commands)
+        compose.onNodeWithText("Approve sale", substring = true).assertDoesNotExist()
+        compose.onNodeWithText(card.rows("pending").single().str("operation_ref"), substring = true).assertDoesNotExist()
+    }
+
+    private fun review(lang: AppLanguage, scale: Float = 1f) {
         val file = listOf(File(".."), File(".")).map { File(it, "contracts/assistant/v1/examples/sale.json") }.first { it.exists() }
         val card = StrictJsonParser.parseObject(file.readText()).obj("revised")
         var commands = 0
         compose.setContent {
-            SmallTraderTheme(darkTheme = lang.isRtl, isRtl = lang.isRtl) {
-                AssistantScreen(lang, "Shop", "Operator", Workspace(card = card), { commands++ }, close = {})
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, scale)) {
+                SmallTraderTheme(darkTheme = lang.isRtl, isRtl = lang.isRtl) {
+                    AssistantScreen(lang, "Shop", "Operator", Workspace(card = card), { commands++ }, close = {})
+                }
             }
         }
         val approve = compose.onNodeWithText(lang.tr("اعتماد البيع", "Approve sale"), substring = true)
+        if (scale > 1f) approve.performScrollTo()
         approve.assertIsDisplayed().assertIsEnabled()
-        compose.onNodeWithText("68.00 ILS", substring = true).assertIsDisplayed()
+        val due = compose.onNodeWithText("68.00 ILS", substring = true)
+        if (scale > 1f) due.performScrollTo()
+        due.assertIsDisplayed()
         compose.onNodeWithText(lang.tr("مصدر السعر", "Price source"), substring = true).performScrollTo().assertIsDisplayed()
         compose.onNodeWithText(lang.tr("المقبوض نقدًا", "Cash received") + " · ", substring = true).performScrollTo().performClick()
         approve.assertIsNotEnabled()
         compose.onNodeWithText(lang.tr("تراجع", "Discard edit")).performScrollTo().performClick()
         assertEquals(0, commands)
+        if (scale > 1f) approve.performScrollTo()
         approve.assertIsEnabled().performClick()
         assertEquals(1, commands)
     }
