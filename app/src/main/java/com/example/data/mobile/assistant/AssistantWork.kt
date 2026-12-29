@@ -96,7 +96,7 @@ internal data class MoneyForm(
         if (action.allocates) {
             val rows = terms.rows("allocations")
             if (invoice.isBlank()) require(rows.isEmpty() && terms.str("unallocated") == amount)
-            else require(rows.single().str("label") == invoice.trim())
+            else require(rows.singleOrNull()?.str("label") == invoice.trim())
         }
     }
 }
