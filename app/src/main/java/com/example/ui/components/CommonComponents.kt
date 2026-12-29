@@ -270,7 +270,8 @@ fun SmallTraderTopBar(
                     shape = RoundedCornerShape(12.dp),
                     color = TraderTheme.palette.navHover,
                     modifier = Modifier
-                        .size(48.dp)
+                        .height(48.dp)
+                        .width(if (lang == AppLanguage.EN && androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.5f) 64.dp else 48.dp)
                         .semantics {
                             contentDescription = lang.tr(
                                 "تبديل لغة الواجهة إلى الإنجليزية",

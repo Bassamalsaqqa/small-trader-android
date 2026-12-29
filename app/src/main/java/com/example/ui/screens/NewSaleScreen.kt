@@ -42,7 +42,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
@@ -73,6 +72,7 @@ import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -881,10 +881,8 @@ private fun ProductSaleCatalogRow(
         }
         val selectedUnit: @Composable () -> Unit = {
             if (unitPrice != null) Text(
-                if (compact) unitPrice else lang.tr("سعر الوحدة $unitPrice", "Unit price $unitPrice"),
-                Modifier.testTag("product_unit_price_${product.id}").semantics {
-                    contentDescription = lang.tr("سعر الوحدة $unitPrice", "Unit price $unitPrice")
-                },
+                lang.tr("سعر الوحدة $unitPrice", "Unit price $unitPrice"),
+                Modifier.testTag("product_unit_price_${product.id}"),
                 style = MaterialTheme.typography.bodySmall, color = TraderTheme.palette.onSelection
             )
         }
@@ -893,8 +891,9 @@ private fun ProductSaleCatalogRow(
                 text = product.name(lang),
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
-                modifier = Modifier.testTag("catalog_name_${product.id}")
-                    .then(if (compact) Modifier.horizontalScroll(rememberScrollState()) else Modifier),
+                modifier = Modifier.testTag("catalog_name_${product.id}"),
+                maxLines = if (compact) 1 else Int.MAX_VALUE,
+                overflow = TextOverflow.Ellipsis,
                 color = if (isOutOfStock) {
                     MaterialTheme.colorScheme.onSurfaceVariant
                 } else {
@@ -922,7 +921,7 @@ private fun ProductSaleCatalogRow(
                     if (!wideName) {
                         productName()
                         if (priceBelowName) price()
-                        selectedUnit()
+                        if (!compact) selectedUnit()
                     }
 
                     if (isSelected) {
@@ -930,7 +929,7 @@ private fun ProductSaleCatalogRow(
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Text(
+                            if (!compact || unitPrice == null) Text(
                                 text = pendingAmount?.label(lang)
                                     ?: StitchBidiUtils.formatHumanMoney2dp(basketTotalExact, currencyCode, lang),
                                 modifier = Modifier.testTag("product_basket_total_${product.id}"),
@@ -1128,13 +1127,27 @@ private fun ProductSaleCatalogRow(
                     }
                 }
             }
+            if (compact && unitPrice != null) {
+                selectedUnit()
+                val total = StitchBidiUtils.formatHumanMoney2dp(basketTotalExact, currencyCode, lang)
+                Text(
+                    text = lang.tr("مجموع السطر $total", "Line total $total"),
+                    modifier = Modifier.testTag("product_basket_total_${product.id}"),
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Bold,
+                    color = TraderTheme.palette.onSelection
+                )
+            }
         }
     }
 }
 
 private fun TraderUiState.linePreview(item: BasketItem, unitSuffix: String): String {
     val pending = item.pendingAmount()
-    val quantity = "${WesternFormatters.formatQuantity(item.quantity)}$unitSuffix"
+    // Keep a pack size such as زجاجة 1 لتر together inside the LTR calculation.
+    val unit = if (language == AppLanguage.AR && unitSuffix.any { it.isDigit() })
+        " \u2067${unitSuffix.trim().replace(' ', '\u00a0')}\u2069" else unitSuffix
+    val quantity = "${WesternFormatters.formatQuantity(item.quantity)}$unit"
     if (pending == PendingAmount.PRICE) return "$quantity • ${pending.label(language)}"
     if (item.precomputedLineTotalExact != null) return "$quantity • ${saleMoney(item.precomputedLineTotalExact)}"
     val operator = if (pending == PendingAmount.TAX) "≈" else "="
@@ -1145,7 +1158,7 @@ private fun TraderUiState.linePreview(item: BasketItem, unitSuffix: String): Str
  * Sticky Bottom Basket Dock & Bounded Expandable Drawer (ST-07):
  * - Quiet 48dp bar when empty with draft access.
  * - Elevated floating dock when active with item count and subtotal.
- * - Expandable drawer bounded to 240dp to prevent full catalog occlusion.
+ * - The enclosing drawer owns vertical scrolling for all lines and checkout actions.
  * - Primary button 'مراجعة السلة' invokes onProceedToPayment (navigates to Invoice Review).
  */
 @Composable
@@ -1348,13 +1361,9 @@ private fun BasketStickyBottomSheet(
                     val baseDemandByProduct = state.basketBaseDemandByProduct
                     val insufficientIds = state.insufficientStockProductIds
 
-                    LazyColumn(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 240.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        items(state.basket, key = { "basket_${it.lineId}" }) { item ->
+                    // One scroll owner keeps the line controls and Review reachable together.
+                    state.basket.forEach { item ->
+                        key(item.lineId) {
                             val itemConv = item.product.conversionToBaseExact.takeIf { it > BigDecimal.ZERO } ?: BigDecimal.ONE
                             val baseDemandForProduct = baseDemandByProduct[item.product.id] ?: BigDecimal.ZERO
                             val availability = state.scopedAvailabilityFor(item.product)
