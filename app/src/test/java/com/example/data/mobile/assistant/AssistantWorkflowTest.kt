@@ -195,6 +195,38 @@ class AssistantWorkflowTest {
         assertTrue(commands.isEmpty())
     }
 
+    @Test fun lostReplacementAfterAbsenceRequiresMatchingRetiredEventOnReopen() {
+        val original = prepare()
+        drop = true
+        assertThrows(IOException::class.java) { original.confirm(original.card!!) }
+        val evidence = checkNotNull(saved)
+        absent = true
+        original.lookup()
+        change = { path, card -> if (path == "workflows/revise") throw IOException() else card }
+        assertThrows(IOException::class.java) {
+            original.prepareWork(workExample("revise").formForTest(), false, original.card)
+        }
+        assertTrue(original.revisionLost)
+        val reopened = session(on = false)
+        reopened.open()
+        fun status(card: Json, state: String) = Json(card.properties.filterKeys {
+            it !in setOf("review_ref", "revision", "review_digest", "expires_at", "lookup_id")
+        } + ("state" to StrictJsonString(state)))
+        change = { _, card -> status(card, "unknown") }
+        reopened.lookup()
+        assertThrows(IllegalStateException::class.java) { reopened.done() }
+        change = { _, card -> Json(status(card, "cancelled").properties + ("request_key" to StrictJsonString(uuid()))) }
+        assertThrows(IllegalArgumentException::class.java) { reopened.lookup() }
+        assertEquals(evidence, saved)
+        change = { _, card -> status(card, "cancelled") }
+        reopened.lookup()
+        assertEquals("cancelled", saved!!.str("terminal"))
+        assertNull(reopened.retryReview)
+        assertEquals(1, commands.size)
+        reopened.done()
+        assertNull(saved)
+    }
+
     @Test fun workflowOutageKeepsBaseGrantsButIdentityFailuresDoNot() {
         val session = session()
         change = { path, card -> if (path == "workflows/capabilities") throw IOException() else card }

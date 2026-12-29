@@ -26,7 +26,7 @@ The merchant enters exact names, an amount and optionally a single invoice numbe
 
 A fully allocated payment must report `0.00` unallocated. An on-account payment must report its full amount. Expenses and transfers require null. A temporary outage during optional workflow discovery leaves independently verified base actions available. An authentication failure still locks the session.
 
-After a lost cash revision response the old review stays blocked. During the current session only the identical non-posting revision can be replayed. Closing the session loses that revision request. A pending confirmation record survives separately, but a lost replacement review following proven absence can require server investigation after process death.
+After a lost cash revision response the old review stays blocked. During the current session only the identical non-posting revision can be replayed. Closing the session loses that revision request. A pending confirmation record survives separately. After process death during replacement of a known-absent review, Android looks up the original event. A matching cancellation permits dismissal of that event only. An unknown or mismatched result keeps the pending slot locked. This path still requires paired proof of server cancellation for a superseded review.
 
 ## Verification and gaps
 
