@@ -153,6 +153,13 @@ class PairedAssistantTest {
         val restored = session()
         restored.open()
         val original = checkNotNull(restored.pending)
+        if (profiles) {
+            restored.loadWithdrawals()
+            restored.consent(restored.withdrawals!!.single { it.str("purpose") == "audio" })
+            assertFalse(restored.withdrawals!!.any { it.str("purpose") == "audio" })
+            assertEquals(original, restored.pending)
+            assertEquals(1, approvals)
+        }
         val denial = assertThrows(AssistantFailure::class.java) {
             api(handoff.str("foreign")).post(Endpoint.Status, original.event() + ("lookup_id" to uuid()))
         }

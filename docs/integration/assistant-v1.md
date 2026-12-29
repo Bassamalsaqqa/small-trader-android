@@ -18,6 +18,8 @@ The [Account profile schema](../../contracts/assistant/profiles/v1/profiles.json
 
 Audio requires the media switch, both review and acceptance capabilities, and audio consent. Uncertain text requires correction or a new recording. No transcription approves a command. The invoice evidence renderer has no mutation path and remains disabled. Report results show the authorized metric’s server timestamp and rows. There is no notification delivery adapter or external messaging connection.
 
+On a profile-enabled client, consent remains withdrawable when a provider disappears or only privacy controls remain on the server. During pending settlement, the operator can request previous permissions separately. Only withdrawal is available there. This does not clear the pending event, grant access or issue another confirmation. Original-event lookup is independent of profile discovery.
+
 ## Optional ILS cash workflows
 
 The [workflow contract](../../contracts/assistant/workflows/v1/README.md) uses a separate default-off `smalltrader.assistantWorkflows` switch. It requires the base assistant feature, an authenticated merchant workspace, two-decimal ILS and an explicit server grant per action. Only the dedicated form can start a customer receipt, supplier payment, cash expense or internal transfer. These are records in the shop’s accounts. Android initiates no external bank transfer.

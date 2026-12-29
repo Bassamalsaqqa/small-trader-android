@@ -66,6 +66,10 @@ internal class AssistantClient(
             if (e.httpStatusCode == 403) throw AssistantFailure("DENIED")
             throw e
         }
+        if (path == "profiles/capabilities" && response.statusCode == 404) {
+            token()
+            throw AssistantFailure("NO_PROFILES")
+        }
         return decode(response, responseRule, optionalWork = path == "workflows/capabilities")
     }
 

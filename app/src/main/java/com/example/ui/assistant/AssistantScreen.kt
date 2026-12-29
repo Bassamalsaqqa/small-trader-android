@@ -221,6 +221,18 @@ internal fun AssistantScreen(
                                 else tr("طلب جديد", "New request"))
                         }
                     }
+                    if (state.pending && state.canWithdrawWhilePending) {
+                        val choices = state.withdrawals
+                        if (choices == null) {
+                            TextButton(onClick = { run { loadWithdrawals() } }, enabled = enabled) {
+                                Text(tr("مراجعة الأذونات السابقة", "Review previous permissions"))
+                            }
+                        } else if (choices.isEmpty()) {
+                            Text(tr("لا توجد أذونات متاحة للسحب.", "No permissions available to withdraw."))
+                        } else {
+                            for (item in choices) WithdrawPermission(lang, item, enabled, run)
+                        }
+                    }
                     if (compact) approval()
                 }
             }

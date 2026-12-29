@@ -11,6 +11,22 @@ import com.example.data.mobile.contract.StrictJsonNull
 import com.example.model.AppLanguage
 import com.example.ui.components.TraderField
 
+private fun permissionLabel(lang: AppLanguage, item: Json) = with(lang) {
+    when (item.str("purpose")) {
+        "memory" -> tr("تذكّر سياق طلباتي", "Remember my request context")
+        "audio" -> tr("تحويل تسجيلي إلى نص", "Transcribe my recordings")
+        "vision" -> tr("قراءة صور المستندات", "Read document photos")
+        else -> tr("السماح بتنبيهات المساعد", "Allow assistant alerts")
+    }
+}
+
+@Composable
+internal fun WithdrawPermission(lang: AppLanguage, item: Json, enabled: Boolean, run: RunTask) {
+    OutlinedButton(onClick = { run { consent(item) } }, enabled = enabled) {
+        Text(lang.tr("سحب الإذن السابق · ", "Withdraw previous permission · ") + permissionLabel(lang, item))
+    }
+}
+
 @Composable
 internal fun ProfileControls(lang: AppLanguage, profiles: Json, enabled: Boolean, run: RunTask, paused: Boolean = false) = with(lang) {
     if (profiles.allows(Profile.Workspace)) {
@@ -27,16 +43,17 @@ internal fun ProfileControls(lang: AppLanguage, profiles: Json, enabled: Boolean
     if (!expanded) return@with
     if (profiles.allows(Profile.Consent)) {
         for (item in profiles.rows("consent")) {
-            val label = when (item.str("purpose")) {
-                "memory" -> tr("تذكّر سياق طلباتي", "Remember my request context")
-                "audio" -> tr("تحويل تسجيلي إلى نص", "Transcribe my recordings")
-                "vision" -> tr("قراءة صور المستندات", "Read document photos")
-                else -> tr("السماح بتنبيهات المساعد", "Allow assistant alerts")
-            }
+            val purpose = item.str("purpose")
             val allowed = item.require("allowed").asBoolean()
+            val noProvider = purpose in setOf("audio", "vision") && purpose !in profiles.strings("media")
+            if (paused || (allowed && noProvider)) {
+                if (allowed) WithdrawPermission(lang, item, enabled, run)
+                continue
+            }
+            val label = permissionLabel(lang, item)
             Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                 Text(label, Modifier.weight(1f))
-                Switch(checked = allowed, enabled = enabled && (!paused || allowed), onCheckedChange = { run { consent(item) } },
+                Switch(checked = allowed, enabled = enabled, onCheckedChange = { run { consent(item) } },
                     modifier = Modifier.semantics { contentDescription = label })
             }
         }

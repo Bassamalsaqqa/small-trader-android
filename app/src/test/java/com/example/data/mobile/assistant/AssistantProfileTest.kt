@@ -17,6 +17,8 @@ class AssistantProfileTest {
     private val sale = StrictJsonParser.parseObject(contractFile("v1/examples/sale.json"))
     private val company = sale.obj("enabled").obj("company").str("id")
     private val actor = sale.obj("enabled").obj("actor").str("id")
+    private var pendingEvidence: Json? = null
+    private var profileUnavailable = false
     private var paused = false
     private var denial: TransportResponse? = null
     private val calls = mutableListOf<String>()
@@ -27,6 +29,7 @@ class AssistantProfileTest {
             val path = request.path.removePrefix("/api/mobile/assistant/v1/companies/$company/")
             val input = StrictJsonParser.parseObject(checkNotNull(request.body))
             calls += path
+            if (path == "profiles/capabilities" && profileUnavailable) return TransportResponse(404, body = "")
             if (path == "capabilities") denial?.let { return it }
             if (paused && path == "capabilities") throw AssistantFailure("STOPPED")
             val output = if (path == "capabilities") sale.obj("enabled") else {
@@ -46,7 +49,7 @@ class AssistantProfileTest {
     private val machine = AssistantSession(
         AssistantClient(transport, "https://example.invalid", company, actor, { "test" }, {}),
         object : Recovery {
-            override fun read(): Json? = null
+            override fun read(): Json? = pendingEvidence
             override fun replace(expected: Json?, next: Json?) = error("No financial dispatch allowed")
         }, "ILS", true, mediaQualified = true, profilesEnabled = true, elapsed = { 0L }
     )
@@ -164,6 +167,46 @@ class AssistantProfileTest {
         machine.open()
         assertFalse("media.prepare" in machine.actions)
         assertEquals(1, calls.count { it == "profiles/consent" })
+    }
+
+    @Test fun absentProfileEndpointDoesNotRemoveVerifiedBaseActions() {
+        profileUnavailable = true
+        machine.open()
+        assertNull(machine.profiles)
+        assertTrue("sale.cash.partial" in machine.actions)
+        assertFalse("media.prepare" in machine.actions)
+    }
+
+    @Test fun withdrawalDuringRecoveryIsExplicitAndCannotDiscardOrReplaceThePendingEvent() {
+        val review = sale.obj("revised")
+        val original = evidence(review, confirmation(review), 0L)
+        pendingEvidence = original
+        machine.open()
+        assertTrue(calls.isEmpty())
+        assertTrue(machine.canWithdrawWhilePending)
+        var withdrawn = false
+        val old = profileExample("capabilities").rows("consent").single()
+        val audio = Json(old.properties + ("purpose" to StrictJsonString("audio")))
+        modify = { verb, card -> when (verb) {
+            "capabilities" -> Json(card.properties + mapOf(
+                "media" to StrictJsonArray(emptyList()),
+                "consent" to StrictJsonArray(if (withdrawn) emptyList() else listOf(audio))))
+            "consent" -> Json(card.properties + ("purpose" to StrictJsonString("audio"))).also { withdrawn = true }
+            else -> error("Unexpected action")
+        } }
+        machine.loadWithdrawals()
+        val visible = machine.withdrawals!!.single()
+        assertEquals(audio, visible)
+        assertThrows(IllegalStateException::class.java) { machine.consent(old) }
+        assertThrows(IllegalStateException::class.java) { machine.forget() }
+        assertThrows(IllegalStateException::class.java) { machine.consent(profileExample("consent")) }
+        machine.consent(visible)
+        assertTrue(machine.withdrawals!!.isEmpty())
+        assertThrows(IllegalStateException::class.java) { machine.consent(visible) }
+        assertSame(original, machine.pending)
+        assertTrue(machine.actions.isEmpty())
+        assertNull(machine.profiles)
+        assertEquals(listOf("profiles/capabilities", "profiles/consent", "profiles/capabilities"), calls)
     }
 
     @Test fun stopAllowsWithdrawalButNeverEnablesConsentOrNewWork() {

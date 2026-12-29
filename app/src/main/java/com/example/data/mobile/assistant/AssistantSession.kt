@@ -24,6 +24,9 @@ internal class AssistantSession(
         private set
     var paused = false
         private set
+    val canWithdrawWhilePending get() = enabled && profilesEnabled && pending != null
+    var withdrawals: List<Json>? = null
+        private set
     var profiles: Json? = null
         private set
     var workflows = emptyList<MoneyAction>()
@@ -78,22 +81,12 @@ internal class AssistantSession(
             reply = null
             emptyList()
         }
-        if (profilesEnabled) {
-            val result = api.profile(Profile.Capabilities).card
-            val choices = result.rows("consent")
-            require(choices.distinctBy { it.str("purpose") }.size == choices.size)
+        if (profilesEnabled) readProfiles()?.let { result ->
             if (reply == null) {
                 val grants = result.strings("actions")
                 require(grants.all { it in setOf("consent", "forget", "ask", "media/review", "media/accept") })
                 if (paused) require(grants.all { it == "consent" || it == "forget" })
                 paused = "ask" !in grants && work.isEmpty()
-            }
-            for ((purpose, expected) in acknowledged) {
-                val current = choices.singleOrNull { it.str("purpose") == purpose }
-                // A stopped account omits withdrawn purposes. Omission grants no capability.
-                if (current == null && (paused || !expected.require("allowed").asBoolean())) continue
-                require(current != null && current["allowed"] == expected["allowed"] &&
-                    current["revision"] == expected["revision"])
             }
             profiles = result
         }
@@ -184,12 +177,42 @@ internal class AssistantSession(
         }
         if (prior != null) store.replace(prior, null)
         pending = null
+        withdrawals = null
         card = next
         form = input
         prompt = null
         stale = false
         anchor = reply.observed
         received = elapsed()
+    }
+
+    private fun readProfiles(): Json? {
+        val result = try {
+            api.profile(Profile.Capabilities).card
+        } catch (e: AssistantFailure) {
+            if (e.code != "NO_PROFILES" && !e.scopedDenial) throw e
+            return null
+        }
+        val choices = result.rows("consent")
+        require(choices.distinctBy { it.str("purpose") }.size == choices.size)
+        for ((purpose, expected) in acknowledged) {
+            val current = choices.singleOrNull { it.str("purpose") == purpose }
+            // A stopped account omits withdrawn purposes. Omission grants no capability.
+            if (current == null && (paused || !expected.require("allowed").asBoolean())) continue
+            require(current != null && current["allowed"] == expected["allowed"] &&
+                current["revision"] == expected["revision"])
+        }
+        return result
+    }
+
+    // Never make original-event lookup depend on profile discovery or grant new permissions here.
+    fun loadWithdrawals() {
+        check(canWithdrawWhilePending && store.read() == pending)
+        withdrawals = null
+        val current = readProfiles()
+        check(store.read() == pending)
+        withdrawals = if (current?.allows(Profile.Consent) == true)
+            current.rows("consent").filter { it.require("allowed").asBoolean() } else emptyList()
     }
 
     private fun requireProfile(profile: Profile): Json {
@@ -225,9 +248,15 @@ internal class AssistantSession(
     }
 
     fun consent(item: Json) {
-        check(card == null && requireProfile(Profile.Consent).rows("consent").any { it === item })
+        val recovering = pending != null
         val allowed = !item.require("allowed").asBoolean()
-        check(!paused || !allowed)
+        if (recovering) {
+            check(!allowed && canWithdrawWhilePending && store.read() == pending && withdrawals?.any { it === item } == true)
+            withdrawals = null
+        } else {
+            check(card == null && requireProfile(Profile.Consent).rows("consent").any { it === item })
+            check(!paused || !allowed)
+        }
         profiles = null
         workflows = emptyList()
         actions = emptyList()
@@ -235,7 +264,7 @@ internal class AssistantSession(
         require(reply.card["purpose"] == item["purpose"] && reply.card["revision"] != item["revision"] &&
             reply.card.require("allowed").asBoolean() == allowed)
         acknowledged[item.str("purpose")] = reply.card
-        capabilities()
+        if (recovering) loadWithdrawals() else capabilities()
     }
 
     fun forget() {
@@ -304,6 +333,7 @@ internal class AssistantSession(
         next["terms"]?.let { require(it.asObject().str("currency") == currency) }
         if (pending != null) store.replace(pending, null)
         pending = null
+        withdrawals = null
         retained = null
         retryReview = null
         card = next
@@ -378,6 +408,7 @@ internal class AssistantSession(
             if (e.code == "STALE_REVIEW" && !review.workflow) {
                 store.replace(record, null)
                 pending = null
+                withdrawals = null
                 retained = null
                 card = review
             }
@@ -456,6 +487,7 @@ internal class AssistantSession(
             check(current.str("state") in setOf("committed", "rejected", "cancelled"))
             store.replace(pending, null)
             pending = null
+            withdrawals = null
         }
         card = null
         documentStatus = null
@@ -478,6 +510,7 @@ internal class AssistantSession(
         workflows = emptyList()
         actions = emptyList()
         pending = null
+        withdrawals = null
         stale = true
     }
 }

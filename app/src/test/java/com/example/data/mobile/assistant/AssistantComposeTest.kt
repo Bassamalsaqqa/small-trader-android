@@ -53,6 +53,31 @@ class AssistantComposeTest {
         assertEquals(1, commands)
     }
 
+    @Test fun unavailableAudioOnlyOffersWithdrawalAndRecoveryStillShowsOriginalLookup() {
+        val profile = profileExample("capabilities")
+        val audio = Json(profile.rows("consent").single().properties +
+            ("purpose" to com.example.data.mobile.contract.StrictJsonString("audio")))
+        val permissions = Json(profile.properties + mapOf(
+            "media" to com.example.data.mobile.contract.StrictJsonArray(emptyList()),
+            "consent" to com.example.data.mobile.contract.StrictJsonArray(listOf(audio))))
+        val state = androidx.compose.runtime.mutableStateOf(Workspace(profiles = permissions))
+        compose.setContent {
+            SmallTraderTheme(darkTheme = false, isRtl = false) {
+                AssistantScreen(AppLanguage.EN, "Shop", "Operator", state.value, { error("Unexpected command") }, close = {})
+            }
+        }
+        compose.onNodeWithText("Privacy and alerts").performScrollTo().performClick()
+        val withdrawal = "Withdraw previous permission · Transcribe my recordings"
+        compose.onNodeWithText(withdrawal).performScrollTo().assertIsEnabled()
+        compose.onNodeWithContentDescription("Transcribe my recordings").assertDoesNotExist()
+        compose.runOnIdle {
+            state.value = Workspace(pending = true, canWithdrawWhilePending = true, withdrawals = listOf(audio))
+        }
+        compose.onNodeWithText(withdrawal).performScrollTo().assertIsEnabled()
+        compose.onNodeWithText("Check original request").performScrollTo().assertIsEnabled()
+        compose.onNodeWithText("Forget private context").assertDoesNotExist()
+    }
+
     @Test fun uncertainArabicNeedsCorrection() {
         val card = profileExample("media/review")
         var commands = 0

@@ -71,7 +71,8 @@ This requires identical Account profile files, its testing-only `pairedAudio` he
 FFmpeg with AAC encoding. The fixture creates a short synthetic tone in the private run directory.
 The Android test explicitly enables memory and audio, rejects an unchanged uncertain transcript,
 corrects it to the fixture’s Arabic sale, revises the price, resumes through a one-use native ticket
-and confirms only the replacement review. It retains the same lost-response and reconciliation checks.
+and confirms only the replacement review. After losing the reply it withdraws audio permission
+before looking up the original event. It retains the same reconciliation checks.
 The verifier requires revision three and no outstanding ticket. This does not test a device microphone.
 
 To include the four cash workflows, add
