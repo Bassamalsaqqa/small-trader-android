@@ -53,6 +53,7 @@ import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.listSaver
@@ -63,6 +64,8 @@ import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -180,6 +183,7 @@ fun PhysicalGoodsReceiptDialog(
     }
     val batchNote = pending?.note ?: editableNote
     var localBusy by remember(bill.id) { mutableStateOf(false) }
+    var receiptSubmission by remember(bill.id) { mutableIntStateOf(0) }
     val isSubmittingGrn = observed?.busy == true || localBusy
     var grnInlineError by rememberSaveable(bill.id) { mutableStateOf(errorMessage) }
     val originalOnly = reviewLineId != null || bill.isReceived || selectedLine?.isReceived == true ||
@@ -259,13 +263,15 @@ fun PhysicalGoodsReceiptDialog(
                     else -> grnInlineError ?: errorMessage
                 }
                 if (!currentError.isNullOrBlank()) {
-                    LaunchedEffect(currentError) { formScroll.scrollTo(0) }
+                    LaunchedEffect(currentError, receiptSubmission, isSubmittingGrn) {
+                        if (!isSubmittingGrn) formScroll.scrollTo(0)
+                    }
                     Surface(
                         shape = RoundedCornerShape(8.dp),
                         color = MaterialTheme.colorScheme.errorContainer,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .semantics(mergeDescendants = true) { }
+                            .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }
                             .testTag("goods_receipt_inline_error")
                     ) {
                         Text(
@@ -467,6 +473,7 @@ fun PhysicalGoodsReceiptDialog(
                 onClick = {
                     val prod = expectedProduct
                     if (!isSubmittingGrn && canConfirm) {
+                        receiptSubmission++
                         if (session != null && attempt != null && onConfirmGrnExactWithResult != null) {
                             val productId = selectedLine?.productId ?: return@Button
                             session.submit(attempt) { complete ->
@@ -867,6 +874,7 @@ fun ReceivePurchaseBillDialog(
     var unitCostText by rememberSaveable { mutableStateOf("") }
     var localSubmitting by remember { mutableStateOf(false) }
     val isSubmitting = localSubmitting || state.submittingPurchaseFormId != null
+    var billSubmission by remember { mutableIntStateOf(0) }
     var inlineError by rememberSaveable { mutableStateOf<String?>(null) }
 
     val isServerSearchEnabled = onSearchProducts != null && !state.currentSession.isDemoSession
@@ -947,13 +955,13 @@ fun ReceivePurchaseBillDialog(
                 )
 
                 if (inlineError != null) {
-                    LaunchedEffect(inlineError) { formScroll.scrollTo(0) }
+                    LaunchedEffect(inlineError, billSubmission) { formScroll.scrollTo(0) }
                     Surface(
                         shape = RoundedCornerShape(8.dp),
                         color = MaterialTheme.colorScheme.errorContainer,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .semantics(mergeDescendants = true) { }
+                            .semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }
                             .testTag("purchase_bill_inline_error")
                     ) {
                         Text(
@@ -1441,6 +1449,7 @@ fun ReceivePurchaseBillDialog(
             Button(
                 onClick = {
                     if (!isSubmitting && isFormValid) {
+                        billSubmission++
                         // The structured callback acquires its ViewModel lock synchronously.
                         localSubmitting = billMode != PurchaseBillMode.STRUCTURED || onConfirmStructuredBillWithResult == null
                         inlineError = null
@@ -1601,7 +1610,9 @@ fun SupplierEditorDialog(
                 )
                 TraderField(
                     enabled = companyEditable && !isRecovering && !isSubmitting,
-                    supportingText = { if (!companyEditable) Text(lang.tr("غير متاح (لا يُحفظ على الخادم)", "Unavailable (not saved on server)")) },
+                    supportingText = if (companyEditable) null else {
+                        { Text(lang.tr("غير متاح (لا يُحفظ على الخادم)", "Unavailable (not saved on server)")) }
+                    },
                     value = company,
                     onValueChange = { company = it },
                     label = { Text(lang.tr("اسم الشركة / التجارة", "Company / Business Name")) },

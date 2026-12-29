@@ -48,7 +48,7 @@ internal fun TraderDialog(
             window?.setDimAmount(0.59f)
         }
         CompositionLocalProvider(LocalDensity provides density, LocalLayoutDirection provides direction) {
-            BoxWithConstraints(Modifier.imePadding()) {
+            BoxWithConstraints(Modifier.navigationBarsPadding().displayCutoutPadding().imePadding()) {
                 Surface(
                     modifier = modifier.widthIn(max = if (phone) maxWidth else 480.dp).fillMaxWidth()
                         .heightIn(max = maxHeight * if (phone) 0.92f else 0.9f),

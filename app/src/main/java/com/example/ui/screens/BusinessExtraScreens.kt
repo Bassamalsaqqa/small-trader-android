@@ -333,13 +333,11 @@ fun ExpensesScreen(
                                 )
                                 Text(
                                     text = lang.tr(
-                                        "فترة الصندوق: الوردية الحالية (${state.todayDate})",
-                                        "Cash Period: Current Shift (${state.todayDate})"
+                                        "فترة الصندوق: الوردية الحالية (\u2066${state.todayDate}\u2069)",
+                                        "Cash Period: Current Shift (\u2066${state.todayDate}\u2069)"
                                     ),
                                     style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                             Spacer(modifier = Modifier.width(8.dp))
@@ -629,7 +627,7 @@ fun ExpensesScreen(
                                     }
                                     if (!expense.reversed) {
                                         Text(
-                                            text = expense.voucherNumber ?: lang.tr("سند #${expense.id.takeLast(4)}", "Voucher #${expense.id.takeLast(4)}"),
+                                            text = expense.voucherNumber ?: lang.tr("سند \u2066#${expense.id.takeLast(4)}\u2069", "Voucher #${expense.id.takeLast(4)}"),
                                             style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )

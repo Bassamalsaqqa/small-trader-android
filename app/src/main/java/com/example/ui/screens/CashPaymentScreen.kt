@@ -335,11 +335,11 @@ fun CashPaymentScreen(
                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth().padding(4.dp),
+                    maxItemsInEachRow = if (LocalDensity.current.fontScale >= 1.5f) 1 else 2,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     // Cash tab
                     Surface(

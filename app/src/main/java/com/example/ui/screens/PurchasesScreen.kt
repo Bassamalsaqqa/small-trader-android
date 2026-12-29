@@ -284,7 +284,6 @@ private fun PurchasesListView(
                     Surface(
                         shape = RoundedCornerShape(10.dp),
                         color = if (countAwaitingReceipt > 0) TraderTheme.financial.warningContainer.copy(alpha = 0.5f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                        border = if (countAwaitingReceipt > 0) BorderStroke(1.dp, TraderTheme.financial.warning.copy(alpha = 0.3f)) else null,
                         modifier = Modifier
                             .weight(1f)
                             .clickable { selectedFilter = PurchasesFilter.AWAITING_RECEIPT }
@@ -301,7 +300,7 @@ private fun PurchasesListView(
                             Text(
                                 text = lang.tr(
                                     "${WesternFormatters.formatInt(countAwaitingReceipt)} فاتورة",
-                                    "${WesternFormatters.formatInt(countAwaitingReceipt)} bills"
+                                    if (countAwaitingReceipt == 1) "1 bill" else "${WesternFormatters.formatInt(countAwaitingReceipt)} bills"
                                 ),
                                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                                 color = if (countAwaitingReceipt > 0) TraderTheme.financial.warning else MaterialTheme.colorScheme.onSurface
@@ -313,7 +312,6 @@ private fun PurchasesListView(
                     Surface(
                         shape = RoundedCornerShape(10.dp),
                         color = if (selectedFilter == PurchasesFilter.OPEN_PAYABLES) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                        border = if (selectedFilter == PurchasesFilter.OPEN_PAYABLES) BorderStroke(1.dp, MaterialTheme.colorScheme.primary) else null,
                         modifier = Modifier
                             .weight(1f)
                             .clickable { selectedFilter = PurchasesFilter.OPEN_PAYABLES }
@@ -664,16 +662,18 @@ private fun PurchaseBillLedgerCard(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    fun amountLabel(amount: BigDecimal) =
+                        StitchBidiUtils.formatHumanMoney2dp(amount, bill.currency, lang).replace(' ', '\u00A0')
                     val (financialText, financialTone) = when {
                         bill.remainingPayableExact.signum() == 0 && (bill.paidExact < bill.totalExact || bill.totalExact.signum() == 0) -> lang.tr("لا يوجد رصيد مستحق", "Nothing due") to StitchBadgeTone.SUCCESS
                         bill.remainingPayableExact <= BigDecimal.ZERO -> lang.tr("مدفوعة بالكامل", "Fully Paid") to StitchBadgeTone.SUCCESS
                         bill.paidExact > BigDecimal.ZERO -> lang.tr(
-                            "سداد جزئي (مدفوع ${StitchBidiUtils.formatHumanMoney2dp(bill.paidExact, bill.currency, lang)} • متبقي ${StitchBidiUtils.formatHumanMoney2dp(bill.remainingPayableExact, bill.currency, lang)})",
-                            "Partial (Paid ${StitchBidiUtils.formatHumanMoney2dp(bill.paidExact, bill.currency, lang)} • Rem: ${StitchBidiUtils.formatHumanMoney2dp(bill.remainingPayableExact, bill.currency, lang)})"
+                            "سداد جزئي (مدفوع ${amountLabel(bill.paidExact)} • متبقي ${amountLabel(bill.remainingPayableExact)})",
+                            "Partial (Paid ${amountLabel(bill.paidExact)} • Rem: ${amountLabel(bill.remainingPayableExact)})"
                         ) to StitchBadgeTone.WARNING
                         else -> lang.tr(
-                            "غير مدفوعة (ذمة: ${StitchBidiUtils.formatHumanMoney2dp(bill.remainingPayableExact, bill.currency, lang)})",
-                            "Unpaid (Due: ${StitchBidiUtils.formatHumanMoney2dp(bill.remainingPayableExact, bill.currency, lang)})"
+                            "غير مدفوعة (ذمة: ${amountLabel(bill.remainingPayableExact)})",
+                            "Unpaid (Due: ${amountLabel(bill.remainingPayableExact)})"
                         ) to StitchBadgeTone.UNPAID
                     }
                     StitchBadge(
