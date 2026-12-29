@@ -19,6 +19,7 @@ import com.example.data.mobile.readclient.http.OkHttpTransport
 import com.example.data.mobile.session.StaffAuthState
 import com.example.model.AppLanguage
 import com.example.ui.staff.StaffWorkspaceViewModel
+import com.example.ui.theme.SmallTraderTheme
 import kotlinx.coroutines.*
 
 internal data class PartyHint(val id: String, val label: String, val supplier: Boolean) {
@@ -26,13 +27,13 @@ internal data class PartyHint(val id: String, val label: String, val supplier: B
         else lang.tr("كم رصيد الزبون ", "Balance for customer ")) + label
 }
 
-internal typealias OpenAssistant = (AppLanguage, PartyHint?) -> Unit
+internal typealias OpenAssistant = (AppLanguage, Boolean, PartyHint?) -> Unit
 internal val LocalAssistant = staticCompositionLocalOf<OpenAssistant?> { null }
 
 @Composable
-internal fun AssistantButton(lang: AppLanguage, party: PartyHint? = null) {
+internal fun AssistantButton(lang: AppLanguage, dark: Boolean, party: PartyHint? = null) {
     val open = LocalAssistant.current ?: return
-    IconButton(onClick = { open(lang, party) }, modifier = Modifier.size(48.dp)) {
+    IconButton(onClick = { open(lang, dark, party) }, modifier = Modifier.size(48.dp)) {
         Icon(Icons.Default.Chat, lang.tr("مساعد التاجر", "Merchant assistant"))
     }
 }
@@ -69,6 +70,7 @@ internal fun AssistantHost(model: StaffWorkspaceViewModel, merchant: Boolean, co
         }
         var state by remember { mutableStateOf(Workspace()) }
         var language by remember { mutableStateOf<AppLanguage?>(null) }
+        var dark by remember { mutableStateOf(false) }
         var party by remember { mutableStateOf<PartyHint?>(null) }
         var expired by remember { mutableStateOf(false) }
         fun expire() {
@@ -117,9 +119,10 @@ internal fun AssistantHost(model: StaffWorkspaceViewModel, merchant: Boolean, co
         }
         val launcher: OpenAssistant? = if (!expired && (state.pending || state.card != null || state.profiles != null || state.actions.isNotEmpty() ||
             (state.canReload && BuildConfig.ASSISTANT_V2))) {
-            { lang, hint ->
+            { lang, night, hint ->
                 if (active()) {
                     party = hint?.takeIf { state.card == null && !state.pending && "record.balance" in state.actions }
+                    dark = night
                     language = lang
                 }
             }
@@ -128,9 +131,11 @@ internal fun AssistantHost(model: StaffWorkspaceViewModel, merchant: Boolean, co
         language?.let { lang ->
             Dialog(onDismissRequest = { language = null },
                 properties = DialogProperties(usePlatformDefaultWidth = false, securePolicy = SecureFlagPolicy.SecureOn)) {
-                Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-                    AssistantScreen(lang, ready.bootstrap.companyName, ready.bootstrap.staff.name, state, ::run, party) {
-                        language = null
+                SmallTraderTheme(darkTheme = dark, isRtl = lang.isRtl, navyHeader = true) {
+                    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                        AssistantScreen(lang, ready.bootstrap.companyName, ready.bootstrap.staff.name, state, ::run, party) {
+                            language = null
+                        }
                     }
                 }
             }

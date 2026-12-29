@@ -72,7 +72,7 @@ fun QuickActionSheet(
             }
             val assistant = com.example.ui.assistant.LocalAssistant.current
             if (assistant != null && !state.isScopeInvalidated) {
-                TextButton(onClick = { onDismiss(); assistant(lang, null) }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                TextButton(onClick = { onDismiss(); assistant(lang, state.isDarkTheme, null) }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
                     Text(lang.tr("مساعد التاجر", "Merchant assistant"))
                 }
             }

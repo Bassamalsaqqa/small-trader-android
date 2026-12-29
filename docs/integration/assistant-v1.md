@@ -20,7 +20,11 @@ Audio requires the media switch, both review and acceptance capabilities, and au
 
 ## Verification and gaps
 
-Run `python3 -B tools/validate-assistant-contract.py --peer PATH_TO_ACCOUNT_CONTRACT_V1` and `python3 -B tools/assistant-schema.py --check`. The hosted verification includes the generated Kotlin constraint check, unit tests, lint and release shrinking. The separate [paired scenario](../../tools/paired/README.md#optional-assistant-v1-scenario) requires both pinned repositories and an owned disposable slot. A skipped pairing test is no evidence of settlement.
+Run `python3 -B tools/validate-assistant-contract.py --peer PATH_TO_ACCOUNT_CONTRACT_V1`, `python3 -OB tools/validate-assistant-profiles.py` and `python3 -B tools/assistant-schema.py --check`. The hosted verification includes the generated Kotlin constraint check, unit tests, lint and release shrinking. The separate [paired scenario](../../tools/paired/README.md#optional-assistant-v1-scenario) requires both pinned repositories and an owned disposable slot. A skipped pairing test is no evidence of settlement.
+
+The native graphics suite `AssistantVisualTest` exercises 12 states in both languages at 320, 393, 640 landscape, 840 and 1440 dp with font scales from 1 to 2. Set `TRADER_VISUAL_OUTPUT_DIR` to a private output directory to exercise both themes per language and capture PNGs. `AssistantComposeTest` separately exercises edits, prompt replacement, transcript correction and resumption. These tests do not replace screen-reader, IME or device verification.
+
+A PHP-only preflight on Android `49bc522` with Account `8c44ad21` migrated the disposable schema, seeded the three products and prior invoice and dropped the schema. This verified setup only. The original sale, payment, lost-response recovery and reconciliations still require a paired run.
 
 | Native coverage | Current boundary |
 | --- | --- |

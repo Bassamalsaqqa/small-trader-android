@@ -94,7 +94,7 @@ class AssistantComposeTest {
         val approve = compose.onNodeWithText(lang.tr("اعتماد البيع", "Approve sale"), substring = true)
         if (scale > 1f) approve.performScrollTo()
         approve.assertIsDisplayed().assertIsEnabled()
-        val due = compose.onNodeWithText("68.00 ILS", substring = true)
+        val due = compose.onNodeWithText("\u206668.00 ILS\u2069", substring = true)
         if (scale > 1f) due.performScrollTo()
         due.assertIsDisplayed()
         compose.onNodeWithText(lang.tr("مصدر السعر", "Price source"), substring = true).performScrollTo().assertIsDisplayed()

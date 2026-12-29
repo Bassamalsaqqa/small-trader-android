@@ -276,7 +276,7 @@ fun SmallTraderTopBar(
                         }
                         else -> null
                     }
-                    com.example.ui.assistant.AssistantButton(lang, party)
+                    com.example.ui.assistant.AssistantButton(lang, state.isDarkTheme, party)
                 }
                 // ALWAYS easily reachable >=48dp AR/EN language button invoking existing onToggleLanguage
                 Surface(
@@ -403,7 +403,7 @@ fun AccountBottomSheet(
                 if (assistant != null && !session.isDemoSession) {
                     AccountNavigationRow(
                         Icons.Default.Chat, lang.tr("مساعد التاجر", "Merchant assistant"), "account_sheet_assistant_row"
-                    ) { onDismissRequest(); assistant(lang, null) }
+                    ) { onDismissRequest(); assistant(lang, state.isDarkTheme, null) }
                 }
                 AccountNavigationRow(
                     Icons.Default.Settings, lang.tr("إعدادات المتجر", "Store settings"), "account_sheet_settings_row"

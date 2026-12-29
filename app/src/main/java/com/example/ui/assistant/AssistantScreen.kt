@@ -52,17 +52,18 @@ internal fun AssistantScreen(
             Surface(color = MaterialTheme.colorScheme.secondaryContainer) {
                 Column(Modifier.fillMaxWidth().padding(12.dp)) {
                     Text(tr("المتبقي على الزبون ", "Customer owes ") + terms.money("due"), style = MaterialTheme.typography.titleMedium)
-                    Button(onClick = { run { confirm(card) } }, enabled = enabled && editing.value == null, modifier = Modifier.fillMaxWidth()) {
+                    Button(onClick = { run { confirm(card) } }, enabled = enabled && editing.value == null, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
                         Text(tr("اعتماد البيع ", "Approve sale ") + terms.money("total"))
                     }
                 }
             }
         }
     }
-    BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding().imePadding()) {
+    BoxWithConstraints(Modifier.fillMaxSize().safeDrawingPadding().imePadding(),
+        contentAlignment = androidx.compose.ui.Alignment.TopCenter) {
         val compact = maxHeight < 480.dp || androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.3f ||
             shop.length + actor.length > 52
-        Column(Modifier.fillMaxSize()) {
+        Column(Modifier.widthIn(max = 760.dp).fillMaxSize()) {
             if (!compact) header()
             if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
             key(card) {
