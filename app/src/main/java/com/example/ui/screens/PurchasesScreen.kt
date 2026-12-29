@@ -35,6 +35,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
@@ -61,6 +63,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.layout.positionInParent
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -206,6 +211,13 @@ private fun PurchasesListView(
 
     val compactFilters = com.example.ui.components.compactDirectory()
     var filtersOpen by rememberSaveable { mutableStateOf(false) }
+    var searchOffset by remember { mutableIntStateOf(0) }
+    fun selectFilter(filter: PurchasesFilter) {
+        selectedFilter = filter
+        filtersOpen = false
+        // Collapsing the chip grid can otherwise reset the list to the summary above search.
+        if (compactFilters) listState.requestScrollToItem(0, searchOffset)
+    }
     val counts = remember(state.purchaseBills) {
         PurchasesFilter.entries.associateWith { filter -> state.purchaseBills.count(filter::matches) }
     }
@@ -286,61 +298,77 @@ private fun PurchasesListView(
 
             if (!state.hasCompletePurchaseHistory) {
                 PurchaseHistoryNotice(state, onRetryPurchaseHistory)
-            } else Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                // Card 1: Awaiting goods receipt bottleneck
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = if (countAwaitingReceipt > 0) TraderTheme.financial.warningContainer.copy(alpha = 0.5f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                    modifier = Modifier
-                        .weight(1f)
-                        .semantics { selected = selectedFilter == PurchasesFilter.AWAITING_RECEIPT }
-                        .clickable { selectedFilter = PurchasesFilter.AWAITING_RECEIPT }
-                ) {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        Text(
-                            text = lang.tr("بانتظار الاستلام", "Awaiting Receipt"),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (countAwaitingReceipt > 0) TraderTheme.financial.warning else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Text(
-                            text = purchaseBillCount(lang, countAwaitingReceipt),
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                            color = if (countAwaitingReceipt > 0) TraderTheme.financial.warning else MaterialTheme.colorScheme.onSurface
-                        )
-                    }
+            } else androidx.compose.foundation.layout.BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val amountStyle = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                val formatted = payables.mapValues { (currency, amount) ->
+                    StitchBidiUtils.formatHumanMoney2dp(amount, currency, lang)
                 }
-
-                // Card 2: Open supplier payables
-                Surface(
-                    shape = RoundedCornerShape(10.dp),
-                    color = if (selectedFilter == PurchasesFilter.OPEN_PAYABLES) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                    modifier = Modifier
-                        .weight(1f)
-                        .semantics { selected = selectedFilter == PurchasesFilter.OPEN_PAYABLES }
-                        .clickable { selectedFilter = PurchasesFilter.OPEN_PAYABLES }
-                        .testTag("purchases_metric_open_payables")
+                val measurer = androidx.compose.ui.text.rememberTextMeasurer()
+                val cellWidth = with(androidx.compose.ui.platform.LocalDensity.current) {
+                    ((maxWidth - 8.dp) / 2 - 24.dp).toPx()
+                }
+                val stackMetrics = formatted.values.any {
+                    measurer.measure(it, style = amountStyle, softWrap = false).size.width > cellWidth
+                }
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    maxItemsInEachRow = if (stackMetrics) 1 else 2,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    // Card 1: Awaiting goods receipt bottleneck
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (countAwaitingReceipt > 0) TraderTheme.financial.warningContainer.copy(alpha = 0.5f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .semantics { selected = selectedFilter == PurchasesFilter.AWAITING_RECEIPT }
+                            .clickable { selectFilter(PurchasesFilter.AWAITING_RECEIPT) }
                     ) {
-                        Text(
-                            text = lang.tr("الذمم المعلقة", "Open Payables"),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        payables.forEach { (currency, amount) ->
+                        Column(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
                             Text(
-                                text = StitchBidiUtils.formatHumanMoney2dp(amount, currency, lang),
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                color = if (amount.signum() > 0) TraderTheme.financial.debit else MaterialTheme.colorScheme.onSurface
+                                text = lang.tr("بانتظار الاستلام", "Awaiting Receipt"),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (countAwaitingReceipt > 0) TraderTheme.financial.warning else MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                            Text(
+                                text = purchaseBillCount(lang, countAwaitingReceipt),
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                color = if (countAwaitingReceipt > 0) TraderTheme.financial.warning else MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+
+                    // Card 2: Open supplier payables
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = if (selectedFilter == PurchasesFilter.OPEN_PAYABLES) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .semantics { selected = selectedFilter == PurchasesFilter.OPEN_PAYABLES }
+                            .clickable { selectFilter(PurchasesFilter.OPEN_PAYABLES) }
+                            .testTag("purchases_metric_open_payables")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = lang.tr("الذمم المعلقة", "Open Payables"),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            payables.forEach { (currency, amount) ->
+                                Text(
+                                    text = formatted.getValue(currency),
+                                    modifier = Modifier.fillMaxWidth(),
+                                    style = amountStyle,
+                                    color = if (amount.signum() > 0) TraderTheme.financial.debit else MaterialTheme.colorScheme.onSurface
+                                )
+                            }
                         }
                     }
                 }
@@ -352,6 +380,7 @@ private fun PurchasesListView(
                 onValueChange = { searchQuery = it },
                 modifier = Modifier
                     .fillMaxWidth()
+                    .onPlaced { searchOffset = it.positionInParent().y.toInt().coerceAtLeast(0) }
                     .testTag("purchases_search_input"),
                 singleLine = true,
                 label = { Text(lang.tr("بحث المشتريات", "Find a purchase")) },
@@ -393,12 +422,21 @@ private fun PurchasesListView(
                 PurchasesFilter.TEXT_ONLY -> lang.tr("فواتير نصية", "Text-Only")
             } + countSuffix(filter)
             if (compactFilters) {
-                TextButton(
-                    onClick = { filtersOpen = !filtersOpen },
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("purchase_filters")
-                ) {
-                    val action = if (filtersOpen) lang.tr("إخفاء الفلاتر", "Hide filters") else lang.tr("تصفية", "Filter")
-                    Text("$action · ${filterLabel(selectedFilter)}")
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(
+                        onClick = { filtersOpen = !filtersOpen },
+                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("purchase_filters")
+                    ) {
+                        val action = if (filtersOpen) lang.tr("إخفاء الفلاتر", "Hide filters") else lang.tr("تصفية", "Filter")
+                        Text("$action · ${filterLabel(selectedFilter)}", Modifier.weight(1f, fill = false))
+                        Icon(if (filtersOpen) Icons.Default.ExpandLess else Icons.Default.ExpandMore, null)
+                    }
+                    if (selectedFilter != PurchasesFilter.ALL) {
+                        IconButton(onClick = { selectFilter(PurchasesFilter.ALL) },
+                            modifier = Modifier.size(48.dp).testTag("clear_purchase_filter")) {
+                            Icon(Icons.Default.Clear, lang.tr("مسح التصفية", "Clear filter"))
+                        }
+                    }
                 }
             }
             if (!compactFilters || filtersOpen) FlowRow(
@@ -410,10 +448,7 @@ private fun PurchasesListView(
                     if (filter != PurchasesFilter.TEXT_ONLY || countTextOnly > 0) {
                         TraderFilter(
                             selected = selectedFilter == filter,
-                            onClick = {
-                                selectedFilter = filter
-                                filtersOpen = false
-                            },
+                            onClick = { selectFilter(filter) },
                             label = { Text(filterLabel(filter)) },
                             modifier = Modifier.heightIn(min = 48.dp).testTag("purchases_filter_${filter.name}")
                         )
@@ -567,7 +602,7 @@ private fun PurchaseBillLedgerCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Text(
-                        text = StitchBidiUtils.formatBillCode(bill.billNumber, lang.tr("شراء", "Bill")),
+                        text = "\u2066${bill.billNumber.toString().removePrefix("#")}\u2069",
                         style = MaterialTheme.typography.labelMedium.copy(
                             fontWeight = FontWeight.Bold,
                             fontFamily = MonoFontFamily

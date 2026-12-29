@@ -165,7 +165,7 @@ fun HomeScreen(
                     if (demo || (live != null && !state.reportAccessDenied)) {
                         var expanded by rememberSaveable(session.id) { mutableStateOf(false) }
                         val currency = live?.businessInfo?.defaultCurrency
-                        val sales = if (demo) WesternFormatters.formatIls(state.todaySalesTotalIls)
+                        val sales = if (demo) com.example.ui.components.StitchBidiUtils.formatIls(state.todaySalesTotalIls)
                             else live?.salesTodayTotal?.takeIf { session.canReadInvoices() }
                                 ?.let { WesternFormatters.formatReceiptMoneyBidi(it, currency, lang) }
                         val count = if (demo) state.todayInvoiceCount else live?.salesTodayCount?.takeIf { session.canReadInvoices() }
@@ -173,8 +173,8 @@ fun HomeScreen(
                         if (expanded) {
                             if (demo) {
                                 HorizontalDivider()
-                                AmountLine(lang.tr("مبيعات نقدية", "Cash sales"), WesternFormatters.formatIls(state.shiftCashSalesIls))
-                                AmountLine(lang.tr("مبيعات آجلة", "Credit sales"), WesternFormatters.formatIls(state.shiftCreditSalesIls))
+                                AmountLine(lang.tr("مبيعات نقدية", "Cash sales"), com.example.ui.components.StitchBidiUtils.formatIls(state.shiftCashSalesIls))
+                                AmountLine(lang.tr("مبيعات آجلة", "Credit sales"), com.example.ui.components.StitchBidiUtils.formatIls(state.shiftCreditSalesIls))
                             } else {
                                 Text(lang.tr("الأرصدة الحالية", "Current balances"), Modifier.semantics { heading() },
                                     style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)

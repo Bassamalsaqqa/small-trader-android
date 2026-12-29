@@ -745,23 +745,17 @@ private fun CatalogDirectoryRow(
             .fillMaxWidth()
             .testTag("catalog_item_${product.id}")
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            // Left/Start: Product Name + Unit + Category + Barcode (no cost or cart buttons here)
+        val stacked = androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.3f
+        val identity: @Composable (Modifier) -> Unit = { size ->
             Column(
-                modifier = Modifier.weight(1f),
+                modifier = size,
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 Text(
                     text = product.name(lang),
                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                     color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 2,
+                    maxLines = if (stacked) Int.MAX_VALUE else 2,
                     overflow = TextOverflow.Ellipsis
                 )
 
@@ -776,6 +770,7 @@ private fun CatalogDirectoryRow(
                         CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                             Text(
                                 text = product.barcode,
+                                modifier = if (stacked) Modifier.fillMaxWidth() else Modifier,
                                 style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -783,12 +778,10 @@ private fun CatalogDirectoryRow(
                     }
                 }
             }
-
-            Spacer(modifier = Modifier.width(12.dp))
-
-            // Right/End: Selling Price + Restrained Availability Pill
+        }
+        val amounts: @Composable () -> Unit = {
             Column(
-                horizontalAlignment = Alignment.End,
+                horizontalAlignment = if (stacked) Alignment.Start else Alignment.End,
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 Text(
@@ -818,6 +811,19 @@ private fun CatalogDirectoryRow(
                         modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                     )
                 }
+            }
+        }
+        val body = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp)
+        if (stacked) {
+            Column(body, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                identity(Modifier.fillMaxWidth())
+                amounts()
+            }
+        } else {
+            Row(body, verticalAlignment = Alignment.CenterVertically) {
+                identity(Modifier.weight(1f))
+                Spacer(Modifier.width(12.dp))
+                amounts()
             }
         }
     }
