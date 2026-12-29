@@ -64,3 +64,12 @@ checks foreign-company denial and recovers the exact original sale and payment. 
 persisted sale, allocation, stock leg count, mobile mapping and six reconciliations. The test router simulates
 TLS termination only inside the owned loopback harness. This does not qualify production transport, physical
 keystore behavior or a process kill. Keep the private handoff and logs out of source and public artifacts.
+
+To test the optional profile path instead of the plain-text entry, also set
+`PAIRED_ASSISTANT_PROFILES=601d83ac8e2b6a393644e454748682b1d9fd2528a49f1f0dc4bf01eed29d02e8`.
+This requires identical Account profile files, its testing-only `pairedAudio` helper and a local
+FFmpeg with AAC encoding. The fixture creates a short synthetic tone in the private run directory.
+The Android test explicitly enables memory and audio, rejects an unchanged uncertain transcript,
+corrects it to the fixture’s Arabic sale, revises the price, resumes through a one-use native ticket
+and confirms only the replacement review. It retains the same lost-response and reconciliation checks.
+The verifier requires revision three and no outstanding ticket. This does not test a device microphone.

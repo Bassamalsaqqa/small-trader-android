@@ -67,6 +67,10 @@ try {
         'PAIRED_ANDROID_SHA' => $androidSha,
     ];
     $assistant = getenv('PAIRED_ASSISTANT') === 'synthetic-only';
+    $profilePin = getenv('PAIRED_ASSISTANT_PROFILES');
+    if ($profilePin !== false && (!$assistant || $profilePin !== '601d83ac8e2b6a393644e454748682b1d9fd2528a49f1f0dc4bf01eed29d02e8')) {
+        throw new RuntimeException('Unsupported Assistant pairing profile.');
+    }
     if ($assistant) {
         $manifest = getenv('PAIRED_ASSISTANT_MANIFEST');
         if ($manifest !== '49b107fe2a3951c4a4a1f0c55d8d3c8f3db44bd1951d7c423085ab6584f05877'
@@ -74,6 +78,17 @@ try {
             throw new RuntimeException('Assistant pairing requires clean sources and explicit protocol pin.');
         }
         (new Process(['python3', '-B', 'tools/validate-assistant-contract.py', '--peer', $root.'/contracts/assistant/v1'], $android))->mustRun();
+        if ($profilePin !== false) {
+            $profileDir = '/contracts/assistant/profiles/v1/';
+            foreach (['profiles.json', 'examples.json', 'README.md', 'manifest.sha256'] as $name) {
+                if (!is_file($root.$profileDir.$name) ||
+                    file_get_contents($root.$profileDir.$name) !== file_get_contents($android.$profileDir.$name)) {
+                    throw new RuntimeException('Account and Android profile contracts differ.');
+                }
+            }
+            (new Process(['python3', '-OB', 'tools/validate-assistant-profiles.py'], $android))->mustRun();
+            $env['PAIRED_ASSISTANT_PROFILES'] = $profilePin;
+        }
         $env += ['PAIRED_ASSISTANT' => 'synthetic-only', 'PAIRED_ASSISTANT_MANIFEST' => $manifest,
             'PAIRED_OWNED_SLOT' => '3342', 'ASSISTANT_PLATFORM_ENABLED' => 'true', 'ASSISTANT_PLATFORM_SOURCE' => 'synthetic'];
     }
@@ -193,6 +208,12 @@ try {
         }
         $writeArtifact('assistant-proof.json', $verify->getOutput());
         $pins['assistant_manifest'] = $manifest;
+        if ($profilePin !== false) {
+            if (($result['resumed_audio_sale'] ?? null) !== true) {
+                throw new RuntimeException('Missing resumed audio proof.');
+            }
+            $pins['assistant_profiles'] = $profilePin;
+        }
     }
     $writeArtifact('source-pins.json', json_encode($pins, JSON_PRETTY_PRINT | JSON_THROW_ON_ERROR));
     $succeeded = true;

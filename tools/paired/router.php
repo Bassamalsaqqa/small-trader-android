@@ -49,6 +49,10 @@ if ($grn) {
 // Represent TLS termination only in this nonce-guarded, disposable loopback fixture.
 if (getenv("PAIRED_ASSISTANT") === "synthetic-only" && str_starts_with($path, "/api/mobile/assistant/") && $_SERVER["REMOTE_ADDR"] === "127.0.0.1") {
     $_SERVER["HTTPS"] = "on";
+    if (getenv('PAIRED_ASSISTANT_PROFILES') !== false) {
+        $verifiedAt = (int) file_get_contents(getenv('PAIRED_PRIVATE_DIR').'/audio-at');
+        Tests\Support\AssistantPlatformFixture::pairedAudio($verifiedAt);
+    }
 }
 $app->handleRequest(Illuminate\Http\Request::capture());
 if ($count) {

@@ -48,13 +48,25 @@ if ($argv[1] === 'seed') {
             $this->owner->forceFill(['password' => password_hash($password, PASSWORD_BCRYPT)])->save();
 
             return ['company' => $this->company->public_id, 'actor' => $this->owner->public_id,
-                'email' => $this->owner->email, 'password' => $password, 'instruction' => self::SALE_EN,
+                'email' => $this->owner->email, 'password' => $password, 'instruction' => self::SALE_EN, 'correction' => self::SALE_AR,
                 'prior' => $this->priorInvoice->id, 'source' => $this->priorInvoice->public_id,
                 'products' => collect($this->products)->pluck('public_id', 'sku')->all()];
         }
     };
+    $profiles = [];
+    if (getenv('PAIRED_ASSISTANT_PROFILES') !== false) {
+        $at = time();
+        AssistantPlatformFixture::pairedAudio($at, true);
+        file_put_contents($dir.'/audio-at', (string) $at);
+        // Synthetic, single-channel AAC. No microphone, provider or external file.
+        (new Symfony\Component\Process\Process(['ffmpeg', '-v', 'error', '-nostdin', '-cpucount', '1',
+            '-filter_threads', '1', '-f', 'lavfi', '-i', 'sine=d=0.2', '-threads', '1', '-ac', '1',
+            '-ar', '16000', '-c:a', 'aac', '-movflags', '+faststart', '-f', 'mp4', $dir.'/audio.mp4']))
+            ->setTimeout(15)->mustRun();
+        $profiles = ['profiles' => getenv('PAIRED_ASSISTANT_PROFILES')];
+    }
     $ordinary = json_decode(file_get_contents($dir.'/handoff.json'), true, flags: JSON_THROW_ON_ERROR);
-    $data = $fixture->seed() + ['foreign' => $ordinary['foreign_company'], 'expires' => time()+900,
+    $data = $fixture->seed() + $profiles + ['foreign' => $ordinary['foreign_company'], 'expires' => time()+900,
         'android' => getenv('PAIRED_ANDROID_SHA'), 'backend' => getenv('PAIRED_BACKEND_SHA'),
         'manifest' => getenv('PAIRED_ASSISTANT_MANIFEST')];
     file_put_contents($path, json_encode($data, JSON_THROW_ON_ERROR));
@@ -72,6 +84,11 @@ $payment = CustomerPayment::where('company_id', $company->id)->sole();
 $allocation = $payment->allocations()->sole();
 $event = MobileEventReceipt::where('company_id', $company->id)->sole();
 $operation = DB::table('assistant_operations')->where('company_id', $company->id)->sole();
+$resumed = isset($data['profiles']);
+if ($resumed && ((int) $operation->revision !== 3 || $operation->channel !== 'native'
+    || DB::table('assistant_handoffs')->where('operation_ref', $operation->operation_ref)->exists())) {
+    throw new RuntimeException('Expected one resumed native operation and no remaining handoff.');
+}
 if ($invoice->status !== SalesInvoice::STATUS_POSTED || $payment->is_reversed ||
     $invoice->public_id !== $receipt['invoice_id'] || $payment->public_id !== $receipt['payment_id'] ||
     $invoice->invoice_number !== $receipt['invoice_number'] || $payment->payment_number !== $receipt['payment_receipt_number'] ||
@@ -112,4 +129,4 @@ foreach ([AccountingReconciliationService::class, SalesReconciliationService::cl
 if (!app(InventoryReconciliationService::class)->auditCompany($company)->isHealthy) {
     throw new RuntimeException('Inventory reconciliation failed.');
 }
-echo json_encode(['original_receipt' => true, 'healthy_reconciliations' => 6], JSON_THROW_ON_ERROR);
+echo json_encode(['original_receipt' => true, 'healthy_reconciliations' => 6, 'resumed_audio_sale' => $resumed], JSON_THROW_ON_ERROR);

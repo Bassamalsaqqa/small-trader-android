@@ -129,7 +129,7 @@ class AssistantProfileTest {
         modify = { verb, card ->
             when (verb) {
                 "capabilities" -> {
-                    val visible = if (withdrawn) card.withPreference(profileExample("consent")) else card
+                    val visible = if (withdrawn) Json(card.properties + ("consent" to StrictJsonArray(emptyList()))) else card
                     Json(visible.properties + ("actions" to StrictJsonArray(listOf(StrictJsonString("consent")))))
                 }
                 "consent" -> card.also { withdrawn = true }
@@ -139,8 +139,10 @@ class AssistantProfileTest {
         machine.open()
         assertTrue(machine.paused)
         assertTrue(machine.actions.isEmpty())
-        machine.consent(machine.profiles!!.rows("consent").single())
-        assertThrows(IllegalStateException::class.java) { machine.consent(machine.profiles!!.rows("consent").single()) }
+        val old = machine.profiles!!.rows("consent").single()
+        machine.consent(old)
+        assertTrue(machine.profiles!!.rows("consent").isEmpty())
+        assertThrows(IllegalStateException::class.java) { machine.consent(old) }
         assertThrows(IllegalStateException::class.java) { machine.ask("Today") }
         assertEquals(1, calls.count { it == "profiles/consent" })
     }

@@ -63,6 +63,8 @@ internal class AssistantSession(
             if (paused) require(result.strings("actions").all { it in setOf("consent", "forget") })
             for ((purpose, expected) in acknowledged) {
                 val current = choices.singleOrNull { it.str("purpose") == purpose }
+                // A stopped account omits withdrawn purposes. Omission grants no capability.
+                if (current == null && !expected.require("allowed").asBoolean()) continue
                 require(current != null && current["allowed"] == expected["allowed"] &&
                     current["revision"] == expected["revision"])
             }

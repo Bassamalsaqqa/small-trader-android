@@ -73,11 +73,31 @@ class PairedAssistantTest {
             }
         }
         fun api(shop: String) = AssistantClient(wire, origin, shop, actor, { bearer }, { error("Authentication failed") })
-        fun session() = AssistantSession(api(company),
-            AssistantRecovery(file.parentFile!!, origin, device.value, actor, company, keys), "ILS", true)
-        val first = session()
+        val profiles = handoff["profiles"]?.asString()?.let {
+            require(it == "601d83ac8e2b6a393644e454748682b1d9fd2528a49f1f0dc4bf01eed29d02e8")
+            true
+        } ?: false
+        fun session(clientApi: AssistantClient = api(company)) = AssistantSession(clientApi,
+            AssistantRecovery(file.parentFile!!, origin, device.value, actor, company, keys), "ILS", true,
+            mediaQualified = profiles, profilesEnabled = profiles)
+        val first = if (profiles) session(AssistantClient(upstream, origin, company, actor, { bearer },
+            { error("Authentication failed") })) else session()
         first.open()
-        first.turn(mapOf("kind" to "text", "text" to handoff.str("instruction")))
+        if (profiles) {
+            for (purpose in listOf("memory", "audio")) {
+                val pref = first.profiles!!.rows("consent").single { it.str("purpose") == purpose }
+                assertFalse(pref.require("allowed").asBoolean())
+                first.consent(pref)
+            }
+            first.media("audio/mp4", File(file.parentFile, "audio.mp4").readBytes())
+            val transcript = checkNotNull(first.card)
+            assertEquals("قبضت خمس…", transcript.str("text"))
+            assertTrue(transcript.require("uncertain").asBoolean())
+            assertThrows(IllegalArgumentException::class.java) { first.acceptTranscript(transcript, transcript.str("text")) }
+            first.acceptTranscript(transcript, handoff.str("correction"))
+        } else {
+            first.turn(mapOf("kind" to "text", "text" to handoff.str("instruction")))
+        }
         val before = checkNotNull(first.card)
         assertEquals("172.00", before.obj("terms").str("total"))
         val lines = before.obj("terms").rows("lines")
@@ -111,7 +131,18 @@ class PairedAssistantTest {
         assertEquals("168.00", terms.str("total"))
         assertEquals("100.00", terms.str("cash_received"))
         assertEquals("68.00", terms.str("due"))
-        assertThrows(IOException::class.java) { first.confirm(review) }
+        val visible = if (profiles) session().also { resumed ->
+            resumed.open()
+            resumed.workspace()
+            val item = resumed.card!!.rows("pending").single()
+            assertEquals(review.parent(), item.parent())
+            resumed.resume(item)
+            val refreshed = checkNotNull(resumed.card)
+            assertEquals(terms, refreshed.obj("terms"))
+            assertNotEquals(review.str("action_ref"), refreshed.str("action_ref"))
+            assertThrows(IllegalStateException::class.java) { resumed.confirm(review) }
+        } else first
+        assertThrows(IOException::class.java) { visible.confirm(checkNotNull(visible.card)) }
         bearer = login()
         val restored = session()
         restored.open()
