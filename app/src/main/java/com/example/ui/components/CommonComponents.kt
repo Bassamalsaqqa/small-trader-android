@@ -6,6 +6,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -437,7 +438,7 @@ private fun AccountNavigationRow(icon: ImageVector, title: String, testTag: Stri
  * Slot 4: المخزون (Inventory / Catalog)
  * Slot 5: الحسابات (Accounts / People & Debts)
  *
- * Enforces >= 48dp touch targets, TalkBack accessibility bounds, min 12sp typography,
+ * Enforces >= 48dp touch targets, TalkBack accessibility bounds, shared label sizing,
  * and 2x font scale resilience.
  */
 @Composable
@@ -460,11 +461,19 @@ fun SmallTraderBottomBar(
         modifier = Modifier
             .fillMaxWidth()
     ) {
-        Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+        androidx.compose.foundation.layout.BoxWithConstraints(
+            Modifier.fillMaxWidth().wrapContentWidth().widthIn(max = 600.dp).fillMaxWidth().windowInsetsPadding(WindowInsets.navigationBars)
+        ) {
+            val density = androidx.compose.ui.platform.LocalDensity.current
+            val measurer = androidx.compose.ui.text.rememberTextMeasurer()
+            val labelStyle = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp, lineHeight = 16.sp)
+            val labels = listOf(lang.tr("رئيسية", "Home"), lang.tr("مبيعات", "Sales"),
+                lang.tr("مخزون", "Stock"), lang.tr("حسابات", "People"))
+            val widest = labels.maxOf { measurer.measure(it, style = labelStyle, softWrap = false).size.width }
+            val available = with(density) { ((maxWidth - 48.dp) / 4 - 9.dp).toPx() }
+            val sharedStyle = labelStyle.copy(fontSize = 12.sp * (available / widest).coerceIn(0.75f, 1f))
             Row(
-                modifier = Modifier
-                    .widthIn(max = 600.dp).fillMaxWidth()
-                    .windowInsetsPadding(WindowInsets.navigationBars)
+                modifier = Modifier.fillMaxWidth()
                     .heightIn(min = navBarHeight)
                     .height(IntrinsicSize.Min)
                     .selectableGroup(),
@@ -476,7 +485,8 @@ fun SmallTraderBottomBar(
                     selected = isHomeSelected,
                     onClick = { onSelectScreen(TraderScreen.HOME) },
                     icon = Icons.Default.Home,
-                    label = lang.tr("رئيسية", "Home"),
+                    label = labels[0],
+                    labelStyle = sharedStyle,
                     contentDescription = lang.tr("الرئيسية", "Home"),
                     tabTestTag = "nav_home_tab",
                     labelTestTag = "nav_home_label",
@@ -489,7 +499,8 @@ fun SmallTraderBottomBar(
                     selected = isSalesSelected,
                     onClick = { onSelectScreen(TraderScreen.INVOICES_HISTORY) },
                     icon = Icons.AutoMirrored.Filled.ReceiptLong,
-                    label = lang.tr("مبيعات", "Sales"),
+                    label = labels[1],
+                    labelStyle = sharedStyle,
                     contentDescription = lang.tr("المبيعات", "Sales"),
                     tabTestTag = "nav_invoices_tab",
                     labelTestTag = "nav_invoices_label",
@@ -531,7 +542,8 @@ fun SmallTraderBottomBar(
                     selected = isInventorySelected,
                     onClick = { onSelectScreen(TraderScreen.PRODUCTS_CATALOG) },
                     icon = Icons.Default.Inventory2,
-                    label = lang.tr("مخزون", "Stock"),
+                    label = labels[2],
+                    labelStyle = sharedStyle,
                     contentDescription = lang.tr("المخزون", "Inventory"),
                     tabTestTag = "nav_inventory_tab",
                     labelTestTag = "nav_inventory_label",
@@ -544,7 +556,8 @@ fun SmallTraderBottomBar(
                     selected = isPeopleSelected,
                     onClick = { onSelectScreen(TraderScreen.PEOPLE) },
                     icon = Icons.Default.People,
-                    label = lang.tr("حسابات", "People"),
+                    label = labels[3],
+                    labelStyle = sharedStyle,
                     contentDescription = lang.tr("الحسابات", "People"),
                     tabTestTag = "nav_people_tab",
                     labelTestTag = "nav_people_label",
@@ -561,6 +574,7 @@ private fun SmallTraderNavSlot(
     onClick: () -> Unit,
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     label: String,
+    labelStyle: androidx.compose.ui.text.TextStyle,
     contentDescription: String,
     tabTestTag: String,
     labelTestTag: String,
@@ -604,16 +618,9 @@ private fun SmallTraderNavSlot(
                 )
             }
             Spacer(modifier = Modifier.height(2.dp))
-            val density = androidx.compose.ui.platform.LocalDensity.current
-            val measurer = androidx.compose.ui.text.rememberTextMeasurer()
-            val labelStyle = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp, lineHeight = 16.sp)
-            val width = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.dp
-            val available = with(density) { ((width - 48.dp) / 4 - 9.dp).toPx() }
-            val measured = measurer.measure(label, style = labelStyle, softWrap = false).size.width
-            val scale = (available / measured).coerceIn(0.75f, 1f)
             Text(
                 text = label,
-                style = labelStyle.copy(fontSize = 12.sp * scale),
+                style = labelStyle,
                 color = color,
                 textAlign = androidx.compose.ui.text.style.TextAlign.Center,
                 maxLines = 2,

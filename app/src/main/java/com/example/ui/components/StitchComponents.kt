@@ -135,35 +135,41 @@ internal fun LazyListScope.ListControls(compact: Boolean = false, content: @Comp
 }
 
 @Composable
-internal fun ListHeader(title: @Composable () -> Unit, action: @Composable () -> Unit) {
+internal fun ListHeader(title: @Composable () -> Unit, action: @Composable (Alignment.Horizontal) -> Unit) {
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         if (maxWidth < 300.dp * LocalDensity.current.fontScale) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 title()
-                action()
+                action(Alignment.Start)
             }
         } else {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.weight(1f)) { title() }
-                action()
+                action(Alignment.End)
             }
         }
     }
+}
+
+@Composable
+internal fun compactDirectory(): Boolean {
+    val screen = androidx.compose.ui.platform.LocalConfiguration.current
+    return screen.screenHeightDp < 600 || screen.screenWidthDp < 360 || LocalDensity.current.fontScale >= 1.5f
 }
 
 /** Show the available swipe directions without obscuring any of the chips. */
 @Composable
 internal fun Modifier.filterScrollHints(state: ScrollableState): Modifier {
     val tint = MaterialTheme.colorScheme.onSurfaceVariant
-    return padding(horizontal = 10.dp).drawWithContent {
+    return padding(horizontal = 18.dp).drawWithContent {
         drawContent()
         fun hint(right: Boolean) {
             val edge = if (right) size.width else 0f
             val unit = if (right) 1.dp.toPx() else -1.dp.toPx()
-            val tip = Offset(edge + 8 * unit, center.y)
+            val tip = Offset(edge + 15 * unit, center.y)
             for (dy in listOf(-5, 5)) {
-                drawLine(tint, Offset(edge + 3 * unit, center.y + dy.dp.toPx()), tip, 2.dp.toPx())
+                drawLine(tint, Offset(edge + 9 * unit, center.y + dy.dp.toPx()), tip, 2.dp.toPx())
             }
         }
         val rtl = layoutDirection == LayoutDirection.Rtl

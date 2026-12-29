@@ -191,9 +191,9 @@ fun ProductsCatalogScreen(
     }
     val isDebouncingOrSearching = state.isDebouncingOrSearchingProducts
 
-    val shortScreen = androidx.compose.ui.platform.LocalConfiguration.current.screenHeightDp < 600
+    val compactCatalog = com.example.ui.components.compactDirectory()
     var toolsOpen by rememberSaveable { mutableStateOf(false) }
-    val showTools = !shortScreen || toolsOpen
+    val showTools = !compactCatalog || toolsOpen
     LazyColumn(
         state = listState,
         modifier = Modifier
@@ -203,14 +203,15 @@ fun ProductsCatalogScreen(
         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        ListControls(compact = shortScreen) {
+        ListControls(compact = compactCatalog) {
             // Title, Live Pulse & Quick Add Action Row
-            val addProduct: @Composable () -> Unit = {
+            val addProduct: @Composable (Modifier) -> Unit = { buttonModifier ->
                 if (canEditProducts && (if (isDemo) onSaveProduct != null else onCreateLive != null)) {
                     StitchPrimaryButton(
                         onClick = ::create,
                         shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.heightIn(min = 48.dp).testTag("add_product_button")
+                        contentPadding = PaddingValues(horizontal = if (compactCatalog) 6.dp else 16.dp, vertical = 10.dp),
+                        modifier = buttonModifier.heightIn(min = 48.dp).testTag("add_product_button")
                     ) {
                         Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(4.dp))
@@ -218,21 +219,21 @@ fun ProductsCatalogScreen(
                     }
                 }
             }
-            if (shortScreen) {
+            if (compactCatalog) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     TextButton(onClick = { toolsOpen = !toolsOpen },
                         modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("catalog_tools")) {
                         Text(if (toolsOpen) lang.tr("إخفاء الأدوات", "Hide tools") else lang.tr("أدوات المخزون", "Stock tools"))
                     }
-                    addProduct()
+                    addProduct(Modifier.weight(1f))
                 }
             }
             if (showTools || (hasMoreCatalog && state.searchQuery.isBlank())) ListHeader(title = {
                 Column(
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    if (!shortScreen) Text(
+                    if (!compactCatalog) Text(
                         text = lang.tr("إدارة المخزون والمنتجات", "Inventory & Products"),
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                         color = MaterialTheme.colorScheme.onSurface
@@ -283,7 +284,7 @@ fun ProductsCatalogScreen(
                     }
                 }
             }) {
-                if (!shortScreen) addProduct()
+                if (!compactCatalog) addProduct(Modifier)
             }
 
             val tools: @Composable () -> Unit = {
@@ -359,7 +360,7 @@ fun ProductsCatalogScreen(
                 }
             }
 
-            if (shortScreen && toolsOpen) tools()
+            if (compactCatalog && toolsOpen) tools()
             // Integrated Search Field
             TraderField(
                 value = state.searchQuery,
@@ -516,7 +517,7 @@ fun ProductsCatalogScreen(
                 }
             }
 
-            if (!shortScreen) tools()
+            if (!compactCatalog) tools()
 
             if (hasMoreCatalog && state.searchQuery.isBlank()) {
                 Surface(
@@ -553,10 +554,10 @@ fun ProductsCatalogScreen(
 
         // A partial catalog needs an explicit count. On short screens the stock filter
         // already shows the full count, so give that space to the first result or retry.
-        if (!shortScreen || (hasMoreCatalog && state.searchQuery.isBlank())) item {
+        if (!compactCatalog || (hasMoreCatalog && state.searchQuery.isBlank())) item {
             // Section Title & Items Count
             ListHeader(title = {
-                if (!shortScreen) Text(
+                if (!compactCatalog) Text(
                     text = lang.tr("قائمة الأصناف المعروضة", "Catalog Products"),
                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -621,7 +622,7 @@ fun ProductsCatalogScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(if (shortScreen) 4.dp else 24.dp),
+                        .padding(if (compactCatalog) 4.dp else 24.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Column(

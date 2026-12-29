@@ -204,6 +204,8 @@ private fun PurchasesListView(
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var selectedFilter by rememberSaveable { mutableStateOf(PurchasesFilter.ALL) }
 
+    val compactFilters = com.example.ui.components.compactDirectory()
+    var filtersOpen by rememberSaveable { mutableStateOf(false) }
     val counts = remember(state.purchaseBills) {
         PurchasesFilter.entries.associateWith { filter -> state.purchaseBills.count(filter::matches) }
     }
@@ -243,7 +245,7 @@ private fun PurchasesListView(
         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        ListControls {
+        ListControls(compact = compactFilters) {
             state.purchaseNotice()?.let { notice ->
                 Text(
                     notice.text(lang),
@@ -381,55 +383,41 @@ private fun PurchasesListView(
 
             )
 
-            // Filter Chips (Every filter genuinely affects data)
-            FlowRow(
+            fun filterLabel(filter: PurchasesFilter) = when (filter) {
+                PurchasesFilter.ALL -> lang.tr("الكل", "All")
+                PurchasesFilter.AWAITING_RECEIPT -> lang.tr("بانتظار الاستلام", "Awaiting Receipt")
+                PurchasesFilter.OPEN_PAYABLES -> lang.tr("ذمم معلقة", "Open Payables")
+                PurchasesFilter.UNPAID -> lang.tr("غير مدفوعة", "Unpaid")
+                PurchasesFilter.PARTIALLY_PAID -> lang.tr("سداد جزئي", "Partially Paid")
+                PurchasesFilter.RECEIVED -> lang.tr("مستلمة بالكامل", "Received")
+                PurchasesFilter.TEXT_ONLY -> lang.tr("فواتير نصية", "Text-Only")
+            } + countSuffix(filter)
+            if (compactFilters) {
+                TextButton(
+                    onClick = { filtersOpen = !filtersOpen },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("purchase_filters")
+                ) {
+                    val action = if (filtersOpen) lang.tr("إخفاء الفلاتر", "Hide filters") else lang.tr("تصفية", "Filter")
+                    Text("$action · ${filterLabel(selectedFilter)}")
+                }
+            }
+            if (!compactFilters || filtersOpen) FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                TraderFilter(
-                    selected = selectedFilter == PurchasesFilter.ALL,
-                    onClick = { selectedFilter = PurchasesFilter.ALL },
-                    label = { Text(lang.tr("الكل", "All") + countSuffix(PurchasesFilter.ALL)) },
-                    modifier = Modifier.heightIn(min = 48.dp).testTag("purchases_filter_ALL")
-                )
-                TraderFilter(
-                    selected = selectedFilter == PurchasesFilter.AWAITING_RECEIPT,
-                    onClick = { selectedFilter = PurchasesFilter.AWAITING_RECEIPT },
-                    label = { Text(lang.tr("بانتظار الاستلام", "Awaiting Receipt") + countSuffix(PurchasesFilter.AWAITING_RECEIPT)) },
-                    modifier = Modifier.heightIn(min = 48.dp).testTag("purchases_filter_AWAITING_RECEIPT")
-                )
-                TraderFilter(
-                    selected = selectedFilter == PurchasesFilter.OPEN_PAYABLES,
-                    onClick = { selectedFilter = PurchasesFilter.OPEN_PAYABLES },
-                    label = { Text(lang.tr("ذمم معلقة", "Open Payables") + countSuffix(PurchasesFilter.OPEN_PAYABLES)) },
-                    modifier = Modifier.heightIn(min = 48.dp).testTag("purchases_filter_OPEN_PAYABLES")
-                )
-                TraderFilter(
-                    selected = selectedFilter == PurchasesFilter.UNPAID,
-                    onClick = { selectedFilter = PurchasesFilter.UNPAID },
-                    label = { Text(lang.tr("غير مدفوعة", "Unpaid") + countSuffix(PurchasesFilter.UNPAID)) },
-                    modifier = Modifier.heightIn(min = 48.dp).testTag("purchases_filter_UNPAID")
-                )
-                TraderFilter(
-                    selected = selectedFilter == PurchasesFilter.PARTIALLY_PAID,
-                    onClick = { selectedFilter = PurchasesFilter.PARTIALLY_PAID },
-                    label = { Text(lang.tr("سداد جزئي", "Partially Paid") + countSuffix(PurchasesFilter.PARTIALLY_PAID)) },
-                    modifier = Modifier.heightIn(min = 48.dp).testTag("purchases_filter_PARTIALLY_PAID")
-                )
-                TraderFilter(
-                    selected = selectedFilter == PurchasesFilter.RECEIVED,
-                    onClick = { selectedFilter = PurchasesFilter.RECEIVED },
-                    label = { Text(lang.tr("مستلمة بالكامل", "Received") + countSuffix(PurchasesFilter.RECEIVED)) },
-                    modifier = Modifier.heightIn(min = 48.dp).testTag("purchases_filter_RECEIVED")
-                )
-                if (countTextOnly > 0) {
-                    TraderFilter(
-                        selected = selectedFilter == PurchasesFilter.TEXT_ONLY,
-                        onClick = { selectedFilter = PurchasesFilter.TEXT_ONLY },
-                        label = { Text(lang.tr("فواتير نصية", "Text-Only") + countSuffix(PurchasesFilter.TEXT_ONLY)) },
-                        modifier = Modifier.heightIn(min = 48.dp).testTag("purchases_filter_TEXT_ONLY")
-                    )
+                PurchasesFilter.entries.forEach { filter ->
+                    if (filter != PurchasesFilter.TEXT_ONLY || countTextOnly > 0) {
+                        TraderFilter(
+                            selected = selectedFilter == filter,
+                            onClick = {
+                                selectedFilter = filter
+                                filtersOpen = false
+                            },
+                            label = { Text(filterLabel(filter)) },
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("purchases_filter_${filter.name}")
+                        )
+                    }
                 }
             }
         }
@@ -549,8 +537,8 @@ private fun PurchaseBillLedgerCard(
                         }
                     }
                 }
-            }) {
-                Column(horizontalAlignment = Alignment.End) {
+            }) { alignment ->
+                Column(horizontalAlignment = alignment) {
                     Text(
                         text = StitchBidiUtils.formatHumanMoney2dp(bill.totalExact, bill.currency, lang),
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
