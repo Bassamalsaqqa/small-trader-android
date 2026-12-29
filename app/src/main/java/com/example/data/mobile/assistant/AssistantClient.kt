@@ -1,0 +1,157 @@
+package com.example.data.mobile.assistant
+
+import com.example.data.mobile.contract.CanonicalJsonSerializer as Canonical
+import com.example.data.mobile.contract.StrictJsonParser
+import com.example.data.mobile.readclient.*
+import com.example.data.mobile.readclient.http.HttpTransportException
+import com.example.data.mobile.session.*
+import java.util.UUID
+
+internal enum class Endpoint(val path: String, val request: Rule, val response: Rule) {
+    Capabilities("capabilities", AssistantSchema.CapabilitiesRequest, AssistantSchema.Capabilities),
+    Turn("turn", AssistantSchema.TurnRequest, one(AssistantSchema.Answer, AssistantSchema.Review, AssistantSchema.Choice)),
+    Revise("revise", AssistantSchema.ReviseRequest, one(AssistantSchema.Review, AssistantSchema.Choice)),
+    Confirm("confirm", AssistantSchema.ConfirmRequest, one(AssistantSchema.Receipt, AssistantSchema.Status)),
+    Cancel("cancel", AssistantSchema.CancelRequest, one(AssistantSchema.Cancelled, AssistantSchema.Receipt)),
+    Status("status", AssistantSchema.StatusRequest, one(AssistantSchema.Status, AssistantSchema.Receipt, AssistantSchema.ProvenAbsence)),
+    Media("media/prepare", AssistantSchema.PrepareMediaRequest, AssistantSchema.MediaPermit)
+}
+
+internal class AssistantFailure(val code: String) : Exception()
+internal class Reply(val card: Json, val started: Long, val observed: Long)
+internal fun uuid() = UUID.randomUUID().toString()
+internal fun Json.parent() = pick("operation_ref", "review_ref", "revision")
+internal fun Json.event() = pick("operation_ref", "request_key", "client_event_id", "payload_digest")
+internal fun Json.amounts() = pick("total", "cash_received", "due", "currency", "minor_units")
+
+internal fun confirmation(review: Json, key: String = uuid(), event: String = uuid()): Body {
+    require(key != event)
+    val body = review.parent() + review.pick("action_ref", "review_digest") +
+        mapOf("protocol_version" to 1, "request_key" to key, "client_event_id" to event)
+    return body + ("payload_digest" to Canonical.computeDigest(body).value)
+}
+
+internal class AssistantClient(
+    private val transport: ReadClientTransport,
+    private val origin: String,
+    val company: String,
+    val actor: String,
+    private val token: () -> String,
+    private val denied: () -> Unit
+) {
+    fun post(endpoint: Endpoint, payload: Body): Reply {
+        val body = Canonical.serialize(payload + ("protocol_version" to 1))
+        require(body.toByteArray().size <= 1048576 && endpoint.request(StrictJsonParser.parse(body)))
+        val request = TransportRequest(HttpMethod.POST, "/api/mobile/assistant/v1/companies/$company/" + endpoint.path,
+            origin, headers = mapOf("Accept" to "application/json", "Content-Type" to "application/json",
+                "Authorization" to "Bearer " + token()), body = body)
+        val response = try {
+            transport.execute(request)
+        } catch (e: HttpTransportException) {
+            if (e.httpStatusCode == 403) throw AssistantFailure("DENIED")
+            throw e
+        }
+        return decode(response, endpoint.response)
+    }
+
+    fun upload(type: String, bytes: ByteArray): Body {
+        require(bytes.size in 1..2097152)
+        val permit = post(Endpoint.Media, mapOf("request_key" to uuid(), "content_type" to type, "byte_count" to bytes.size))
+        val card = permit.card
+        require(card.str("content_type") == type && card.require("byte_limit").asInt() >= bytes.size &&
+            instant(card.str("expires_at")) > permit.observed)
+        val operation = card.str("operation_ref")
+        val http = transport as com.example.data.mobile.readclient.http.OkHttpTransport
+        require(http.validatedOrigin == origin)
+        val response = http.transferAssistantMedia(company, token(), operation, card.str("upload_ref"), type, bytes)
+        val result = decode(response, fields("protocol_version" to equal(1), "operation_ref" to equal(operation),
+            "media_ref" to AssistantSchema.OpaqueToken, "expires_at" to AssistantSchema.Instant))
+        require(instant(result.card.str("expires_at")) > result.observed)
+        return result.card.pick("media_ref", "operation_ref") + ("kind" to "media")
+    }
+
+    private fun decode(response: TransportResponse, schema: Rule): Reply {
+        token() // discard a completion from a different workspace
+        when (response.statusCode) {
+            401 -> { denied(); throw AssistantFailure("DENIED") }
+            403 -> throw AssistantFailure("DENIED")
+        }
+        fun header(name: String) = response.headers.entries.single { it.key.equals(name, true) }.value
+        require(header("Cache-Control").split(',').any { it.trim().equals("no-store", true) })
+        require(header("Content-Type").substringBefore(';').trim().equals("application/json", true))
+        require(response.body.toByteArray().size <= 1048576)
+        val card = StrictJsonParser.parseObject(response.body)
+        if (response.statusCode != 200) {
+            val rule = when (response.statusCode) {
+                409 -> AssistantSchema.Error409
+                422 -> AssistantSchema.Error422
+                429 -> AssistantSchema.Error429
+                503 -> AssistantSchema.Error503
+                else -> throw AssistantFailure("UNAVAILABLE")
+            }
+            require(rule(card))
+            throw AssistantFailure(card.str("code"))
+        }
+        require(schema(card))
+        val start = instant(header("X-Assistant-Started-At"))
+        val end = instant(header("X-Assistant-Time"))
+        require(start <= end)
+        val scope = card["terms"]?.asObject() ?: card
+        if (scope["company"] != null) {
+            require(scope.obj("company").str("id") == company && scope.obj("actor").str("id") == actor)
+        }
+        if (card["company_id"] != null) require(card.str("company_id") == company)
+        return Reply(card, start, end)
+    }
+}
+
+internal fun Reply.proposal(parent: Json?, actions: List<String>): Json {
+    when (card.str("kind")) {
+        "answer" -> {
+            require(parent == null && "record.balance" in actions && instant(card.str("as_of")) <= observed)
+            require((card.dec("balance").signum() == 0) == (card.str("direction") == "settled"))
+        }
+        "review", "choice" -> {
+            require(instant(card.str("expires_at")) > observed)
+            if (parent != null) {
+                require(card.str("operation_ref") == parent.str("operation_ref") &&
+                    card.str("review_ref") != parent.str("review_ref") &&
+                    card.require("revision").asLong() == parent.require("revision").asLong() + 1)
+                if (card["action_ref"] != null) require(card["action_ref"] != parent["action_ref"])
+            }
+            if (card.str("kind") == "review") {
+                require("sale.cash.partial" in actions)
+                card.verifySale()
+            } else {
+                val options = card.rows("options")
+                require(options.distinctBy { it.str("choice_ref") }.size == options.size)
+            }
+        }
+        else -> error("Unsupported card")
+    }
+    return card
+}
+
+internal fun evidence(review: Json, command: Body, dispatched: Long): Json {
+    val terms = review.obj("terms")
+    val record = command - "action_ref" + terms.amounts() + review.pick("expires_at") +
+        mapOf("company_id" to terms.obj("company").str("id"), "dispatched" to dispatched)
+    return StrictJsonParser.parseObject(Canonical.serialize(record))
+}
+
+internal fun Reply.outcome(original: Json, lookup: String?): Json {
+    val sent = original.require("dispatched").asLong()
+    require(sent <= started && original.event() == card.event() && original["company_id"] == card["company_id"])
+    if (card.str("state") == "committed") {
+        require(instant(card.str("posted_at")) in sent..observed &&
+            original.amounts() == card.amounts() && original["review_digest"] == card["review_digest"] &&
+            card["invoice_id"] != card["payment_id"] && card["invoice_number"] != card["payment_receipt_number"])
+    } else {
+        require(instant(card.str("checked_at")) in started..observed)
+        if (card.str("state") == "known_absent") {
+            require(card.str("lookup_id") == lookup && original.parent() == card.parent() &&
+                card["review_digest"] == original["review_digest"] && card["expires_at"] == original["expires_at"])
+        }
+    }
+    return card
+}

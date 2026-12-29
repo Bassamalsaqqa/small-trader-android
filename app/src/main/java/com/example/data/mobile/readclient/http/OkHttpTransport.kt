@@ -435,7 +435,28 @@ class OkHttpTransport(
         }
 
         requestBuilder.method(request.method.name, requestBody)
-        val okHttpRequest = requestBuilder.build()
+        return dispatch(requestBuilder.build())
+    }
+
+    internal fun transferAssistantMedia(
+        company: String, bearer: String, operation: String, upload: String, type: String, bytes: ByteArray
+    ): TransportResponse {
+        require(com.example.data.mobile.contract.ServerUlid.isValid(company))
+        require(Regex("[a-z0-9-]{36}").matches(operation) && Regex("[A-Za-z0-9_-]{43}").matches(upload))
+        require(type in setOf("image/jpeg", "image/png", "audio/mp4", "audio/ogg") && bytes.size in 1..2097152)
+        val request = Request.Builder()
+            .url("$validatedOrigin/api/mobile/assistant/v1/companies/$company/media/transfer")
+            .tag(CallExecutionState::class.java, CallExecutionState())
+            .header("Accept", "application/json")
+            .header("Authorization", "Bearer $bearer")
+            .header("X-Assistant-Operation", operation)
+            .header("X-Assistant-Upload", upload)
+            .post(createOneShotRequestBody(bytes, type.toMediaType()))
+            .build()
+        return dispatch(request)
+    }
+
+    private fun dispatch(okHttpRequest: Request): TransportResponse {
 
         // 7. Execute Call with deterministic resource lifecycle
         var call: Call? = null

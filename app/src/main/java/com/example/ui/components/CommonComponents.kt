@@ -265,6 +265,7 @@ fun SmallTraderTopBar(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
+                if (!state.isScopeInvalidated) com.example.ui.assistant.AssistantButton(lang)
                 // ALWAYS easily reachable >=48dp AR/EN language button invoking existing onToggleLanguage
                 Surface(
                     onClick = onToggleLanguage,

@@ -131,7 +131,11 @@ interface ReadClientTransport {
  */
 object EndpointSecurity {
 
+    private val assistantPath = Regex(
+        "/api/mobile/assistant/v1/companies/[0-7][0-9A-HJKMNP-TV-Z]{25}/(capabilities|turn|revise|confirm|cancel|status|media/prepare)"
+    )
     private val ALLOWED_PATH_PATTERNS = listOf(
+        assistantPath,
         // Auth
         Regex("""^/api/mobile/v1/auth/challenge$"""),
         Regex("""^/api/mobile/v1/auth/login$"""),
@@ -307,6 +311,7 @@ object EndpointSecurity {
     }
 
     fun validateEndpointQueryParams(basePath: String, queryParams: Map<String, String>) {
+        if (assistantPath.matches(basePath)) require(queryParams.isEmpty())
         val isProductsEndpoint = basePath.endsWith("/products")
         val hasLookupParams = isProductsEndpoint && queryParams.keys.any {
             it == "ids" || it == "warehouse_id" || it.startsWith("ids[") || it.startsWith("warehouse_id[")
@@ -388,6 +393,7 @@ object EndpointSecurity {
     }
 
     fun validateRawQueryString(basePath: String, queryString: String) {
+        require(!assistantPath.matches(basePath))
         val isProductsEndpoint = basePath.endsWith("/products")
         require(queryString.none { it == '\r' || it == '\n' || it.code < 32 || it.code == 127 }) {
             "Query string contains prohibited control characters"
@@ -475,6 +481,10 @@ object EndpointSecurity {
 
     fun validateMethodAndPath(method: HttpMethod, path: String) {
         validatePath(path)
+        if (path.startsWith("/api/mobile/assistant/")) {
+            require(method == HttpMethod.POST && assistantPath.matches(path))
+            return
+        }
         val basePath = if (path.contains('?')) path.substringBefore('?') else path
         if (basePath.endsWith("/purchases/recovery")) {
             require(method == HttpMethod.POST && path == basePath) { "Purchase recovery requires POST without a query." }
