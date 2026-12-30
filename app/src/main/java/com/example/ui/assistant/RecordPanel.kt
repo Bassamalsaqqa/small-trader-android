@@ -95,7 +95,7 @@ internal fun RecordPanel(lang: AppLanguage, state: RecordState, enabled: Boolean
         return@with
     }
     if (editing) {
-        RecordEditor(lang, action, card, enabled, run) { editing = false }
+        RecordEditor(lang, action, card, enabled, state.manualPrice, run) { editing = false }
         return@with
     }
     Text(action.recordTitle(lang), Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)

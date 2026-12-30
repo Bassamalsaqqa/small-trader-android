@@ -39,7 +39,7 @@ private fun MoneyAction.accountLabel(lang: AppLanguage) = if (this == MoneyActio
 internal fun MoneyStart(lang: AppLanguage, state: Workspace, run: RunTask, normal: @Composable () -> Unit) {
     var record by remember(state.records.actions) { mutableStateOf<RecordAction?>(null) }
     record?.let {
-        RecordEditor(lang, it, null, !state.busy, run) { record = null }
+        RecordEditor(lang, it, null, !state.busy, state.records.manualPrice, run) { record = null }
         return
     }
     var mode by remember(state.workflows) { mutableStateOf<MoneyAction?>(null) }

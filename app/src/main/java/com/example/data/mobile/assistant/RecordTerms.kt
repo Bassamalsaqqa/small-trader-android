@@ -17,7 +17,7 @@ internal enum class RecordAction(val key: String) {
 internal fun Json.optional(key: String) = (get(key) as? StrictJsonString)?.value
 internal fun recordJson(fields: Map<String, Any?>) = StrictJsonParser.parseObject(CanonicalJsonSerializer.serialize(fields))
 
-internal fun Json.verifyRecord(action: RecordAction, input: Json, today: String?) {
+internal fun Json.verifyRecord(action: RecordAction, input: Json) {
     require(str("action") == action.key)
     val terms = obj("terms")
     val commitment = Json(properties.filterKeys { it == "action" || it == "terms" })
@@ -27,14 +27,14 @@ internal fun Json.verifyRecord(action: RecordAction, input: Json, today: String?
         require(listOf("name_ar", "name_en").any { !input.optional(it).isNullOrBlank() })
         for ((key, value) in input.properties) {
             val normalized = if (action == RecordAction.Vendor && key == "code" && value is StrictJsonString)
-                StrictJsonString(value.value.uppercase()) else value
+                // Account normalizes vendor codes with PHP strtoupper (ASCII only).
+                StrictJsonString(value.value.map { if (it in 'a'..'z') it.uppercaseChar() else it }.joinToString("")) else value
             require(terms[key] == value || terms[key] == normalized)
         }
         return
     }
     require(input == terms.obj("form"))
     val date = terms.str("issue_date")
-    if (today != date) throw AssistantFailure("STALE_REVIEW")
     val issued = instant(date + "T00:00:00Z")
     input.optional(if (action == RecordAction.Quote) "expiry_date" else "due_date")?.let {
         require(instant(it + "T00:00:00Z") >= issued)

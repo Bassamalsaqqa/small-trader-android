@@ -2,6 +2,7 @@ package com.example.data.mobile.assistant
 
 import com.example.data.mobile.contract.CanonicalJsonSerializer as Canonical
 import com.example.data.mobile.contract.StrictJsonString
+import com.example.data.mobile.contract.StrictJsonNull
 
 internal data class RecordState(
     val actions: List<RecordAction> = emptyList(),
@@ -9,7 +10,8 @@ internal data class RecordState(
     val card: Json? = null,
     val stale: Boolean = false,
     val revisionLost: Boolean = false,
-    val lifecycle: String? = null
+    val lifecycle: String? = null,
+    val manualPrice: Boolean = false
 )
 
 internal fun recordCommand(review: Json, key: String = uuid(), event: String = uuid()): Body {
@@ -19,7 +21,10 @@ internal fun recordCommand(review: Json, key: String = uuid(), event: String = u
 }
 
 /** Serialized by AssistantHost. Status and cancellation do not need new-work grants. */
-internal class RecordSession(private val api: AssistantClient, private val store: Recovery, private val clock: () -> Long) {
+internal class RecordSession(
+    private val api: AssistantClient, private val store: Recovery,
+    private val manualPrice: Boolean = false, private val clock: () -> Long
+) {
     var state = RecordState()
         private set
     private data class Revision(val action: RecordAction, val form: Json, val parent: Json, val payload: Body)
@@ -45,12 +50,14 @@ internal class RecordSession(private val api: AssistantClient, private val store
     fun discover() {
         check(pending == null)
         val reply = api.record(Record.Capabilities)
-        state = RecordState(actions = reply.card.strings("actions").map(RecordAction::from))
+        state = RecordState(actions = reply.card.strings("actions").map(RecordAction::from), manualPrice = manualPrice)
     }
 
     fun prepare(action: RecordAction, form: Json, parent: Json? = null) {
         check(action in state.actions && parent === state.card && pending == null && store.read() == null)
         check(attempt == null)
+        if (action == RecordAction.Product) require(!form.optional("sku").isNullOrBlank())
+        if (action.draft && !manualPrice) check(form.rows("lines").all { it["unit_price"] === StrictJsonNull })
         val payload = mapOf("action" to action.key, "form" to form, "request_key" to uuid())
         if (parent == null) {
             accept(api.record(Record.Prepare, payload), action, form, null)
@@ -80,11 +87,16 @@ internal class RecordSession(private val api: AssistantClient, private val store
 
     private fun accept(reply: Reply, action: RecordAction, form: Json, parent: Json?) {
         val card = reply.card
-        card.verifyRecord(action, form, reply.shopDate)
+        card.verifyRecord(action, form)
         card.verifyRecordIdentities(parent, action)
+        var expired = instant(card.str("expires_at")) <= reply.observed
         if (action.draft) {
-            val day = instant(card.obj("terms").str("issue_date") + "T00:00:00Z")
+            val today = reply.shopDate ?: throw AssistantFailure("STALE_REVIEW")
+            val day = instant(today + "T00:00:00Z")
+            val issued = card.obj("terms").str("issue_date")
+            if (issued > today) throw AssistantFailure("STALE_REVIEW")
             require(day <= reply.observed + 14 * 3600000L && day + 86400000L > reply.started - 12 * 3600000L)
+            expired = expired || issued < today
         }
         val revision = card.require("revision").asLong()
         if (parent == null) require(revision == 1L) else {
@@ -93,10 +105,10 @@ internal class RecordSession(private val api: AssistantClient, private val store
         }
         require(card.str("operation_ref") != card.str("review_ref"))
         if (parent != null) require(reply.started >= anchor)
-        require(instant(card.str("expires_at")) > reply.observed)
+        if (expired && parent == null) throw AssistantFailure("STALE_REVIEW")
         anchor = reply.observed
         received = clock()
-        state = RecordState(state.actions, action, card)
+        state = RecordState(state.actions, action, card, stale = expired, manualPrice = manualPrice)
     }
 
     fun save(review: Json) {

@@ -23,6 +23,28 @@ import org.robolectric.annotation.Config
 class AssistantComposeTest {
     @get:TestRule val compose = createComposeRule()
 
+    @Test fun productRequiresSkuAndPriceOverrideFieldUsesOnlyExplicitGrant() {
+        val actions = listOf(RecordAction.Product, RecordAction.Sale)
+        val state = androidx.compose.runtime.mutableStateOf(RecordState(actions))
+        compose.setContent {
+            SmallTraderTheme(darkTheme = false, isRtl = false) {
+                AssistantScreen(AppLanguage.EN, "Shop", "Owner", Workspace(records = state.value),
+                    { error("Editing cannot dispatch") }, close = {})
+            }
+        }
+        compose.onNodeWithText("New product").performScrollTo().performClick()
+        compose.onNodeWithText("English name").performTextInput("Exercise book")
+        compose.onNodeWithText("Unit code").performTextInput("piece")
+        compose.onNodeWithText("Prepare for review").assertIsNotEnabled()
+        compose.onNodeWithText("SKU (required)").performTextInput("BOOK-01")
+        compose.onNodeWithText("Prepare for review").assertIsEnabled()
+        compose.onAllNodesWithText("Back").onLast().performScrollTo().performClick()
+        compose.onNodeWithText("Sale draft").performScrollTo().performClick()
+        compose.onNodeWithText("Unit price in ILS (optional)").assertDoesNotExist()
+        compose.runOnIdle { state.value = RecordState(actions, manualPrice = true) }
+        compose.onNodeWithText("Unit price in ILS (optional)").performScrollTo().assertIsDisplayed()
+    }
+
     @Test fun arabicDraftRequiresReviewAndHidesSaveDuringEditing() {
         val review = recordExamples().rows("prepare")[8].obj("response")
         val records = RecordState(listOf(RecordAction.Quote), RecordAction.Quote, review)

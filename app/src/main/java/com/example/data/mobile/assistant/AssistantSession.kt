@@ -19,9 +19,10 @@ internal class AssistantSession(
     private val workflowsEnabled: Boolean = false,
     private val recordsEnabled: Boolean = false,
     recordStore: Recovery? = null,
+    recordPricePermission: Boolean = false,
     private val elapsed: () -> Long = { SystemClock.elapsedRealtime() }
 ) {
-    private val recordSession = recordStore?.let { RecordSession(api, it, elapsed) }
+    private val recordSession = recordStore?.let { RecordSession(api, it, recordPricePermission, elapsed) }
     val records get() = checkNotNull(recordSession)
     val recordState get() = recordSession?.state ?: RecordState()
 

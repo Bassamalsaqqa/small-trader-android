@@ -30,6 +30,7 @@ class AssistantRecordsTest {
     private var shopDate = "2026-12-29"
     private var lifecycle = "changed"
     private var elapsed = 0L
+    private var reviewTime = "09:01:00"
     private var checked = "09:03:00"
     private val transport = object : ReadClientTransport {
         override fun execute(request: TransportRequest): TransportResponse {
@@ -62,7 +63,7 @@ class AssistantRecordsTest {
                 "cancel" -> lateSave ?: Json(example("cancel").properties + body.properties.filterKeys { it in example("cancel").properties })
                 else -> example(verb, index)
             }
-            val time = if (verb == "status" || verb == "cancel") checked else "09:01:00"
+            val time = if (verb == "status" || verb == "cancel") checked else reviewTime
             val clock = "2026-12-29T" + time + "Z"
             return TransportResponse(200, mapOf("Content-Type" to "application/json", "Cache-Control" to "no-store",
                 "X-Assistant-Started-At" to clock, "X-Assistant-Time" to clock, "X-Assistant-Shop-Date" to shopDate,
@@ -195,6 +196,84 @@ class AssistantRecordsTest {
         assertEquals("inactive", restarted.state.lifecycle)
     }
 
+    @Test fun productSkuRequiredAndManualPriceNeedsExplicitPermissionBeforeDispatch() {
+        val worker = session()
+        worker.discover()
+        val product = examples.rows("prepare")[2].obj("request").obj("form")
+        for (invalid in listOf(StrictJsonNull, StrictJsonString("  "))) {
+            assertThrows(IllegalArgumentException::class.java) {
+                worker.prepare(RecordAction.Product, Json(product.properties + ("sku" to invalid)))
+            }
+        }
+        for (i in listOf(3, 4)) {
+            val input = examples.rows("prepare")[i].obj("request")
+            val form = input.obj("form")
+            val line = Json(form.rows("lines").single().properties + ("unit_price" to StrictJsonString("2.50")))
+            val manual = Json(form.properties + ("lines" to StrictJsonArray(listOf(line))))
+            assertThrows(IllegalStateException::class.java) {
+                worker.prepare(RecordAction.from(input.str("action")), manual)
+            }
+        }
+        assertEquals(listOf("capabilities"), calls)
+    }
+
+    @Test fun matchingManualPriceRequiresExactManualBasis() {
+        val review = example("prepare", 3)
+        val original = review.obj("terms")
+        fun withLine(value: Json, line: Json) = Json(value.properties + ("lines" to StrictJsonArray(listOf(line))))
+        val form = original.obj("form")
+        val line = original.rows("lines").single()
+        val input = withLine(form, Json(form.rows("lines").single().properties + ("unit_price" to line.require("unit_price"))))
+        fun result(basis: String): Json {
+            val updated = withLine(original, Json(line.properties + ("basis" to StrictJsonString(basis))))
+            val terms = Json(updated.properties + ("form" to input))
+            val digest = CanonicalJsonSerializer.computeDigest(Json(mapOf("action" to review.require("action"), "terms" to terms)))
+            return Json(review.properties + ("terms" to terms) + ("review_digest" to StrictJsonString(digest.value)))
+        }
+        result("manual").verifyRecord(RecordAction.Quote, input)
+        assertThrows(IllegalArgumentException::class.java) {
+            result("catalogue").verifyRecord(RecordAction.Quote, input)
+        }
+    }
+
+    @Test fun recoveredDraftFromYesterdayCanOnlyBeEditedOrCancelled() {
+        index = 3
+        val worker = session()
+        worker.discover()
+        worker.prepare(RecordAction.Quote, examples.rows("prepare")[index].obj("request").obj("form"))
+        val first = checkNotNull(worker.state.card)
+        loseRevision = true
+        val form = examples.rows("revise")[index].obj("request").obj("form")
+        assertThrows(IOException::class.java) { worker.prepare(RecordAction.Quote, form, first) }
+        loseRevision = false
+        reviewTime = "10:01:00"
+        checked = "10:02:00"
+        shopDate = "2026-12-30"
+        worker.recoverRevision()
+        val successor = checkNotNull(worker.state.card)
+        assertEquals(example("revise", index), successor)
+        assertTrue(worker.state.stale)
+        assertFalse(worker.state.revisionLost)
+        assertThrows(IllegalStateException::class.java) { worker.save(successor) }
+        worker.cancel(successor)
+        assertEquals("cancelled", worker.state.card!!.str("state"))
+        assertFalse("confirm" in calls)
+        assertNull(evidence)
+    }
+
+    @Test fun vendorCodeNormalizationCannotReplaceNonAsciiLetters() {
+        val review = example("prepare", 1)
+        val terms = review.obj("terms")
+        fun code(value: String) = Json(terms.properties + ("code" to StrictJsonString(value)))
+        review.verifyRecord(RecordAction.Vendor, code("v-01"))
+        val expanded = code("SS-01")
+        val digest = CanonicalJsonSerializer.computeDigest(Json(mapOf("action" to review.require("action"), "terms" to expanded)))
+        val altered = Json(review.properties + ("terms" to expanded) + ("review_digest" to StrictJsonString(digest.value)))
+        assertThrows(IllegalArgumentException::class.java) {
+            altered.verifyRecord(RecordAction.Vendor, code("ß-01"))
+        }
+    }
+
     @Test fun revisedPriceOrQuantityCannotSilentlyChangeAnUneditedSelector() {
         for (i in listOf(2, 3, 4, 7, 8, 9)) {
             val old = example("prepare", i)
@@ -239,7 +318,7 @@ class AssistantRecordsTest {
         val altered = Json(card.properties + ("terms" to terms) +
             ("review_digest" to StrictJsonString(CanonicalJsonSerializer.computeDigest(commitment).value)))
         assertThrows(IllegalArgumentException::class.java) {
-            altered.verifyRecord(RecordAction.Quote, terms.obj("form"), shopDate)
+            altered.verifyRecord(RecordAction.Quote, terms.obj("form"))
         }
         elapsed = 300_000
         assertThrows(AssistantFailure::class.java) { session.save(card) }

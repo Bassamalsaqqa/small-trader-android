@@ -42,7 +42,7 @@ private class Entry(source: Json?) {
 
 @Composable
 internal fun RecordEditor(lang: AppLanguage, action: RecordAction, parent: Json?, enabled: Boolean,
-                          run: RunTask, back: () -> Unit) = with(lang) {
+                          manualPrice: Boolean, run: RunTask, back: () -> Unit) = with(lang) {
     val terms = parent?.obj("terms")
     val form = if (action.draft) terms?.obj("form") else terms
     val entry = remember(action, parent) { Entry(form) }
@@ -60,7 +60,7 @@ internal fun RecordEditor(lang: AppLanguage, action: RecordAction, parent: Json?
         entry.field("name_ar", tr("الاسم بالعربية", "Arabic name"), enabled)
         entry.field("name_en", tr("الاسم بالإنجليزية", "English name"), enabled)
         if (action == RecordAction.Product) {
-            entry.field("sku", tr("رمز الصنف (اختياري)", "SKU (optional)"), enabled)
+            entry.field("sku", tr("رمز الصنف (مطلوب)", "SKU (required)"), enabled)
             entry.field("barcode", tr("باركود (اختياري)", "Barcode (optional)"), enabled)
             entry.field("unit_code", tr("رمز الوحدة", "Unit code"), enabled)
             entry.field("sale_price", tr("سعر البيع بالشيكل (اختياري)", "Sale price in ILS (optional)"), enabled, true)
@@ -76,15 +76,17 @@ internal fun RecordEditor(lang: AppLanguage, action: RecordAction, parent: Json?
             entry.field("warehouse", tr("المخزن (اختياري)", "Warehouse (optional)"), enabled)
             entry.field("due_date", tr("الاستحقاق (اختياري) YYYY-MM-DD", "Due date (optional) YYYY-MM-DD"), enabled)
         } else entry.field("expiry_date", tr("انتهاء العرض (اختياري) YYYY-MM-DD", "Expiry (optional) YYYY-MM-DD"), enabled)
-        Text(tr("اترك الوحدة والسعر فارغين لاستخدام وحدة البيع وسعر الدليل. بدون رمز ضريبة لا تُضاف ضريبة.",
+        if (manualPrice) Text(tr("اترك الوحدة والسعر فارغين لاستخدام وحدة البيع وسعر الدليل. بدون رمز ضريبة لا تُضاف ضريبة.",
             "Leave unit and price blank for the sale unit and catalogue price. A blank tax code means no tax."))
+        else Text(tr("يُستخدم سعر الدليل. اترك الوحدة فارغة لوحدة البيع ورمز الضريبة فارغًا لعدم إضافة ضريبة.",
+            "Catalogue prices apply. Leave unit blank for the sale unit and tax code blank for no tax."))
         lines.forEachIndexed { index, line ->
             key(line) {
                 Text(tr("البند ", "Line ") + (index + 1), style = MaterialTheme.typography.titleMedium)
                 line.field("product", tr("اسم الصنف أو رمزه", "Product name or code"), enabled)
                 line.field("quantity", tr("الكمية", "Quantity"), enabled, true)
                 line.field("unit_code", tr("رمز الوحدة (اختياري)", "Unit code (optional)"), enabled)
-                line.field("unit_price", tr("سعر الوحدة بالشيكل (اختياري)", "Unit price in ILS (optional)"), enabled, true)
+                if (manualPrice) line.field("unit_price", tr("سعر الوحدة بالشيكل (اختياري)", "Unit price in ILS (optional)"), enabled, true)
                 line.field("tax_code", tr("رمز الضريبة (اختياري)", "Tax code (optional)"), enabled)
                 if (lines.size > 1) TextButton({ lines.remove(line) }, enabled = enabled) {
                     Text(tr("إزالة البند ", "Remove line ") + (index + 1))
@@ -125,7 +127,7 @@ internal fun RecordEditor(lang: AppLanguage, action: RecordAction, parent: Json?
         } else fields["expiry_date"] = entry.value("expiry_date")
     }
     val input = runCatching { recordJson(fields) }.getOrNull()
-    val valid = input != null && (action.draft || fields["name_ar"] != null || fields["name_en"] != null) &&
+    val valid = input != null && (action != RecordAction.Product || fields["sku"] != null) && (action.draft || fields["name_ar"] != null || fields["name_en"] != null) &&
         Record.Prepare.request(recordJson(mapOf("record_version" to 1, "protocol_version" to 1,
             "request_key" to remember { uuid() }, "action" to action.key, "form" to input)))
     Button({ run { records.prepare(action, checkNotNull(input), parent) } }, enabled = enabled && valid,
