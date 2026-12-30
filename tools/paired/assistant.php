@@ -61,6 +61,7 @@ if ($argv[1] === 'seed') {
 
             return ['company' => $this->company->public_id, 'actor' => $this->owner->public_id,
                 'email' => $this->owner->email, 'password' => $password, 'instruction' => self::SALE_EN, 'correction' => self::SALE_AR,
+                'warehouse_code' => $this->warehouse->code, 'shop_date' => now($this->company->timezone)->toDateString(),
                 'prior' => $this->priorInvoice->id, 'source' => $this->priorInvoice->public_id,
                 'products' => collect($this->products)->pluck('public_id', 'sku')->all()];
         }
@@ -96,6 +97,9 @@ if ($argv[1] === 'seed') {
             $profiles[$profile] = $hash;
         }
     }
+    if (getenv('PAIRED_ASSISTANT_POSTING') !== false) {
+        $profiles['posting'] = getenv('PAIRED_ASSISTANT_POSTING');
+    }
     $ordinary = json_decode(file_get_contents($dir.'/handoff.json'), true, flags: JSON_THROW_ON_ERROR);
     $data = $fixture->seed() + $profiles + ['foreign' => $ordinary['foreign_company'], 'expires' => time()+900,
         'android' => getenv('PAIRED_ANDROID_SHA'), 'backend' => getenv('PAIRED_BACKEND_SHA'),
@@ -103,7 +107,7 @@ if ($argv[1] === 'seed') {
     file_put_contents($path, json_encode($data, JSON_THROW_ON_ERROR));
     exit;
 }
-if (!in_array($argv[1], ['verify', 'updates', 'edits', 'extensions'], true)) {
+if (!in_array($argv[1], ['verify', 'updates', 'edits', 'extensions', 'posting'], true)) {
     throw new RuntimeException('Unknown fixture command.');
 }
 $data = json_decode(file_get_contents($path), true, flags: JSON_THROW_ON_ERROR);
@@ -131,6 +135,13 @@ function checkAssistantReconciliations(Company $company): void
     }
 }
 
+if ($argv[1] === 'posting') {
+    if (!isset($data['posting']) || $data['posting'] !== getenv('PAIRED_ASSISTANT_POSTING')) {
+        throw new RuntimeException('Missing posting guard.');
+    }
+    require __DIR__.'/verify-posting.php';
+    exit;
+}
 if ($argv[1] === 'extensions') {
     foreach (['directories', 'quotes', 'purchases'] as $profile) {
         if (!isset($data[$profile]) || getenv('PAIRED_ASSISTANT_'.strtoupper($profile)) !== $data[$profile]) {

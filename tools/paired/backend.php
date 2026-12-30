@@ -102,6 +102,25 @@ try {
     if ($optional && count($optional) !== 3) {
         throw new RuntimeException('Incomplete extended pairing.');
     }
+    $postingPins = [
+        'amendments' => 'cac1c9481e4265e2aff813a385ab3f8518acef42c020e8b76e1ac9fb03b44eec',
+        'inventory' => '3d008eafb9ee7f959ea48643a767c6429854807a08d858d3fd58ab924b789f50',
+        'corrections' => 'd1b42f11c80128f3ba54968025ac3fdeeb883e1c4a48fd2681f00943053460c4',
+        'openings' => '4b1bbdcc03a16c0d0066612cd334a60950d3f803ef1dd2d08a9b494dd002a7c2',
+        'posting' => '7316f2e5d51b496cefad60ff1bd145b6bca7dd77f1c542ceff2f3c4001d65fa8',
+        'receiving' => '3493758be785befae5e99bfd27b48d2491b3a87995c1d6146c068e5f3d362152',
+    ];
+    $posting = getenv('PAIRED_ASSISTANT_POSTING') !== false;
+    foreach ($postingPins as $name => $hash) {
+        $active = getenv('PAIRED_ASSISTANT_'.strtoupper($name));
+        if ($posting ? (!$optional || $active !== $hash) : $active !== false) {
+            throw new RuntimeException('Unsupported posting contract or missing prerequisite.');
+        }
+        $env['ASSISTANT_'.strtoupper($name).'_ENABLED'] = $posting ? 'true' : 'false';
+    }
+    if ($posting) {
+        $optional += $postingPins;
+    }
     $profilePin = getenv('PAIRED_ASSISTANT_PROFILES');
     if ($profilePin !== false && (!$assistant || $profilePin !== '601d83ac8e2b6a393644e454748682b1d9fd2528a49f1f0dc4bf01eed29d02e8')) {
         throw new RuntimeException('Unsupported Assistant pairing profile.');
@@ -119,7 +138,11 @@ try {
                 continue;
             }
             $folder = '/contracts/assistant/'.$extension.'/v1/';
-            foreach ([$extension.'.json', 'examples.json', 'README.md', 'manifest.sha256'] as $name) {
+            $files = [$extension.'.json', 'examples.json', 'README.md', 'manifest.sha256'];
+            if (in_array($extension, ['openings', 'posting', 'receiving'], true)) {
+                $files[] = 'openapi.json';
+            }
+            foreach ($files as $name) {
                 if (!is_file($root.$folder.$name) ||
                     file_get_contents($root.$folder.$name) !== file_get_contents($android.$folder.$name)) {
                     throw new RuntimeException('Account and Android extension contracts differ.');
@@ -241,6 +264,7 @@ try {
         $accepted = false;
         $editing = false;
         $extended = false;
+        $posted = false;
         while ($test->isRunning()) {
             $test->checkTimeout();
             if ($updatePin !== false && !$accepted && is_file($dir.'/updates.request')) {
@@ -265,6 +289,13 @@ try {
                 $extended = true;
                 $writeArtifact('extensions.ready', 'verified');
             }
+            if ($posting && $extended && !$posted && is_file($dir.'/posting.request')) {
+                $proof = new Process([PHP_BINARY, __DIR__.'/assistant.php', 'extensions'], $root, $env);
+                $proof->setTimeout(120)->mustRun();
+                $writeArtifact('before-posting.json', $proof->getOutput());
+                $posted = true;
+                $writeArtifact('posting.ready', 'verified');
+            }
             usleep(100000);
         }
         $test->wait();
@@ -285,13 +316,19 @@ try {
             if (!$extended) {
                 throw new RuntimeException('Missing edits checkpoint.');
             }
-            $mode = 'extensions';
+            if ($posting && !$posted) {
+                throw new RuntimeException('Missing posting checkpoint.');
+            }
+            $mode = $posting ? 'posting' : 'extensions';
         }
         $verify = new Process([PHP_BINARY, __DIR__.'/assistant.php', $mode], $root, $env);
         $verify->setTimeout(120)->mustRun();
         $result = json_decode($verify->getOutput(), true, flags: JSON_THROW_ON_ERROR);
         if (($result['original_receipt'] ?? null) !== true || ($result['healthy_reconciliations'] ?? null) !== 6) {
             throw new RuntimeException('Incomplete Assistant evidence.');
+        }
+        if ($posting && ($result['verified_approvals'] ?? null) !== 40) {
+            throw new RuntimeException('Missing posting outcomes.');
         }
         $writeArtifact('assistant-proof.json', $verify->getOutput());
         $pins['assistant_manifest'] = $manifest;

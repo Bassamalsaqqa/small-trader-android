@@ -1,0 +1,119 @@
+<?php
+
+declare(strict_types=1);
+
+use Brick\Math\BigDecimal;
+use Illuminate\Support\Facades\DB;
+
+if (!isset($scope, $company, $owner, $dir, $data, $records) || getenv('PAIRED_OWNED_SLOT') !== '3342') {
+    throw new RuntimeException('Missing isolated posting context.');
+}
+$before = json_decode(file_get_contents($dir.'/before-posting.json'), true, flags: JSON_THROW_ON_ERROR);
+$prior = json_decode(file_get_contents($dir.'/extensions-result.json'), true, flags: JSON_THROW_ON_ERROR);
+$events = json_decode(file_get_contents($dir.'/posting-result.json'), true, flags: JSON_THROW_ON_ERROR);
+$refs = DB::table('assistant_operations')->where($scope)->pluck('operation_ref');
+$delivery = DB::table('assistant_delivery_intents')->whereIn('operation_ref', $refs)->where('channel', 'native');
+if (($before['saved_purchases'] ?? null) !== 1 || $refs->count() !== 40 || (clone $delivery)->count() !== 40
+    || $delivery->distinct()->count('operation_ref') !== 40 || array_column($events, 'action') !== [
+        'purchase.edit', 'purchase.receive_unpaid', 'sale.draft', 'sale.post_credit',
+        'stock.transfer', 'stock.increase', 'customer.opening', 'vendor.opening',
+    ]) {
+    throw new RuntimeException('Wrong posting sequence or repeated confirmation.');
+}
+foreach ($events as $event) {
+    $op = DB::table('assistant_operations')->where($scope)->where('operation_ref', $event['operation_ref'])->sole();
+    if ($op->state !== 'committed' || $op->channel !== 'native' || $op->actor_id !== $owner->id || (int) $op->revision !== 1
+        || $op->action_family !== $event['action'] || $op->client_event_id !== $event['client_event_id']
+        || $op->request_key !== $event['request_key'] || $op->review_ref !== $event['review_ref']
+        || $op->payload_digest !== $event['payload_digest'] || $op->review_digest !== $event['review_digest']) {
+        throw new RuntimeException('Incorrect posting identity.');
+    }
+}
+$standard = ['capabilities 200', 'prepare 200', 'confirm 200', 'status 403', 'status 200'];
+foreach (['purchase', 'amendment', 'receiving', 'record', 'posting', 'inventory', 'correction', 'opening'] as $profile) {
+    $logs = file($dir.'/'.$profile.'-effects', FILE_IGNORE_NEW_LINES);
+    // Earlier checkpoints already asserted every request preceding this group.
+    $logs = array_slice($logs, match ($profile) { 'purchase' => 6, 'record' => 51, default => 0 });
+    $expected = match ($profile) {
+        'purchase' => ['status 200'],
+        'amendment' => ['capabilities 200', 'open 200', ...array_slice($standard, 1)],
+        'opening' => [...$standard, ...$standard],
+        default => $standard,
+    };
+    if (count($logs) !== count($expected)) {
+        throw new RuntimeException('Unexpected request count for '.$profile);
+    }
+    foreach ($expected as $i => $request) {
+        $effect = json_decode($logs[$i], true, flags: JSON_THROW_ON_ERROR);
+        $counts = array_fill(0, $profile === 'purchase' ? 11 : 7, 0);
+        if ($profile === 'record' && $request === 'confirm 200') {
+            $counts[4] = $counts[6] = 1;
+        }
+        if (!$effect['unchanged'] || $effect['added'] !== $counts || $effect['request'] !== 'POST '.$request
+            || $effect['enabled'] !== !str_starts_with($request, 'status ')) {
+            throw new RuntimeException('Unexpected posting effects for '.$profile.' '.$request);
+        }
+    }
+}
+$rows = static fn (string $table) => DB::table($table)->where($scope);
+$document = static fn (string $table, string $id) => $rows($table)->where('public_id', $id)->sole();
+$record = array_column($events, 'record');
+if ($prior[11]['record'] !== $record[0] || $record[0]['id'] !== $record[1]['id'] || $record[2]['id'] !== $record[3]['id']) {
+    throw new RuntimeException('Posting created a replacement draft.');
+}
+$purchase = $document('purchases', $record[1]['id']);
+$sale = $document('sales_invoices', $record[3]['id']);
+foreach ([[$purchase, 'purchase_number', 1, '4.08'], [$sale, 'invoice_number', 3, '50.00']] as [$doc, $number, $index, $total]) {
+    if ($doc->status !== 'posted' || $doc->{$number} !== $record[$index]['number'] || !$doc->posting_batch_id
+        || $doc->posted_by !== $owner->id || !BigDecimal::of($doc->grand_total_currency)->isEqualTo($total)
+        || $rows('posting_batches')->where('id', $doc->posting_batch_id)->sole()->status !== 'posted') {
+        throw new RuntimeException('Wrong posted invoice.');
+    }
+}
+$main = $rows('warehouses')->where('code', $data['warehouse_code'])->sole()->id;
+$second = $rows('warehouses')->where('code', 'WH-SECOND')->sole()->id;
+$paper = $document('products', $data['products']['ST-301'])->id;
+$book = $document('products', $data['products']['ST-302'])->id;
+$lines = $rows('purchase_lines')->where('purchase_id', $purchase->id)->orderBy('id')->get();
+if ($purchase->vendor_invoice_number !== '00023' || $lines->count() !== 2) {
+    throw new RuntimeException('Wrong supplier bill.');
+}
+$saleLine = $rows('sales_invoice_lines')->where('sales_invoice_id', $sale->id)->sole();
+$out = $document('stock_movements', $record[4]['id']);
+$in = $document('stock_movements', $record[4]['incoming_id']);
+$increase = $document('stock_movements', $record[5]['id']);
+if (!$out->inventory_operation_id || $out->inventory_operation_id !== $in->inventory_operation_id
+    || !BigDecimal::of($out->value_delta_base)->plus($in->value_delta_base)->isZero()) {
+    throw new RuntimeException('Unbalanced transfer.');
+}
+foreach ([
+    [$lines[0]->stock_movement_id, $paper, $main, 'purchase', 40],
+    [$lines[1]->stock_movement_id, $book, $main, 'purchase', 1],
+    [$saleLine->stock_movement_id, $paper, $main, 'sale', -2],
+    [$out->id, $book, $main, 'transfer_out', -2],
+    [$in->id, $book, $second, 'transfer_in', 2],
+    [$increase->id, $book, $main, 'adjustment_increase', 2],
+] as [$id, $product, $warehouse, $type, $delta]) {
+    $movement = $rows('stock_movements')->where('id', $id)->sole();
+    if ($movement->product_id !== $product || $movement->warehouse_id !== $warehouse || $movement->movement_type !== $type
+        || !BigDecimal::of($movement->quantity_delta_base)->isEqualTo($delta)) {
+        throw new RuntimeException('Wrong quantity or warehouse for '.$type);
+    }
+}
+foreach ([$main => 48, $second => 2] as $warehouse => $balance) {
+    $actual = $rows('inventory_balances')->where('product_id', $book)->where('warehouse_id', $warehouse)->sole();
+    if (!BigDecimal::of($actual->quantity_base)->isEqualTo($balance)) {
+        throw new RuntimeException('Wrong final notebook balance.');
+    }
+}
+foreach (['customer', 'vendor'] as $i => $side) {
+    $item = $document('opening_trade_items', $record[6 + $i]['id']);
+    $party = $document($side.'s', $records[$i]['record']['id']);
+    if ($item->side !== $side || $item->{$side.'_id'} !== $party->id || $item->original_reference !== '00012'
+        || $item->status !== 'posted' || !$item->posting_batch_id || !BigDecimal::of($item->amount_currency)->isEqualTo('14.10')) {
+        throw new RuntimeException('Incorrect opening item.');
+    }
+}
+checkAssistantReconciliations($company);
+echo json_encode($before + ['verified_approvals' => 40, 'posted_invoices' => 2, 'verified_movements' => 6,
+    'posted_openings' => 2], JSON_THROW_ON_ERROR);

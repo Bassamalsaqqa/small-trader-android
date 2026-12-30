@@ -44,6 +44,8 @@ class PairedAssistantTest {
         val company = handoff.str("company")
         val actor = handoff.str("actor")
         val client = SmallTraderReadClient(upstream, origin, allowHttpLoopback = true)
+        var grants = emptySet<String>()
+        var postingScope: PostingScope? = null
         fun login(): String {
             val challenge = success(client.authChallenge(AuthChallengeRequest(device, "paired-test", "android")))
             val result = success(client.authLogin(AuthLoginRequest(challengeId = challenge.challengeId,
@@ -54,6 +56,9 @@ class PairedAssistantTest {
             val bootstrap = success(client.getBootstrap(token, ServerUlid(company), true))
             check(bootstrap.staff.id.value == actor && bootstrap.companyId.value == company &&
                 bootstrap.currencyMinorUnits == 2 && bootstrap.baseCurrency == "ILS")
+            grants = bootstrap.staff.permissions.toSet()
+            postingScope = PostingScope(bootstrap.walkInCustomerId.value, bootstrap.defaultWarehouse.id.value,
+                bootstrap.defaultWarehouse.code)
             return token
         }
         var bearer = login()
@@ -362,7 +367,10 @@ class PairedAssistantTest {
                 }
                 val evidence = mutableListOf<Json>()
                 val drafts = AssistantRecovery(dir, origin, device.value, actor, company, keys, drafts = true)
-                fun session() = RecordSession(api(company), storage(), false, drafts, true) {
+                val amendments = AssistantRecovery(dir, origin, device.value, actor, company, keys, amendments = true)
+                val postings = handoff["posting"] != null
+                fun session() = RecordSession(api(company), storage(), false, drafts, true, amendments, postings,
+                    grants, postings, postings, postingScope) {
                     android.os.SystemClock.elapsedRealtime()
                 }
                 fun recover(flow: RecordSession, action: RecordAction): RecordSession {
@@ -370,7 +378,11 @@ class PairedAssistantTest {
                     assertThrows(IOException::class.java) { flow.save(review) }
                     val next = session()
                     assertTrue(next.restore())
-                    val proof = checkNotNull(if (action.editingDraft) drafts.read() else storage().read())
+                    val proof = checkNotNull(when {
+                        action == RecordAction.EditPurchase || action == RecordAction.ReceivePurchase -> amendments.read()
+                        action.editingDraft -> drafts.read()
+                        else -> storage().read()
+                    })
                     assertNull(proof["action_ref"])
                     val denied = assertThrows(AssistantFailure::class.java) {
                         api(handoff.str("foreign")).record(Record.Status, proof.event() + ("lookup_id" to uuid()), action.profile)
@@ -384,7 +396,11 @@ class PairedAssistantTest {
                         RecordAction.Accept -> "accepted"
                         RecordAction.Reject -> "rejected"
                         RecordAction.Reopen -> "draft"
-                        else -> if (action.draft) "draft" else "active"
+                        else -> when {
+                            action.posting || action.opening || action.movement -> "posted"
+                            action.draft -> "draft"
+                            else -> "active"
+                        }
                     }
                     assertEquals(lifecycle, next.state.lifecycle)
                     evidence += checkNotNull(next.state.card)
@@ -464,7 +480,7 @@ class PairedAssistantTest {
                         if (action.quoteStatus) assertEquals("status_only_no_contact", flow.state.card!!.obj("terms").str("effect"))
                         val verified = recover(flow, action)
                         val result = checkNotNull(verified.state.card)
-                        verified.finish()
+                        if (!postings || action != RecordAction.PurchaseDraft) verified.finish()
                         return result.obj("record")
                     }
                     for ((create, rename) in listOf(RecordAction.CreateUnit to RecordAction.RenameUnit,
@@ -495,6 +511,55 @@ class PairedAssistantTest {
                     assertSame(StrictJsonNull, target["number"])
                     assertEquals(32, approvals)
                     File(dir, "extensions-result.json").writeText(CanonicalJsonSerializer.serialize(evidence.drop(7)))
+                    if (postings) {
+                        require(handoff.str("posting") == "7316f2e5d51b496cefad60ff1bd145b6bca7dd77f1c542ceff2f3c4001d65fa8")
+                        check(File(dir, "posting.request").createNewFile())
+                        val deadlinePosting = System.nanoTime() + 150_000_000_000L
+                        while (!File(dir, "posting.ready").exists()) {
+                            check(System.nanoTime() < deadlinePosting)
+                            Thread.sleep(100)
+                        }
+                        val start = evidence.size
+                        fun post(flow: RecordSession, action: RecordAction, total: String) {
+                            val receipt = checkNotNull(flow.state.card)
+                            flow.checkPosting(receipt)
+                            assertEquals(action, flow.state.authorizedPost)
+                            flow.reviewPosting(receipt, action == RecordAction.ReceivePurchase)
+                            val terms = checkNotNull(flow.state.card).obj("terms")
+                            assertEquals(total, terms.str("amount_due"))
+                            assertEquals("0.00", terms.str("paid"))
+                            val posted = recover(flow, action)
+                            val official = checkNotNull(posted.state.card).obj("record")
+                            assertEquals(receipt.obj("record")["id"], official["id"])
+                            assertTrue(official.str("number").isNotBlank())
+                            posted.finish()
+                        }
+                        val order = session()
+                        assertTrue(order.restore())
+                        order.lookup()
+                        order.openDraft(checkNotNull(order.state.card))
+                        order.prepare(RecordAction.EditPurchase, purchase("4"))
+                        val edited = recover(order, RecordAction.EditPurchase)
+                        assertEquals(target, edited.state.card!!.obj("record"))
+                        post(edited, RecordAction.ReceivePurchase, "4.08")
+                        val sale = session()
+                        sale.discover()
+                        sale.prepare(RecordAction.Sale, syntheticForm(RecordAction.Sale, true))
+                        post(recover(sale, RecordAction.Sale), RecordAction.CreditSale, "50.00")
+                        val source = handoff.str("warehouse_code")
+                        val stock = mapOf("product" to "ST-302", "unit_code" to "test-notebook", "quantity" to "2",
+                            "lot_number" to null, "reason" to "Shelf count")
+                        submit(RecordAction.Transfer, recordJson(stock + mapOf("source" to source, "destination" to "WH-SECOND")))
+                        submit(RecordAction.Increase, recordJson(stock + mapOf("warehouse" to source,
+                            "expiry_date" to null, "unit_cost_base" to null)))
+                        for ((action, party) in listOf(RecordAction.CustomerOpening to saved[0], RecordAction.VendorOpening to saved[1])) {
+                            submit(action, recordJson(mapOf("party_code" to party.obj("record").str("number"),
+                                "opening_date" to handoff.str("shop_date"), "due_date" to null,
+                                "amount" to "14.10", "original_reference" to "00012")))
+                        }
+                        assertEquals(40, approvals)
+                        File(dir, "posting-result.json").writeText(CanonicalJsonSerializer.serialize(evidence.drop(start)))
+                    }
                 }
             }
         }

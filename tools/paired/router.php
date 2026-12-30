@@ -49,7 +49,8 @@ if ($grn) {
 // Represent TLS termination only in this nonce-guarded, disposable loopback fixture.
 if (getenv("PAIRED_ASSISTANT") === "synthetic-only" && str_starts_with($path, "/api/mobile/assistant/") && $_SERVER["REMOTE_ADDR"] === "127.0.0.1") {
     $_SERVER["HTTPS"] = "on";
-    foreach (['updates', 'records', 'catalog', 'drafts', 'directories', 'quotes', 'purchases'] as $profile) {
+    foreach (['updates', 'records', 'catalog', 'drafts', 'directories', 'quotes', 'purchases',
+        'amendments', 'inventory', 'corrections', 'openings', 'posting', 'receiving'] as $profile) {
         if (getenv('PAIRED_ASSISTANT_'.strtoupper($profile)) !== false && str_contains($path, '/'.$profile.'/')) {
             $extension = $profile;
             break;
@@ -90,6 +91,19 @@ if (getenv("PAIRED_ASSISTANT") === "synthetic-only" && str_starts_with($path, "/
                 $recordTables = array_diff($recordTables, ['purchases', 'purchase_lines']);
             }
             $businessTables = [...$businessTables, 'units', 'warehouses', 'purchases', 'purchase_lines'];
+        }
+        if (in_array($extension, ['amendments', 'inventory', 'corrections', 'openings', 'posting', 'receiving'], true)) {
+            $recordTables = [...$recordTables, 'opening_trade_items', 'assistant_message_outbox'];
+            if (str_ends_with($path, '/confirm')) {
+                $allowed = match ($extension) {
+                    'amendments' => ['purchases', 'purchase_lines'],
+                    'inventory' => ['stock_movements', 'inventory_balances', 'inventory_operations'],
+                    'openings' => ['opening_trade_items', 'posting_batches', 'posting_lines'],
+                    default => ['stock_movements', 'inventory_balances', 'inventory_operations', 'inventory_cost_states',
+                        'posting_batches', 'posting_lines', ...($extension === 'receiving' ? ['purchases', 'purchase_lines'] : [])],
+                };
+                $recordTables = array_diff($recordTables, $allowed);
+            }
         }
         $recordCounts = static fn () => array_map(
             static fn ($table) => Illuminate\Support\Facades\DB::table($table)->count(),
