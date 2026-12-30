@@ -54,9 +54,14 @@ class AssistantRecordsTest {
                     val saved = checkNotNull(evidence)
                     assertEquals(saved.event(), body.event())
                     assertEquals(saved.parent(), body.parent())
+                    val review = example("revise", index)
+                    val invoiceFields = if (review.str("action") == "sale.draft") {
+                        assertEquals(CanonicalJsonSerializer.computeDigest(review.obj("terms")).value, saved.str("invoice_digest"))
+                        setOf("invoice_digest")
+                    } else emptySet()
                     assertEquals(setOf("operation_ref", "review_ref", "revision", "protocol_version", "record_version",
                         "request_key", "client_event_id", "payload_digest", "review_digest", "action",
-                        "expires_at", "dispatched", "company_id"), saved.properties.keys)
+                        "expires_at", "dispatched", "company_id") + invoiceFields, saved.properties.keys)
                     throw IOException("Dropped response")
                 }
                 "status" -> {
