@@ -18,6 +18,7 @@ internal class AssistantSession(
     private val documentsEnabled: Boolean = false,
     private val workflowsEnabled: Boolean = false,
     private val recordsEnabled: Boolean = false,
+    private val updatesEnabled: Boolean = false,
     recordStore: Recovery? = null,
     recordPricePermission: Boolean = false,
     private val elapsed: () -> Long = { SystemClock.elapsedRealtime() }
@@ -94,11 +95,13 @@ internal class AssistantSession(
             reply = null
             emptyList()
         }
-        if (!paused && canDiscoverWork && recordsEnabled) {
+        for (update in listOf(false, true)) {
+            if (paused || !canDiscoverWork || !recordsEnabled || (update && !updatesEnabled)) break
             try {
-                records.discover()
+                records.discover(update)
             } catch (e: AssistantFailure) {
                 if (e.code == "STOPPED") {
+                    records.clear()
                     paused = true
                     reply = null
                 } else if (!e.scopedDenial && e.code !in setOf("UNAVAILABLE", "RATE_LIMITED")) throw e

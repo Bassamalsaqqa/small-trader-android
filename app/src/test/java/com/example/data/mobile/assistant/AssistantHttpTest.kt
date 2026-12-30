@@ -32,6 +32,40 @@ class AssistantHttpTest {
         .setHeader("X-Assistant-Time", "2026-12-29T08:00:01Z")
         .setBody(CanonicalJsonSerializer.serialize(body))
 
+    @Test fun updateRoutesRequireIndependentGrantsAndVersion() {
+        val examples = updateExamples()
+        for (route in Update.entries) {
+            val row = examples.rows(route.path).first()
+            val input = row.obj("request")
+            server.enqueue(response(row.obj("response")))
+            assertEquals(row.obj("response"), client.record(Record.valueOf(route.name), input.properties, true).card)
+            val request = checkNotNull(server.takeRequest(2, TimeUnit.SECONDS))
+            assertEquals("POST", request.method)
+            assertEquals(prefix + "updates/" + route.path, request.path)
+            assertEquals("Bearer $bearer", request.getHeader("Authorization"))
+            assertNull(request.getHeader("Cookie"))
+            assertEquals(input, StrictJsonParser.parseObject(request.body.readUtf8()))
+        }
+        val empty = object : Recovery {
+            override fun read(): Json? = null
+            override fun replace(expected: Json?, next: Json?) = error("Discovery must not save")
+        }
+        for (available in listOf(false, true)) {
+            server.enqueue(response(StrictJsonParser.parseObject(contractFile("v1/examples/sale.json")).obj("enabled")))
+            server.enqueue(response(workExample("capabilities")))
+            server.enqueue(response(recordExamples().rows("capabilities").first().obj("response")))
+            val grants = examples.rows("capabilities").first().obj("response")
+            server.enqueue(if (!available) MockResponse().setResponseCode(404)
+                else response(Json(grants.properties + ("actions" to StrictJsonParser.parse("""["customer.edit"]""")))))
+            val session = AssistantSession(client, empty, "ILS", true, workflowsEnabled = true, recordsEnabled = true,
+                updatesEnabled = true, recordStore = empty)
+            session.open()
+            assertTrue(RecordAction.Customer in session.recordState.actions)
+            assertEquals(if (available) listOf(RecordAction.EditCustomer) else emptyList<RecordAction>(),
+                session.recordState.actions.filter { it.update })
+        }
+    }
+
     @Test fun recordsUseOnlyScopedAuthenticatedPostsAndPreserveExplicitNulls() {
         val examples = recordExamples()
         for (endpoint in Record.entries) {

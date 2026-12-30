@@ -29,10 +29,10 @@ internal fun array(item: Rule, size: IntRange, unique: Boolean): Rule = {
     it is StrictJsonArray && it.size in size && it.elements.all(item) &&
         (!unique || it.elements.distinct().size == it.size)
 }
-internal fun fields(vararg definitions: Pair<String, Rule>, optional: Set<String> = emptySet()): Rule {
+internal fun fields(vararg definitions: Pair<String, Rule>, optional: Set<String> = emptySet(), minimum: Int = 0): Rule {
     val rules = definitions.toMap()
     val required = rules.keys - optional
-    return { obj -> obj is Json && obj.properties.keys.containsAll(required) &&
+    return { obj -> obj is Json && obj.properties.size >= minimum && obj.properties.keys.containsAll(required) &&
         obj.properties.all { (name, value) -> rules[name]?.invoke(value) == true } }
 }
 

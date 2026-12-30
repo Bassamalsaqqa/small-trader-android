@@ -13,6 +13,9 @@ import com.example.model.AppLanguage
 import com.example.ui.components.TraderField
 
 internal fun RecordAction.recordTitle(lang: AppLanguage) = when (this) {
+    RecordAction.Convert -> lang.tr("تحويل عرض مقبول إلى مسودة بيع", "Convert accepted quotation to sale draft")
+    RecordAction.EditCustomer -> lang.tr("تعديل زبون", "Edit customer")
+    RecordAction.EditVendor -> lang.tr("تعديل مورد", "Edit supplier")
     RecordAction.Customer -> lang.tr("زبون جديد", "New customer")
     RecordAction.Vendor -> lang.tr("مورد جديد", "New supplier")
     RecordAction.Product -> lang.tr("صنف جديد", "New product")
@@ -43,6 +46,10 @@ private class Entry(source: Json?) {
 @Composable
 internal fun RecordEditor(lang: AppLanguage, action: RecordAction, parent: Json?, enabled: Boolean,
                           manualPrice: Boolean, run: RunTask, back: () -> Unit) = with(lang) {
+    if (action.update) {
+        UpdateEditor(lang, action, parent, enabled, run, back)
+        return@with
+    }
     val terms = parent?.obj("terms")
     val form = if (action.draft) terms?.obj("form") else terms
     val entry = remember(action, parent) { Entry(form) }
@@ -130,6 +137,49 @@ internal fun RecordEditor(lang: AppLanguage, action: RecordAction, parent: Json?
     val valid = input != null && (action != RecordAction.Product || fields["sku"] != null) && (action.draft || fields["name_ar"] != null || fields["name_en"] != null) &&
         Record.Prepare.request(recordJson(mapOf("record_version" to 1, "protocol_version" to 1,
             "request_key" to remember { uuid() }, "action" to action.key, "form" to input)))
+    Button({ run { records.prepare(action, checkNotNull(input), parent) } }, enabled = enabled && valid,
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text(tr("تحضير للمراجعة", "Prepare for review")) }
+    TextButton(back, enabled = enabled) { Text(tr("رجوع", "Back")) }
+}
+
+@Composable
+private fun UpdateEditor(lang: AppLanguage, action: RecordAction, parent: Json?, enabled: Boolean,
+                         run: RunTask, back: () -> Unit) = with(lang) {
+    val conversion = action == RecordAction.Convert
+    val form = parent?.obj("terms")?.obj("form")
+    val selector = if (conversion) "quotation_number" else "party"
+    val target = remember(parent, action) { Entry(null) }
+    val entry = remember(parent, action) { Entry(if (conversion) form else form?.obj("changes")) }
+    Text(action.recordTitle(lang), style = MaterialTheme.typography.titleLarge)
+    if (form == null) target.field(selector, if (conversion) tr("رقم عرض السعر", "Quotation number")
+        else tr("الاسم أو الرمز بالضبط", "Exact name or code"), enabled)
+    else Text(form.str(selector))
+    val selected = form?.str(selector) ?: target.value(selector)
+    val proposal = if (conversion) {
+        entry.field("warehouse", tr("المخزن (اختياري)", "Warehouse (optional)"), enabled)
+        Text(tr("اتركه فارغاً للمخزن الافتراضي. ستبقى أسعار العرض.", "Leave blank for the default warehouse. Quoted prices stay unchanged."))
+        mapOf(selector to selected, "warehouse" to entry.value("warehouse"))
+    } else {
+        Text(tr("أدخل التغييرات فقط. تبقى القيم الأخرى كما هي.", "Enter only changes. Blank fields keep their original values."))
+        entry.field("name_ar", tr("الاسم بالعربية", "Arabic name"), enabled)
+        entry.field("name_en", tr("الاسم بالإنجليزية", "English name"), enabled)
+        entry.field("phone", tr("الهاتف", "Phone"), enabled)
+        var locale by remember(parent, action) { mutableStateOf(entry.value("preferred_locale")) }
+        Text(tr("اللغة المفضلة", "Preferred language"))
+        for ((value, label) in listOf(null to tr("دون تغيير", "Keep current"), "ar" to "العربية", "en" to "English")) {
+            FilterChip(selected = locale == value, onClick = { locale = value }, enabled = enabled,
+                label = { Text(label) }, modifier = Modifier.heightIn(min = 48.dp))
+        }
+        val changes = buildMap {
+            for (key in listOf("name_ar", "name_en", "phone")) entry.value(key)?.let { put(key, it) }
+            locale?.let { put("preferred_locale", it) }
+        }
+        mapOf(selector to selected, "changes" to changes)
+    }
+    val input = runCatching { recordJson(proposal) }.getOrNull()
+    val key = remember { uuid() }
+    val valid = input != null && Update.Prepare.request(recordJson(mapOf("protocol_version" to 1,
+        "update_version" to 1, "request_key" to key, "action" to action.key, "form" to input)))
     Button({ run { records.prepare(action, checkNotNull(input), parent) } }, enabled = enabled && valid,
         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text(tr("تحضير للمراجعة", "Prepare for review")) }
     TextButton(back, enabled = enabled) { Text(tr("رجوع", "Back")) }

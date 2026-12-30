@@ -1,0 +1,134 @@
+package com.example.data.mobile.assistant
+
+import com.example.data.mobile.contract.*
+import com.example.data.mobile.readclient.*
+import org.junit.Assert.*
+import org.junit.Test
+import java.io.IOException
+
+internal fun updateExamples() = StrictJsonParser.parseObject(contractFile("updates/v1/examples.json"))
+
+class AssistantUpdatesTest {
+    private val examples = updateExamples()
+    private fun example(path: String, i: Int) = examples.rows(path)[i].obj("response")
+
+    @Test fun allExchangesRequireOnlyUpdateVersionAndRejectEmptyChanges() {
+        for (route in Update.entries) for (row in examples.rows(route.path)) {
+            val input = row.obj("request")
+            val output = row.obj("response")
+            assertTrue(route.request(input))
+            assertTrue(route.response(output))
+            assertFalse(route.request(Json(input.properties + ("record_version" to input.require("update_version")))))
+            assertFalse(route.response(Json(output.properties - "update_version")))
+            assertFalse(Record.valueOf(route.name).request(input))
+            if (input["form"] != null && input.obj("form")["changes"] != null) {
+                val form = Json(input.obj("form").properties + ("changes" to Json(emptyMap())))
+                assertFalse(route.request(Json(input.properties + ("form" to form))))
+            }
+        }
+    }
+
+    @Test fun exactRevisionsAndTargetsForBothLanguages() {
+        for ((i, row) in examples.rows("confirm").withIndex()) {
+            val first = example("prepare", i)
+            val next = example("revise", i)
+            val action = RecordAction.from(next.str("action"))
+            first.verifyRecord(action, examples.rows("prepare")[i].obj("request").obj("form"))
+            next.verifyRecord(action, examples.rows("revise")[i].obj("request").obj("form"))
+            next.verifyRecordIdentities(first, action)
+            val input = row.obj("request")
+            assertEquals(input, recordJson(recordCommand(next, input.str("request_key"), input.str("client_event_id"))))
+            val result = row.obj("response")
+            val terms = next.obj("terms")
+            val digest = terms.targetDigest(action)
+            result.verifyTarget(action, digest)
+            val sameSource = if (action == RecordAction.Convert) terms.obj("source") else next.obj("company")
+            val record = Json(result.obj("record").properties + ("id" to sameSource.require("id")))
+            assertThrows(IllegalArgumentException::class.java) {
+                Json(result.properties + ("record" to record)).verifyTarget(action, digest)
+            }
+            val wrong = Json(terms.properties + ("currency" to StrictJsonString("USD")))
+            assertThrows(IllegalArgumentException::class.java) {
+                Json(next.properties + ("terms" to wrong)).verifyRecordIdentities(first, action)
+            }
+        }
+    }
+
+    @Test fun lostEditAndSaveRecoverOnlyThroughOriginalUpdateRoute() {
+        for (i in examples.rows("prepare").indices) {
+            val caps = example("capabilities", 0)
+            val company = caps.obj("company").str("id")
+            val action = RecordAction.from(example("prepare", i).str("action"))
+            var evidence: Json? = null
+            val store = object : Recovery {
+                override fun read() = evidence
+                override fun replace(expected: Json?, next: Json?) {
+                    assertEquals(expected, evidence)
+                    evidence = next
+                }
+            }
+            val calls = mutableListOf<String>()
+            var revision: Json? = null
+            val transport = object : ReadClientTransport {
+                override fun execute(request: TransportRequest): TransportResponse {
+                    EndpointSecurity.validateMethodAndPath(request.method, request.path)
+                    val path = request.path.removePrefix("/api/mobile/assistant/v1/companies/$company/updates/")
+                    calls += path
+                    val input = StrictJsonParser.parseObject(checkNotNull(request.body))
+                    val response = when (path) {
+                        "capabilities" -> caps
+                        "prepare" -> example(path, i)
+                        "revise" -> {
+                            if (revision == null) {
+                                revision = input
+                                throw IOException()
+                            }
+                            assertEquals(revision, input)
+                            example(path, i)
+                        }
+                        "confirm" -> {
+                            val saved = checkNotNull(evidence)
+                            assertEquals(input.event(), saved.event())
+                            assertEquals(example("revise", i).obj("terms").targetDigest(action), saved.str("target_digest"))
+                            assertNull(saved["action_ref"])
+                            assertNull(saved["record_version"])
+                            assertNull(saved["form"])
+                            assertNull(saved["terms"])
+                            throw IOException()
+                        }
+                        "status" -> {
+                            assertEquals(checkNotNull(evidence).event(), input.event())
+                            val result = example("confirm", i)
+                            Json(result.properties + input.properties.filterKeys { it in result.properties })
+                        }
+                        else -> error("Unexpected route")
+                    }
+                    val time = if (path == "status") "09:03:00" else "09:01:00"
+                    val now = "2026-12-29T" + time + "Z"
+                    return TransportResponse(200, mapOf("Content-Type" to "application/json", "Cache-Control" to "no-store",
+                        "X-Assistant-Started-At" to now, "X-Assistant-Time" to now, "X-Assistant-Shop-Date" to "2026-12-29",
+                        "X-Assistant-Record-Status" to "accepted"), CanonicalJsonSerializer.serialize(response))
+                }
+            }
+            val api = AssistantClient(transport, "https://example.invalid", company, caps.obj("actor").str("id"), { "synthetic" }, {})
+            val session = RecordSession(api, store) { 0L }
+            session.discover(true)
+            session.prepare(action, examples.rows("prepare")[i].obj("request").obj("form"))
+            val parent = checkNotNull(session.state.card)
+            assertThrows(IOException::class.java) {
+                session.prepare(action, examples.rows("revise")[i].obj("request").obj("form"), parent)
+            }
+            session.recoverRevision()
+            assertThrows(IllegalStateException::class.java) { session.save(parent) }
+            assertThrows(IOException::class.java) { session.save(checkNotNull(session.state.card)) }
+            val restored = RecordSession(api, store) { 0L }
+            assertTrue(restored.restore())
+            restored.lookup()
+            assertEquals(example("confirm", i).obj("record"), restored.state.card!!.obj("record"))
+            assertNull(restored.state.lifecycle)
+            restored.finish()
+            assertNull(evidence)
+            assertEquals(listOf("capabilities", "prepare", "revise", "revise", "confirm", "status"), calls)
+        }
+    }
+}

@@ -51,6 +51,7 @@ android {
     buildConfigField("boolean", "ASSISTANT_PROFILES", (project.findProperty("smalltrader.assistantProfiles")?.toString()?.toBooleanStrictOrNull() ?: false).toString())
     buildConfigField("boolean", "ASSISTANT_WORKFLOWS", (project.findProperty("smalltrader.assistantWorkflows")?.toString()?.toBooleanStrictOrNull() ?: false).toString())
     buildConfigField("boolean", "ASSISTANT_RECORDS", (project.findProperty("smalltrader.assistantRecords")?.toString()?.toBooleanStrictOrNull() ?: false).toString())
+    buildConfigField("boolean", "ASSISTANT_UPDATES", (project.findProperty("smalltrader.assistantUpdates")?.toString()?.toBooleanStrictOrNull() ?: false).toString())
     buildConfigField("boolean", "ASSISTANT_MEDIA", (project.findProperty("smalltrader.assistantMedia")?.toString()?.toBooleanStrictOrNull() ?: false).toString())
     // No admitted document review profile in protocol v1.
     buildConfigField("boolean", "ASSISTANT_DOCUMENTS", "false")

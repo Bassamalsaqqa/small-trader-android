@@ -25,9 +25,11 @@ def rule(s):
     if s["type"] == "object":
         assert s["additionalProperties"] is False
         fields = [f'        "{k}" to {rule(v)}' for k, v in s["properties"].items()]
-        optional = sorted(set(s["properties"]) - set(s["required"]))
+        optional = sorted(set(s["properties"]) - set(s.get("required", [])))
         if optional:
             fields.append("        optional = setOf(" + ", ".join(map(literal, optional)) + ")")
+        if "minProperties" in s:
+            fields.append(f'        minimum = {s["minProperties"]}')
         return "fields(\n" + ",\n".join(fields) + "\n    )"
     if s["type"] == "array":
         return f'array({rule(s["items"])}, {s.get("minItems", 0)}..{s["maxItems"]}, {literal(s.get("uniqueItems", False))})'
@@ -96,3 +98,4 @@ internal enum class {name}(val path: String, val mutation: Boolean, val request:
 extension("Profile")
 extension("Workflow")
 extension("Record")
+extension("Update")

@@ -234,7 +234,7 @@ class PairedAssistantTest {
             fun records(enabled: Boolean) = AssistantSession(api(company),
                 AssistantRecovery(directory, origin, device.value, actor, company, keys), "ILS", true,
                 enabled = enabled, workflowsEnabled = enabled, recordsEnabled = enabled, recordStore = storage())
-            for ((i, action) in RecordAction.entries.withIndex()) {
+            for ((i, action) in RecordAction.entries.filterNot { it.update }.withIndex()) {
                 val worker = records(true)
                 worker.open()
                 assertTrue(action in worker.recordState.actions)
@@ -282,6 +282,7 @@ class PairedAssistantTest {
 
     private fun syntheticForm(action: RecordAction, revised: Boolean): Json {
         val form = when (action) {
+            RecordAction.Convert, RecordAction.EditCustomer, RecordAction.EditVendor -> error("Not a creation")
             RecordAction.Customer, RecordAction.Vendor -> {
                 val vendor = action == RecordAction.Vendor
                 mapOf("name_ar" to if (vendor) "ورّاق" else null, "name_en" to if (vendor) null else "Rose Books",

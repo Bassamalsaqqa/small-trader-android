@@ -23,6 +23,38 @@ import org.robolectric.annotation.Config
 class AssistantComposeTest {
     @get:TestRule val compose = createComposeRule()
 
+    @Test fun conversionShowsQuotedEconomicsAndSeparateApproval() {
+        val review = updateExamples().rows("prepare").first().obj("response")
+        val state = RecordState(listOf(RecordAction.Convert), RecordAction.Convert, review)
+        compose.setContent {
+            SmallTraderTheme(darkTheme = false, isRtl = false) {
+                AssistantScreen(AppLanguage.EN, "Shop", "Owner", Workspace(records = state),
+                    { error("Editing cannot approve") }, close = {})
+            }
+        }
+        compose.onNodeWithText("QT-2026-005", substring = true).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("9.74 ILS", substring = true).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Approve conversion to draft").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Edit").performScrollTo().performClick()
+        compose.onNodeWithText("Approve conversion to draft").assertDoesNotExist()
+        compose.onNodeWithText("Warehouse (optional)").assertExists()
+        compose.onNodeWithText("Quotation number").assertDoesNotExist()
+    }
+
+    @Test fun arabicPartyChangeShowsBothValuesAndRequiresApproval() {
+        val review = updateExamples().rows("prepare")[4].obj("response")
+        val state = RecordState(listOf(RecordAction.EditCustomer), RecordAction.EditCustomer, review)
+        compose.setContent {
+            SmallTraderTheme(darkTheme = false, isRtl = true) {
+                AssistantScreen(AppLanguage.AR, "دكان", "ندى", Workspace(records = state),
+                    { error("Viewing cannot approve") }, close = {})
+            }
+        }
+        compose.onNodeWithText("00100", substring = true).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("00501", substring = true).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("اعتماد الحفظ").performScrollTo().assertIsDisplayed()
+    }
+
     @Test fun productRequiresSkuAndPriceOverrideFieldUsesOnlyExplicitGrant() {
         val actions = listOf(RecordAction.Product, RecordAction.Sale)
         val state = androidx.compose.runtime.mutableStateOf(RecordState(actions))

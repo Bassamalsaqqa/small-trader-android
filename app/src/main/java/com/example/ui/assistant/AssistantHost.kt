@@ -68,7 +68,7 @@ internal fun AssistantHost(model: StaffWorkspaceViewModel, merchant: Boolean, co
                 enabled = BuildConfig.ASSISTANT_V2, mediaQualified = BuildConfig.ASSISTANT_MEDIA,
                 profilesEnabled = BuildConfig.ASSISTANT_PROFILES, documentsEnabled = BuildConfig.ASSISTANT_DOCUMENTS,
                 workflowsEnabled = BuildConfig.ASSISTANT_WORKFLOWS,
-                recordsEnabled = BuildConfig.ASSISTANT_RECORDS,
+                recordsEnabled = BuildConfig.ASSISTANT_RECORDS, updatesEnabled = BuildConfig.ASSISTANT_UPDATES,
                 recordPricePermission = "sales.invoice.change_price" in ready.bootstrap.staff.permissions,
                 recordStore = AssistantRecovery(directory, transport.validatedOrigin, session.deviceUuid.value,
                     session.actorUlid.value, company.value, records = true))

@@ -6,9 +6,13 @@ import java.math.RoundingMode.HALF_UP
 
 internal enum class RecordAction(val key: String) {
     Customer("customer.create"), Vendor("vendor.create"), Product("product.create"),
-    Quote("quotation.draft"), Sale("sale.draft");
+    Quote("quotation.draft"), Sale("sale.draft"),
+    Convert("quotation.convert"), EditCustomer("customer.edit"), EditVendor("vendor.edit");
 
-    val draft get() = this == Quote || this == Sale
+    val update get() = this == Convert || this == EditCustomer || this == EditVendor
+    val version get() = if (update) "update_version" else "record_version"
+
+    val draft get() = this == Quote || this == Sale || this == Convert
     companion object {
         fun from(key: String) = entries.single { it.key == key }
     }
@@ -22,6 +26,7 @@ internal fun Json.verifyRecord(action: RecordAction, input: Json) {
     val terms = obj("terms")
     val commitment = Json(properties.filterKeys { it == "action" || it == "terms" })
     require(CanonicalJsonSerializer.computeDigest(commitment).value == str("review_digest"))
+    if (action.update) return terms.verifyUpdate(action, input)
     require(terms.str("currency") == "ILS")
     if (!action.draft) {
         require(listOf("name_ar", "name_en").any { !input.optional(it).isNullOrBlank() })
@@ -42,17 +47,27 @@ internal fun Json.verifyRecord(action: RecordAction, input: Json) {
     val lines = terms.rows("lines")
     val requested = input.rows("lines")
     require(lines.size == requested.size)
+    terms.verifyTotals(requested)
+}
+
+private fun Json.verifyTotals(requested: List<Json>? = null) {
+    val terms = this
     var subtotal = BigDecimal.ZERO
     var taxes = BigDecimal.ZERO
     var total = BigDecimal.ZERO
-    for ((line, source) in lines.zip(requested)) {
-        require(line.dec("quantity").compareTo(source.dec("quantity")) == 0)
-        val manual = source.optional("unit_price")
-        require(line.str("basis") == if (manual == null) "catalogue" else "manual")
-        if (manual != null) require(line.str("unit_price") == manual)
+    for ((index, line) in rows("lines").withIndex()) {
+        require(line.dec("quantity").signum() > 0)
+        if (requested == null) require(line.str("basis") == "quotation")
+        else {
+            val source = requested[index]
+            require((line["tax"] as? Json)?.optional("code") == source.optional("tax_code"))
+            require(line.dec("quantity").compareTo(source.dec("quantity")) == 0)
+            val manual = source.optional("unit_price")
+            require(line.str("basis") == if (manual == null) "catalogue" else "manual")
+            if (manual != null) require(line.str("unit_price") == manual)
+        }
         val base = (line.dec("quantity") * line.dec("unit_price")).setScale(2, HALF_UP)
         val tax = line["tax"] as? Json
-        require(tax?.optional("code") == source.optional("tax_code"))
         val rate = tax?.dec("rate")?.movePointLeft(2) ?: BigDecimal.ZERO
         val inclusive = tax?.str("calculation") == "inclusive"
         val charge = if (inclusive) base - base.divide(BigDecimal.ONE + rate, 2, HALF_UP)
@@ -68,6 +83,18 @@ internal fun Json.verifyRecord(action: RecordAction, input: Json) {
 
 /** Bind exact selectors across revisions, including moved and repeated lines. */
 internal fun Json.verifyRecordIdentities(previous: Json?, action: RecordAction) {
+    if (action.update) {
+        if (previous == null) return
+        val old = previous.obj("terms")
+        val next = obj("terms")
+        val changing = if (action == RecordAction.Convert) setOf("form", "warehouse", "issue_date", "due_date")
+            else setOf("form", "after")
+        require(old.properties - changing == next.properties - changing)
+        val selector = if (action == RecordAction.Convert) "quotation_number" else "party"
+        require(old.obj("form")[selector] == next.obj("form")[selector])
+        if (action == RecordAction.Convert && old["form"] == next["form"]) require(old["warehouse"] == next["warehouse"])
+        return
+    }
     val bindings = mutableMapOf<Pair<String, String?>, String>()
     fun bind(kind: String, query: String?, resolved: Json) {
         val id = resolved.str("id")
@@ -87,4 +114,37 @@ internal fun Json.verifyRecordIdentities(previous: Json?, action: RecordAction) 
             else bind("unit", code, line.obj("unit"))
         }
     }
+}
+
+private fun Json.verifyUpdate(action: RecordAction, input: Json) {
+    require(obj("form") == input)
+    if (action == RecordAction.Convert) {
+        require(str("currency") == "ILS")
+        fun midnight(day: String) = instant(day + "T00:00:00Z")
+        val today = midnight(str("issue_date"))
+        val source = obj("source")
+        require(midnight(source.str("issue_date")) <= today)
+        source.optional("expiry_date")?.let { require(midnight(it) >= today) }
+        require(midnight(str("due_date")) == today + 30L * 86400000)
+        verifyTotals()
+    } else {
+        val before = obj("before")
+        val after = obj("after")
+        require(before != after && before.properties + input.obj("changes").properties == after.properties)
+        require(obj("party").str("label") == (before.optional("name_ar") ?: before.str("name_en")))
+    }
+}
+
+// Only the digest travels to encrypted storage. The source and result ids must differ on conversion.
+internal fun Json.targetDigest(action: RecordAction): String {
+    val target = if (action == RecordAction.Convert) obj("source").pick("id")
+        else mapOf("id" to obj("party").str("id"), "number" to optional("code"))
+    return CanonicalJsonSerializer.computeDigest(target).value
+}
+
+internal fun Json.verifyTarget(action: RecordAction, digest: String) {
+    val record = obj("record")
+    if (action == RecordAction.Convert) {
+        require(record.optional("number") == null && CanonicalJsonSerializer.computeDigest(record.pick("id")).value != digest)
+    } else require(CanonicalJsonSerializer.computeDigest(record).value == digest)
 }
