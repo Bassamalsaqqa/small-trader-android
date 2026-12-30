@@ -49,7 +49,9 @@ if ($grn) {
 // Represent TLS termination only in this nonce-guarded, disposable loopback fixture.
 if (getenv("PAIRED_ASSISTANT") === "synthetic-only" && str_starts_with($path, "/api/mobile/assistant/") && $_SERVER["REMOTE_ADDR"] === "127.0.0.1") {
     $_SERVER["HTTPS"] = "on";
-    if (getenv('PAIRED_ASSISTANT_RECORDS') !== false && str_contains($path, '/records/')) {
+    $updating = getenv('PAIRED_ASSISTANT_UPDATES') !== false && str_contains($path, '/updates/');
+    if ($updating || (getenv('PAIRED_ASSISTANT_RECORDS') !== false && str_contains($path, '/records/'))) {
+        $gate = $updating ? 'assistant_platform.updates_enabled' : 'assistant_platform.records_enabled';
         $recordTables = [...$financial, 'stock_movements', 'inventory_balances', 'inventory_cost_states',
             'money_accounts', 'money_transfers', 'expenses', 'customer_payments', 'customer_payment_allocations',
             'inventory_lots', 'inventory_lot_balances', 'inventory_operations', 'sales_invoice_lot_allocations',
@@ -61,8 +63,8 @@ if (getenv("PAIRED_ASSISTANT") === "synthetic-only" && str_starts_with($path, "/
         );
         $countsBefore = $recordCounts();
         $recordBefore = $fingerprint($recordTables);
-        if (str_ends_with($path, '/records/status')) {
-            config(['assistant_platform.records_enabled' => false]);
+        if (str_ends_with($path, '/status')) {
+            config([$gate => false]);
         }
     }
     if (getenv('PAIRED_ASSISTANT_PROFILES') !== false) {
@@ -72,10 +74,10 @@ if (getenv("PAIRED_ASSISTANT") === "synthetic-only" && str_starts_with($path, "/
 }
 $app->handleRequest(Illuminate\Http\Request::capture());
 if (isset($recordBefore)) {
-    file_put_contents(getenv('PAIRED_PRIVATE_DIR').'/record-effects',
+    file_put_contents(getenv('PAIRED_PRIVATE_DIR').($updating ? '/update-effects' : '/record-effects'),
         json_encode([
             'request' => $_SERVER['REQUEST_METHOD'].' '.basename($path).' '.http_response_code(),
-            'enabled' => config('assistant_platform.records_enabled'),
+            'enabled' => config($gate),
             'unchanged' => hash_equals($recordBefore, $fingerprint($recordTables)),
             'added' => array_map(static fn ($after, $before) => $after - $before, $recordCounts(), $countsBefore),
         ], JSON_THROW_ON_ERROR).PHP_EOL, FILE_APPEND | LOCK_EX);

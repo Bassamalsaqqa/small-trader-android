@@ -94,3 +94,14 @@ before approval. It loses the first revision response and all five save response
 checks foreign-company denial and recovers the same results with records disabled for status.
 The verifier checks native event identities, persisted values, delivery intents and unchanged
 financial and stock tables on every records request. The verifier checks the request order, HTTP status, records gate, row count changes, saved master fields, draft headers, and exact line amounts. Keep the private handoff and raw evidence local.
+
+### Optional updates checkpoint
+
+With all records prerequisites and the matching Account test fixture, also set
+`PAIRED_ASSISTANT_UPDATES=fcbea43579eb31425353c8f5f1a7f897297d918f6672f1a10c6f5a1fbf9e27c8`.
+The Android test pauses after the records receipts. The guarded PHP worker verifies the original
+rows and reconciliations, then accepts only the synthetic quotation and prepares a second warehouse.
+Android revises the warehouse, converts the quotation to an unnumbered sale draft, and revises
+both synthetic contacts. Each approval response is lost. Recovery checks foreign denial, the original
+result under rollback, and the independent current state of each original record. The final verifier
+checks the links, draft lines and dates, edited parties, exact request sequence and six reconciliations.

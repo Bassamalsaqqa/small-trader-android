@@ -44,18 +44,26 @@ The merchant can review a new customer, supplier or product, or prepare up to tw
 
 The records recovery file uses a distinct authenticated namespace and contains only version, scope and attempt metadata. A lookup requires fresh authorization even when new work is disabled. After verified absence, cancel that exact review before preparing another. A lost revision may be recovered in memory using the original non-posting request. Never automatically retry a save. Older clients cannot read this namespace, so retain the file through rollback and resolve pending saves in a compatible client before re-entry.
 
+## Optional reviewed updates
+
+The [updates contract](../../contracts/assistant/updates/v1/README.md) requires the records prerequisites and the additional default-off `smalltrader.assistantUpdates` switch. Only the actions granted by `updates/capabilities` appear. Party edits compare the original and effective names, phone and language. Blank entries preserve the current value. The same party ID and code must be returned after approval.
+
+Accepted quotation conversion preserves the source and quoted prices. Only the warehouse can change during review. Approval links a new unnumbered sales draft, with payment due 30 calendar days after the draft date. No posting, inventory reservation, payment or delivery occurs. A later invoice status is shown separately.
+
+The encrypted records slot also serializes updates. Its version selects one route family, including after rollback. Update evidence adds a digest of the target without storing contact values, source forms or approval tokens. A missing save response permits only a lookup of the original event. A lost non-posting edit can be recovered in the current session or left without saving.
+
 ## Verification and gaps
 
-Run `python3 -B tools/validate-assistant-contract.py --peer PATH_TO_ACCOUNT_CONTRACT_V1`, `python3 -OB tools/validate-assistant-profiles.py`, `python3 -OB tools/validate-assistant-workflows.py` and `python3 -B tools/assistant-schema.py --check`. The hosted verification includes the generated Kotlin constraint check, unit tests, lint and release shrinking. The separate [paired scenario](../../tools/paired/README.md#optional-assistant-v1-scenario) requires both pinned repositories and an owned disposable slot. A skipped pairing test is no evidence of settlement.
+Run `python3 -B tools/validate-assistant-contract.py --peer PATH_TO_ACCOUNT_CONTRACT_V1`, `python3 -OB tools/validate-assistant-profiles.py`, `python3 -OB tools/validate-assistant-workflows.py`, `python3 -OB tools/validate-assistant-records.py`, `python3 -OB tools/validate-assistant-updates.py` and `python3 -B tools/assistant-schema.py --check`. The hosted verification includes the generated Kotlin constraint check, unit tests, lint and release shrinking. The separate [paired scenario](../../tools/paired/README.md#optional-assistant-v1-scenario) requires both pinned repositories and an owned disposable slot. A skipped pairing test is no evidence of settlement.
 
 The native graphics suite `AssistantVisualTest` exercises 22 states in both languages at 320, 393, 640 landscape, 840 and 1440 dp with font scales from 1 to 2. Set `TRADER_VISUAL_OUTPUT_DIR` to a private output directory to exercise both themes per language and capture PNGs. `AssistantComposeTest` separately exercises edits, prompt replacement, transcript correction and resumption. These tests do not replace screen-reader, IME or device verification.
 
-A PHP-only preflight on Android `49bc522` with Account `8c44ad21` migrated the disposable schema, seeded the three products and prior invoice and dropped the schema. This verified setup only. The original sale, payment, lost-response recovery and reconciliations still require a paired run.
+Android `ab087bc` and Account `49b02283` passed guarded ordinary and Assistant scenarios, including the resumed sale, original receipt, four cash documents, five recovered saves and six reconciliations. This run predates the expanded records verifier and updates scenario.
 
 | Native coverage | Current boundary |
 | --- | --- |
 | Balance, choice, review, edits, cancel, confirmation, status and receipt | Protocol v1 only. Customer and supplier entry uses a named question with returned ID verification. No native server-issued context handle yet. |
 | Media | Audio review and correction require profile qualification. Image capture and single-page evidence stay off pending document workflow qualification. |
-| Other workflow families | Read-only reports have 24 metric keys. Customer receipts, supplier payments, cash expenses and internal transfers passed paired testing at Android 4ff8dd9 and Account bec902f3. That run excludes the new short statements. Stock operations, quotations, returns, purchases, physical receiving, external banking, cheques, payroll, settings, export, sharing and alert delivery remain open. Ordinary workflows retain existing access. |
+| Other workflow families | Read-only reports have 24 metric keys. Customer receipts, supplier payments, cash expenses and internal transfers passed paired testing at Android 4ff8dd9 and Account bec902f3. That run excludes the new short statements. Stock operations, remaining quotation lifecycle actions, returns, purchases, physical receiving, external banking, cheques, payroll, settings, export, sharing and alert delivery remain open. Ordinary workflows retain existing access. |
 | Lifecycle and handoff | Native resume, consent, forget and alerts preferences require paired proof. External messaging binding, outbound channel initiation and notification delivery remain open. |
 | Evidence | Device process death, upgrade with pending outbox, physical keystore, TalkBack, scaled screen matrix, user trials, timing and full paired reconciliation require separate proof. |

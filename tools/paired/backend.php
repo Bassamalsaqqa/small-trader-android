@@ -75,6 +75,10 @@ try {
     if ($recordPin !== false && ($workPin === false || $recordPin !== 'e15f1ae38ced251d53420642149c23e34f63f5f21693b43297f8017bddab4da3')) {
         throw new RuntimeException('Unsupported records contract or missing cash workflows.');
     }
+    $updatePin = getenv('PAIRED_ASSISTANT_UPDATES');
+    if ($updatePin !== false && ($recordPin === false || $updatePin !== 'fcbea43579eb31425353c8f5f1a7f897297d918f6672f1a10c6f5a1fbf9e27c8')) {
+        throw new RuntimeException('Unsupported updates contract or missing records profile.');
+    }
     $profilePin = getenv('PAIRED_ASSISTANT_PROFILES');
     if ($profilePin !== false && (!$assistant || $profilePin !== '601d83ac8e2b6a393644e454748682b1d9fd2528a49f1f0dc4bf01eed29d02e8')) {
         throw new RuntimeException('Unsupported Assistant pairing profile.');
@@ -86,7 +90,7 @@ try {
             throw new RuntimeException('Assistant pairing requires clean sources and explicit protocol pin.');
         }
         (new Process(['python3', '-B', 'tools/validate-assistant-contract.py', '--peer', $root.'/contracts/assistant/v1'], $android))->mustRun();
-        foreach (['profiles' => $profilePin, 'workflows' => $workPin, 'records' => $recordPin] as $extension => $pin) {
+        foreach (['profiles' => $profilePin, 'workflows' => $workPin, 'records' => $recordPin, 'updates' => $updatePin] as $extension => $pin) {
             if ($pin === false) {
                 continue;
             }
@@ -100,6 +104,7 @@ try {
             (new Process(['python3', '-OB', 'tools/validate-assistant-'.$extension.'.py'], $android))->mustRun();
             $env['PAIRED_ASSISTANT_'.strtoupper($extension)] = $pin;
         }
+        $env['ASSISTANT_UPDATES_ENABLED'] = $updatePin === false ? 'false' : 'true';
         $env['ASSISTANT_RECORDS_ENABLED'] = $recordPin === false ? 'false' : 'true';
         $env['ASSISTANT_WORKFLOWS_ENABLED'] = $workPin === false ? 'false' : 'true';
         $env += ['PAIRED_ASSISTANT' => 'synthetic-only', 'PAIRED_ASSISTANT_MANIFEST' => $manifest,
@@ -206,14 +211,31 @@ try {
         unset($gradleEnv['SMALL_TRADER_FINANCIAL_PILOT_HANDOFF']);
         $gradleEnv['PAIRED_ASSISTANT_HANDOFF'] = $dir.'/assistant.json';
         $test = new Process($gradleCommand, $android, $gradleEnv);
-        $test->setTimeout(600)->run();
+        $test->setTimeout(600)->start();
+        $accepted = false;
+        while ($test->isRunning()) {
+            $test->checkTimeout();
+            if ($updatePin !== false && !$accepted && is_file($dir.'/updates.request')) {
+                // Verify all original drafts and master records before mutating the synthetic quotation.
+                $before = new Process([PHP_BINARY, __DIR__.'/assistant.php', 'verify'], $root, $env);
+                $before->setTimeout(120)->mustRun();
+                $writeArtifact('before-updates.json', $before->getOutput());
+                $accepted = true;
+                $writeArtifact('updates.ready', 'accepted');
+            }
+            usleep(100000);
+        }
+        $test->wait();
         $writeArtifact('assistant-gradle.log', $test->getOutput().$test->getErrorOutput());
         $junit = is_file($report) && !is_link($report) ? simplexml_load_file($report) : false;
         if (!$test->isSuccessful() || !$junit || (int) $junit['tests'] !== 1 || (int) $junit['skipped'] !== 0
             || (int) $junit['errors'] !== 0 || (int) $junit['failures'] !== 0 || !copy($report, $dir.'/assistant-junit.xml')) {
             throw new RuntimeException('Missing fresh passing Assistant scenario.');
         }
-        $verify = new Process([PHP_BINARY, __DIR__.'/assistant.php', 'verify'], $root, $env);
+        if ($updatePin !== false && !$accepted) {
+            throw new RuntimeException('Missing accepted quotation checkpoint.');
+        }
+        $verify = new Process([PHP_BINARY, __DIR__.'/assistant.php', $accepted ? 'updates' : 'verify'], $root, $env);
         $verify->setTimeout(120)->mustRun();
         $result = json_decode($verify->getOutput(), true, flags: JSON_THROW_ON_ERROR);
         if (($result['original_receipt'] ?? null) !== true || ($result['healthy_reconciliations'] ?? null) !== 6) {
@@ -221,6 +243,12 @@ try {
         }
         $writeArtifact('assistant-proof.json', $verify->getOutput());
         $pins['assistant_manifest'] = $manifest;
+        if ($updatePin !== false) {
+            if (($result['saved_updates'] ?? null) !== 3) {
+                throw new RuntimeException('Missing original update results.');
+            }
+            $pins['assistant_updates'] = $updatePin;
+        }
         if ($recordPin !== false) {
             if (($result['saved_records'] ?? null) !== 5) {
                 throw new RuntimeException('Five recovered record results required.');

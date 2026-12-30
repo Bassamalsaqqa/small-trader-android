@@ -75,6 +75,9 @@ if ($argv[1] === 'seed') {
     if (getenv('PAIRED_ASSISTANT_RECORDS') !== false) {
         $profiles['records'] = getenv('PAIRED_ASSISTANT_RECORDS');
     }
+    if (getenv('PAIRED_ASSISTANT_UPDATES') !== false) {
+        $profiles['updates'] = getenv('PAIRED_ASSISTANT_UPDATES');
+    }
     $ordinary = json_decode(file_get_contents($dir.'/handoff.json'), true, flags: JSON_THROW_ON_ERROR);
     $data = $fixture->seed() + $profiles + ['foreign' => $ordinary['foreign_company'], 'expires' => time()+900,
         'android' => getenv('PAIRED_ANDROID_SHA'), 'backend' => getenv('PAIRED_BACKEND_SHA'),
@@ -82,7 +85,7 @@ if ($argv[1] === 'seed') {
     file_put_contents($path, json_encode($data, JSON_THROW_ON_ERROR));
     exit;
 }
-if ($argv[1] !== 'verify') {
+if (!in_array($argv[1], ['verify', 'updates'], true)) {
     throw new RuntimeException('Unknown fixture command.');
 }
 $data = json_decode(file_get_contents($path), true, flags: JSON_THROW_ON_ERROR);
@@ -97,6 +100,26 @@ if (count($records) !== (isset($data['records']) ? 5 : 0)) {
     throw new RuntimeException('Unexpected record count.');
 }
 $scope = ['company_id' => $company->id];
+function checkAssistantReconciliations(Company $company): void
+{
+    foreach ([AccountingReconciliationService::class, SalesReconciliationService::class, MoneyReconciliationService::class,
+        Phase7ReconciliationService::class, PayablesReconciliationService::class] as $service) {
+        if (!app($service)->reconcile($company)->isHealthy) {
+            throw new RuntimeException('Unhealthy reconciliation.');
+        }
+    }
+    if (!app(InventoryReconciliationService::class)->auditCompany($company)->isHealthy) {
+        throw new RuntimeException('Inventory reconciliation failed.');
+    }
+}
+
+if ($argv[1] === 'updates') {
+    if (!isset($data['updates']) || getenv('PAIRED_ASSISTANT_UPDATES') !== $data['updates']) {
+        throw new RuntimeException('Missing updates guard.');
+    }
+    require __DIR__.'/verify-updates.php';
+    exit;
+}
 $operations = DB::table('assistant_operations')->where($scope);
 if (count($work) !== ($cashEnabled ? 4 : 0) || (clone $operations)->count() !== 1 + count($work) + count($records)
     || CustomerPayment::where($scope)->count() !== ($cashEnabled ? 2 : 1)) {
@@ -299,13 +322,8 @@ if ($records) {
         }
     }
 }
-foreach ([AccountingReconciliationService::class, SalesReconciliationService::class, MoneyReconciliationService::class,
-    Phase7ReconciliationService::class, PayablesReconciliationService::class] as $service) {
-    if (!app($service)->reconcile($company)->isHealthy) {
-        throw new RuntimeException('Unhealthy reconciliation.');
-    }
-}
-if (!app(InventoryReconciliationService::class)->auditCompany($company)->isHealthy) {
-    throw new RuntimeException('Inventory reconciliation failed.');
+checkAssistantReconciliations($company);
+if (isset($data['updates'])) {
+    AssistantPlatformFixture::acceptQuotation($company, $owner, $records[3]['record']['id']);
 }
 echo json_encode(['original_receipt' => true, 'healthy_reconciliations' => 6, 'resumed_audio_sale' => $resumed, 'cash_documents' => count($work), 'saved_records' => count($records)], JSON_THROW_ON_ERROR);

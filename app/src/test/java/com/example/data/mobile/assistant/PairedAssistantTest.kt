@@ -62,6 +62,7 @@ class PairedAssistantTest {
         var approvals = 0
         var lostRevision: Json? = null
         var lostRecordEdit: Json? = null
+        var lostUpdateEdit: Json? = null
         val wire = object : ReadClientTransport {
             override fun execute(request: TransportRequest): TransportResponse {
                 val response = upstream.execute(request)
@@ -74,6 +75,11 @@ class PairedAssistantTest {
                     check(response.statusCode == 200)
                     lostRecordEdit = StrictJsonParser.parseObject(response.body)
                     throw IOException("Simulated record revision loss")
+                }
+                if (request.path.endsWith("/updates/revise") && lostUpdateEdit == null) {
+                    check(response.statusCode == 200)
+                    lostUpdateEdit = StrictJsonParser.parseObject(response.body)
+                    throw IOException("Simulated update revision loss")
                 }
                 if (request.path.endsWith("/confirm")) {
                     approvals++
@@ -278,6 +284,74 @@ class PairedAssistantTest {
         val summary = receipt.pick("invoice_id", "payment_id", "invoice_number", "payment_receipt_number",
             "client_event_id", "operation_ref") + ("workflows" to results) + ("records" to saved)
         File(file.parentFile, "assistant-result.json").writeText(CanonicalJsonSerializer.serialize(summary))
+        handoff["updates"]?.let { pin ->
+            require(pin.asString() == "fcbea43579eb31425353c8f5f1a7f897297d918f6672f1a10c6f5a1fbf9e27c8")
+            require(saved.size == 5)
+            val dir = checkNotNull(file.parentFile)
+            check(File(dir, "updates.request").createNewFile())
+            val ready = File(dir, "updates.ready")
+            val deadline = System.nanoTime() + 150_000_000_000L
+            while (!ready.exists()) {
+                check(System.nanoTime() < deadline)
+                Thread.sleep(100)
+            }
+            val updates = mutableListOf<Json>()
+            fun storage() = AssistantRecovery(dir, origin, device.value, actor, company, keys, records = true)
+            val originals = listOf(saved[3], saved[0], saved[1])
+            for ((index, action) in listOf(RecordAction.Convert, RecordAction.EditCustomer, RecordAction.EditVendor).withIndex()) {
+                val original = originals[index]
+                fun input(revised: Boolean): Json = if (action == RecordAction.Convert)
+                    recordJson(mapOf("quotation_number" to original.obj("record").str("number"),
+                        "warehouse" to if (revised) "WH-SECOND" else null))
+                else recordJson(mapOf("party" to original.obj("record").str("number"),
+                    "changes" to mapOf("phone" to if (revised) "00503" else "00502")))
+                val flow = RecordSession(api(company), storage()) { android.os.SystemClock.elapsedRealtime() }
+                flow.discover(update = true)
+                assertTrue(action in flow.state.actions)
+                flow.prepare(action, input(false))
+                val firstReview = checkNotNull(flow.state.card)
+                if (index == 0) {
+                    assertThrows(IOException::class.java) { flow.prepare(action, input(true), firstReview) }
+                    flow.recoverRevision()
+                    assertEquals(lostUpdateEdit, flow.state.card)
+                } else flow.prepare(action, input(true), firstReview)
+                assertThrows(IllegalStateException::class.java) { flow.save(firstReview) }
+                val revised = checkNotNull(flow.state.card)
+                val terms = revised.obj("terms")
+                if (action == RecordAction.Convert) {
+                    assertEquals(original.obj("record").str("id"), terms.obj("source").str("id"))
+                    assertEquals("50.00", terms.str("total"))
+                } else {
+                    assertEquals(original.obj("record").str("id"), terms.obj("party").str("id"))
+                    assertEquals("00501", terms.obj("before").str("phone"))
+                    assertEquals("00503", terms.obj("after").str("phone"))
+                }
+                assertThrows(IOException::class.java) { flow.save(revised) }
+                if (index == 0) bearer = login()
+                val recovered = AssistantSession(api(company),
+                    AssistantRecovery(dir, origin, device.value, actor, company, keys), "ILS", false,
+                    enabled = false, recordStore = storage())
+                recovered.open()
+                assertEquals(action, recovered.recordState.action)
+                val proof = checkNotNull(storage().read())
+                val denied = assertThrows(AssistantFailure::class.java) {
+                    api(handoff.str("foreign")).record(Record.Status, proof.event() + ("lookup_id" to uuid()), true)
+                }
+                assertEquals("DENIED", denied.code)
+                recovered.records.lookup()
+                val result = checkNotNull(recovered.recordState.card)
+                assertEquals(committed, result)
+                assertEquals(if (index == 0) "draft" else "active", recovered.recordState.lifecycle)
+                assertEquals(index + 11, approvals)
+                recovered.finishRecord()
+                assertNull(storage().read())
+                updates += result
+                val historical = api(company).record(Record.Status, original.event() + ("lookup_id" to uuid()))
+                assertEquals(original, historical.card)
+                assertEquals(if (index == 0) "converted" else "changed", historical.lifecycle)
+            }
+            File(dir, "updates-result.json").writeText(CanonicalJsonSerializer.serialize(updates))
+        }
     }
 
     private fun syntheticForm(action: RecordAction, revised: Boolean): Json {
