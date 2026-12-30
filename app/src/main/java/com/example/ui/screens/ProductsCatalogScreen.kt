@@ -103,6 +103,10 @@ import com.example.viewmodel.TraderUiState
 import com.example.viewmodel.quantityWithUnitLabel
 import java.math.RoundingMode
 
+// Isolate a fallback from a different script, leaving native units such as عبوة 1 كغم in reading order.
+private fun Product.priceUnit(lang: AppLanguage) =
+    android.text.BidiFormatter.getInstance(lang.isRtl).unicodeWrap(unit(lang))
+
 private enum class CatalogStockFilter {
     ALL,
     LOW_OR_OUT,
@@ -754,9 +758,7 @@ private fun CatalogDirectoryRow(
                 Text(
                     text = product.name(lang),
                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = if (stacked) Int.MAX_VALUE else 2,
-                    overflow = TextOverflow.Ellipsis
+                    color = MaterialTheme.colorScheme.onSurface
                 )
 
                 DetailLine {
@@ -1016,74 +1018,58 @@ fun ProductDetailScreen(
                             .padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        // Category Chip & Unit Row
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        DetailLine {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f)
                             ) {
-                                Surface(
-                                    shape = RoundedCornerShape(6.dp),
-                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f)
-                                ) {
-                                    Text(
-                                        text = product.category.label(lang),
-                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                        color = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                    )
-                                }
-
-                                Surface(
-                                    shape = RoundedCornerShape(6.dp),
-                                    color = MaterialTheme.colorScheme.surfaceVariant
-                                ) {
-                                    Text(
-                                        text = product.unit(lang),
-                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                                    )
-                                }
+                                Text(
+                                    text = product.category.label(lang),
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
                             }
 
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant
                             ) {
-                                if (product.isWeightedDisplayOnly) {
-                                    StitchBadge(
-                                        text = lang.tr("صنف وزني", "Weighted Item"),
-                                        tone = StitchBadgeTone.PRIMARY
-                                    )
+                                Text(
+                                    text = product.unit(lang),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                            if (product.isWeightedDisplayOnly) {
+                                StitchBadge(
+                                    text = lang.tr("صنف وزني", "Weighted Item"),
+                                    tone = StitchBadgeTone.PRIMARY
+                                )
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (product.isStockTracked) {
+                                    MaterialTheme.colorScheme.surfaceVariant
+                                } else {
+                                    MaterialTheme.colorScheme.secondaryContainer
                                 }
-                                Surface(
-                                    shape = RoundedCornerShape(8.dp),
-                                    color = if (product.isStockTracked) {
-                                        MaterialTheme.colorScheme.surfaceVariant
+                            ) {
+                                Text(
+                                    text = if (product.isStockTracked) {
+                                        lang.tr("صنف مخزني", "Stock Item")
                                     } else {
-                                        MaterialTheme.colorScheme.secondaryContainer
-                                    }
-                                ) {
-                                    Text(
-                                        text = if (product.isStockTracked) {
-                                            lang.tr("صنف مخزني", "Stock Item")
-                                        } else {
-                                            lang.tr("بدون جرد", "Non-Stock")
-                                        },
-                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                        color = if (product.isStockTracked) {
-                                            MaterialTheme.colorScheme.onSurfaceVariant
-                                        } else {
-                                            MaterialTheme.colorScheme.onSecondaryContainer
-                                        },
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                    )
-                                }
+                                        lang.tr("بدون جرد", "Non-Stock")
+                                    },
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = if (product.isStockTracked) {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    } else {
+                                        MaterialTheme.colorScheme.onSecondaryContainer
+                                    },
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
                             }
                         }
 
@@ -1261,11 +1247,7 @@ fun ProductDetailScreen(
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         // Section Header with Status Badge
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
+                        DetailLine {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1298,11 +1280,7 @@ fun ProductDetailScreen(
 
                         if (product.isStockTracked) {
                             // Stock Count & Threshold
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
+                            DetailLine {
                                 Column {
                                     Text(
                                         text = lang.tr("المخزون المتوفر حالياً", "Current Stock"),
@@ -1321,7 +1299,7 @@ fun ProductDetailScreen(
                                     )
                                 }
 
-                                Column(horizontalAlignment = Alignment.End) {
+                                Column {
                                     Text(
                                         text = lang.tr("حد إعادة الطلب (الإنذار)", "Reorder Threshold"),
                                         style = MaterialTheme.typography.labelSmall,
@@ -1341,11 +1319,7 @@ fun ProductDetailScreen(
                             }
 
                             // Storage Location
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
+                            DetailLine {
                                 Text(
                                     text = lang.tr("الموقع والمكان:", "Storage Location:"),
                                     style = MaterialTheme.typography.bodySmall,
@@ -1771,7 +1745,7 @@ fun ProductDetailScreen(
                     )
                     val previous = product.priceExact?.let { StitchBidiUtils.reviewMoney(it, state.businessInfo.defaultCurrency, lang) } ?: lang.tr("غير محدد", "Unset")
                     Text(
-                        text = "${lang.tr("السعر الحالي", "Current price")} · $previous / ${product.unit(lang)}",
+                        text = "${lang.tr("السعر الحالي", "Current price")} · $previous / ${product.priceUnit(lang)}",
                         style = MaterialTheme.typography.bodySmall
                     )
                     if (canViewCost && product.isStockTracked && product.costExact != null) {
@@ -2534,7 +2508,7 @@ private fun StockCountTransferPreviewDialog(
                     weightedItems.forEach { item ->
                         Text(
                             text = StitchBidiUtils.displayTokens(
-                                "• ${item.name(lang)} — ${StitchBidiUtils.formatHumanMoney2dp(item.priceExact, currency, lang)} / \u2068${item.unit(lang)}\u2069"
+                                "• ${item.name(lang)} — ${StitchBidiUtils.formatHumanMoney2dp(item.priceExact, currency, lang)} / ${item.priceUnit(lang)}"
                             ),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant

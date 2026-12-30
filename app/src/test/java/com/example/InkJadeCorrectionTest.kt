@@ -51,6 +51,31 @@ import java.io.File
 import java.math.BigDecimal
 import kotlin.math.roundToInt
 
+internal fun SemanticsNodeInteraction.readable(): TextLayoutResult {
+    assertIsDisplayed()
+    assertEquals("Clipped text", getUnclippedBoundsInRoot(), getBoundsInRoot())
+    val results = mutableListOf<TextLayoutResult>()
+    performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(results) }
+    val layout = results.single()
+    val text = layout.layoutInput.text.text
+    // Compose reconstructs simple Text at the parent's maximum width for semantics.
+    // The edges are paragraph coordinates. The line itself must fit the measured node.
+    val nodeWidth = fetchSemanticsNode().boundsInRoot.width
+    assertFalse(text, layout.didOverflowHeight)
+    assertEquals(text, text.length, layout.getLineEnd(layout.lineCount - 1))
+    for (line in 0 until layout.lineCount) {
+        assertFalse(text, layout.isLineEllipsized(line))
+        val left = layout.getLineLeft(line)
+        val right = layout.getLineRight(line)
+        val width = right - left
+        assertTrue("$text starts at $left", left >= -1f)
+        assertTrue("$text ends at $right in ${layout.multiParagraph.width}", right <= layout.multiParagraph.width + 1f)
+        assertTrue("$text needs $width px in ${layout.size}", width <= layout.size.width + 1f)
+        assertTrue("$text needs $width px in $nodeWidth", width <= nodeWidth + 1f)
+    }
+    return layout
+}
+
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [35], qualifiers = "w320dp-h720dp-port-mdpi")
@@ -58,23 +83,6 @@ class InkJadeCorrectionTest {
     @get:Rule val rule = createAndroidComposeRule<ComponentActivity>()
     private var lang by mutableStateOf(AppLanguage.EN)
     private fun field(tag: String) = rule.onNodeWithTag(tag)
-    private fun layout(node: SemanticsNodeInteraction): TextLayoutResult {
-        assertEquals("Clipped text", node.getUnclippedBoundsInRoot(), node.getBoundsInRoot())
-        val results = mutableListOf<TextLayoutResult>()
-        node.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(results) }
-        val layout = results.single()
-        val text = layout.layoutInput.text.text
-        // Compose can reconstruct a simple Text's paragraph at the parent's max width.
-        // Measure each line against the actual node, including labels aligned to the right.
-        assertFalse(text, layout.didOverflowHeight)
-        assertEquals(text, text.length, layout.getLineEnd(layout.lineCount - 1))
-        for (line in 0 until layout.lineCount) {
-            assertFalse(text, layout.isLineEllipsized(line))
-            val width = layout.getLineRight(line) - layout.getLineLeft(line)
-            assertTrue("$text needs $width px in ${layout.size}", width <= layout.size.width + 1f)
-        }
-        return layout
-    }
 
     private fun bill(type: String, due: BigDecimal) = SettlementTarget(
         type, "b", "TEST-01", "2026-01-02", originalAmountExact = due,
@@ -103,7 +111,7 @@ class InkJadeCorrectionTest {
             submit.assertIsNotEnabled()
             val error = rule.onNodeWithTag("target_error_invoice_b", useUnmergedTree = true)
             error.performScrollTo().assertIsDisplayed().assertTextContains("\u2066480.00\u00A0₪\u2069", substring = true)
-            val result = layout(error)
+            val result = error.readable()
             val text = result.layoutInput.text.text
             assertEquals(result.getLineForOffset(text.indexOf("480")), result.getLineForOffset(text.indexOf('₪')))
             assertTrue(result.getBoundingBox(text.indexOf("480")).left < result.getBoundingBox(text.indexOf('₪')).left)
@@ -171,7 +179,7 @@ class InkJadeCorrectionTest {
             val chip = rule.onNodeWithText(text).performScrollTo().assertIsDisplayed()
             assertEquals(chip.getUnclippedBoundsInRoot(), chip.getBoundsInRoot())
             val label = rule.onNodeWithText(text, useUnmergedTree = true)
-            assertEquals(2f, layout(label).layoutInput.density.fontScale, 0f)
+            assertEquals(2f, label.readable().layoutInput.density.fontScale, 0f)
             chip.performTouchInput { click() }.assertIsSelected()
         }
         chooseDirection("خصم / تالف (−)")
@@ -243,7 +251,7 @@ class InkJadeCorrectionTest {
                 assertEquals(chip.getUnclippedBoundsInRoot(), chip.getBoundsInRoot())
                 val label = rule.onNode(hasText(language.tr(filter.ar, filter.en) + " (", substring = true) and
                     hasAnyAncestor(hasTestTag("invoice_filter_${filter.name}")), useUnmergedTree = true)
-                assertEquals(1, layout(label).lineCount)
+                assertEquals(1, label.readable().lineCount)
                 val before = chip.getUnclippedBoundsInRoot()
                 chip.performTouchInput { click() }.assertIsSelected()
                 rule.runOnIdle { assertEquals(filter, controls.filter) }
@@ -282,7 +290,7 @@ class InkJadeCorrectionTest {
             chip.performTouchInput { click() }
             assertMark(chip, true)
             assertEquals(before, listOf(chip, label, icon).map { it.getBoundsInRoot() })
-            layout(label)
+            label.readable()
             assertTrue(label.getBoundsInRoot().bottom <= chip.getBoundsInRoot().bottom - 8.dp)
             icon.assertIsDisplayed().assertWidthIsAtLeast(16.dp).assertHeightIsAtLeast(16.dp)
             rule.runOnIdle { enabled = false }
@@ -327,7 +335,7 @@ class InkJadeCorrectionTest {
                 chip.assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp)
                 val label = rule.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.Text) and
                     hasAnyAncestor(hasTestTag(tag)), useUnmergedTree = true)
-                assertEquals(tag, 2f, layout(label).layoutInput.density.fontScale, 0f)
+                assertEquals(tag, 2f, label.readable().layoutInput.density.fontScale, 0f)
                 chip.performTouchInput { click() }.assertIsSelected()
             }
         }
@@ -347,9 +355,12 @@ class InkJadeCorrectionTest {
             rule.runOnIdle { lang = language }
             rule.onNodeWithText(language.tr("أول 4 من 6", "first 4 of 6"), substring = true).assertExists()
             rule.onNodeWithText("\u2068ثلاجة الألبان المركزية \u2066#1\u2069\u2069", substring = true).assertExists()
-            val unit = "\u2068${pack.unit(language)}\u2069"
+            val unit = pack.unit(language)
             rule.onNodeWithText("16.50\u00A0₪\u2069 / $unit", substring = true)
                 .performScrollTo().assertIsDisplayed().assertTextContains(pack.name(language), substring = true)
+            val tub = products.single { it.id == "p_nabulsi_cheese" }
+            val row = rule.onNodeWithText("32.00\u00A0₪\u2069 / ${tub.unit(language)}", substring = true)
+            row.performScrollTo().assertIsDisplayed().assertTextContains(tub.name(language), substring = true)
             rule.onNodeWithText("0.250", substring = true).assertDoesNotExist()
             rule.onNodeWithText("4.13", substring = true).assertDoesNotExist()
         }
@@ -369,7 +380,7 @@ class InkJadeCorrectionTest {
             field("product_editor_expiry_input").performScrollTo().assertIsDisplayed()
                 .assertTextContains(requireNotNull(product.expiryDate))
             val label = rule.onNodeWithText(language.tr("تاريخ الصلاحية", "Expiry Date"), useUnmergedTree = true)
-            layout(label)
+            label.readable()
         }
     }
 
@@ -414,7 +425,7 @@ class InkJadeCorrectionTest {
         for (language in AppLanguage.entries) {
             rule.runOnIdle { lang = language }
             val node = rule.onNodeWithText("\u2066$timestamp\u2069", substring = true, useUnmergedTree = true)
-            val result = layout(node.performScrollTo().assertIsDisplayed())
+            val result = node.performScrollTo().assertIsDisplayed().readable()
             val start = result.layoutInput.text.text.indexOf(timestamp)
             val time = start + timestamp.indexOf("00:38")
             if (result.getLineForOffset(start) == result.getLineForOffset(time)) {
@@ -454,7 +465,7 @@ class InkJadeCorrectionTest {
             }
         }
         val node = field("preview").assertTextEquals(original)
-        val result = layout(node)
+        val result = node.readable()
         val drawn = result.layoutInput.text.text
         for (token in listOf("09-2381042", "0599-123456", "2026-12-29 11:45", "#INV-1042", "+185.00\u00A0₪")) {
             assertTrue(drawn, drawn.contains("\u2066$token\u2069"))
@@ -478,7 +489,7 @@ class InkJadeCorrectionTest {
             rule.runOnIdle { lang = language }
             val available = rule.onNodeWithText(language.tr("• متاح 24", "• Avail 24"), useUnmergedTree = true)
             available.performScrollTo().assertIsDisplayed()
-            assertEquals(1, layout(available).lineCount)
+            assertEquals(1, available.readable().lineCount)
             rule.onNodeWithText("0.00\u00A0₪", substring = true, useUnmergedTree = true).assertExists()
         }
     }
