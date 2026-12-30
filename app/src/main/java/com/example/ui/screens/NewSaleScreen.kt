@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import com.example.ui.components.StitchPrimaryButton
 import com.example.ui.components.StitchTonalButton
 import com.example.ui.components.TraderField
@@ -140,7 +142,7 @@ import com.example.viewmodel.singleCatalogLine
  * 4. Zero Add -> Tactile Stepper: Unselected products feature a clear 48dp (+) add button;
  *    selected products reveal an inline 48dp accessible stepper (- qty +) with clear math.
  * 5. Bounded Sticky Review Dock: Derived units & net total in a sticky bottom dock;
- *    expandable drawer is bounded in height and scrolls rather than covering the catalog.
+ *    on phones, opening the basket replaces the catalog until the user returns to it.
  * 6. Full RTL & Theme Adaptability: Adheres to semantic color tokens for flawless Light and Dark theme,
  *    Western Arabic digits, and RTL directional isolation.
  */
@@ -164,7 +166,8 @@ fun NewSaleScreen(
     showTitle: Boolean = true
 ) {
     val lang = state.language
-    var isBasketExpanded by remember { mutableStateOf(false) }
+    var isBasketExpanded by remember(state.basket.isNotEmpty()) { mutableStateOf(false) }
+    val catalogState = rememberSaveableStateHolder()
     val showBarcodeInRows = state.searchQuery.any { it.isDigit() }
     val isDebouncingOrSearching = state.isDebouncingOrSearchingProducts
 
@@ -183,9 +186,22 @@ fun NewSaleScreen(
                 // Keep a complete 48dp product action below the scanner and divider.
                 val catalogSpace = (maxHeight * 0.55f).coerceIn(53.dp, 132.dp)
                 val headerLimit = maxOf(48.dp, maxHeight - catalogSpace).coerceAtMost(maxHeight)
+                val enlarged = LocalDensity.current.fontScale > 1.15f
+                val compact = catalogSpace < 110.dp || (shortPane && enlarged)
+                val compactSearch = compact || (maxWidth < 420.dp && enlarged)
+                // Reserve full rows for search and, when possible, the category strip.
+                val needsTitleSpace = enlarged && maxWidth < 420.dp && state.basket.isNotEmpty()
+                val showCategories = compact && maxHeight >= 155.dp && !needsTitleSpace
+                val headerHeight = when {
+                    showCategories -> 102.dp
+                    compact -> 48.dp
+                    else -> headerLimit
+                }
                 Column(Modifier.fillMaxSize()) {
                     PosSearchAndCategoryHeader(
-                        modifier = Modifier.heightIn(max = headerLimit),
+                        modifier = Modifier.heightIn(max = headerHeight),
+                        compact = compactSearch,
+                        showCategories = showCategories,
                         showTitle = showTitle,
                         state = state,
                         isSearching = isDebouncingOrSearching,
@@ -202,7 +218,7 @@ fun NewSaleScreen(
                     )
 
                     PosCatalogResultsBody(
-                        compact = catalogSpace < 110.dp || (shortPane && LocalDensity.current.fontScale > 1.15f),
+                        compact = compact,
                         state = state,
                         showBarcodeInRows = showBarcodeInRows,
                         lang = lang,
@@ -271,6 +287,7 @@ fun NewSaleScreen(
             }
         }
 
+        BackHandler(enabled = isBasketExpanded && !isWidePos) { isBasketExpanded = false }
         if (isWidePos) {
             Row(modifier = Modifier.fillMaxSize()) {
                 catalog(Modifier.weight(1.2f).fillMaxHeight())
@@ -301,12 +318,23 @@ fun NewSaleScreen(
                     )
                 }
             }
+        } else if (isBasketExpanded) {
+            // One quantity editor per line. Keep the way back visible even for a long basket.
+            Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
+                TextButton(onClick = { isBasketExpanded = false },
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("basket_return_to_products")) {
+                    Icon(Icons.Default.KeyboardArrowDown, null)
+                    Text(lang.tr("العودة للأصناف", "Back to products"))
+                }
+                Box(Modifier.weight(1f)) { dock() }
+            }
         } else {
-            val basketLimit = if (isBasketExpanded) maxHeight * 0.65f
-                else if (maxHeight < 210.dp) (maxHeight - 104.dp).coerceAtLeast(48.dp)
+            val basketLimit = if (maxHeight < 210.dp) (maxHeight - 104.dp).coerceAtLeast(48.dp)
                 else maxOf(96.dp, maxHeight * 0.5f).coerceAtMost(maxHeight)
             Column(modifier = Modifier.fillMaxSize()) {
-                catalog(Modifier.weight(1f).fillMaxWidth())
+                catalogState.SaveableStateProvider("catalog") {
+                    catalog(Modifier.weight(1f).fillMaxWidth())
+                }
                 Box(Modifier.heightIn(max = basketLimit)) {
                     dock()
                 }
@@ -413,6 +441,8 @@ private fun PosCatalogResultsBody(
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 private fun PosSearchAndCategoryHeader(
     modifier: Modifier,
+    compact: Boolean,
+    showCategories: Boolean,
     showTitle: Boolean,
     state: TraderUiState,
     isSearching: Boolean = false,
@@ -432,7 +462,7 @@ private fun PosSearchAndCategoryHeader(
         focusManager.clearFocus()
     }
 
-    // Keep the first result and its 48dp stepper within reach when the basket opens.
+    // Keep the first result and its 48dp stepper within reach while searching.
     val shortWindow = LocalConfiguration.current.screenHeightDp < 600
     val hasActiveQuery = state.searchQuery.isNotEmpty()
     val visibleCategories = state.visibleProductCategories
@@ -441,11 +471,11 @@ private fun PosSearchAndCategoryHeader(
     val bannerMsg = if (lang == AppLanguage.AR) state.lastScannedBannerAr else state.lastScannedBannerEn
     val scroll = rememberScrollState()
     var searchFocused by remember { mutableStateOf(false) }
-    val editorRow = remember { BringIntoViewRequester() }
-    LaunchedEffect(searchFocused, scroll.viewportSize, bannerMsg) {
-        // The persistent label can be taller than the viewport. Reveal the row with the caret.
+    val lastRow = remember { BringIntoViewRequester() }
+    LaunchedEffect(searchFocused, scroll.viewportSize, bannerMsg, showCategories) {
+        // A tight viewport can show just the editor or the editor and one strip.
         if (scroll.viewportSize > 0 && (searchFocused || bannerMsg == null)) {
-            editorRow.bringIntoView()
+            lastRow.bringIntoView()
         }
     }
 
@@ -455,16 +485,16 @@ private fun PosSearchAndCategoryHeader(
         modifier = modifier
             .verticalScroll(scroll)
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = if (shortWindow) 4.dp else 8.dp)
+            .padding(horizontal = if (compact) 0.dp else 16.dp, vertical = if (shortWindow) 4.dp else 8.dp)
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = if (shortWindow) 6.dp else 12.dp),
-            verticalArrangement = Arrangement.spacedBy(if (shortWindow) 6.dp else 10.dp)
+                .padding(horizontal = if (compact) 0.dp else 12.dp, vertical = if (shortWindow) 6.dp else 12.dp),
+            verticalArrangement = Arrangement.spacedBy(if (shortWindow || compact) 6.dp else 10.dp)
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = if (compact) 12.dp else 0.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -516,29 +546,38 @@ private fun PosSearchAndCategoryHeader(
 
             TraderField(
                 value = state.searchQuery,
+                compactPadding = compact,
                 onValueChange = onSearchQueryChange,
                 label = { Text(lang.tr("اسم الصنف أو الباركود", "Product or barcode"), Modifier.testTag("sale_search_label")) },
                 placeholder = {
-                    Text(lang.tr("بحث", "Search"), Modifier.testTag("sale_search_hint"),
+                    Text(if (compact) lang.tr("اسم أو باركود", "Name or barcode") else lang.tr("بحث", "Search"),
+                        Modifier.testTag("sale_search_hint"),
                         style = MaterialTheme.typography.bodySmall, maxLines = 1)
                 },
-                textStyle = (if (shortWindow) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyLarge)
+                textStyle = (if (shortWindow || compact) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyLarge)
                     .copy(textDirection = if (hasActiveQuery && state.searchQuery.all { it.isDigit() }) TextDirection.Ltr else TextDirection.Content),
-                leadingIcon = { Icon(Icons.Default.Search, null, Modifier.size(20.dp).testTag("sale_search_icon")) },
+                // A compact 13-digit barcode needs the leading gutter at double text size.
+                leadingIcon = if (compact && hasActiveQuery) null else ({
+                    Icon(Icons.Default.Search, null, Modifier.size(20.dp).testTag("sale_search_icon"))
+                }),
                 trailingIcon = {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (isSearching) CircularProgressIndicator(
-                            modifier = Modifier.size(18.dp).testTag("product_search_progress"),
-                            strokeWidth = 2.dp, color = androidx.compose.material3.LocalContentColor.current
-                        )
-                        if (hasActiveQuery) IconButton(
-                            onClick = { onSearchQueryChange("") },
-                            modifier = Modifier.size(48.dp).testTag("clear_search_button")
-                        ) {
-                            Icon(Icons.Default.Clear, lang.tr("مسح البحث", "Clear search"), Modifier.size(20.dp))
+                        if (hasActiveQuery) Box(contentAlignment = Alignment.Center) {
+                            IconButton(
+                                onClick = { onSearchQueryChange("") },
+                                modifier = Modifier.size(48.dp).testTag("clear_search_button")
+                            ) {
+                                Icon(Icons.Default.Clear, lang.tr("مسح البحث", "Clear search"), Modifier.size(20.dp))
+                            }
+                            if (isSearching) CircularProgressIndicator(
+                                modifier = Modifier.size(26.dp).testTag("product_search_progress"),
+                                strokeWidth = 2.dp, color = LocalContentColor.current
+                            )
                         }
                         IconButton(onClick = onOpenScanner,
-                            modifier = Modifier.size(48.dp).bringIntoViewRequester(editorRow).testTag("sale_scan_barcode_button")) {
+                            modifier = Modifier.size(48.dp)
+                                .then(if (showCategories) Modifier else Modifier.bringIntoViewRequester(lastRow))
+                                .testTag("sale_scan_barcode_button")) {
                             Icon(Icons.Default.QrCodeScanner, lang.tr("إدخال باركود", "Enter barcode"), Modifier.size(22.dp))
                         }
                     }
@@ -584,7 +623,8 @@ private fun PosSearchAndCategoryHeader(
             val categoriesScroll = androidx.compose.foundation.lazy.rememberLazyListState()
             LazyRow(
                 state = categoriesScroll,
-                modifier = Modifier.fillMaxWidth().filterScrollHints(categoriesScroll),
+                modifier = Modifier.fillMaxWidth().filterScrollHints(categoriesScroll)
+                    .then(if (showCategories) Modifier.bringIntoViewRequester(lastRow) else Modifier),
                 contentPadding = PaddingValues(0.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -599,7 +639,7 @@ private fun PosSearchAndCategoryHeader(
                             .testTag("sale_custom_item_chip")
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = if (compact) 3.dp else 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
@@ -635,7 +675,7 @@ private fun PosSearchAndCategoryHeader(
                             .testTag("category_chip_${category.name}")
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = if (compact) 3.dp else 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
@@ -874,6 +914,8 @@ private fun ProductSaleCatalogRow(
             StitchBidiUtils.formatHumanMoney2dp(selectedLine.unitPriceExact, currencyCode, lang)
         } else null
         val priceBelowName = compact && !isSelected && !isOutOfStock
+        val nameBelowStepper = compact && unitPrice != null && LocalConfiguration.current.screenWidthDp < 420 &&
+            LocalDensity.current.fontScale > 1.15f
         val price: @Composable () -> Unit = {
             Text(
                 text = StitchBidiUtils.formatHumanMoney2dp(product.priceExact, currencyCode, lang),
@@ -885,7 +927,7 @@ private fun ProductSaleCatalogRow(
         }
         val selectedUnit: @Composable () -> Unit = {
             if (unitPrice != null) Text(
-                lang.tr("سعر الوحدة $unitPrice", "Unit price $unitPrice"),
+                StitchBidiUtils.displayTokens(lang.tr("سعر الوحدة $unitPrice", "Unit price $unitPrice")),
                 Modifier.testTag("product_unit_price_${product.id}"),
                 style = MaterialTheme.typography.bodySmall, color = TraderTheme.palette.onSelection
             )
@@ -893,11 +935,9 @@ private fun ProductSaleCatalogRow(
         val productName: @Composable () -> Unit = {
             Text(
                 text = product.name(lang),
-                style = MaterialTheme.typography.titleMedium,
+                style = if (nameBelowStepper) MaterialTheme.typography.bodySmall else MaterialTheme.typography.titleMedium,
                 fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
                 modifier = Modifier.testTag("catalog_name_${product.id}"),
-                maxLines = if (compact) 1 else Int.MAX_VALUE,
-                overflow = TextOverflow.Ellipsis,
                 color = if (isOutOfStock) {
                     MaterialTheme.colorScheme.onSurfaceVariant
                 } else {
@@ -922,7 +962,9 @@ private fun ProductSaleCatalogRow(
                         .padding(end = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(3.dp)
                 ) {
-                    if (!wideName) {
+                    if (nameBelowStepper) {
+                        Text(product.unit(lang), style = MaterialTheme.typography.bodySmall.copy(textDirection = TextDirection.Content))
+                    } else if (!wideName) {
                         productName()
                         if (priceBelowName) price()
                         if (!compact) selectedUnit()
@@ -1132,10 +1174,11 @@ private fun ProductSaleCatalogRow(
                 }
             }
             if (compact && unitPrice != null) {
+                if (nameBelowStepper) productName()
                 selectedUnit()
                 val total = StitchBidiUtils.formatHumanMoney2dp(basketTotalExact, currencyCode, lang)
                 Text(
-                    text = lang.tr("مجموع السطر $total", "Line total $total"),
+                    text = StitchBidiUtils.displayTokens(lang.tr("مجموع السطر $total", "Line total $total")),
                     modifier = Modifier.testTag("product_basket_total_${product.id}"),
                     style = MaterialTheme.typography.bodySmall,
                     fontWeight = FontWeight.Bold,
@@ -1149,8 +1192,9 @@ private fun ProductSaleCatalogRow(
 // Separate pack size from the purchased quantity in the equation.
 @Composable
 private fun BasketPackLabel(unit: String, lang: AppLanguage) {
+    val label = android.text.BidiFormatter.getInstance(lang.isRtl).unicodeWrap(unit)
     Text(
-        text = lang.tr("الوحدة · $unit", "Unit · $unit"),
+        text = lang.tr("الوحدة · $label", "Unit · $label"),
         style = MaterialTheme.typography.bodySmall.copy(textDirection = TextDirection.Content),
         color = MaterialTheme.colorScheme.onSurfaceVariant,
         modifier = Modifier.testTag("basket_pack_label")
@@ -1161,9 +1205,9 @@ private fun TraderUiState.linePreview(item: BasketItem, unitSuffix: String): Str
     val pending = item.pendingAmount()
     val quantity = "${WesternFormatters.formatQuantity(item.quantity)}$unitSuffix"
     if (pending == PendingAmount.PRICE) return "$quantity • ${pending.label(language)}"
-    if (item.precomputedLineTotalExact != null) return "$quantity • ${saleMoney(item.precomputedLineTotalExact)}"
+    if (item.precomputedLineTotalExact != null) return "$quantity • ${StitchBidiUtils.displayTokens(saleMoney(item.precomputedLineTotalExact))}"
     val operator = if (pending == PendingAmount.TAX) "≈" else "="
-    return "${saleMoney(item.unitPriceExact)} × $quantity $operator ${saleMoney(item.lineTotalExact)}"
+    return StitchBidiUtils.displayTokens("${saleMoney(item.unitPriceExact)} × $quantity $operator ${saleMoney(item.lineTotalExact)}")
 }
 
 /**
@@ -1296,7 +1340,7 @@ private fun BasketStickyBottomSheet(
     }
 
     // Active Basket & Checkout Dock (ST-07)
-    val summary = state.basket.basketSummary(lang)
+    val summary = android.text.BidiFormatter.getInstance(lang.isRtl).unicodeWrap(state.basket.basketSummary(lang))
     val badge = state.basket.singleMeasuredLine(lang)?.let { WesternFormatters.formatQuantity(it.quantity) }
         ?: WesternFormatters.formatInt(state.basket.size)
     val dockLabel = when {

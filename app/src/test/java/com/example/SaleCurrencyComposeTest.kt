@@ -207,8 +207,7 @@ class SaleCurrencyComposeTest {
         show(Step.SALE)
         total("basket_subtotal_text")
         compose.onNodeWithTag("toggle_basket_drawer_button").performClick()
-        compose.onNodeWithText("$expected\u2069 ×", substring = true, useUnmergedTree = true)
-            .assertTextContains("= \u2066$expected", substring = true)
+        compose.onNodeWithText("$scannerAmount × 1 = $scannerAmount", useUnmergedTree = true).assertExists()
         for (scan in listOf(Step.SCAN, Step.FEEDBACK)) {
             show(scan)
             compose.onNodeWithTag("manual_barcode_input").assertExists()

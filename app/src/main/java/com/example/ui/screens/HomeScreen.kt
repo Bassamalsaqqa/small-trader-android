@@ -74,7 +74,7 @@ fun HomeScreen(
     val recent = remember(live, state.invoices, session) {
         when {
             !session.canReadInvoices() -> emptyList()
-            // Demo sales are prepended in posting order. Seeded examples can have a later clock time today.
+            // Preserve posting order for demo sales recorded in the same minute.
             demo -> state.invoices.take(2)
             else -> live?.recentInvoices.orEmpty().take(2).map { MerchantReadAdapter.toDomainInvoiceRecord(it) }
         }

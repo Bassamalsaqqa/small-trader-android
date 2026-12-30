@@ -1761,7 +1761,7 @@ internal fun PostedBillAmounts(bill: PurchaseBill, lang: AppLanguage) {
         AmountLine(lang.tr("المرتجع", "Returned"), money(bill.returnedExact))
     }
     AmountLine(lang.tr("ذمة معلقة", "Remaining Due"), money(bill.remainingPayableExact),
-        valueColor = if (bill.remainingPayableExact.signum() > 0) TraderTheme.financial.debit else MaterialTheme.colorScheme.onSurface)
+        valueColor = if (bill.remainingPayableExact.signum() > 0) TraderTheme.financial.warning else MaterialTheme.colorScheme.onSurface)
 }
 
 @Composable

@@ -2,6 +2,7 @@ package com.example
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.content.res.Configuration
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.Surface
@@ -9,18 +10,26 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.LayoutDirection
 import com.example.data.OfflineDemoTraderRepository
 import com.example.data.SampleCatalog
 import com.example.data.mobile.contract.ServerUlid
+import com.example.data.mobile.contract.StrictJsonBoolean
+import com.example.data.mobile.contract.StrictJsonNumber
+import com.example.data.mobile.contract.StrictJsonObject
+import com.example.data.mobile.contract.StrictJsonString
 import com.example.data.mobile.merchantread.LiveShiftSummary
 import com.example.model.*
 import com.example.ui.components.TraderDialog
 import com.example.ui.screens.*
 import com.example.ui.theme.SmallTraderTheme
+import com.example.ui.theme.TraderTheme
 import com.example.viewmodel.ExpenseRecovery
 import com.example.viewmodel.ReadStatus
 import com.example.viewmodel.TraderUiState
@@ -36,6 +45,7 @@ import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowDialog
 import java.io.File
 import java.math.BigDecimal
+import java.util.Locale
 
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -70,6 +80,24 @@ class InkJadeJourneyTest {
     @Test fun twoBottlesPaidThroughReceiptHomeAndHistoryEnglish() = paidSale(AppLanguage.EN)
     @Test fun twoBottlesPaidThroughReceiptHomeAndHistoryArabic() = paidSale(AppLanguage.AR)
 
+    @Test fun demoRowsShareSaleTimesWithoutMovingTodaysSalesIntoTheFuture() {
+        for (clock in listOf("00:00", "00:02", "06:50", "10:21", "11:45", "16:00")) {
+            val now = "2026-12-30 $clock"
+            val times = SampleCatalog.SaleTimes(now)
+            val bills = SampleCatalog.initialInvoices(SampleCatalog.initialProducts, times).take(3)
+            val stamps = bills.map { it.timestamp } + times.draft
+            assertTrue(stamps.toString(), stamps.all { it in "2026-12-30 00:00"..now })
+            assertEquals(stamps.sortedDescending(), stamps)
+            if (clock == "06:50") assertEquals("2026-12-30 06:49", stamps.first())
+            if (clock == "16:00") assertEquals("2026-12-30 11:45", stamps.first())
+            for (bill in bills.take(2)) {
+                val row = SampleCatalog.initialCustomerTransactions(times).single { it.invoiceNumber == bill.invoiceNumber }
+                assertEquals(bill.timestamp, row.date)
+            }
+            for (move in SampleCatalog.initialStockMovements(times).take(2)) assertEquals(stamps.first(), move.date)
+        }
+    }
+
     private fun paidSale(lang: AppLanguage) {
         val repo = OfflineDemoTraderRepository()
         val vm = TraderViewModel(repo, lang)
@@ -81,6 +109,13 @@ class InkJadeJourneyTest {
         field("inc_product_${bottle.id}").tap()
         rule.onNodeWithTag("qty_product_${bottle.id}", useUnmergedTree = true).assertTextContains("2").readable()
         capture("sale-basket", lang)
+        field("toggle_basket_drawer_button").tap()
+        field("product_catalog_list").assertDoesNotExist()
+        field("basket_return_to_products").whole()
+        rule.runOnIdle { rule.activity.onBackPressedDispatcher.onBackPressed() }
+        field("product_catalog_list").assertIsDisplayed()
+        field("basket_return_to_products").assertDoesNotExist()
+        rule.onNodeWithTag("qty_product_${bottle.id}", useUnmergedTree = true).assertTextContains("2").readable()
         field("review_invoice_button").tap()
         val item = vm.uiState.value.basket.single()
         val amount = BigDecimal("76.00")
@@ -88,16 +123,35 @@ class InkJadeJourneyTest {
         assertEquals(0, BigDecimal("2").compareTo(item.quantity))
         assertEquals(0, amount.compareTo(item.lineTotalExact))
         val quantity = quantityWithUnitLabel(item.quantity, bottle.unit(lang))
+        assertEquals(lang.tr("2 × زجاجة 1 لتر", "2 × 1L Bottle"), quantity)
         rule.onNodeWithText("38.00", substring = true, useUnmergedTree = true)
             .assertTextContains(quantity, substring = true).readable()
         capture("sale-review", lang)
         field("proceed_to_cash_payment_button").tap()
-        field("cash_exact_button").tap()
+        assertEquals("76.00", vm.uiState.value.cashInputText)
+        field("keypad_btn_C").performScrollTo().tap()
+        assertEquals("", vm.uiState.value.cashInputText)
+        val toggle = field("toggle_keypad_button")
+        toggle.performScrollTo().tap()
+        field("cash_key_BACK").performScrollTo()
+        for (key in (0..9).map { it.toString() } + listOf(".", "BACK")) {
+            field("cash_key_$key").whole().assertIsEnabled().assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp)
+        }
+        assertTrue(field("cash_key_1").getBoundsInRoot().left < field("cash_key_3").getBoundsInRoot().left)
+        capture("cash-keypad", lang)
+        for (key in listOf("7", "5", ".", "2", "BACK", "5")) field("cash_key_$key").performScrollTo().tap()
+        assertEquals("75.5", vm.uiState.value.cashInputText)
+        toggle.performScrollTo().tap()
+        field("cash_key_BACK").assertDoesNotExist()
+        field("cash_exact_button").performScrollTo().tap()
         field("payment_total_due_text").assertTextContains("76.00", substring = true)
         capture("sale-tender", lang)
+        val started = WesternFormatters.currentTimestamp()
         field("complete_sale_button").assertIsEnabled().tap()
         field("receipt_completion_banner").assertExists()
         val sale = requireNotNull(vm.uiState.value.activeReceipt)
+        assertTrue(sale.timestamp, sale.timestamp in started..WesternFormatters.currentTimestamp())
+        assertTrue(sale.timestamp >= before.first().timestamp)
         assertEquals(before.size + 1, repo.getInvoices().size)
         assertEquals(before, repo.getInvoices().drop(1))
         assertEquals(sale.id, repo.getInvoices().first().id)
@@ -139,7 +193,9 @@ class InkJadeJourneyTest {
             field("receipt_historical_banner").assertExists()
             receipt(source)
         }
-        // Demo receipts precede the seeded examples, even before the examples' clock time.
+        field("home_screen_list").performScrollToKey("today")
+        field("home_sales_total").assertTextContains("272.00", substring = true).readable()
+        rule.onNodeWithText(lang.tr("عدد الفواتير \u20664\u2069", "4 invoices")).readable()
         field("home_screen_list").performScrollToKey(sale.id)
         open("home")
         field("nav_invoices_tab").tap()
@@ -155,7 +211,8 @@ class InkJadeJourneyTest {
         field("invoices_history_screen").performScrollToIndex(0)
         field("invoice_search_input").assertTextContains(reference)
         field("invoice_filter_PAID").assertIsSelected()
-        rule.onNodeWithContentDescription(lang.tr("مسح البحث", "Clear search")).tap()
+        rule.onNodeWithContentDescription(lang.tr("مسح البحث", "Clear search"))
+            .assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp).tap()
         field("invoice_search_input").assertTextContains("")
         field("invoice_filter_PAID").assertIsSelected()
         assertEquals(before.size + 1, repo.getInvoices().size)
@@ -166,6 +223,117 @@ class InkJadeJourneyTest {
 
     @Test fun peopleAndCatalogEnglish() = directories(AppLanguage.EN)
     @Test fun peopleAndCatalogArabic() = directories(AppLanguage.AR)
+
+    @Test fun missingServerUsesDeviceLocaleAndThemedLayoutWithoutAWorkspace() {
+        var requestedLocale by mutableStateOf(Locale.ENGLISH)
+        rule.setContent {
+            val config = Configuration(LocalConfiguration.current).apply { setLocale(requestedLocale) }
+            CompositionLocalProvider(LocalConfiguration provides config) { UnconfiguredLaunch() }
+        }
+        for (language in AppLanguage.entries) {
+            rule.runOnIdle { requestedLocale = Locale.forLanguageTag(language.code) }
+            field("staff_unconfigured_screen").whole()
+            val title = language.tr("مساحة استعلام الموظفين غير مهيأة", "Staff Workspace Unconfigured")
+            val heading = rule.onNodeWithText(title).readable()
+            assertEquals(if (language.isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr, heading.layoutInput.layoutDirection)
+            rule.onNodeWithText(language.tr("اطلب من مسؤول النظام ضبط عنوان الخادم.",
+                "Ask your administrator to set the server address.")).readable()
+            rule.onAllNodes(hasClickAction()).assertCountEquals(0)
+            rule.onAllNodes(hasSetTextAction()).assertCountEquals(0)
+            capture("unconfigured-launch", language)
+        }
+        rule.runOnIdle { requestedLocale = Locale.FRENCH }
+        rule.onNodeWithText("مساحة استعلام الموظفين غير مهيأة").assertIsDisplayed()
+    }
+
+    @Test fun trackedStockInPhoneBasket() = trackedStock(false)
+    @Test @Config(qualifiers = "w920dp-h720dp-land-mdpi")
+    fun trackedStockInTabletBasket() = trackedStock(true)
+
+    private fun trackedStock(wide: Boolean) {
+        val demo = TraderViewModel(OfflineDemoTraderRepository()).uiState.value
+        val oil = demo.products.single { it.id == "p_olive_oil" }
+        val warehouse = requireNotNull(demo.activeWarehouseScope)
+        val maximum = oil.stockCountExact
+        var lang by mutableStateOf(AppLanguage.EN)
+        var quantity by mutableStateOf(maximum)
+        rule.setContent {
+            SmallTraderTheme(isRtl = lang.isRtl) {
+                val current = demo.copy(
+                    language = lang, products = listOf(oil), basket = listOf(BasketItem(oil, quantity)),
+                    isRecoveryStockCheckActive = true, warehouseAvailabilityScope = warehouse
+                )
+                check(current.hasInsufficientBasketStock == (quantity > maximum))
+                NewSaleScreen(current, {}, {}, { error("Stock limit exceeded") }, { quantity -= BigDecimal.ONE },
+                    {}, {}, {}, {}, {})
+            }
+        }
+        if (!wide) field("toggle_basket_drawer_button").tap()
+        val form = if (wide) "tablet" else "phone"
+        for (language in AppLanguage.entries) {
+            rule.runOnIdle { lang = language; quantity = maximum + BigDecimal.ONE }
+            for (over in listOf(true, false)) {
+                val phrase = if (over) lang.tr("يتجاوز المتاح (18)", "Exceeds available (18)")
+                    else lang.tr("الحد الأقصى (18)", "Max stock (18)")
+                rule.onNode(hasText(phrase) and !hasAnyAncestor(hasTestTag("product_catalog_list")), useUnmergedTree = true)
+                    .readable()
+                val increase = field("basket_inc_${oil.id}").assertIsNotEnabled()
+                increase.whole().assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp)
+                val stage = if (over) "excess" else "maximum"
+                capture("basket-$form-$stage", lang)
+                field("basket_dec_${oil.id}").tap()
+            }
+            field("basket_inc_${oil.id}").assertIsEnabled()
+        }
+        if (!wide) {
+            field("basket_return_to_products").tap()
+            field("product_catalog_list").assertIsDisplayed()
+            field("basket_inc_${oil.id}").assertDoesNotExist()
+        }
+    }
+
+    @Test @Config(fontScale = 2f)
+    fun latinSearchAndBothDirectoriesAtDoubleText() {
+        var lang by mutableStateOf(AppLanguage.EN)
+        val state = TraderViewModel(OfflineDemoTraderRepository()).uiState.value
+        val customer = state.customers.first { !it.isWalkIn }
+        val supplier = state.suppliers.first()
+        rule.setContent {
+            val current = state.copy(language = lang)
+            SmallTraderTheme(isRtl = lang.isRtl) {
+                key(lang) {
+                    PeopleHubScreen(current, customers = { CustomersScreen(current, {}, {}, {}, {}) },
+                        suppliers = { SuppliersScreen(current, {}, {}) })
+                }
+            }
+        }
+        for (language in AppLanguage.entries) {
+            rule.runOnIdle { lang = language }
+            fun inspect(tag: String, id: String, query: String, name: String, detail: String) {
+                val list = field("${tag}s_directory_list")
+                val input = field("${tag}_search_input").whole()
+                input.performClick().performTextInput(query)
+                val layout = input.assertIsFocused().readable()
+                assertEquals(2f, layout.layoutInput.density.fontScale, 0f)
+                assertEquals(query, layout.layoutInput.text.text)
+                assertTrue(layout.getCursorRect(query.length).left > layout.getCursorRect(0).left)
+                val clear = rule.onNodeWithContentDescription(lang.tr("مسح البحث", "Clear search"))
+                clear.whole().assertHeightIsAtLeast(48.dp).assertWidthIsAtLeast(48.dp)
+                capture("$tag-search-200", lang)
+                list.performScrollToKey(id)
+                val row = "${tag}_row_$id"
+                textIn(row, name).readable()
+                textIn(row, detail).performScrollTo().readable()
+                capture("$tag-row-200", lang)
+                list.performScrollToKey("directory:search")
+                clear.tap()
+                input.assertTextContains("")
+            }
+            inspect("customer", customer.id, "Abu", customer.name(lang), customer.address(lang))
+            field("people_hub_tab_suppliers").tap().assertIsSelected()
+            inspect("supplier", supplier.id, "Bal", supplier.name(lang), supplier.company(lang))
+        }
+    }
 
     private fun directories(lang: AppLanguage) {
         val vm = TraderViewModel(OfflineDemoTraderRepository(), lang)
@@ -331,10 +499,142 @@ class InkJadeJourneyTest {
         val text = layout.layoutInput.text.text
         val one = text.indexOf("1kg")
         val tubOffset = text.indexOf("Tub")
-        if (layout.getLineForOffset(one) == layout.getLineForOffset(tubOffset)) {
-            assertTrue(text, layout.getBoundingBox(one).left < layout.getBoundingBox(tubOffset).left)
-        } else assertTrue(text, layout.getLineForOffset(one) < layout.getLineForOffset(tubOffset))
+        assertEquals(text, layout.getLineForOffset(one), layout.getLineForOffset(text.indexOf("(Weighted)")))
+        assertTrue(text, layout.getBoundingBox(one).left < layout.getBoundingBox(tubOffset).left)
         capture("latin-unit", lang, dialog = true)
+    }
+
+    private fun TextLayoutResult.ordered(first: String, second: String) {
+        val text = layoutInput.text.text
+        val start = text.indexOf(first)
+        val end = text.indexOf(second, start + first.length)
+        assertTrue(text, start >= 0 && end > start)
+        assertEquals(text, getLineForOffset(start), getLineForOffset(end))
+        assertTrue(text, getBoundingBox(start).left < getBoundingBox(end).left)
+    }
+
+    @Test @Config(fontScale = 2f)
+    fun productIdentityPriceAndMixedUnitEditorAtDoubleText() {
+        var lang by mutableStateOf(AppLanguage.EN)
+        val sample = SampleCatalog.initialProducts.single { it.id == "p_nabulsi_cheese" }
+        val tub = sample.copy(unitAr = sample.unitEn)
+        rule.setContent {
+            SmallTraderTheme(isRtl = lang.isRtl) {
+                key(lang) {
+                    ProductDetailScreen(TraderUiState(language = lang, selectedProductForDetail = tub),
+                        {}, { _, _, _ -> error("Price must stay unchanged") }, { _, _, _ -> error("No adjustment") })
+                }
+            }
+        }
+        for (language in AppLanguage.entries) {
+            rule.runOnIdle { lang = language }
+            val list = field("product_detail_list")
+            val add = "product_detail_add_to_basket_button"
+            field(add).whole().assertHeightIsAtLeast(52.dp)
+            textIn(add, lang.tr("إضافة إلى سلة البيع", "Add to Basket")).readable()
+            val amount = textIn(add, "32.00").readable()
+            assertEquals(1, amount.lineCount)
+            amount.ordered("32.00", "₪")
+            rule.onNodeWithText(tub.unit(lang), useUnmergedTree = true).readable()
+            rule.onNodeWithText(tub.name(lang)).performScrollTo().readable()
+            rule.onNodeWithText(tub.barcode).performScrollTo().readable().ordered("625", "1038")
+            capture("tub-200", lang)
+            list.performScrollToIndex(1)
+            field("product_detail_price_value").readable().ordered("32.00", "₪")
+            textIn("product_detail_cost_section", "24.00").readable().ordered("24.00", "₪")
+            textIn("product_detail_cost_section", "\u2066(25.00%)\u2069").readable().ordered("25.00", "%")
+            capture("tub-pricing-200", lang)
+            field("edit_product_price_button").tap()
+            val label = field("selling_price_current").performScrollTo().assertTextContains(tub.unit(lang), substring = true)
+                .assertTextContains(lang.tr("السعر الحالي:", "Current price:"), substring = true)
+                .assertTextContains("\u206632.00\u00A0₪\u2069 /\n", substring = true).readable()
+            label.ordered("32.00", "₪")
+            label.ordered("1kg", "(Weighted)")
+            rule.onNodeWithText("\u206624.00\u00A0₪\u2069", substring = true, useUnmergedTree = true)
+                .performScrollTo().readable().ordered("24.00", "₪")
+            field("price_input_field").assertTextContains("32.00")
+            capture("tub-editor-200", lang, dialog = true)
+            val input = field("price_input_field").performScrollTo().whole().performClick().assertIsFocused()
+            input.performTextReplacement("32.50")
+            input.assertTextContains("32.50").whole()
+            field("confirm_price_update_button").whole().assertIsEnabled().assertHeightIsAtLeast(48.dp)
+            val cancel = rule.onNodeWithText(lang.tr("إلغاء", "Cancel")).whole()
+            capture("tub-editor-focus-200", lang, dialog = true)
+            cancel.tap()
+            field("price_input_field").assertDoesNotExist()
+            field("product_detail_price_value").assertTextContains("32.00", substring = true)
+        }
+    }
+
+    @Test @Config(fontScale = 2f)
+    fun sellingUnitsAtDoubleText() {
+        var lang by mutableStateOf(AppLanguage.EN)
+        rule.setContent {
+            SmallTraderTheme(isRtl = lang.isRtl) {
+                ProductsCatalogScreen(TraderUiState(language = lang, products = SampleCatalog.initialProducts), {}, {}, {})
+            }
+        }
+        field("catalog_tools").performScrollTo().tap()
+        field("open_stock_transfer_preview_button").performScrollTo().tap()
+        for (language in AppLanguage.entries) {
+            rule.runOnIdle { lang = language }
+            for ((sku, price) in listOf("p_zaatar_jenin" to "16.50", "p_nabulsi_cheese" to "32.00")) {
+                val item = SampleCatalog.initialProducts.single { it.id == sku }
+                val row = rule.onNodeWithText("$price\u00A0₪\u2069 /\n${item.unit(lang)}", substring = true)
+                val layout = row.performScrollTo().assertTextContains(item.name(lang), substring = true).readable()
+                assertEquals(2f, layout.layoutInput.density.fontScale, 0f)
+                layout.ordered(price, "₪")
+                if (!lang.isRtl) layout.ordered(item.unit(lang).substringBefore(' '), "(Weighted)")
+                val group = if (sku == "p_zaatar_jenin") "pack" else "tub"
+                capture("selling-$group-200", lang, dialog = true)
+            }
+        }
+    }
+
+    @Test fun statementInvoiceAndTimestampKeepTheirOrder() {
+        val initial = TraderViewModel(OfflineDemoTraderRepository()).uiState.value
+        val tx = initial.customerTransactions.single { it.invoiceNumber == 1042 }
+        val party = initial.customers.single { it.id == tx.customerId }
+        var lang by mutableStateOf(AppLanguage.EN)
+        rule.setContent {
+            SmallTraderTheme(isRtl = lang.isRtl) {
+                CustomerDetailScreen(initial.copy(language = lang, selectedCustomerForDetail = party), null, {}, {})
+            }
+        }
+        for (language in AppLanguage.entries) {
+            rule.runOnIdle { lang = language }
+            rule.onNode(hasScrollToIndexAction()).performScrollToKey(tx.id)
+            val label = tx.type(lang).replace("#INV-1042", "\u2066#INV-1042\u2069")
+            rule.onNodeWithText(label, useUnmergedTree = true).readable().ordered("#", "1042")
+            rule.onNodeWithText(tx.date, useUnmergedTree = true).readable().ordered(tx.date.take(10), tx.date.takeLast(5))
+            capture("statement-row", lang)
+        }
+    }
+
+    @Test fun openSupplierBillsUsePayableColorForBothMetricAndRow() {
+        val initial = TraderViewModel(OfflineDemoTraderRepository()).uiState.value
+        val bill = initial.purchaseBills.single { it.id == "pb_03" }
+        var lang by mutableStateOf(AppLanguage.EN)
+        var night by mutableStateOf(false)
+        lateinit var colors: com.example.ui.theme.FinancialColors
+        rule.setContent {
+            SmallTraderTheme(darkTheme = night, isRtl = lang.isRtl) {
+                colors = TraderTheme.financial
+                PurchasesScreen(initial.copy(language = lang, purchaseBills = listOf(bill)), {}, {})
+            }
+        }
+        for (language in AppLanguage.entries) for (dark in listOf(false, true)) {
+            rule.runOnIdle { lang = language; night = dark }
+            val list = field("purchases_screen")
+            list.performScrollToIndex(0)
+            val metric = textIn("purchases_metric_open_payables", "850.00").performScrollTo().readable()
+            assertNotEquals(colors.debit, colors.warning)
+            assertEquals(colors.warning, metric.layoutInput.style.color)
+            list.performScrollToKey(bill.id)
+            val row = textIn("purchase_bill_${bill.id}", lang.tr("غير مدفوعة", "Unpaid")).performScrollTo().readable()
+            assertEquals(colors.warning, row.layoutInput.style.color)
+            capture(if (dark) "payable-dark" else "payable-light", lang)
+        }
     }
 
     @Test @Config(fontScale = 2f)
@@ -494,6 +794,30 @@ class InkJadeJourneyTest {
         ).readable()
         field("shift_close_saved_notes").assertTextContains("ref 42").whole()
         capture("count-recovery", lang, dialog = true)
+        val saved = StrictJsonObject(mapOf(
+            "reviewed_shift" to StrictJsonBoolean(true),
+            "currency" to StrictJsonString(shift.currency),
+            "currency_minor_units" to StrictJsonNumber(shift.currencyMinorUnits.toString(), isInt = true),
+            "shift_date" to StrictJsonString("2026-01-01"),
+            "cash_account_id" to StrictJsonString("01JMB000000000000000000011"),
+            "counted_cash" to StrictJsonString(value),
+            "notes" to StrictJsonString("ref 42")
+        ))
+        rule.runOnIdle { state = state.copy(activeShiftCloseDraft = saved, isShiftCloseDialogOpen = false) }
+        val same = lang.tr("الصندوق الحالي نفسه", "Same as the current drawer")
+        val other = lang.tr("صندوق مختلف عن الحالي", "Different from the current drawer")
+        val date = lang.tr("تاريخ العدّ المحفوظ", "Saved count date") + " \u20662026-01-01\u2069"
+        field("financial_reports_screen").performScrollToKey("observation")
+        field("shift_close_status_text").assertTextContains("$date\n$same", substring = true).performScrollTo().readable()
+        capture("count-date", lang)
+        rule.runOnIdle {
+            state = state.copy(liveShiftSummary = shift.copy(approvedCashAccountId = ServerUlid("01JMB000000000000000000012")))
+        }
+        field("shift_close_status_text").assertTextContains("$date\n$other", substring = true)
+        open.performScrollTo().tap()
+        field("shift_close_saved_context").assertTextEquals("$date\n$other").performScrollTo().readable()
+        field("shift_close_dialog_expected_cash").assertDoesNotExist()
+        capture("count-drawer", lang, dialog = true)
         rule.runOnIdle {
             state = state.copy(reportAccessDenied = true)
             assertEquals(listOf(value), counts)

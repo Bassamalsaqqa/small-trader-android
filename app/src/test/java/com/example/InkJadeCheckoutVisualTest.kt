@@ -290,6 +290,8 @@ class InkJadeCheckoutVisualTest {
         assertEquals("\u2066#123456\u2069", partyReference("private-123456", null))
         assertEquals("\u2066C02\u2069", partyReference("cust_01", "C02", demo = true))
         assertEquals("2 × 1L Bottle", quantityWithUnitLabel(BigDecimal("2.00"), "1L Bottle"))
+        assertEquals("2 × زجاجة 1 لتر", quantityWithUnitLabel(BigDecimal("2.00"), "زجاجة 1 لتر"))
+        assertEquals("0.5 × كيس ٥٠٠ غم", quantityWithUnitLabel(BigDecimal("0.50"), "كيس ٥٠٠ غم"))
         assertEquals("2.75 kg", quantityWithUnitLabel(BigDecimal("2.75"), "kg"))
     }
 

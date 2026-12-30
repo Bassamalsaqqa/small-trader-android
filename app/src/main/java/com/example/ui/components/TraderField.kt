@@ -53,10 +53,11 @@ internal fun TraderField(
     singleLine: Boolean = false,
     maxLines: Int = if (singleLine) 1 else Int.MAX_VALUE,
     visualTransformation: VisualTransformation = VisualTransformation.None,
+    compactPadding: Boolean = false,
     interactionSource: MutableInteractionSource = remember { MutableInteractionSource() }
 ) {
     FieldFrame(value.isEmpty(), enabled, isError, errorDescription, interactionSource, label, placeholder,
-        leadingIcon, trailingIcon, supportingText) { paint, semantics, decoration ->
+        leadingIcon, trailingIcon, supportingText, compactPadding) { paint, semantics, decoration ->
         BasicTextField(
             value = value, onValueChange = onValueChange, modifier = modifier.then(semantics),
             enabled = enabled, readOnly = readOnly, textStyle = textStyle.copy(color = paint.text),
@@ -118,6 +119,7 @@ private fun FieldFrame(
     leading: @Composable (() -> Unit)?,
     trailing: @Composable (() -> Unit)?,
     supporting: @Composable (() -> Unit)?,
+    compactPadding: Boolean = false,
     editor: @Composable (InkJade.FieldPaint, Modifier, Decoration) -> Unit
 ) {
     val p = TraderTheme.palette
@@ -139,12 +141,17 @@ private fun FieldFrame(
                 Row(
                     Modifier.fillMaxWidth().heightIn(min = InkJade.touchMin)
                         .background(paint.background, RoundedCornerShape(InkJade.fieldRadius))
-                        .padding(start = if (leading == null) 15.dp else 8.dp, end = if (trailing == null) 15.dp else 8.dp),
+                        .padding(
+                            start = if (compactPadding) 4.dp else if (leading == null) 15.dp else 8.dp,
+                            end = if (compactPadding) 4.dp else if (trailing == null) 15.dp else 8.dp
+                        ),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     CompositionLocalProvider(LocalContentColor provides paint.icon) {
-                        if (leading != null) Box(Modifier.widthIn(min = 32.dp), contentAlignment = Alignment.Center) { leading() }
-                        Box(Modifier.weight(1f).padding(vertical = 8.dp), contentAlignment = Alignment.CenterStart) {
+                        if (leading != null) Box(Modifier.widthIn(min = if (compactPadding) 24.dp else 32.dp),
+                            contentAlignment = Alignment.Center) { leading() }
+                        Box(Modifier.weight(1f).padding(vertical = if (compactPadding) 2.dp else 8.dp),
+                            contentAlignment = Alignment.CenterStart) {
                             if (empty && placeholder != null) {
                                 CompositionLocalProvider(LocalContentColor provides paint.hint) {
                                     ProvideTextStyle(MaterialTheme.typography.bodyLarge, placeholder)
