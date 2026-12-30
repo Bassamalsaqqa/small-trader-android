@@ -28,7 +28,7 @@ internal class RecordSession(
     private val manualPrice: Boolean = false,
     private val drafts: Recovery? = null, private val draftsEnabled: Boolean = false,
     private val amendments: Recovery? = null, private val amendmentsEnabled: Boolean = false,
-    private val inventoryCostPermission: Boolean = false,
+    private val stockPermissions: Set<String> = emptySet(),
     private val clock: () -> Long
 ) {
     var state = RecordState()
@@ -71,11 +71,20 @@ internal class RecordSession(
 
     fun discover(profile: RecordProfile = RecordProfile.Create) {
         check(pending == null && profile != RecordProfile.Drafts && profile != RecordProfile.Amendments)
+        val stockGrant = when (profile) {
+            RecordProfile.Inventory -> "inventory.stock.transfer"
+            RecordProfile.Corrections -> "inventory.stock.adjust"
+            else -> null
+        }
+        if (stockGrant != null && !stockPermissions.containsAll(listOf("ai.assistant.use", "inventory.stock.view", stockGrant))) {
+            state = state.copy(actions = state.actions.filterNot { it.profile == profile })
+            return
+        }
         val reply = api.record(Record.Capabilities, profile = profile)
         val offered = reply.card.strings("actions").map(RecordAction::from)
         require(offered.all { it.profile == profile })
         state = RecordState(actions = state.actions.filter { it.profile != profile } +
-            offered.filter { it != RecordAction.PricedIncrease || inventoryCostPermission }, manualPrice = manualPrice)
+            offered.filter { it != RecordAction.PricedIncrease || "inventory.cost.view" in stockPermissions }, manualPrice = manualPrice)
     }
 
     fun openDraft(card: Json) {

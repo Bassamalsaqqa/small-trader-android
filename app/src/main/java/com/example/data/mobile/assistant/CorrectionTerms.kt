@@ -40,16 +40,17 @@ internal fun Json.checkCorrectionRevision(old: Json, action: RecordAction) {
     for ((field, entity) in listOf("product" to "product", "warehouse" to "warehouse", "unit_code" to "unit")) {
         if (form[field] == prior[field]) require(obj(entity) == old.obj(entity))
     }
-    if (obj("product")["id"] != old.obj("product")["id"]) return
+    val lot = this["lot"] as? Json
+    val previous = old["lot"] as? Json
+    val sameProduct = obj("product")["id"] == old.obj("product")["id"]
+    if (lot?.optional("id") != null && lot["id"] == previous?.get("id")) {
+        require(sameProduct && lot == previous)
+    }
+    if (!sameProduct) return
     require(obj("base_unit") == old.obj("base_unit"))
     if (obj("unit")["id"] == old.obj("unit")["id"]) require(this["conversion_to_base"] == old["conversion_to_base"])
     val sameLot = form["lot_number"] == prior["lot_number"]
-    if (sameLot) {
-        val lot = this["lot"] as? Json
-        val previous = old["lot"] as? Json
-        require(lot?.optional("id") == previous?.optional("id"))
-        if (lot?.optional("id") != null) require(lot == previous)
-    }
+    if (sameLot) require(lot?.optional("id") == previous?.optional("id"))
     if (obj("warehouse")["id"] != old.obj("warehouse")["id"]) return
     fun Json.before(key: String) = if (action.increasing) dec(key) - dec("quantity_base") else dec(key) + dec("quantity_base")
     require(before("warehouse_after") == old.before("warehouse_after"))

@@ -7,6 +7,21 @@ import org.junit.Test
 class AssistantExtensionTest {
     private fun examples(folder: String) = StrictJsonParser.parseObject(contractFile("$folder/v1/examples.json"))
 
+    @Test fun existingLotCannotChangeNumberUnderTheSameIdentity() {
+        val rows = examples("corrections")
+        val old = rows.rows("prepare")[1].obj("response").obj("terms")
+        val revised = rows.rows("revise")[1].obj("response").obj("terms")
+        val number = StrictJsonString("00043")
+        val form = Json(revised.obj("form").properties + ("lot_number" to number))
+        val lot = Json(revised.obj("lot").properties + ("number" to number))
+        assertNotNull(lot.optional("id"))
+        val changed = Json(revised.properties + mapOf("form" to form, "lot" to lot))
+        changed.verifyCorrection(RecordAction.Increase, form)
+        assertThrows(IllegalArgumentException::class.java) {
+            changed.checkCorrectionRevision(old, RecordAction.Increase)
+        }
+    }
+
     @Test fun correctionRevisionsPreservePriorStockAndLotFacts() {
         val rows = examples("corrections")
         for ((i, row) in rows.rows("prepare").withIndex()) {

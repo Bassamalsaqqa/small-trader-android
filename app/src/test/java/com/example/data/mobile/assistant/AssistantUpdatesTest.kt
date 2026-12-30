@@ -144,19 +144,30 @@ class AssistantUpdatesTest {
                     val now = day + "T" + time + "Z"
                     return TransportResponse(200, mapOf("Content-Type" to "application/json", "Cache-Control" to "no-store",
                         "X-Assistant-Started-At" to now, "X-Assistant-Time" to now, "X-Assistant-Shop-Date" to day,
-                        "X-Assistant-Record-Status" to "accepted"), CanonicalJsonSerializer.serialize(response))
+                        "X-Assistant-Record-Status" to (if (action.movement && calls.count { it == "status" } == 3) "posted" else "accepted")), CanonicalJsonSerializer.serialize(response))
                 }
             }
             val api = AssistantClient(transport, "https://example.invalid", company, caps.obj("actor").str("id"), { "synthetic" }, {})
+            val required = setOf("inventory.stock.view", "ai.assistant.use",
+                if (action.correction) "inventory.stock.adjust" else "inventory.stock.transfer")
+            if (action.movement) for (missing in required) {
+                val denied = RecordSession(api, store, stockPermissions = required - missing + "inventory.cost.view") { 0L }
+                denied.discover(profile)
+                assertTrue(denied.state.actions.isEmpty())
+                assertThrows(IllegalStateException::class.java) {
+                    denied.prepare(action, examples.rows("prepare")[i].obj("request").obj("form"))
+                }
+                assertTrue(calls.isEmpty())
+            }
             if (action == RecordAction.PricedIncrease) {
-                val restricted = RecordSession(api, store) { 0L }
+                val restricted = RecordSession(api, store, stockPermissions = required) { 0L }
                 restricted.discover(profile)
                 assertFalse(action in restricted.state.actions)
                 assertTrue(RecordAction.Increase in restricted.state.actions)
                 assertEquals(listOf("capabilities"), calls)
                 calls.clear()
             }
-            val session = RecordSession(api, store, inventoryCostPermission = true) { 0L }
+            val session = RecordSession(api, store, stockPermissions = required + "inventory.cost.view") { 0L }
             session.discover(profile)
             session.prepare(action, examples.rows("prepare")[i].obj("request").obj("form"))
             val parent = checkNotNull(session.state.card)
@@ -179,10 +190,15 @@ class AssistantUpdatesTest {
             assertEquals(example("confirm", i).obj("record"), restored.state.card!!.obj("record"))
             if (action.quoteStatus) assertEquals("accepted", restored.state.lifecycle)
             else assertNull(restored.state.lifecycle)
+            if (action.movement) {
+                restored.lookup()
+                assertEquals("posted", restored.state.lifecycle)
+                assertEquals(example("confirm", i).obj("record"), restored.state.card!!.obj("record"))
+            }
             restored.finish()
             assertNull(evidence)
             assertEquals(listOf("capabilities", "prepare", "revise", "revise", "confirm", "status") +
-                (if (action.movement) listOf("status") else emptyList()), calls)
+                (if (action.movement) listOf("status", "status") else emptyList()), calls)
         }
     }
 }

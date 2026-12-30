@@ -30,13 +30,13 @@ internal class AssistantSession(
     draftStore: Recovery? = null,
     recordStore: Recovery? = null,
     private val correctionsEnabled: Boolean = false,
-    inventoryCostPermission: Boolean = false,
+    stockPermissions: Set<String> = emptySet(),
     recordPricePermission: Boolean = false,
     private val elapsed: () -> Long = { SystemClock.elapsedRealtime() }
 ) {
     private val recordSession = recordStore?.let { RecordSession(api, it, recordPricePermission,
         draftStore, draftsEnabled && recordsEnabled && canDiscoverWork, amendmentStore,
-        amendmentsEnabled && purchasesEnabled && recordsEnabled && canDiscoverWork, inventoryCostPermission, elapsed) }
+        amendmentsEnabled && purchasesEnabled && recordsEnabled && canDiscoverWork, stockPermissions, elapsed) }
     val records get() = checkNotNull(recordSession)
     val recordState get() = recordSession?.state ?: RecordState()
 
