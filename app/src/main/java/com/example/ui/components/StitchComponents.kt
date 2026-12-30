@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.sizeIn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -31,6 +32,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.unit.LayoutDirection
@@ -392,9 +394,20 @@ internal fun TraderFilter(
         selectedLeadingIconColor = TraderTheme.palette.onSelection
     )
 ) {
+    val indicator = TraderTheme.palette.onSelection
     FilterChip(
-        selected = selected, onClick = onClick, label = label,
-        modifier = modifier.heightIn(min = 48.dp), enabled = enabled, leadingIcon = leadingIcon,
+        selected = selected, onClick = onClick, enabled = enabled, leadingIcon = leadingIcon,
+        // Reserve room in both states. Selection must not move the label or displace a caller's icon.
+        label = { Box(Modifier.padding(vertical = 8.dp)) { label() } },
+        modifier = modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).drawWithContent {
+            drawContent()
+            if (selected) {
+                val y = size.height - 5.dp.toPx()
+                val half = 10.dp.toPx()
+                drawLine(indicator, Offset(center.x - half, y), Offset(center.x + half, y),
+                    strokeWidth = 4.dp.toPx(), cap = StrokeCap.Round)
+            }
+        },
         shape = shape, colors = colors, border = null
     )
 }

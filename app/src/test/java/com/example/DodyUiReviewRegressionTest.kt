@@ -345,7 +345,7 @@ class DodyUiReviewRegressionTest {
         composeTestRule.onNodeWithTag("toggle_saved_drafts_button").performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("saved_sale_drafts_card"))
-        composeTestRule.onNodeWithText("2 Bag • \u206645.00 JOD\u2069 • 2026-11-28 10:15").assertIsDisplayed()
+        composeTestRule.onNodeWithText("2 Bag • \u206645.00 JOD\u2069 • \u20662026-11-28 10:15\u2069").assertIsDisplayed()
 
         // Quotation fallback dialog formats net total in business currency without ₪
         composeTestRule.onNode(hasScrollToNodeAction()).performScrollToNode(hasTestTag("open_quotation_preview_button"))

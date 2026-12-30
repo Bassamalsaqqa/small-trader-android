@@ -349,17 +349,19 @@ class Phase2FollowOnUiRegressionTest {
             }
         }
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText("Remaining: \u206645.51 USD\u2069").assertExists()
-        assertEquals(0, composeTestRule.onAllNodesWithText("45.51 JOD", substring = true).fetchSemanticsNodes().size)
+        composeTestRule.onNodeWithText("Remaining: \u206645.51\u00A0USD\u2069").assertExists()
+        composeTestRule.onNodeWithText("45.51\u00A0JOD", substring = true).assertDoesNotExist()
+        composeTestRule.onNodeWithText("45.51 JOD", substring = true).assertDoesNotExist()
 
         composeTestRule.onNodeWithTag("target_checkbox_invoice_inv_usd_3dp").performScrollTo().assertIsDisplayed().performClick()
-        composeTestRule.onNodeWithTag("target_2dp_hint_invoice_inv_usd_3dp").performScrollTo().assertIsDisplayed()
+        val hint = composeTestRule.onNodeWithTag("target_2dp_hint_invoice_inv_usd_3dp")
+        hint.performScrollTo().assertIsDisplayed().assertTextContains("Stay within the balance. Use up to two decimals.")
         composeTestRule.onNodeWithTag("confirm_customer_payment_button").assertIsNotEnabled()
 
         composeTestRule.onNodeWithTag("target_allocation_input_invoice_inv_usd_3dp").performScrollTo().performTextInput("45.50")
         composeTestRule.onNodeWithTag("payment_amount_input").performScrollTo().performTextInput("45.50")
         composeTestRule.waitForIdle()
-        assertEquals(0, composeTestRule.onAllNodesWithText("cannot auto-fill", substring = true).fetchSemanticsNodes().size)
+        hint.assertDoesNotExist()
         // Changing the display precision cannot make a cross-currency settlement safe.
         composeTestRule.onNodeWithTag("confirm_customer_payment_button").assertIsNotEnabled()
         composeTestRule.runOnIdle { paymentCurrency.value = "USD" }
@@ -404,17 +406,19 @@ class Phase2FollowOnUiRegressionTest {
             }
         }
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText("Remaining: \u206672.13 EUR\u2069").assertExists()
-        assertEquals(0, composeTestRule.onAllNodesWithText("72.13 JOD", substring = true).fetchSemanticsNodes().size)
+        composeTestRule.onNodeWithText("Remaining: \u206672.13\u00A0EUR\u2069").assertExists()
+        composeTestRule.onNodeWithText("72.13\u00A0JOD", substring = true).assertDoesNotExist()
+        composeTestRule.onNodeWithText("72.13 JOD", substring = true).assertDoesNotExist()
 
         composeTestRule.onNodeWithTag("target_checkbox_purchase_pur_eur_3dp").performScrollTo().assertIsDisplayed().performClick()
-        composeTestRule.onNodeWithTag("target_2dp_hint_purchase_pur_eur_3dp").performScrollTo().assertIsDisplayed()
+        val hint = composeTestRule.onNodeWithTag("target_2dp_hint_purchase_pur_eur_3dp")
+        hint.performScrollTo().assertIsDisplayed().assertTextContains("Stay within the balance. Use up to two decimals.")
         composeTestRule.onNodeWithTag("confirm_supplier_payment_button").assertIsNotEnabled()
 
         composeTestRule.onNodeWithTag("target_allocation_input_purchase_pur_eur_3dp").performScrollTo().performTextInput("72.12")
         composeTestRule.onNodeWithTag("supplier_pay_amount_input").performScrollTo().performTextInput("72.12")
         composeTestRule.waitForIdle()
-        assertEquals(0, composeTestRule.onAllNodesWithText("cannot auto-fill", substring = true).fetchSemanticsNodes().size)
+        hint.assertDoesNotExist()
         // Changing the display precision cannot make a cross-currency settlement safe.
         composeTestRule.onNodeWithTag("confirm_supplier_payment_button").assertIsNotEnabled()
         composeTestRule.runOnIdle { paymentCurrency.value = "EUR" }

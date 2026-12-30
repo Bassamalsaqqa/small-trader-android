@@ -1,5 +1,6 @@
 package com.example.ui.staff
 
+import com.example.ui.components.DetailLine
 import com.example.ui.components.TraderFilter
 import com.example.ui.components.StitchTonalButton
 import com.example.ui.components.TraderField
@@ -7,7 +8,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -121,28 +121,20 @@ fun StaffMfaScreen(
                     Spacer(modifier = Modifier.height(20.dp))
 
                     // Mutually exclusive mode chips
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.Center
-                    ) {
+                    DetailLine {
                         TraderFilter(
                             enabled = !uiState.isSubmitting,
                             selected = uiState.mfaMode == MfaMode.TOTP,
                             onClick = { onSetMfaMode(MfaMode.TOTP) },
                             label = { Text(lang.tr("رمز تطبيق المصادقة", "Authenticator Code")) },
-                            modifier = Modifier.weight(1f)
-                                .heightIn(min = 48.dp)
-                                .testTag("staff_mfa_chip_totp"),
+                            modifier = Modifier.testTag("staff_mfa_chip_totp"),
                         )
-                        Spacer(modifier = Modifier.size(8.dp))
                         TraderFilter(
                             enabled = !uiState.isSubmitting,
                             selected = uiState.mfaMode == MfaMode.RECOVERY_CODE,
                             onClick = { onSetMfaMode(MfaMode.RECOVERY_CODE) },
                             label = { Text(lang.tr("رمز الاسترداد", "Recovery Code")) },
-                            modifier = Modifier.weight(1f)
-                                .heightIn(min = 48.dp)
-                                .testTag("staff_mfa_chip_recovery"),
+                            modifier = Modifier.testTag("staff_mfa_chip_recovery"),
                         )
                     }
 

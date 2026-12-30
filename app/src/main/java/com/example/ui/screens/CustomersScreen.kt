@@ -1175,7 +1175,7 @@ private fun CustomerStatementShareDialog(
     val clipboard = LocalClipboardManager.current
     val context = LocalContext.current
     var feedback by remember { mutableStateOf<String?>(null) }
-    val title = if (isDemo) lang.tr("كشف تجريبي", "Demo statement")
+    val title = if (isDemo) lang.tr("معاينة قبل النسخ", "Preview before copying")
         else lang.tr("مشاركة كشف الحساب", "Share statement")
     val scope = rememberCoroutineScope()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
