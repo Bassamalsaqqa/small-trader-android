@@ -80,6 +80,7 @@ internal fun AssistantHost(model: StaffWorkspaceViewModel, merchant: Boolean, co
                     ready.bootstrap.defaultWarehouse.code),
                 postingEnabled = BuildConfig.ASSISTANT_POSTING,
                 receivingEnabled = BuildConfig.ASSISTANT_RECEIVING,
+                staffEnabled = BuildConfig.ASSISTANT_STAFF,
                 returnsEnabled = BuildConfig.ASSISTANT_RETURNS,
                 purchaseReturnsEnabled = BuildConfig.ASSISTANT_PURCHASE_RETURNS,
                 statementsEnabled = BuildConfig.ASSISTANT_STATEMENTS,

@@ -16,6 +16,23 @@ private fun Json.labelOf(key: String) = obj(key).str("label")
 @Composable
 private fun RecordTerms(lang: AppLanguage, action: RecordAction, terms: Json, snapshot: Boolean = false) = with(lang) {
     val conversion = action == RecordAction.Convert
+    if (action.employee) {
+        Text(tr("رمز الموظف", "Employee code") + " · " + isolate(terms.str("code")))
+        val before = terms["before"] as? Json
+        val after = terms.obj("after")
+        for ((key, label) in listOf("name" to tr("الاسم", "Name"), "phone" to tr("الهاتف", "Phone"),
+            "job_title" to tr("المسمى الوظيفي", "Job title"), "hire_date" to tr("تاريخ التعيين", "Hire date"))) {
+            val empty = tr("غير محدد", "Not set")
+            Text(label, style = MaterialTheme.typography.titleMedium)
+            if (before != null && before[key] != after[key]) {
+                Text(tr("قبل", "Before") + " · " + (before.optional(key) ?: empty))
+                Text(tr("بعد", "After") + " · " + (after.optional(key) ?: tr("مسح القيمة", "Clear value")))
+            } else Text(after.optional(key) ?: empty)
+        }
+        Text(tr("تُحفظ بيانات الموظف فقط دون تغيير الراتب أو الحسابات.",
+            "Only employee details change. Salary and accounting stay unchanged."))
+        return@with
+    }
     if (action.returning) {
         val form = terms.obj("form")
         val sale = action == RecordAction.SaleReturn
@@ -311,7 +328,7 @@ internal fun RecordPanel(lang: AppLanguage, state: RecordState, enabled: Boolean
             if (!action.quoteStatus && !action.posting) OutlinedButton({ editing = true }, enabled = enabled) { Text(tr("تعديل", "Edit")) }
             if (state.stale) Text(tr("راجع التفاصيل من جديد قبل الحفظ.", "Review the details again before saving."))
             else Button({ run { records.save(review) } }, enabled = enabled, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-                Text(if (action.posting || action.returning || action.opening || action.singleWarehouse) tr("اعتماد", "Approve") + " · " + action.recordTitle(lang)
+                Text(if (action.posting || action.employee || action.returning || action.opening || action.singleWarehouse) tr("اعتماد", "Approve") + " · " + action.recordTitle(lang)
                     else if (action == RecordAction.Transfer) tr("نقل المخزون", "Transfer stock")
                     else if (action.quoteStatus) tr("اعتماد تغيير الحالة فقط", "Approve status change only")
                     else if (action == RecordAction.Convert) tr("اعتماد التحويل إلى مسودة", "Approve conversion to draft")
@@ -324,6 +341,8 @@ internal fun RecordPanel(lang: AppLanguage, state: RecordState, enabled: Boolean
             val result = checkNotNull(card)
             val record = result.obj("record")
             Text(when (action) {
+                RecordAction.EmployeeCreate -> tr("تمت إضافة الموظف", "Employee added")
+                RecordAction.EmployeeEdit -> tr("تم تعديل بيانات الموظف", "Employee details updated")
                 RecordAction.CreditSale, RecordAction.ReceivePurchase -> if (state.lifecycle == "posted")
                     tr("تم ترحيل الفاتورة", "Invoice posted") else tr("لم يُتحقق من الترحيل", "Posting unverified")
                 RecordAction.CustomerOpening, RecordAction.VendorOpening -> when (state.lifecycle) {

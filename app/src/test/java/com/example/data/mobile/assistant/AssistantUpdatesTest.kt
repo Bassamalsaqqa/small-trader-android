@@ -120,6 +120,21 @@ class AssistantUpdatesTest {
     @Test fun correctionRecoveryRejectsReusedMovementIdAcrossAllFiveActions() =
         verifyRecovery(StrictJsonParser.parseObject(contractFile("corrections/v1/examples.json")), RecordProfile.Corrections, "corrections")
 
+    @Test fun employeeCreationAndEditsRecoverByCodeWithoutStoringIdentityFields() =
+        verifyRecovery(StrictJsonParser.parseObject(contractFile("staff/v1/examples.json")), RecordProfile.Staff, "staff")
+
+    @Test fun employeeDatesUseGregorianCalendarAndRejectHiddenFormatting() {
+        for (value in listOf("1000-01-01", "1582-10-10", "1996-02-29", "9999-12-31")) {
+            assertTrue(recordJson(mapOf("hire_date" to value)).validIdentityFields())
+        }
+        for (value in listOf("0999-12-31", "1500-02-29", "2026-04-31")) {
+            assertFalse(recordJson(mapOf("hire_date" to value)).validIdentityFields())
+        }
+        for (value in listOf("A\u200BB", "A\u00ADB", "A\u2028B", " 001")) {
+            assertFalse(recordJson(mapOf("name" to value)).validIdentityFields())
+        }
+    }
+
     @Test fun openingReceiptsSurviveReversalWithoutReposting() =
         verifyRecovery(StrictJsonParser.parseObject(contractFile("openings/v1/examples.json")), RecordProfile.Openings, "openings")
 
@@ -181,6 +196,9 @@ class AssistantUpdatesTest {
                             assertEquals(1, RecordProfile.entries.count { saved[it.version] != null })
                             assertNull(saved["form"])
                             assertNull(saved["terms"])
+                            if (action.employee) for (key in listOf("code", "name", "phone", "job_title", "hire_date", "changes")) {
+                                assertNull(saved[key])
+                            }
                             if (!initialVoid) throw IOException()
                             val result = example("confirm", i)
                             Json(result.properties + input.properties.filterKeys { it in result.properties })
@@ -224,7 +242,8 @@ class AssistantUpdatesTest {
                 }
             }
             val api = AssistantClient(transport, "https://example.invalid", company, caps.obj("actor").str("id"), { "synthetic" }, {})
-            val required = if (action == RecordAction.SaleReturn) setOf("ai.assistant.use", "inventory.stock.view", "sales.return.create",
+            val required = if (action.employee) setOf("ai.assistant.use", "employees.view", "employees.manage")
+            else if (action == RecordAction.SaleReturn) setOf("ai.assistant.use", "inventory.stock.view", "sales.return.create",
                 "sales.return.post", "sales.invoice.view", "customers.view", "sales.return.view")
             else if (action == RecordAction.PurchaseReturn) setOf("ai.assistant.use", "inventory.stock.view", "vendors.view",
                 "purchasing.purchase.view", "purchasing.cost.view", "purchasing.return.view", "purchasing.return.manage", "ai.purchases.use")
@@ -239,7 +258,7 @@ class AssistantUpdatesTest {
                 disabled.discover(profile)
                 assertTrue(disabled.state.actions.isEmpty() && calls.isEmpty())
             }
-            if (action.excludesEntities) for (missing in required) {
+            if (action.excludesEntities || action.employee) for (missing in required) {
                 val denied = RecordSession(api, store, recordPermissions = (required + "inventory.cost.view") - missing, purchaseReturnsEnabled = true) { 0L }
                 denied.discover(profile)
                 assertTrue(denied.state.actions.isEmpty())

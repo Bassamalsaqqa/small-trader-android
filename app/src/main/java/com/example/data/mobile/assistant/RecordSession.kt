@@ -96,6 +96,8 @@ internal class RecordSession(
     fun discover(profile: RecordProfile = RecordProfile.Create) {
         check(profile != RecordProfile.Posting && profile != RecordProfile.Receiving)
         check(pending == null && profile != RecordProfile.Drafts && profile != RecordProfile.Amendments)
+        if (profile == RecordProfile.Staff && !recordPermissions.containsAll(
+                listOf("ai.assistant.use", "employees.view", "employees.manage"))) return
         if (profile == RecordProfile.Returns && RecordAction.entries.none { it.canReturn(recordPermissions, purchaseReturnsEnabled) }) return
         if (profile == RecordProfile.Openings && RecordAction.entries.none { it.opening && it.canOpenBalance(recordPermissions) }) return
         val stockGrant = when (profile) {
@@ -208,6 +210,11 @@ internal class RecordSession(
         check(action in state.actions && parent === state.card)
         check(attempt == null)
         checkStorage()
+        if (action.employee) {
+            require(Json(form.properties - "changes").validIdentityFields())
+            if (action == RecordAction.EmployeeEdit) require(form.obj("changes").validIdentityFields())
+            if (parent != null) require(form["code"] == parent.obj("terms")["code"])
+        }
         if (action.returning) {
             require(form.properties.keys.all { form.str(it).safeReturnText() })
             if (parent != null) require(form.properties - setOf("quantity", "reason") ==

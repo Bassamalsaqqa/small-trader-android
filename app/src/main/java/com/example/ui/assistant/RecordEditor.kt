@@ -24,6 +24,8 @@ internal fun RecordAction.recordTitle(lang: AppLanguage) = when (this) {
     RecordAction.Reopen -> lang.tr("إعادة العرض إلى مسودة", "Reopen quotation as draft")
     RecordAction.Accept -> lang.tr("تسجيل قبول العرض", "Record quotation acceptance")
     RecordAction.Reject -> lang.tr("تسجيل رفض العرض", "Record quotation rejection")
+    RecordAction.EmployeeCreate -> lang.tr("إضافة موظف", "Add employee")
+    RecordAction.EmployeeEdit -> lang.tr("تعديل بيانات موظف", "Edit employee details")
     RecordAction.SaleReturn -> lang.tr("إرجاع بضاعة الزبون إلى المخزون", "Restock customer return")
     RecordAction.PurchaseReturn -> lang.tr("إرجاع بضاعة للمورد", "Return stock to supplier")
     RecordAction.OpeningStock -> lang.tr("إدخال المخزون الافتتاحي", "Enter opening stock")
@@ -74,6 +76,41 @@ private class Entry(source: Json?) {
 @Composable
 internal fun RecordEditor(lang: AppLanguage, action: RecordAction, parent: Json?, enabled: Boolean,
                           manualPrice: Boolean, run: RunTask, origin: DraftOrigin? = null, back: () -> Unit) = with(lang) {
+    if (action.employee) {
+        val prior = parent?.obj("terms")?.obj("form")
+        val edit = action == RecordAction.EmployeeEdit
+        val changes = if (edit) prior?.obj("changes") else prior
+        val entry = remember(action, parent) { Entry(changes) }
+        val code = remember(action, parent) { Entry(prior) }
+        code.field("code", tr("رمز الموظف", "Employee code"), enabled && parent == null)
+        if (edit) Text(tr("اترك الحقول دون تغيير أو اختر المسح صراحةً.", "Leave fields blank to keep them or select Clear to remove a value."))
+        val values = mutableMapOf<String, String?>()
+        for ((key, label) in listOf("name" to tr("الاسم", "Name"), "phone" to tr("الهاتف", "Phone"),
+            "job_title" to tr("المسمى الوظيفي", "Job title"), "hire_date" to tr("تاريخ التعيين YYYY-MM-DD", "Hire date YYYY-MM-DD"))) {
+            var clear by remember(action, parent, key) {
+                mutableStateOf(edit && changes?.get(key) === com.example.data.mobile.contract.StrictJsonNull)
+            }
+            entry.field(key, label, enabled && !clear)
+            if (edit && key != "name") {
+                TextButton({ clear = !clear }, enabled = enabled, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text((if (clear) tr("تراجع عن المسح", "Undo clear") else tr("مسح", "Clear")) + " · " + label)
+                }
+            }
+            if (clear || !edit || entry.exact(key) != null) values[key] = if (clear) null else entry.exact(key)
+        }
+        val form = runCatching {
+            recordJson(if (edit) mapOf("code" to code.exact("code"), "changes" to values)
+                else values + ("code" to code.exact("code")))
+        }.getOrNull()
+        val requestKey = remember { uuid() }
+        val valid = form != null && Staff.Prepare.request(recordJson(mapOf("form" to form,
+            "protocol_version" to 1, action.version to 1, "request_key" to requestKey, "action" to action.key))) &&
+            (if (edit) form.obj("changes") else form).validIdentityFields()
+        Button({ run { records.prepare(action, checkNotNull(form), parent) } }, enabled = enabled && valid,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text(tr("مراجعة البيانات", "Review details")) }
+        TextButton(back, enabled = enabled) { Text(tr("رجوع", "Back")) }
+        return@with
+    }
     if (action.returning) {
         val entry = remember(action, parent) { Entry(parent?.obj("terms")?.obj("form")) }
         val source = action.sourceKey + "_number"

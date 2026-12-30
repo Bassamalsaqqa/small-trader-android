@@ -33,6 +33,7 @@ internal class AssistantSession(
     postingEnabled: Boolean = false,
     receivingEnabled: Boolean = false,
     private val openingsEnabled: Boolean = false,
+    private val staffEnabled: Boolean = false,
     private val returnsEnabled: Boolean = false,
     purchaseReturnsEnabled: Boolean = false,
     private val statementsEnabled: Boolean = false,
@@ -123,6 +124,7 @@ internal class AssistantSession(
                 // Draft editing is discovered only from a current saved receipt.
                 if (profile == RecordProfile.Posting || profile == RecordProfile.Receiving) continue
                 if (profile == RecordProfile.Drafts || profile == RecordProfile.Amendments) continue
+                if (profile == RecordProfile.Staff && !staffEnabled) continue
                 if (profile == RecordProfile.Returns && !returnsEnabled) continue
                 if (profile == RecordProfile.Openings && !openingsEnabled) continue
                 if (profile == RecordProfile.StockOpenings && !(inventoryEnabled && stockOpeningsEnabled)) continue

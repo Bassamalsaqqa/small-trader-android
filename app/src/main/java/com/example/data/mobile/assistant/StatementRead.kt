@@ -15,14 +15,25 @@ internal data class StatementQuery(val metric: String, val code: String, val cur
     fun request(page: Int, party: String?, key: String): Body {
         require(code == code.trim() && (page == 1 || party != null))
         Currency.getInstance(currency)
-        require(day(to) - day(from) in 0L until 366L * DAY)
+        require(businessDay(to) - businessDay(from) in 0L until 366L * DAY)
         return mapOf("statement_version" to 1, "request_key" to key, "metric" to metric, "party_code" to code,
             "party_id" to (party ?: StrictJsonNull), "currency" to currency, "from" to from, "to" to to, "page" to page)
     }
 }
 
 private const val DAY = 86400000L
-private fun day(value: String) = instant(value + "T00:00:00Z")
+// Business dates may predate the supported range of authentication timestamps.
+internal fun businessDay(value: String): Long {
+    require(value.matches(Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}")))
+    val (year, month, date) = value.split('-').map(String::toInt)
+    require(year > 0)
+    return java.util.GregorianCalendar(TimeZone.getTimeZone("UTC"), java.util.Locale.ROOT).apply {
+        gregorianChange = java.util.Date(Long.MIN_VALUE)
+        isLenient = false
+        clear()
+        set(year, month - 1, date)
+    }.timeInMillis
+}
 
 internal fun Json.verifyStatement(request: Json, started: Long, observed: Long) {
     require(Statement.Read.request(request) && Statement.Read.response(this))
@@ -35,7 +46,7 @@ internal fun Json.verifyStatement(request: Json, started: Long, observed: Long) 
     val zone = str("timezone")
     require(zone in TimeZone.getAvailableIDs())
     val local = time + TimeZone.getTimeZone(zone).getOffset(time)
-    require(day(str("to")) <= local)
+    require(businessDay(str("to")) <= local)
     val rows = rows("rows")
     val total = require("total").asInt()
     val offset = (require("page").asInt() - 1) * 5
@@ -50,10 +61,10 @@ internal fun Json.verifyStatement(request: Json, started: Long, observed: Long) 
     val closing = summary.dec("closing")
     require(closing == summary.dec("opening") + delta(summary.dec("debits"), summary.dec("credits")))
     var balance = summary.dec("opening").takeIf { offset == 0 }
-    var previous = day(str("from"))
+    var previous = businessDay(str("from"))
     for (row in rows) {
-        val date = day(row.str("date"))
-        require(date in previous..day(str("to")) && row.str("number") == row.str("number").trim())
+        val date = businessDay(row.str("date"))
+        require(date in previous..businessDay(str("to")) && row.str("number") == row.str("number").trim())
         previous = date
         balance?.let { require(it + delta(row.dec("debit"), row.dec("credit")) == row.dec("balance")) }
         balance = row.dec("balance")
