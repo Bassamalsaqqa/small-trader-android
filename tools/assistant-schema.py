@@ -32,12 +32,19 @@ def rule(s):
             for k, v in s["properties"].items()
         ) + ")"
     if "$ref" in s:
+        if s["$ref"] == "../../records/v1/records.json#/$defs/SaleTerms":
+            return "RecordSchema.SaleTerms"
+        if s["$ref"] == "../../purchases/v1/purchases.json#/$defs/PurchaseTerms":
+            return "PurchaseSchema.PurchaseTerms"
         prefix = "AssistantSchema." if s["$ref"].startswith("../../v1/openapi.json#") else ""
         return prefix + s["$ref"].split("/")[-1]
     if "oneOf" in s:
         return "one(" + ", ".join(map(rule, s["oneOf"])) + ")"
     if "const" in s:
         return f'equal({literal(s["const"])})'
+    if "enum" in s and isinstance(s["enum"][0], list):
+        choices = ", ".join("listOf(" + ", ".join(map(literal, row)) + ")" for row in s["enum"])
+        return f"stringChoices({choices})"
     if "enum" in s:
         return "one(" + ", ".join(f'equal({literal(v)})' for v in s["enum"]) + ")"
     if s["type"] == "object":
@@ -61,6 +68,8 @@ def rule(s):
     if s["type"] == "integer":
         return f'integer({s["minimum"]}..{s["maximum"]})'
     if s["type"] == "string":
+        if set(s) == {"type"}:
+            return "{ it is com.example.data.mobile.contract.StrictJsonString }"
         return f'text({literal(s["pattern"])}, {s.get("maxLength", 65536)})'
     if s["type"] == "null":
         return "{ it === com.example.data.mobile.contract.StrictJsonNull }"
@@ -91,7 +100,7 @@ write(target, code)
 
 
 def extension(name):
-    folder = {"Inventory": "inventory", "Catalog": "catalog", "Directory": "directories"}.get(name, name.lower() + "s")
+    folder = {"Posting": "posting", "Receiving": "receiving", "Inventory": "inventory", "Catalog": "catalog", "Directory": "directories"}.get(name, name.lower() + "s")
     schema_path = root / "contracts/assistant" / folder / "v1" / f"{folder}.json"
     contract = json.loads(schema_path.read_text())
     definitions = contract["$defs"]
@@ -104,6 +113,8 @@ package com.example.data.mobile.assistant
         transcript = definitions["MediaAcceptInput"]["properties"]["text"]
         source += f"internal val transcriptText: Rule = {rule(transcript)}\n\n"
     source += f"private object {model} {{\n"
+    if name in ("Purchase", "Record"):
+        source = source.replace("private object", "internal object")
     for key, schema in definitions.items():
         source += f'    val {key}: Rule by lazy {{ {rule(schema)} }}\n'
     source += f"""}}
@@ -140,3 +151,5 @@ extension("Inventory")
 extension("Amendment")
 extension("Correction")
 extension("Opening")
+extension("Posting")
+extension("Receiving")

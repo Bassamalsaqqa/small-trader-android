@@ -189,7 +189,7 @@ private fun RecordTerms(lang: AppLanguage, action: RecordAction, terms: Json, sn
         Text(tr("المجموع الفرعي", "Subtotal") + " · " + isolate(terms.str("subtotal") + " ILS"))
         Text(tr("الضريبة", "Tax") + " · " + isolate(terms.str("tax_amount") + " ILS"))
         Text(tr("الإجمالي", "Total") + " · " + isolate(terms.str("total") + " ILS"), style = MaterialTheme.typography.titleLarge)
-        if (action.purchase) Text(tr("مسودة شراء فقط. لا استلام بضاعة أو ترحيل أو دفع أو ذمة للمورد.",
+        if (action.purchase && !snapshot) Text(tr("مسودة شراء فقط. لا استلام بضاعة أو ترحيل أو دفع أو ذمة للمورد.",
             "Purchase draft only. No goods receipt, posting, payment or supplier balance."))
         else if (conversion) Text(tr("سيُحوّل العرض إلى مسودة بيع مرتبطة بلا رقم. لا ترحيل أو قبض أو حجز مخزون.",
             "Converts the quotation to a linked, unnumbered draft. No posting, payment or stock reservation."))
@@ -243,7 +243,25 @@ internal fun RecordPanel(lang: AppLanguage, state: RecordState, enabled: Boolean
             Text(review.labelOf("company") + " · " + review.labelOf("actor"))
             Text(tr("مراجعة ", "Review ") + review.require("revision").asInt())
             val terms = review.obj("terms")
-            if (action.editingDraft) {
+            if (action.posting) {
+                val receiving = action == RecordAction.ReceivePurchase
+                val invoice = terms.obj("invoice")
+                Text(if (receiving) tr("أكّدت استلام كل الكميات. ستضاف للمخزون دون دفع.",
+                    "You confirmed full delivery. All quantities will enter stock without payment.")
+                else tr("ستخرج الكميات من المخزون دون قبض.", "Stock will leave the warehouse. No payment collected."))
+                RecordTerms(lang, if (receiving) RecordAction.PurchaseDraft else RecordAction.Sale, invoice, snapshot = true)
+                if (invoice.obj("form").optional("due_date") == null) Text(tr("لا تاريخ استحقاق", "No due date"))
+                Text(tr("غير مدفوع عند الترحيل", "Unpaid at posting") + " · " + isolate(terms.str("amount_due") + " ILS"),
+                    style = MaterialTheme.typography.titleLarge)
+                if (!receiving) for (warning in terms.strings("warnings")) {
+                    val message = when (warning) {
+                        "credit_limit_exceeded" -> tr("تم تجاوز حد الائتمان", "Credit limit exceeded")
+                        "credit_limit_check_unavailable" -> tr("تعذّر التحقق من حد الائتمان", "Credit limit check unavailable")
+                        else -> tr("لم يُحدد تاريخ استحقاق للسداد", "No payment due date was set")
+                    }
+                    Text(message, color = MaterialTheme.colorScheme.error)
+                }
+            } else if (action.editingDraft) {
                 val source = terms.obj("source")
                 Text(tr("مرجع المسودة", "Draft reference") + " · " + isolate(source.optional("number") ?: source.str("id")))
                 Text(tr("قبل التعديل", "Before editing"), Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
@@ -254,10 +272,10 @@ internal fun RecordPanel(lang: AppLanguage, state: RecordState, enabled: Boolean
                 Text(tr("تعديل المسودة نفسها فقط. لا ترحيل أو دفع أو حجز مخزون أو إرسال.",
                     "Updates only this draft. No posting, payment, stock reservation or message."))
             } else RecordTerms(lang, action, terms)
-            if (!action.quoteStatus) OutlinedButton({ editing = true }, enabled = enabled) { Text(tr("تعديل", "Edit")) }
+            if (!action.quoteStatus && !action.posting) OutlinedButton({ editing = true }, enabled = enabled) { Text(tr("تعديل", "Edit")) }
             if (state.stale) Text(tr("راجع التفاصيل من جديد قبل الحفظ.", "Review the details again before saving."))
             else Button({ run { records.save(review) } }, enabled = enabled, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-                Text(if (action.opening || action.correction) tr("اعتماد", "Approve") + " · " + action.recordTitle(lang)
+                Text(if (action.posting || action.opening || action.correction) tr("اعتماد", "Approve") + " · " + action.recordTitle(lang)
                     else if (action == RecordAction.Transfer) tr("نقل المخزون", "Transfer stock")
                     else if (action.quoteStatus) tr("اعتماد تغيير الحالة فقط", "Approve status change only")
                     else if (action == RecordAction.Convert) tr("اعتماد التحويل إلى مسودة", "Approve conversion to draft")
@@ -270,6 +288,8 @@ internal fun RecordPanel(lang: AppLanguage, state: RecordState, enabled: Boolean
             val result = checkNotNull(card)
             val record = result.obj("record")
             Text(when (action) {
+                RecordAction.CreditSale, RecordAction.ReceivePurchase -> if (state.lifecycle == "posted")
+                    tr("تم ترحيل الفاتورة", "Invoice posted") else tr("لم يُتحقق من الترحيل", "Posting unverified")
                 RecordAction.CustomerOpening, RecordAction.VendorOpening -> when (state.lifecycle) {
                     "posted" -> tr("تم ترحيل الرصيد الافتتاحي", "Opening balance posted")
                     "reversed" -> tr("تم عكس الرصيد الافتتاحي", "Opening balance reversed")
@@ -293,9 +313,27 @@ internal fun RecordPanel(lang: AppLanguage, state: RecordState, enabled: Boolean
                 Text(tr("مرجع الوارد", "Incoming reference") + " · " + isolate(record.str("incoming_id")))
             } else Text(tr("مرجع السجل", "Record reference") + " · " + isolate(record.optional("number") ?: record.str("id")))
             Text(tr("الحالة الحالية", "Current status") + " · " + lifecycleLabel(state.lifecycle))
+            if (action.posting) {
+                Text(tr("هذا إيصال الترحيل الأصلي وليس كشف الرصيد الحالي.", "Original posting receipt. Check the ledger for the current balance."))
+                if (state.lifecycle == null) OutlinedButton({ run { records.lookup() } }, enabled = enabled) {
+                    Text(tr("تحقّق من الترحيل", "Check posting"))
+                }
+            }
             if (action.opening || (action.movement && state.lifecycle == null)) {
                 OutlinedButton({ run { records.lookup() } }, enabled = enabled) {
                     Text(if (action.opening) tr("تحقّق من الرصيد", "Check balance") else if (action.correction) tr("تحقّق من التصحيح", "Check correction") else tr("تحقّق من النقل", "Check transfer"))
+                }
+            }
+            if (state.postCandidate != null) OutlinedButton({ run { records.checkPosting(result) } }, enabled = enabled) {
+                Text(tr("تحقّق من خيارات الترحيل", "Check posting options"))
+            }
+            state.authorizedPost?.let { target ->
+                val receiving = target == RecordAction.ReceivePurchase
+                if (receiving) Text(tr("لا تؤكد الاستلام لمجرد وصول الفاتورة.", "An invoice alone does not confirm delivery."))
+                OutlinedButton({ run { records.reviewPosting(result, receivedInFull = receiving) } }, enabled = enabled,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                    Text(if (receiving) tr("استلمت البضاعة كاملة، راجع الترحيل", "I received all goods · Review posting")
+                    else tr("مراجعة البيع الآجل دون قبض", "Review credit sale without payment"))
                 }
             }
             if (state.canOpenDraft) OutlinedButton({ run { records.openDraft(result) } }, enabled = enabled,
@@ -314,7 +352,7 @@ internal fun RecordPanel(lang: AppLanguage, state: RecordState, enabled: Boolean
             Button({ run { records.lookup() } }, enabled = enabled) { Text(tr("تحقّق من الحفظ", "Check original save")) }
         }
     }
-    if (outcome == "saved" || outcome == "cancelled") {
+    if ((outcome == "saved" && (!action.posting || state.lifecycle == "posted")) || outcome == "cancelled") {
         Button({ run { finishRecord() } }, enabled = enabled) { Text(tr("طلب جديد", "New request")) }
     }
 }

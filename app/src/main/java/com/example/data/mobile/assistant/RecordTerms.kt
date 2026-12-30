@@ -7,7 +7,7 @@ import java.math.RoundingMode.HALF_UP
 internal enum class RecordProfile(val version: String) {
     Create("record_version"), Change("update_version"), Catalog("catalog_version"), Drafts("draft_version"),
     Directories("directory_version"), Quotes("quote_version"), Purchases("purchase_version"),
-    Openings("opening_version"), Inventory("inventory_version"), Corrections("correction_version"), Amendments("amendment_version")
+    Posting("posting_version"), Receiving("receiving_version"), Openings("opening_version"), Inventory("inventory_version"), Corrections("correction_version"), Amendments("amendment_version")
 }
 
 internal enum class RecordAction(val key: String, val profile: RecordProfile = RecordProfile.Create) {
@@ -22,6 +22,8 @@ internal enum class RecordAction(val key: String, val profile: RecordProfile = R
     Accept("quotation.accept", RecordProfile.Quotes), Reject("quotation.reject", RecordProfile.Quotes),
     PurchaseDraft("purchase.draft", RecordProfile.Purchases),
     Transfer("stock.transfer", RecordProfile.Inventory), EditPurchase("purchase.edit", RecordProfile.Amendments),
+    CreditSale("sale.post_credit", RecordProfile.Posting),
+    ReceivePurchase("purchase.receive_unpaid", RecordProfile.Receiving),
     CustomerOpening("customer.opening", RecordProfile.Openings),
     VendorOpening("vendor.opening", RecordProfile.Openings),
     Increase("stock.increase", RecordProfile.Corrections),
@@ -30,6 +32,7 @@ internal enum class RecordAction(val key: String, val profile: RecordProfile = R
     Damage("stock.damage", RecordProfile.Corrections),
     Dispose("stock.dispose", RecordProfile.Corrections);
 
+    val posting get() = this == CreditSale || this == ReceivePurchase
     val opening get() = profile == RecordProfile.Openings
     val excludesEntities get() = movement || opening
     val correction get() = profile == RecordProfile.Corrections
@@ -67,6 +70,7 @@ internal fun Json.verifyRecord(action: RecordAction, input: Json) {
     val terms = obj("terms")
     val commitment = Json(properties.filterKeys { it == "action" || it == "terms" })
     require(CanonicalJsonSerializer.computeDigest(commitment).value == str("review_digest"))
+    if (action.posting) return terms.verifyPosting(action, input)
     if (action.opening) return terms.verifyOpening(action, input)
     if (action.correction) return terms.verifyCorrection(action, input)
     if (action == RecordAction.Transfer) return terms.verifyTransfer(input)
@@ -141,6 +145,10 @@ private fun Json.verifyTotals(requested: List<Json>? = null, purchase: Boolean =
 
 /** Bind exact selectors across revisions, including moved and repeated lines. */
 internal fun Json.verifyRecordIdentities(previous: Json?, action: RecordAction) {
+    if (action.posting) {
+        require(previous == null)
+        return
+    }
     if (action.opening) {
         if (previous != null) {
             val party = obj("terms").obj("party")
@@ -241,6 +249,7 @@ internal fun Json.targetDigest(action: RecordAction): String {
         }
         return CanonicalJsonSerializer.computeDigest(target).value
     }
+    if (action.posting) return CanonicalJsonSerializer.computeDigest(obj("source").pick("id")).value
     if (action.editingDraft) return CanonicalJsonSerializer.computeDigest(Json(obj("source").properties - "operation_ref")).value
     val target = if (action == RecordAction.Convert) obj("source").pick("id")
         else if (action == RecordAction.EditProduct) mapOf("id" to obj("product").str("id"), "number" to str("sku"))
@@ -250,6 +259,12 @@ internal fun Json.targetDigest(action: RecordAction): String {
 
 internal fun Json.verifyTarget(action: RecordAction, digest: String) {
     val record = obj("record")
+    if (action.posting) {
+        require(CanonicalJsonSerializer.computeDigest(record.pick("id")).value == digest)
+        val number = record.str("number")
+        require(number.isNotBlank() && number == number.trim())
+        return
+    }
     if (action.newDirectory) {
         require(CanonicalJsonSerializer.computeDigest(record.pick("number")).value == digest)
         return

@@ -29,6 +29,8 @@ internal fun RecordAction.recordTitle(lang: AppLanguage) = when (this) {
     RecordAction.Decrease -> lang.tr("تخفيض المخزون", "Decrease stock")
     RecordAction.Damage -> lang.tr("تسجيل تلف مخزون", "Record damaged stock")
     RecordAction.Dispose -> lang.tr("إتلاف مخزون منتهي الصلاحية", "Dispose of expired stock")
+    RecordAction.CreditSale -> lang.tr("ترحيل بيع آجل", "Post credit sale")
+    RecordAction.ReceivePurchase -> lang.tr("ترحيل استلام كامل دون دفع", "Post full receipt without payment")
     RecordAction.CustomerOpening -> lang.tr("رصيد افتتاحي على الزبون", "Customer opening balance")
     RecordAction.VendorOpening -> lang.tr("رصيد افتتاحي للمورد", "Supplier opening balance")
     RecordAction.Transfer -> lang.tr("نقل مخزون", "Transfer stock")

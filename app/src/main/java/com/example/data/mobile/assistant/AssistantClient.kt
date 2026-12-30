@@ -63,6 +63,16 @@ internal class AssistantClient(
             }
         }
         require(values.distinct().size == values.size)
+        if (profile == RecordProfile.Posting || profile == RecordProfile.Receiving) {
+            require(endpoint != Record.Revise)
+            require((body["form"] as? Json)?.str("source") !in values)
+            if (profile == RecordProfile.Posting) {
+                val route = Posting.valueOf(endpoint.name)
+                return send("posting/" + route.path, route.request, route.response, body)
+            }
+            val route = Receiving.valueOf(endpoint.name)
+            return send("receiving/" + route.path, route.request, route.response, body)
+        }
         if (profile == RecordProfile.Openings) {
             val route = Opening.valueOf(endpoint.name)
             return send("openings/" + route.path, route.request, route.response, body)

@@ -64,8 +64,8 @@ class AssistantComposeTest {
         compose.onNodeWithText("Approve draft changes").assertDoesNotExist()
     }
 
-    private fun showExtension(folder: String, language: AppLanguage) {
-        val review = StrictJsonParser.parseObject(contractFile("$folder/v1/examples.json")).rows("prepare").first().obj("response")
+    private fun showExtension(folder: String, language: AppLanguage, index: Int = 0) {
+        val review = StrictJsonParser.parseObject(contractFile("$folder/v1/examples.json")).rows("prepare")[index].obj("response")
         val action = RecordAction.from(review.str("action"))
         val state = RecordState(listOf(action), action, review)
         compose.setContent {
@@ -74,6 +74,22 @@ class AssistantComposeTest {
                     { error("No action authorized") }, close = {})
             }
         }
+    }
+
+    @Test fun creditReviewNamesBothWarningsAndOffersNoRevision() {
+        showExtension("posting", AppLanguage.EN, 4)
+        for (label in listOf("Credit limit exceeded", "No payment due date was set", "Approve · Post credit sale")) {
+            compose.onNodeWithText(label).performScrollTo().assertIsDisplayed()
+        }
+        compose.onNodeWithText("Edit").assertDoesNotExist()
+        compose.onNodeWithText("Save draft only").assertDoesNotExist()
+    }
+
+    @Test fun arabicReceiptConfirmsFullDeliveryWithNoPayment() {
+        showExtension("receiving", AppLanguage.AR)
+        compose.onNodeWithText("أكّدت استلام كل الكميات", substring = true).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("اعتماد · ترحيل استلام كامل دون دفع").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("تعديل").assertDoesNotExist()
     }
 
     @Test fun arabicCorrectionShowsLotAndStockBeforeNamedApproval() {

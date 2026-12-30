@@ -63,6 +63,8 @@ class AssistantExtensionTest {
                 assertFalse(response(Json(output.properties + ("update_version" to input.require("protocol_version")))))
             }
         }
+        Posting.entries.forEach { checkRoute("posting", it.path, it.request, it.response) }
+        Receiving.entries.forEach { checkRoute("receiving", it.path, it.request, it.response) }
         Opening.entries.forEach { checkRoute("openings", it.path, it.request, it.response) }
         Correction.entries.forEach { checkRoute("corrections", it.path, it.request, it.response) }
         Inventory.entries.forEach { checkRoute("inventory", it.path, it.request, it.response) }

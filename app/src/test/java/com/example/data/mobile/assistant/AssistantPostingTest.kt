@@ -1,0 +1,125 @@
+package com.example.data.mobile.assistant
+
+import com.example.data.mobile.contract.*
+import com.example.data.mobile.readclient.*
+import org.junit.Assert.*
+import org.junit.Test
+import java.io.IOException
+
+class AssistantPostingTest {
+    private fun examples(folder: String) = StrictJsonParser.parseObject(contractFile("$folder/v1/examples.json"))
+
+    @Test fun exactSourceAndSamePermanentDocumentAcrossAllExamples() {
+        for (folder in listOf("posting", "receiving")) {
+            val samples = examples(folder)
+            for ((i, row) in samples.rows("prepare").withIndex()) {
+                val review = row.obj("response")
+                val action = RecordAction.from(review.str("action"))
+                val form = row.obj("request").obj("form")
+                review.verifyRecord(action, form)
+                val wrong = Json(form.properties + ("source" to review.require("operation_ref")))
+                assertThrows(IllegalArgumentException::class.java) { review.verifyRecord(action, wrong) }
+                val digest = review.obj("terms").targetDigest(action)
+                val result = samples.rows("confirm")[i].obj("response")
+                result.verifyTarget(action, digest)
+                val record = Json(result.obj("record").properties + ("id" to result.require("company_id")))
+                assertThrows(IllegalArgumentException::class.java) {
+                    Json(result.properties + ("record" to record)).verifyTarget(action, digest)
+                }
+            }
+        }
+    }
+
+    @Test fun creditSaleRecoversOnlyByOriginalEvent() = recover(false)
+    @Test fun physicalAcknowledgementIsSeparateFromPostAndRecovery() = recover(true)
+
+    private fun recover(receiving: Boolean) {
+        val folder = if (receiving) "receiving" else "posting"
+        val draft = if (receiving) RecordAction.PurchaseDraft else RecordAction.Sale
+        val create = if (receiving) "purchases" else "records"
+        val samples = examples(folder)
+        fun sample(name: String) = samples.rows(name).first().obj("response")
+        val review = sample("prepare")
+        val terms = review.obj("terms")
+        val source = terms.obj("source")
+        val company = review.obj("company").str("id")
+        val original = examples(create).rows("confirm").first { it.obj("response").str("action") == draft.key }.obj("response")
+        val receipt = Json(original.properties + mapOf("operation_ref" to source.require("operation_ref"),
+            "record" to Json(source.properties - "operation_ref"), "company_id" to review.obj("company").require("id"),
+            "saved_at" to StrictJsonString("2026-12-30T09:00:00Z")))
+        val initial = recordJson(receipt.event() + receipt.parent() + receipt.pick("action", "company_id", "review_digest") +
+            mapOf(draft.version to 1, "protocol_version" to 1, "terminal" to "saved",
+                "result_digest" to CanonicalJsonSerializer.computeDigest(receipt).value,
+                "invoice_digest" to CanonicalJsonSerializer.computeDigest(terms.obj("invoice")).value,
+                "dispatched" to instant(receipt.str("saved_at")) - 1000))
+        val store = object : Recovery {
+            var value: Json? = initial
+            override fun read() = value
+            override fun replace(expected: Json?, next: Json?) {
+                assertEquals(expected, value)
+                value = next
+            }
+        }
+        val calls = mutableListOf<String>()
+        val transport = object : ReadClientTransport {
+            override fun execute(request: TransportRequest): TransportResponse {
+                EndpointSecurity.validateMethodAndPath(request.method, request.path)
+                val path = request.path.removePrefix("/api/mobile/assistant/v1/companies/$company/")
+                calls += path
+                val input = StrictJsonParser.parseObject(checkNotNull(request.body))
+                val result = when (path) {
+                    "$create/status" -> receipt
+                    "$folder/capabilities" -> sample("capabilities")
+                    "$folder/prepare" -> {
+                        assertEquals(samples.rows("prepare").first().obj("request").obj("form"), input.obj("form"))
+                        assertEquals(initial, store.read())
+                        review
+                    }
+                    "$folder/confirm" -> {
+                        val proof = checkNotNull(store.read())
+                        assertEquals(input.event(), proof.event())
+                        for (key in listOf("form", "terms", "invoice", "action_ref")) assertNull(proof[key])
+                        throw IOException()
+                    }
+                    "$folder/status" -> {
+                        assertEquals(store.read()!!.event(), input.event())
+                        val saved = sample("confirm")
+                        Json(saved.properties + input.properties.filterKeys { it in saved.properties })
+                    }
+                    else -> error(path)
+                }
+                val status = if (path == "$create/status") "draft" else if (calls.count { it == "$folder/status" } == 2) "posted" else "unknown"
+                val now = if (path == "$folder/status") "2026-12-30T09:03:00Z" else "2026-12-30T09:01:00Z"
+                return TransportResponse(200, mapOf("Content-Type" to "application/json", "Cache-Control" to "no-store",
+                    "X-Assistant-Started-At" to now, "X-Assistant-Time" to now, "X-Assistant-Shop-Date" to "2026-12-30",
+                    "X-Assistant-Record-Status" to status), CanonicalJsonSerializer.serialize(result))
+            }
+        }
+        val api = AssistantClient(transport, "https://example.invalid", company, review.obj("actor").str("id"), { "synthetic" }, {})
+        val grants = setOf("ai.assistant.use", "ai.sales.use", "customers.view", "sales.invoice.create",
+            "sales.invoice.view", "sales.invoice.edit_draft", "sales.invoice.post", "ai.purchases.use", "vendors.view",
+            "purchasing.purchase.view", "purchasing.cost.view", "purchasing.purchase.create", "purchasing.purchase.edit_draft",
+            "purchasing.purchase.post")
+        val session = RecordSession(api, store, manualPrice = true, draftsEnabled = true, amendmentsEnabled = true,
+            postingEnabled = true, receivingEnabled = true, recordPermissions = grants) { 0L }
+        assertTrue(session.restore())
+        session.lookup()
+        val current = checkNotNull(session.state.card)
+        session.checkPosting(current)
+        assertThrows(IllegalStateException::class.java) { session.reviewPosting(current, !receiving) }
+        session.reviewPosting(current, receiving)
+        assertEquals(listOf("$create/status", "$folder/capabilities", "$folder/prepare"), calls)
+        assertThrows(IOException::class.java) { session.save(checkNotNull(session.state.card)) }
+        val restored = RecordSession(api, store) { 0L }
+        assertTrue(restored.restore())
+        restored.lookup()
+        assertNull(restored.state.lifecycle)
+        assertThrows(IllegalStateException::class.java) { restored.finish() }
+        restored.lookup()
+        assertEquals("posted", restored.state.lifecycle)
+        assertEquals(sample("confirm").obj("record"), restored.state.card!!.obj("record"))
+        assertEquals(1, calls.count { it == "$folder/confirm" })
+        restored.finish()
+        assertNull(store.read())
+    }
+}

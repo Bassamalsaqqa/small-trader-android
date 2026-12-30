@@ -33,6 +33,10 @@ internal fun text(pattern: String, limit: Int): Rule {
     return { it is StrictJsonString && it.value.length <= 65536 &&
         it.value.codePointCount(0, it.value.length) <= limit && regex.matches(it.value) }
 }
+internal fun stringChoices(vararg choices: List<String>): Rule = { value ->
+    value is StrictJsonArray && value.elements.all { it is StrictJsonString } &&
+        value.elements.map { it.asString() } in choices
+}
 internal fun array(item: Rule, size: IntRange, unique: Boolean): Rule = {
     it is StrictJsonArray && it.size in size && it.elements.all(item) &&
         (!unique || it.elements.distinct().size == it.size)
