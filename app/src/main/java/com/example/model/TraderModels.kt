@@ -1485,7 +1485,7 @@ object WesternFormatters {
 
     fun formatQuantity(qty: BigDecimal): String {
         return if (qty.stripTrailingZeros().scale() <= 0) {
-            intFormat.format(qty.toLong())
+            intFormat.format(qty)
         } else {
             qty.stripTrailingZeros().toPlainString()
         }

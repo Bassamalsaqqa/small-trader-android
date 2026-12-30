@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import com.example.ui.components.DocumentPreviewText
 import com.example.ui.components.DetailLine
 import com.example.ui.components.TraderDialog
 import com.example.ui.components.StitchPrimaryButton
@@ -1215,8 +1216,8 @@ private fun CustomerStatementShareDialog(
                 feedback?.let {
                     Text(it, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
                 }
-                Text(
-                    text = statementText.ifBlank { lang.tr("حدّث الكشف وحاول مجدداً", "Refresh the statement and try again.") },
+                DocumentPreviewText(
+                    document = statementText.ifBlank { lang.tr("حدّث الكشف وحاول مجدداً", "Refresh the statement and try again.") },
                     style = MaterialTheme.typography.bodyMedium,
                     modifier = Modifier.verticalScroll(rememberScrollState()).testTag("customer_statement_preview_text")
                 )

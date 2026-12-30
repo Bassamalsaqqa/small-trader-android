@@ -666,7 +666,7 @@ fun SimulatedBarcodeScannerSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val basketLines = lang.basketLineCount(state.basket.size)
     val linesByProduct = remember(state.basket) { state.basket.groupBy { it.product.id } }
-    val basketSubtotal = state.basketPreview(state.basketSubtotalExact, state.basket.pendingAmount())
+    val basketSubtotal = StitchBidiUtils.displayTokens(state.basketPreview(state.basketSubtotalExact, state.basket.pendingAmount()))
     val bannerText = if (lang == AppLanguage.AR) state.lastScannedBannerAr else state.lastScannedBannerEn
 
     ModalBottomSheet(
@@ -687,33 +687,31 @@ fun SimulatedBarcodeScannerSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.QrCodeScanner,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Text(
-                        text = lang.tr("إدخال الباركود", "Barcode Entry"),
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold
-                    )
-                    if (state.currentSession.isDemoSession) Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant
-                    ) {
-                        Text(
-                            text = lang.tr("وضع المحاكاة", "Simulation"),
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                Box(Modifier.weight(1f)) {
+                    DetailLine {
+                        Icon(
+                            imageVector = Icons.Default.QrCodeScanner,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp)
                         )
+                        Text(
+                            text = lang.tr("إدخال الباركود", "Barcode Entry"),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        if (state.currentSession.isDemoSession) Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant
+                        ) {
+                            Text(
+                                text = lang.tr("وضع المحاكاة", "Simulation"),
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
                     }
                 }
                 IconButton(
@@ -807,75 +805,60 @@ fun SimulatedBarcodeScannerSheet(
                     .fillMaxWidth()
                     .testTag("scanner_feedback_banner")
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .padding(end = 8.dp),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        Text(
-                            text = bannerText ?: lang.tr(
-                                "السلة الحالية: $basketLines ($basketSubtotal)",
-                                "Current basket: $basketLines ($basketSubtotal)"
-                            ),
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Bold,
-                            color = when {
-                                bannerText != null && state.isBannerError -> MaterialTheme.colorScheme.error
-                                bannerText != null -> financial.income
-                                else -> MaterialTheme.colorScheme.onSurface
-                            },
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        if (bannerText != null) {
+                Box(Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+                    ListHeader(title = {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
-                                text = lang.tr(
-                                    "إجمالي السلة: $basketLines • $basketSubtotal",
-                                    "Basket total: $basketLines • $basketSubtotal"
+                                text = bannerText ?: lang.tr(
+                                    "السلة الحالية: $basketLines ($basketSubtotal)",
+                                    "Current basket: $basketLines ($basketSubtotal)"
                                 ),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = when {
+                                    bannerText != null && state.isBannerError -> MaterialTheme.colorScheme.error
+                                    bannerText != null -> financial.income
+                                    else -> MaterialTheme.colorScheme.onSurface
+                                }
+                            )
+                            if (bannerText != null) {
+                                Text(
+                                    text = lang.tr(
+                                        "إجمالي السلة: $basketLines • $basketSubtotal",
+                                        "Basket total: $basketLines • $basketSubtotal"
+                                    ),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }) {
+                        if (state.currentSession.isDemoSession) StitchTonalButton(
+                            onClick = onScanRandom,
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("scan_random_product_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.QrCodeScanner,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                text = lang.tr("مسح عشوائي", "Random Scan"),
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold
                             )
                         }
-                    }
-
-                    if (state.currentSession.isDemoSession) StitchTonalButton(
-                        onClick = onScanRandom,
-                        shape = RoundedCornerShape(10.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .testTag("scan_random_product_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.QrCodeScanner,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(
-                            text = lang.tr("مسح عشوائي", "Random Scan"),
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold
-                        )
                     }
                 }
             }
 
             // 3. Catalog Barcodes for Fast Successive Taps
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+            DetailLine {
                 Text(
                     text = lang.tr("اضغط على الصنف لإضافته", "Tap a product to add it"),
                     style = MaterialTheme.typography.labelLarge,
@@ -916,7 +899,7 @@ fun SimulatedBarcodeScannerSheet(
                             (remainingBase <= java.math.BigDecimal.ZERO || (unitConv.compareTo(java.math.BigDecimal.ONE) != 0 && remainingBase < unitConv))
 
                         Column(modifier = Modifier.fillMaxWidth()) {
-                            Row(
+                            Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .background(
@@ -929,15 +912,9 @@ fun SimulatedBarcodeScannerSheet(
                                     .clickable(enabled = !isOutOfStock && !isMaxStock) { onScanProduct(product) }
                                     .padding(horizontal = 12.dp, vertical = 10.dp)
                                     .testTag("scanner_preset_${product.id}"),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
-                                Column(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .padding(end = 10.dp),
-                                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                                ) {
+                                ListHeader(title = {
                                     Text(
                                         text = product.name(lang),
                                         style = MaterialTheme.typography.titleSmall,
@@ -946,55 +923,55 @@ fun SimulatedBarcodeScannerSheet(
                                             MaterialTheme.colorScheme.onSurfaceVariant
                                         } else {
                                             MaterialTheme.colorScheme.onSurface
-                                        },
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis
+                                        }
                                     )
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
+                                }) {
+                                    Text(
+                                        text = StitchBidiUtils.displayTokens(StitchBidiUtils.formatHumanMoney2dp(product.priceExact, state.businessInfo.defaultCurrency, lang)),
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (isOutOfStock) {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface
+                                        }
+                                    )
+                                }
+                                DetailLine {
+                                    Text(
+                                        text = product.barcode,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    val unitLabel = product.unit(lang).trim()
+                                    if (unitLabel.isNotEmpty()) {
                                         Text(
-                                            text = product.barcode,
-                                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
+                                            text = "• $unitLabel",
+                                            style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
-                                        val unitLabel = product.unit(lang).trim()
-                                        if (unitLabel.isNotEmpty()) {
-                                            Text(
-                                                text = "• $unitLabel",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
-                                        Text(
-                                            text = when {
-                                                !avail.isStockTracked -> lang.tr("• مادة حرة", "• Custom")
-                                                isOutOfStock -> lang.tr("• نفد المخزون", "• Out of stock")
-                                                isMaxStock -> lang.tr(
-                                                    "• الحد الأقصى (${WesternFormatters.formatQuantity(avail.availableQuantityExact)})",
-                                                    "• Max (${WesternFormatters.formatQuantity(avail.availableQuantityExact)})"
-                                                )
-                                                else -> lang.tr(
-                                                    "• متاح ${WesternFormatters.formatQuantity(avail.availableQuantityExact)}",
-                                                    "• Avail ${WesternFormatters.formatQuantity(avail.availableQuantityExact)}"
-                                                )
-                                            },
-                                            style = MaterialTheme.typography.bodySmall,
-                                            fontWeight = if (isOutOfStock || isMaxStock) FontWeight.SemiBold else FontWeight.Normal,
-                                            color = when {
-                                                isOutOfStock -> MaterialTheme.colorScheme.error
-                                                isMaxStock -> financial.warning
-                                                else -> MaterialTheme.colorScheme.onSurfaceVariant
-                                            }
-                                        )
                                     }
-                                }
-
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
+                                    Text(
+                                        text = when {
+                                            !avail.isStockTracked -> lang.tr("• مادة حرة", "• Custom")
+                                            isOutOfStock -> lang.tr("• نفد المخزون", "• Out of stock")
+                                            isMaxStock -> lang.tr(
+                                                "• الحد الأقصى (${WesternFormatters.formatQuantity(avail.availableQuantityExact)})",
+                                                "• Max (${WesternFormatters.formatQuantity(avail.availableQuantityExact)})"
+                                            )
+                                            else -> lang.tr(
+                                                "• متاح ${WesternFormatters.formatQuantity(avail.availableQuantityExact)}",
+                                                "• Avail ${WesternFormatters.formatQuantity(avail.availableQuantityExact)}"
+                                            )
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = if (isOutOfStock || isMaxStock) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = when {
+                                            isOutOfStock -> MaterialTheme.colorScheme.error
+                                            isMaxStock -> financial.warning
+                                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                        }
+                                    )
                                     if (selectedLines.isNotEmpty()) {
                                         Surface(
                                             shape = RoundedCornerShape(8.dp),
@@ -1011,17 +988,6 @@ fun SimulatedBarcodeScannerSheet(
                                             )
                                         }
                                     }
-
-                                    Text(
-                                        text = StitchBidiUtils.formatHumanMoney2dp(product.priceExact, state.businessInfo.defaultCurrency, lang),
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = if (isOutOfStock) {
-                                            MaterialTheme.colorScheme.onSurfaceVariant
-                                        } else {
-                                            MaterialTheme.colorScheme.onSurface
-                                        }
-                                    )
                                 }
                             }
                             HorizontalDivider(

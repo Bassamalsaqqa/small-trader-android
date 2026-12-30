@@ -1,11 +1,12 @@
 package com.example.ui.screens
 
+import com.example.ui.components.DetailLine
+import com.example.ui.components.ListHeader
 import com.example.ui.components.TraderFilter
 import com.example.ui.components.StitchPrimaryButton
 import com.example.ui.components.StitchTonalButton
 import com.example.ui.components.SearchPaper
 import com.example.ui.components.TraderField
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -13,7 +14,6 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import com.example.ui.theme.TraderTheme
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Search
@@ -130,9 +130,10 @@ internal fun InvoicesHistoryScreen(
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         item("header") {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            ListHeader(title = {
                 Text(lang.tr("فواتير البيع", "Sales invoices"), style = MaterialTheme.typography.titleLarge,
-                    modifier = Modifier.weight(1f), fontWeight = FontWeight.Bold)
+                    fontWeight = FontWeight.Bold)
+            }) {
                 if (MerchantAction.SALE.allowed(session)) {
                     StitchPrimaryButton(onClick = onStartNewSale, modifier = Modifier.heightIn(min = 48.dp)) {
                         Text(lang.tr("بيع جديد", "New sale"))
@@ -184,7 +185,7 @@ internal fun InvoicesHistoryScreen(
                     singleLine = true
                 )
             }
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            DetailLine {
                 for (filter in InvoiceFilter.entries) {
                     val count = if (filter == InvoiceFilter.ALL) records.size else counts[filter] ?: 0
                     if (count == 0 && filter != controls.filter && filter != InvoiceFilter.ALL) continue
@@ -192,10 +193,11 @@ internal fun InvoicesHistoryScreen(
                         selected = controls.filter == filter,
                         onClick = { controls.select(filter) },
                         label = { Text(lang.tr(filter.ar, filter.en) + " (\u2066$count\u2069)") },
-                        modifier = Modifier.heightIn(min = 48.dp).testTag("invoice_filter_${filter.name}")
+                        modifier = Modifier.testTag("invoice_filter_${filter.name}")
                     )
                 }
             }
+            Spacer(Modifier.height(8.dp))
             if (more) Text(lang.tr("البحث والمبالغ ضمن الفواتير المحمّلة فقط.",
                 "Search and totals cover loaded invoices only."), style = MaterialTheme.typography.bodyMedium)
             if (posted.isNotEmpty()) PostedTotals(posted, lang)

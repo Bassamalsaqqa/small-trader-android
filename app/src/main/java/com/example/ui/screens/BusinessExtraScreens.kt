@@ -772,8 +772,8 @@ fun AddExpenseDialog(
                         )
                         Text(
                             text = if (demo) lang.tr(
-                                "الوردية: ${state.todayDate} • المسؤول: ${state.currentSession.name}",
-                                "Shift: ${state.todayDate} • By: ${state.currentSession.name}"
+                                "الوردية: \u2066${state.todayDate}\u2069 • المسؤول: \u2068${state.currentSession.name}\u2069",
+                                "Shift: \u2066${state.todayDate}\u2069 • By: \u2068${state.currentSession.name}\u2069"
                             ) else lang.tr("المسؤول: ${state.currentSession.name}", "By ${state.currentSession.name}"),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -800,12 +800,7 @@ fun AddExpenseDialog(
                     )
 
                     // Quick Amount Presets (ST-45 v02)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
+                    DetailLine {
                         quickPresets.forEach { preset ->
                             val isSelected = parsedAmount.compareTo(preset.toBigDecimal()) == 0
                             TraderFilter(
@@ -850,11 +845,13 @@ fun AddExpenseDialog(
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    val categoryScroll = rememberScrollState()
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("expense_category_row")
-                            .horizontalScroll(rememberScrollState()),
+                            .filterScrollHints(categoryScroll)
+                            .horizontalScroll(categoryScroll),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         if (state.serverExpenseCategories.isNotEmpty()) {

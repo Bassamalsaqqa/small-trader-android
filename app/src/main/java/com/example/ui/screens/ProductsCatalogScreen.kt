@@ -1842,14 +1842,13 @@ fun ProductDetailScreen(
     if (isAdjustStockOpen && canAdjustStock && product.isStockTracked) {
         var isAddingStock by rememberSaveable { mutableStateOf(true) }
         var qtyInputText by rememberSaveable { mutableStateOf("10") }
-        var stockReasonText by remember {
-            mutableStateOf(lang.tr("استلام بضاعة جديدة للمستودع", "New stock received"))
-        }
+        // Only presets follow the language and direction. A typed reason belongs to the merchant.
+        var selectedReason by rememberSaveable(isAddingStock) { mutableStateOf(0) }
+        var customReason by rememberSaveable { mutableStateOf<String?>(null) }
 
         val rawQty = qtyInputText.toIntOrNull()?.takeIf { it > 0 } ?: 0
         val signedDelta = if (isAddingStock) rawQty else -rawQty
         val resultingStock = product.stockCountExact + signedDelta.toBigDecimal()
-        val isResultValid = rawQty > 0 && resultingStock >= BigDecimal.ZERO && stockReasonText.trim().isNotEmpty()
 
         val reasonPresets = if (isAddingStock) {
             listOf(
@@ -1864,6 +1863,8 @@ fun ProductDetailScreen(
                 lang.tr("استهلاك ضيافة ومحل", "Store internal use")
             )
         }
+        val stockReasonText = customReason ?: reasonPresets[selectedReason]
+        val isResultValid = rawQty > 0 && resultingStock >= BigDecimal.ZERO && stockReasonText.isNotBlank()
 
         TraderDialog(
             onDismissRequest = { isAdjustStockOpen = false },
@@ -1891,10 +1892,7 @@ fun ProductDetailScreen(
                     ) {
                         TraderFilter(
                             selected = isAddingStock,
-                            onClick = {
-                                isAddingStock = true
-                                stockReasonText = lang.tr("استلام بضاعة جديدة للمستودع", "New stock received")
-                            },
+                            onClick = { isAddingStock = true },
                             leadingIcon = { Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp)) },
                             label = { Text(lang.tr("إضافة وتوريد (+)", "Add Stock (+)")) },
                             modifier = Modifier
@@ -1903,10 +1901,7 @@ fun ProductDetailScreen(
                         )
                         TraderFilter(
                             selected = !isAddingStock,
-                            onClick = {
-                                isAddingStock = false
-                                stockReasonText = lang.tr("تالف أو منتهي الصلاحية", "Damaged or expired")
-                            },
+                            onClick = { isAddingStock = false },
                             leadingIcon = { Icon(Icons.Default.Remove, contentDescription = null, modifier = Modifier.size(16.dp)) },
                             label = { Text(lang.tr("خصم / تالف (−)", "Deduct (−)")) },
                             modifier = Modifier
@@ -1937,23 +1932,22 @@ fun ProductDetailScreen(
                     )
 
                     // Reason Presets
-                    LazyRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        items(reasonPresets) { preset ->
+                    DetailLine {
+                        reasonPresets.forEachIndexed { index, preset ->
                             TraderFilter(
-                                selected = stockReasonText == preset,
-                                onClick = { stockReasonText = preset },
-                                label = { Text(preset, style = MaterialTheme.typography.labelSmall) },
-                                modifier = Modifier.heightIn(min = 48.dp)
+                                selected = customReason == null && selectedReason == index,
+                                onClick = {
+                                    selectedReason = index
+                                    customReason = null
+                                },
+                                label = { Text(preset, style = MaterialTheme.typography.labelSmall) }
                             )
                         }
                     }
 
                     TraderField(
                         value = stockReasonText,
-                        onValueChange = { stockReasonText = it },
+                        onValueChange = { customReason = it },
                         label = { Text(lang.tr("سبب التعديل (مطلوب للسجل)", "Reason for Adjustment")) },
                         singleLine = true,
                         modifier = Modifier
@@ -2397,30 +2391,22 @@ internal fun ProductEditorDialog(
                     }
                 }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    TraderField(
-                        value = barcodeText,
-                        readOnly = !allowPriceAndUnitEdit,
-                        onValueChange = { barcodeText = WesternFormatters.sanitizeWesternDigits(it) },
-                        label = { Text(lang.tr("الباركود / SKU", "Barcode / SKU")) },
-                        singleLine = true,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("product_editor_barcode_input")
-                    )
-                    TraderField(
-                        value = warehouseAr,
-                        onValueChange = { warehouseAr = it },
-                        label = { Text(lang.tr("المستودع / الرف", "Warehouse / Shelf")) },
-                        singleLine = true,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("product_editor_warehouse_input")
-                    )
-                }
+                TraderField(
+                    value = barcodeText,
+                    readOnly = !allowPriceAndUnitEdit,
+                    onValueChange = { barcodeText = WesternFormatters.sanitizeWesternDigits(it) },
+                    label = { Text(lang.tr("الباركود / SKU", "Barcode / SKU")) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("product_editor_barcode_input")
+                )
+                TraderField(
+                    value = warehouseAr,
+                    onValueChange = { warehouseAr = it },
+                    label = { Text(lang.tr("المستودع / الرف", "Warehouse / Shelf")) },
+                    textStyle = MaterialTheme.typography.bodyLarge.copy(textDirection = androidx.compose.ui.text.style.TextDirection.Content),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("product_editor_warehouse_input")
+                )
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -2531,7 +2517,7 @@ private fun StockCountTransferPreviewDialog(
                 Text(lang.tr("للعرض فقط. لا يمكن نقل مخزون من هنا.", "Preview only. This screen cannot move stock."))
                 Text(lang.tr("مواقع الأصناف المحمّلة", "Locations in loaded items"),
                     style = MaterialTheme.typography.titleSmall)
-                Text(locations.joinToString("\n").ifBlank { lang.tr("الموقع غير متاح", "Location unavailable") },
+                Text(locations.joinToString("\n") { StitchBidiUtils.displayTokens(it) }.ifBlank { lang.tr("الموقع غير متاح", "Location unavailable") },
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
 
                 HorizontalDivider()
@@ -2545,7 +2531,7 @@ private fun StockCountTransferPreviewDialog(
                 )
                 expiryTracked.take(4).forEach { item ->
                     Text(
-                        text = "• ${item.name(lang)} — ${lang.tr("التشغيلة:", "Lot:")} \u2066${item.lotBatchCode ?: "—"}\u2069 • ${lang.tr("صلاحية:", "Exp:")} ${item.expiryDate}",
+                        text = "• ${item.name(lang)} — ${lang.tr("التشغيلة:", "Lot:")} \u2066${item.lotBatchCode ?: "—"}\u2069 • ${lang.tr("صلاحية:", "Exp:")} \u2066${item.expiryDate}\u2069",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurface
                     )
@@ -2562,7 +2548,10 @@ private fun StockCountTransferPreviewDialog(
                     )
                     weightedItems.forEach { item ->
                         Text(
-                            text = "• ${item.name(lang)} (${StitchBidiUtils.formatHumanMoney2dp(item.priceExact, currency, lang)} / ${item.unit(lang)}) — \u20660.250\u2069 ${lang.tr("كغم", "kg")} = ${StitchBidiUtils.formatHumanMoney2dp(item.priceExact?.multiply(BigDecimal("0.25")), currency, lang)}",
+                            text = StitchBidiUtils.displayTokens(
+                                "• ${item.name(lang)} — ${StitchBidiUtils.formatHumanMoney2dp(item.priceExact, currency, lang)} / ${item.unit(lang)}" +
+                                    " — \u20660.250\u2069 ${lang.tr("كغم", "kg")} = ${StitchBidiUtils.formatHumanMoney2dp(item.priceExact?.multiply(BigDecimal("0.25")), currency, lang)}"
+                            ),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )

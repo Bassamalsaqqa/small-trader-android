@@ -37,6 +37,10 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.foundation.gestures.ScrollableState
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.text
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -61,6 +65,18 @@ import java.math.BigDecimal
  */
 
 object StitchBidiUtils {
+    // Existing isolated amounts, document references, ISO dates/times and hyphenated phone numbers.
+    private val displayToken = Regex(
+        """([+-]?)\u2066([^\u2066\u2069\n]+)\u2069|#[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*|\+?[0-9]+(?:-[0-9]+)+(?: [0-9]{2}:[0-9]{2})?"""
+    )
+
+    /** Layout only. Never feed these characters back to an editor or a shared document. */
+    internal fun displayTokens(value: String): String = displayToken.replace(value) { match ->
+        val isolated = match.groups[2]?.value
+        val token = if (isolated == null) match.value else match.groupValues[1] + isolated.replace(' ', '\u00A0')
+        "\u2066$token\u2069"
+    }
+
     /**
      * Formats an alphanumeric invoice code safely without leading `#` which flips in RTL.
      * Example: "فاتورة INV-1042" instead of "#INV-1042"
@@ -120,6 +136,13 @@ object StitchBidiUtils {
         val original = "\u2066${exact.toPlainString()}$tag\u2069"
         return display + lang.tr(" (بالضبط $original)", " (exactly $original)")
     }
+}
+
+/** Keep the logical text identical to the reviewed copy. Only the drawn layout needs directional marks. */
+@Composable
+internal fun DocumentPreviewText(document: String, style: TextStyle, modifier: Modifier = Modifier) {
+    val display = remember(document) { StitchBidiUtils.displayTokens(document) }
+    Text(display, modifier.semantics { text = AnnotatedString(document) }, style = style)
 }
 
 /** Scroll with the results, including when the keyboard resizes the list. */

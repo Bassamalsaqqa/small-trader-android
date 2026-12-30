@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import com.example.ui.components.DocumentPreviewText
 import com.example.ui.components.TraderDialog
 import com.example.ui.components.TraderFilter
 import com.example.ui.components.StitchPrimaryButton
@@ -2244,8 +2245,8 @@ private fun QuotationPreviewDialog(
                     color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text(
-                        text = displayDoc,
+                    DocumentPreviewText(
+                        document = displayDoc,
                         style = MaterialTheme.typography.bodySmall.copy(fontFamily = MonoFontFamily),
                         modifier = Modifier
                             .verticalScroll(rememberScrollState())
@@ -2777,10 +2778,11 @@ internal fun CustomerPickerModalSheet(
             ) {
                 Row(
                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Row(
+                        modifier = Modifier.weight(1f),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
@@ -2854,7 +2856,7 @@ internal fun CustomerPickerModalSheet(
                     ) {
                         Row(
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
