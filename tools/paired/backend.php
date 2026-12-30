@@ -71,6 +71,10 @@ try {
     if ($workPin !== false && (!$assistant || $workPin !== 'c34fe5ae2fe23081323f69f4c886e80bf0ed73e9043da74e47ea952ca518f2e3')) {
         throw new RuntimeException('Unsupported cash workflow contract.');
     }
+    $recordPin = getenv('PAIRED_ASSISTANT_RECORDS');
+    if ($recordPin !== false && ($workPin === false || $recordPin !== 'e15f1ae38ced251d53420642149c23e34f63f5f21693b43297f8017bddab4da3')) {
+        throw new RuntimeException('Unsupported records contract or missing cash workflows.');
+    }
     $profilePin = getenv('PAIRED_ASSISTANT_PROFILES');
     if ($profilePin !== false && (!$assistant || $profilePin !== '601d83ac8e2b6a393644e454748682b1d9fd2528a49f1f0dc4bf01eed29d02e8')) {
         throw new RuntimeException('Unsupported Assistant pairing profile.');
@@ -82,7 +86,7 @@ try {
             throw new RuntimeException('Assistant pairing requires clean sources and explicit protocol pin.');
         }
         (new Process(['python3', '-B', 'tools/validate-assistant-contract.py', '--peer', $root.'/contracts/assistant/v1'], $android))->mustRun();
-        foreach (['profiles' => $profilePin, 'workflows' => $workPin] as $extension => $pin) {
+        foreach (['profiles' => $profilePin, 'workflows' => $workPin, 'records' => $recordPin] as $extension => $pin) {
             if ($pin === false) {
                 continue;
             }
@@ -96,6 +100,7 @@ try {
             (new Process(['python3', '-OB', 'tools/validate-assistant-'.$extension.'.py'], $android))->mustRun();
             $env['PAIRED_ASSISTANT_'.strtoupper($extension)] = $pin;
         }
+        $env['ASSISTANT_RECORDS_ENABLED'] = $recordPin === false ? 'false' : 'true';
         $env['ASSISTANT_WORKFLOWS_ENABLED'] = $workPin === false ? 'false' : 'true';
         $env += ['PAIRED_ASSISTANT' => 'synthetic-only', 'PAIRED_ASSISTANT_MANIFEST' => $manifest,
             'PAIRED_OWNED_SLOT' => '3342', 'ASSISTANT_PLATFORM_ENABLED' => 'true', 'ASSISTANT_PLATFORM_SOURCE' => 'synthetic'];
@@ -216,6 +221,12 @@ try {
         }
         $writeArtifact('assistant-proof.json', $verify->getOutput());
         $pins['assistant_manifest'] = $manifest;
+        if ($recordPin !== false) {
+            if (($result['saved_records'] ?? null) !== 5) {
+                throw new RuntimeException('Five recovered record results required.');
+            }
+            $pins['assistant_records'] = $recordPin;
+        }
         if ($workPin !== false) {
             if (($result['cash_documents'] ?? null) !== 4) {
                 throw new RuntimeException('Four recovered cash documents required.');

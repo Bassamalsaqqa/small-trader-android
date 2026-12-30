@@ -85,3 +85,12 @@ transfer. It discards the first customer receipt revision response and requires 
 review on replay. It drops each confirmation response, checks foreign-company denial and recovers
 the original receipt after disabling workflow discovery. The verifier checks the documents,
 accounts, allocations, operation identities, delivery intents and reconciliations.
+
+For five reviewed record saves, also set
+`PAIRED_ASSISTANT_RECORDS=e15f1ae38ced251d53420642149c23e34f63f5f21693b43297f8017bddab4da3`.
+This requires the cash workflow pin above and a clean Account checkout with the matching records
+contract. The synthetic test edits a customer, supplier, product, quotation draft and sale draft
+before approval. It loses the first revision response and all five save responses, signs in again,
+checks foreign-company denial and recovers the same results with records disabled for status.
+The verifier checks native event identities, persisted values, delivery intents and unchanged
+financial and stock tables on every records request. Keep the private handoff and raw evidence local.

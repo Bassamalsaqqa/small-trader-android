@@ -61,6 +61,7 @@ class PairedAssistantTest {
         var committed: Json? = null
         var approvals = 0
         var lostRevision: Json? = null
+        var lostRecordEdit: Json? = null
         val wire = object : ReadClientTransport {
             override fun execute(request: TransportRequest): TransportResponse {
                 val response = upstream.execute(request)
@@ -68,6 +69,11 @@ class PairedAssistantTest {
                     check(response.statusCode == 200)
                     lostRevision = StrictJsonParser.parseObject(response.body)
                     throw IOException("Simulated lost revision reply")
+                }
+                if (request.path.endsWith("/records/revise") && lostRecordEdit == null) {
+                    check(response.statusCode == 200)
+                    lostRecordEdit = StrictJsonParser.parseObject(response.body)
+                    throw IOException("Simulated record revision loss")
                 }
                 if (request.path.endsWith("/confirm")) {
                     approvals++
@@ -219,8 +225,80 @@ class PairedAssistantTest {
                 recovery.done()
             }
         }
+        val saved = mutableListOf<Json>()
+        handoff["records"]?.let { pin ->
+            require(pin.asString() == "e15f1ae38ced251d53420642149c23e34f63f5f21693b43297f8017bddab4da3")
+            require(results.size == 4)
+            val directory = checkNotNull(file.parentFile)
+            fun storage() = AssistantRecovery(directory, origin, device.value, actor, company, keys, records = true)
+            fun records(enabled: Boolean) = AssistantSession(api(company),
+                AssistantRecovery(directory, origin, device.value, actor, company, keys), "ILS", true,
+                enabled = enabled, workflowsEnabled = enabled, recordsEnabled = enabled, recordStore = storage())
+            for ((i, action) in RecordAction.entries.withIndex()) {
+                val worker = records(true)
+                worker.open()
+                assertTrue(action in worker.recordState.actions)
+                val flow = worker.records
+                flow.prepare(action, syntheticForm(action, false))
+                val old = checkNotNull(flow.state.card)
+                val updated = syntheticForm(action, true)
+                if (i == 0) {
+                    assertThrows(IOException::class.java) { flow.prepare(action, updated, old) }
+                    assertTrue(flow.state.revisionLost)
+                    flow.recoverRevision()
+                    assertEquals(lostRecordEdit, flow.state.card)
+                } else flow.prepare(action, updated, old)
+                assertThrows(IllegalStateException::class.java) { flow.save(old) }
+                val review = checkNotNull(flow.state.card)
+                if (action.draft) {
+                    val terms = review.obj("terms")
+                    assertEquals("50.00", terms.str("total"))
+                    assertEquals(handoff.obj("products").str("ST-301"), terms.rows("lines").single().obj("product").str("id"))
+                }
+                assertThrows(IOException::class.java) { flow.save(review) }
+                if (i == 0) bearer = login()
+                val recovered = records(false)
+                recovered.open()
+                assertEquals(action, recovered.recordState.action)
+                val proof = checkNotNull(storage().read())
+                val denied = assertThrows(AssistantFailure::class.java) {
+                    api(handoff.str("foreign")).record(Record.Status, proof.event() + ("lookup_id" to uuid()))
+                }
+                assertEquals("DENIED", denied.code)
+                recovered.records.lookup()
+                val result = checkNotNull(recovered.recordState.card)
+                assertEquals(committed, result)
+                assertEquals(if (action.draft) "draft" else "active", recovered.recordState.lifecycle)
+                assertEquals(i + 6, approvals)
+                saved += result
+                recovered.finishRecord()
+                assertNull(storage().read())
+            }
+        }
         val summary = receipt.pick("invoice_id", "payment_id", "invoice_number", "payment_receipt_number",
-            "client_event_id", "operation_ref") + ("workflows" to results)
+            "client_event_id", "operation_ref") + ("workflows" to results) + ("records" to saved)
         File(file.parentFile, "assistant-result.json").writeText(CanonicalJsonSerializer.serialize(summary))
+    }
+
+    private fun syntheticForm(action: RecordAction, revised: Boolean): Json {
+        val form = when (action) {
+            RecordAction.Customer, RecordAction.Vendor -> {
+                val vendor = action == RecordAction.Vendor
+                mapOf("name_ar" to if (vendor) "ورّاق" else null, "name_en" to if (vendor) null else "Rose Books",
+                    "code" to if (vendor) "v-01" else "C-01", "phone" to if (revised) "00501" else null,
+                    "preferred_locale" to if (vendor) "ar" else "en", "currency" to "ILS")
+            }
+            RecordAction.Product -> mapOf("name_ar" to null, "name_en" to "Exercise book", "sku" to "BOOK-01",
+                "unit_code" to "test-ream", "barcode" to "0001234", "track_expiry" to true,
+                "sale_price" to if (revised) "4.00" else "3.00")
+            RecordAction.Sale, RecordAction.Quote -> {
+                val line = mapOf("product" to "ST-301", "unit_code" to "test-ream",
+                    "quantity" to if (revised) "2" else "1", "unit_price" to null, "tax_code" to null)
+                mapOf("customer" to "Al Nada Books", "document_locale" to "en", "lines" to listOf(line)) +
+                    if (action == RecordAction.Sale) mapOf("warehouse" to null, "due_date" to null)
+                    else mapOf("expiry_date" to null)
+            }
+        }
+        return recordJson(form)
     }
 }

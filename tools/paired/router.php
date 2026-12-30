@@ -49,12 +49,24 @@ if ($grn) {
 // Represent TLS termination only in this nonce-guarded, disposable loopback fixture.
 if (getenv("PAIRED_ASSISTANT") === "synthetic-only" && str_starts_with($path, "/api/mobile/assistant/") && $_SERVER["REMOTE_ADDR"] === "127.0.0.1") {
     $_SERVER["HTTPS"] = "on";
+    if (getenv('PAIRED_ASSISTANT_RECORDS') !== false && str_contains($path, '/records/')) {
+        $recordTables = [...$financial, 'stock_movements', 'inventory_balances', 'inventory_cost_states',
+            'money_transfers', 'expenses', 'customer_payments', 'customer_payment_allocations'];
+        $recordBefore = $fingerprint($recordTables);
+        if (str_ends_with($path, '/records/status')) {
+            config(['assistant_platform.records_enabled' => false]);
+        }
+    }
     if (getenv('PAIRED_ASSISTANT_PROFILES') !== false) {
         $verifiedAt = (int) file_get_contents(getenv('PAIRED_PRIVATE_DIR').'/audio-at');
         Tests\Support\AssistantPlatformFixture::pairedAudio($verifiedAt);
     }
 }
 $app->handleRequest(Illuminate\Http\Request::capture());
+if (isset($recordBefore)) {
+    file_put_contents(getenv('PAIRED_PRIVATE_DIR').'/record-effects',
+        $recordBefore.' '.$fingerprint($recordTables).PHP_EOL, FILE_APPEND | LOCK_EX);
+}
 if ($count) {
     $proof = [
         'key' => $_SERVER['HTTP_IDEMPOTENCY_KEY'] ?? null,

@@ -72,6 +72,9 @@ if ($argv[1] === 'seed') {
     if (getenv('PAIRED_ASSISTANT_WORKFLOWS') !== false) {
         $profiles['workflows'] = getenv('PAIRED_ASSISTANT_WORKFLOWS');
     }
+    if (getenv('PAIRED_ASSISTANT_RECORDS') !== false) {
+        $profiles['records'] = getenv('PAIRED_ASSISTANT_RECORDS');
+    }
     $ordinary = json_decode(file_get_contents($dir.'/handoff.json'), true, flags: JSON_THROW_ON_ERROR);
     $data = $fixture->seed() + $profiles + ['foreign' => $ordinary['foreign_company'], 'expires' => time()+900,
         'android' => getenv('PAIRED_ANDROID_SHA'), 'backend' => getenv('PAIRED_BACKEND_SHA'),
@@ -89,13 +92,21 @@ $owner = User::where('public_id', $data['actor'])->sole();
 app(CompanyContext::class)->setCompany($company, $owner);
 $cashEnabled = isset($data['workflows']);
 $work = $receipt['workflows'];
+$records = $receipt['records'] ?? [];
+if (count($records) !== (isset($data['records']) ? 5 : 0)) {
+    throw new RuntimeException('Unexpected record count.');
+}
 $scope = ['company_id' => $company->id];
 $operations = DB::table('assistant_operations')->where($scope);
-if (count($work) !== ($cashEnabled ? 4 : 0) || (clone $operations)->count() !== 1 + count($work)
+if (count($work) !== ($cashEnabled ? 4 : 0) || (clone $operations)->count() !== 1 + count($work) + count($records)
     || CustomerPayment::where($scope)->count() !== ($cashEnabled ? 2 : 1)) {
     throw new RuntimeException('Unexpected settlement count.');
 }
-$invoice = SalesInvoice::where('company_id', $company->id)->where('id', '!=', $data['prior'])->sole();
+$invoices = SalesInvoice::where($scope)->where('id', '!=', $data['prior']);
+if ((clone $invoices)->count() !== ($records ? 2 : 1)) {
+    throw new RuntimeException('Unexpected sale or draft.');
+}
+$invoice = $invoices->where('status', SalesInvoice::STATUS_POSTED)->sole();
 $payment = CustomerPayment::where($scope)->where('public_id', $receipt['payment_id'])->sole();
 $allocation = $payment->allocations()->sole();
 $event = MobileEventReceipt::where('company_id', $company->id)->sole();
@@ -146,7 +157,7 @@ if ($cashEnabled) {
     $refs = (clone $operations)->pluck('operation_ref');
     $delivery = DB::table('assistant_delivery_intents')->whereIn('operation_ref', $refs)->where('channel', 'native');
     if (array_column($work, 'action') !== array_keys($expected) || $operation->action_family !== 'sale.cash.partial'
-        || (clone $delivery)->count() !== 5 || (clone $delivery)->distinct()->count('operation_ref') !== 5) {
+        || (clone $delivery)->count() !== 5 + count($records) || (clone $delivery)->distinct()->count('operation_ref') !== 5 + count($records)) {
         throw new RuntimeException('Expected one native intent per committed operation.');
     }
     $drawer = MoneyAccount::where($scope)->where('name_en', 'Cash - ILS')->sole();
@@ -193,6 +204,50 @@ if ($cashEnabled) {
         }
     }
 }
+if ($records) {
+    $tables = ['customer.create' => 'customers', 'vendor.create' => 'vendors', 'product.create' => 'products',
+        'quotation.draft' => 'quotations', 'sale.draft' => 'sales_invoices'];
+    if (array_column($records, 'action') !== array_keys($tables)) {
+        throw new RuntimeException('Missing record family.');
+    }
+    $effects = file($dir.'/record-effects', FILE_IGNORE_NEW_LINES);
+    // For each action: discovery, prepare, revise, save, denied foreign lookup, own lookup. One revision replay.
+    if (count($effects) !== 31) {
+        throw new RuntimeException('Unexpected record request count.');
+    }
+    foreach ($effects as $effect) {
+        if (!preg_match('/^([0-9a-f]{64}) \1$/D', $effect)) {
+            throw new RuntimeException('Record request changed financial or stock state.');
+        }
+    }
+    foreach ($records as $result) {
+        $action = $result['action'];
+        $row = (clone $operations)->where('operation_ref', $result['operation_ref'])->sole();
+        if ($row->action_family !== $action || $row->state !== 'committed' || (int) $row->revision !== 2
+            || $row->channel !== 'native' || (int) $row->actor_id !== (int) $owner->id
+            || $row->client_event_id !== $result['client_event_id'] || $row->request_key !== $result['request_key']
+            || $row->review_ref !== $result['review_ref'] || $row->payload_digest !== $result['payload_digest']
+            || $row->review_digest !== $result['review_digest']) {
+            throw new RuntimeException('Record operation identity mismatch.');
+        }
+        $item = DB::table($tables[$action])->where($scope)->where('public_id', $result['record']['id'])->sole();
+        $number = match ($action) {
+            'customer.create', 'vendor.create' => $item->code,
+            'product.create' => $item->sku,
+            'quotation.draft' => $item->quotation_number,
+            'sale.draft' => null,
+        };
+        if ($number !== $result['record']['number'] || ($action !== 'sale.draft' && !$number)
+            || (str_ends_with($action, '.draft') && ($item->status !== 'draft' ||
+                !BigDecimal::of($item->grand_total_currency)->isEqualTo('50.00')))
+            || ($action === 'product.create' && ($item->sku !== 'BOOK-01' ||
+                !BigDecimal::of($item->default_sale_price_base)->isEqualTo('4.00') ||
+                !DB::table('product_barcodes')->where('product_id', $item->id)->where('barcode', '0001234')->exists()))
+            || (in_array($action, ['vendor.create', 'customer.create'], true) && $item->phone !== '00501')) {
+            throw new RuntimeException('Saved record does not match the edited review.');
+        }
+    }
+}
 foreach ([AccountingReconciliationService::class, SalesReconciliationService::class, MoneyReconciliationService::class,
     Phase7ReconciliationService::class, PayablesReconciliationService::class] as $service) {
     if (!app($service)->reconcile($company)->isHealthy) {
@@ -202,4 +257,4 @@ foreach ([AccountingReconciliationService::class, SalesReconciliationService::cl
 if (!app(InventoryReconciliationService::class)->auditCompany($company)->isHealthy) {
     throw new RuntimeException('Inventory reconciliation failed.');
 }
-echo json_encode(['original_receipt' => true, 'healthy_reconciliations' => 6, 'resumed_audio_sale' => $resumed, 'cash_documents' => count($work)], JSON_THROW_ON_ERROR);
+echo json_encode(['original_receipt' => true, 'healthy_reconciliations' => 6, 'resumed_audio_sale' => $resumed, 'cash_documents' => count($work), 'saved_records' => count($records)], JSON_THROW_ON_ERROR);
