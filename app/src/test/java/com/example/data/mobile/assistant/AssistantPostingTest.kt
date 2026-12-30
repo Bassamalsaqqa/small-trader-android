@@ -19,6 +19,18 @@ class AssistantPostingTest {
                 review.verifyRecord(action, form)
                 val wrong = Json(form.properties + ("source" to review.require("operation_ref")))
                 assertThrows(IllegalArgumentException::class.java) { review.verifyRecord(action, wrong) }
+                val terms = review.obj("terms")
+                val invoice = terms.obj("invoice")
+                val warehouse = invoice.obj("warehouse").str("id")
+                val party = invoice.obj(if (folder == "posting") "customer" else "vendor")
+                val source = Json(terms.obj("source").properties + ("id" to party.require("id")))
+                assertThrows(IllegalArgumentException::class.java) {
+                    Json(terms.properties + ("source" to source)).verifyPosting(action, form)
+                }
+                assertThrows(IllegalArgumentException::class.java) {
+                    PostingScope(party.str("id"), warehouse, if (folder == "posting") "MAIN" else "WH-TRANSIT")
+                        .verify(invoice, folder == "receiving")
+                }
                 val digest = review.obj("terms").targetDigest(action)
                 val result = samples.rows("confirm")[i].obj("response")
                 result.verifyTarget(action, digest)
@@ -33,7 +45,9 @@ class AssistantPostingTest {
     @Test fun creditSaleRecoversOnlyByOriginalEvent() = recover(false)
     @Test fun physicalAcknowledgementIsSeparateFromPostAndRecovery() = recover(true)
 
-    private fun recover(receiving: Boolean) {
+    @Test fun cancellationAfterVerifiedAbsenceRestoresPurchaseDraft() = recover(true, cancel = true)
+
+    private fun recover(receiving: Boolean, cancel: Boolean = false) {
         val folder = if (receiving) "receiving" else "posting"
         val draft = if (receiving) RecordAction.PurchaseDraft else RecordAction.Sale
         val create = if (receiving) "purchases" else "records"
@@ -81,9 +95,16 @@ class AssistantPostingTest {
                         for (key in listOf("form", "terms", "invoice", "action_ref")) assertNull(proof[key])
                         throw IOException()
                     }
+                    "$folder/cancel" -> {
+                        val cancelled = samples.rows("cancel").first { it.obj("response").str("state") == "cancelled" }.obj("response")
+                        Json(cancelled.properties + input.properties.filterKeys { it in cancelled.properties })
+                    }
                     "$folder/status" -> {
                         assertEquals(store.read()!!.event(), input.event())
-                        val saved = sample("confirm")
+                        val saved = if (!cancel) sample("confirm") else {
+                            val absent = samples.rows("status").first { it.obj("response").str("state") == "known_absent" }.obj("response")
+                            Json(absent.properties + checkNotNull(store.read()).properties.filterKeys { it in absent.properties })
+                        }
                         Json(saved.properties + input.properties.filterKeys { it in saved.properties })
                     }
                     else -> error(path)
@@ -101,7 +122,8 @@ class AssistantPostingTest {
             "purchasing.purchase.view", "purchasing.cost.view", "purchasing.purchase.create", "purchasing.purchase.edit_draft",
             "purchasing.purchase.post")
         val session = RecordSession(api, store, manualPrice = true, draftsEnabled = true, amendmentsEnabled = true,
-            postingEnabled = true, receivingEnabled = true, recordPermissions = grants) { 0L }
+            postingEnabled = true, receivingEnabled = true, recordPermissions = grants,
+            postingScope = PostingScope(company, terms.obj("invoice").obj("warehouse").str("id"), "MAIN")) { 0L }
         assertTrue(session.restore())
         session.lookup()
         val current = checkNotNull(session.state.card)
@@ -113,6 +135,15 @@ class AssistantPostingTest {
         val restored = RecordSession(api, store) { 0L }
         assertTrue(restored.restore())
         restored.lookup()
+        if (cancel) {
+            assertEquals("known_absent", restored.state.card!!.str("state"))
+            restored.cancel(checkNotNull(restored.state.card))
+            assertEquals(initial, store.read())
+            assertEquals(receipt, restored.state.card)
+            assertEquals("draft", restored.state.lifecycle)
+            assertEquals(1, calls.count { it == "$folder/confirm" })
+            return
+        }
         assertNull(restored.state.lifecycle)
         assertThrows(IllegalStateException::class.java) { restored.finish() }
         restored.lookup()

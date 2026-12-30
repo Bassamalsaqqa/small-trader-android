@@ -33,6 +33,7 @@ internal class RecordSession(
     private val recordPermissions: Set<String> = emptySet(),
     private val postingEnabled: Boolean = false,
     private val receivingEnabled: Boolean = false,
+    private val postingScope: PostingScope? = null,
     private val clock: () -> Long
 ) {
     var state = RecordState()
@@ -128,6 +129,7 @@ internal class RecordSession(
         require(terms.obj("source")["id"] == card.obj("record")["id"])
         val invoice = terms.obj("invoice")
         require(Canonical.computeDigest(invoice).value == proof.str("invoice_digest"))
+        checkNotNull(postingScope).verify(invoice, receivedInFull)
         if (!receivedInFull && !manualPrice) require(invoice.rows("lines").none { it.str("basis") == "manual" })
         val original = state.copy(authorizedPost = null, postCandidate = action)
         val slot = store
@@ -177,7 +179,10 @@ internal class RecordSession(
         check(action in state.actions && parent === state.card)
         check(attempt == null)
         checkStorage()
-        if (action.opening) require(form.validOpeningForm())
+        if (action.opening) {
+            require(form.validOpeningForm())
+            if (parent != null) require(form["party_code"] == parent.obj("terms").obj("form")["party_code"])
+        }
         if (action == RecordAction.Product) require(!form.optional("sku").isNullOrBlank())
         if (action.draft && !action.update && !manualPrice) check(form.rows("lines").all { it["unit_price"] === StrictJsonNull })
         val input = if (action.editingDraft) {
@@ -279,7 +284,8 @@ internal class RecordSession(
             else -> emptyMap()
         }
         val command = recordCommand(review)
-        val proof = recordJson((command - "action_ref") + target + review.draftFingerprint(action) + review.pick("action", "expires_at") +
+        val parentProof = if (action.posting) mapOf("draft_proof" to checkNotNull(pending)) else emptyMap()
+        val proof = recordJson((command - "action_ref") + parentProof + target + review.draftFingerprint(action) + review.pick("action", "expires_at") +
             mapOf("company_id" to api.company, "dispatched" to sent / 1000 * 1000))
         val prior = pending
         if (action.posting) {
@@ -349,10 +355,20 @@ internal class RecordSession(
         } else if (receipt != null) {
             return returnToReceipt()
         } else if (proof != null) {
+            if (action.posting) return resumeDraft(proof)
             store.replace(proof, null)
             pending = null
         }
         show(reply)
+    }
+
+    private fun resumeDraft(post: Json) {
+        val draft = post.obj("draft_proof")
+        require(draft.str("company_id") == api.company && draft.str("terminal") == "saved")
+        store.replace(post, draft)
+        clear()
+        check(restore())
+        lookup()
     }
 
     private fun verifySaved(reply: Reply, earliest: Long) {
@@ -380,6 +396,9 @@ internal class RecordSession(
             if (outcome == "known_absent") require(card.str("lookup_id") == lookup &&
                 proof.parent() == card.parent() && proof["review_digest"] == card["review_digest"] &&
                 proof["expires_at"] == card["expires_at"])
+        }
+        if (outcome == "cancelled" && state.action?.posting == true && proof["terminal"] == null) {
+            return resumeDraft(proof)
         }
         val terminal = proof.optional("terminal")
         if (terminal != null) {
@@ -412,7 +431,7 @@ internal class RecordSession(
             else -> null
         }
         val candidate = next?.takeIf {
-            lifecycle == "draft" && pending?.optional("terminal") == "saved" && pending?.optional("invoice_digest") != null &&
+            postingScope != null && lifecycle == "draft" && pending?.optional("terminal") == "saved" && pending?.optional("invoice_digest") != null &&
                 reply.card.obj("record")["number"] === StrictJsonNull && it.canPostDraft(recordPermissions)
         }
         state = RecordState(action = state.action, card = reply.card, lifecycle = lifecycle, postCandidate = candidate,

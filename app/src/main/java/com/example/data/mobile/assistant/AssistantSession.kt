@@ -29,6 +29,7 @@ internal class AssistantSession(
     draftsEnabled: Boolean = false,
     draftStore: Recovery? = null,
     recordStore: Recovery? = null,
+    postingScope: PostingScope? = null,
     postingEnabled: Boolean = false,
     receivingEnabled: Boolean = false,
     private val openingsEnabled: Boolean = false,
@@ -39,7 +40,7 @@ internal class AssistantSession(
 ) {
     private val recordSession = recordStore?.let { RecordSession(api, it, recordPricePermission,
         draftStore, draftsEnabled && recordsEnabled && canDiscoverWork, amendmentStore,
-        amendmentsEnabled && purchasesEnabled && recordsEnabled && canDiscoverWork, recordPermissions, postingEnabled, receivingEnabled, elapsed) }
+        amendmentsEnabled && purchasesEnabled && recordsEnabled && canDiscoverWork, recordPermissions, postingEnabled, receivingEnabled, postingScope, elapsed) }
     val records get() = checkNotNull(recordSession)
     val recordState get() = recordSession?.state ?: RecordState()
 

@@ -19,6 +19,10 @@ internal fun Json.verifyPosting(action: RecordAction, input: Json) {
     require(obj("source")["operation_ref"] == input["source"])
     require(obj("source")["number"] === StrictJsonNull)
     val invoice = obj("invoice")
+    val id = obj("source").str("id")
+    val party = invoice.obj(if (receiving) "vendor" else "customer")
+    require(id != party.str("id") && id != invoice.obj("warehouse").str("id"))
+    require(invoice.rows("lines").none { it.obj("product").str("id") == id || it.obj("unit").str("id") == id })
     val type = if (receiving) RecordAction.PurchaseDraft else RecordAction.Sale
     invoice.verifyDraftValues(type, invoice.obj("form"))
     verifyDraftBindings(listOf(invoice), type)
@@ -28,6 +32,7 @@ internal fun Json.verifyPosting(action: RecordAction, input: Json) {
             require("received_in_full").asBoolean())
         require(!invoice.obj("form").optional("warehouse").equals("WH-TRANSIT", true))
     } else {
+        require(party.str("label").trim().lowercase() !in setOf("walk-in", "walk-in customer", "عميل نقدي عابر", "زبون عابر"))
         require(str("settlement") == "deferred" && dec("amount_due").signum() > 0)
         require(("no_due_date" in strings("warnings")) == (invoice.obj("form")["due_date"] === StrictJsonNull))
     }
@@ -39,4 +44,13 @@ internal fun Json.draftFingerprint(action: RecordAction): Body {
     val terms = obj("terms")
     val invoice = if (action.editingDraft) terms.obj("after") else terms
     return mapOf("invoice_digest" to Canonical.computeDigest(invoice).value)
+}
+
+internal class PostingScope(private val walkIn: String, private val warehouse: String, private val code: String) {
+    fun verify(invoice: Json, receiving: Boolean) {
+        if (!receiving) require(invoice.obj("customer").str("id") != walkIn)
+        val resolved = invoice.obj("warehouse").str("id")
+        if (invoice.obj("form").optional("warehouse") == null) require(resolved == warehouse)
+        if (resolved == warehouse) require(!code.equals("WH-TRANSIT", true))
+    }
 }

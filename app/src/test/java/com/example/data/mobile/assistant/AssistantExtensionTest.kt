@@ -10,6 +10,11 @@ class AssistantExtensionTest {
     @Test fun openingIdentifiersPreserveLeadingZerosAndRejectInvisibleReferences() {
         val request = examples("openings").rows("prepare").first().obj("request")
         val form = request.obj("form")
+        val original = examples("openings").rows("prepare")[0].obj("response")
+        val another = examples("openings").rows("prepare")[1].obj("response")
+        assertThrows(IllegalArgumentException::class.java) {
+            another.verifyRecordIdentities(original, RecordAction.CustomerOpening)
+        }
         assertEquals("00412", form.str("party_code"))
         assertTrue(form.validOpeningForm())
         for (suffix in listOf("\u180B", "\uFE0F", "\uDB40\uDD00", "e\u0301")) {

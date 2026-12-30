@@ -76,6 +76,8 @@ internal fun AssistantHost(model: StaffWorkspaceViewModel, merchant: Boolean, co
                 recordPricePermission = "sales.invoice.change_price" in ready.bootstrap.staff.permissions,
                 draftsEnabled = BuildConfig.ASSISTANT_DRAFTS,
                 openingsEnabled = BuildConfig.ASSISTANT_OPENINGS,
+                postingScope = PostingScope(ready.bootstrap.walkInCustomerId.value, ready.bootstrap.defaultWarehouse.id.value,
+                    ready.bootstrap.defaultWarehouse.code),
                 postingEnabled = BuildConfig.ASSISTANT_POSTING,
                 receivingEnabled = BuildConfig.ASSISTANT_RECEIVING,
                 correctionsEnabled = BuildConfig.ASSISTANT_CORRECTIONS,

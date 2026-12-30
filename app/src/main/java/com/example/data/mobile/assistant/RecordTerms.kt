@@ -70,7 +70,10 @@ internal fun Json.verifyRecord(action: RecordAction, input: Json) {
     val terms = obj("terms")
     val commitment = Json(properties.filterKeys { it == "action" || it == "terms" })
     require(CanonicalJsonSerializer.computeDigest(commitment).value == str("review_digest"))
-    if (action.posting) return terms.verifyPosting(action, input)
+    if (action.posting) {
+        require(terms.obj("source").str("id") !in listOf(obj("company").str("id"), obj("actor").str("id")))
+        return terms.verifyPosting(action, input)
+    }
     if (action.opening) return terms.verifyOpening(action, input)
     if (action.correction) return terms.verifyCorrection(action, input)
     if (action == RecordAction.Transfer) return terms.verifyTransfer(input)
@@ -153,7 +156,7 @@ internal fun Json.verifyRecordIdentities(previous: Json?, action: RecordAction) 
         if (previous != null) {
             val party = obj("terms").obj("party")
             val old = previous.obj("terms").obj("party")
-            if (party["code"] == old["code"] || party["id"] == old["id"]) require(party == old)
+            require(party == old)
         }
         return
     }

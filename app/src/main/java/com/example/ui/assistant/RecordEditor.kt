@@ -80,7 +80,7 @@ internal fun RecordEditor(lang: AppLanguage, action: RecordAction, parent: Json?
             "amount" to tr("المبلغ بالشيكل مثل 125.00", "Amount in ILS, e.g. 125.00"),
             "original_reference" to tr("المرجع الأصلي اختياري", "Original reference if known")
         )
-        for ((key, title) in labels) entry.field(key, title, enabled, decimal = key == "amount")
+        for ((key, title) in labels) entry.field(key, title, enabled && (parent == null || key != "party_code"), decimal = key == "amount")
         val form = runCatching { recordJson(labels.keys.associateWith(entry::exact)) }.getOrNull()
         val key = remember { uuid() }
         val valid = form != null && form.validOpeningForm() && Opening.Prepare.request(recordJson(mapOf(
