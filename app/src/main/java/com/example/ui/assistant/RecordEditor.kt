@@ -24,6 +24,8 @@ internal fun RecordAction.recordTitle(lang: AppLanguage) = when (this) {
     RecordAction.Reopen -> lang.tr("إعادة العرض إلى مسودة", "Reopen quotation as draft")
     RecordAction.Accept -> lang.tr("تسجيل قبول العرض", "Record quotation acceptance")
     RecordAction.Reject -> lang.tr("تسجيل رفض العرض", "Record quotation rejection")
+    RecordAction.SaleReturn -> lang.tr("إرجاع بضاعة الزبون إلى المخزون", "Restock customer return")
+    RecordAction.PurchaseReturn -> lang.tr("إرجاع بضاعة للمورد", "Return stock to supplier")
     RecordAction.OpeningStock -> lang.tr("إدخال المخزون الافتتاحي", "Enter opening stock")
     RecordAction.Increase -> lang.tr("زيادة المخزون بمتوسط التكلفة", "Increase stock at average cost")
     RecordAction.PricedIncrease -> lang.tr("زيادة المخزون بتكلفة محددة", "Increase stock at specified cost")
@@ -72,6 +74,26 @@ private class Entry(source: Json?) {
 @Composable
 internal fun RecordEditor(lang: AppLanguage, action: RecordAction, parent: Json?, enabled: Boolean,
                           manualPrice: Boolean, run: RunTask, origin: DraftOrigin? = null, back: () -> Unit) = with(lang) {
+    if (action.returning) {
+        val entry = remember(action, parent) { Entry(parent?.obj("terms")?.obj("form")) }
+        val source = action.sourceKey + "_number"
+        entry.field(source, if (action == RecordAction.SaleReturn) tr("رقم فاتورة البيع", "Sale invoice number")
+            else tr("رقم الشراء الداخلي، وليس رقم فاتورة المورد", "Internal purchase number, not the supplier bill number"), enabled && parent == null)
+        entry.field("sku", tr("رمز الصنف", "Product SKU"), enabled && parent == null)
+        entry.field("quantity", tr("الكمية المرتجعة بوحدة الفاتورة", "Return quantity in invoice units"), enabled, decimal = true)
+        entry.field("reason", tr("سبب الإرجاع", "Reason for return"), enabled)
+        val fields = mapOf(source to entry.exact(source), "sku" to entry.exact("sku"), "reason" to entry.exact("reason"),
+            "quantity" to entry.exact("quantity")?.let { normalizeAmount(it, true) })
+        val key = remember { uuid() }
+        val form = runCatching { recordJson(fields) }.getOrNull()
+        val valid = fields.values.all { it?.safeReturnText() == true } && form != null &&
+            Return.Prepare.request(recordJson(mapOf("form" to form, "action" to action.key, action.version to 1,
+                "protocol_version" to 1, "request_key" to key)))
+        Button({ run { records.prepare(action, checkNotNull(form), parent) } }, enabled = enabled && valid,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text(tr("مراجعة المرتجع", "Review return")) }
+        TextButton(back, enabled = enabled) { Text(tr("رجوع", "Back")) }
+        return@with
+    }
     if (action.opening) {
         val entry = remember(action, parent) { Entry(parent?.obj("terms")?.obj("form")) }
         val labels = mapOf(

@@ -35,6 +35,7 @@ internal class RecordSession(
     private val postingEnabled: Boolean = false,
     private val receivingEnabled: Boolean = false,
     private val postingScope: PostingScope? = null,
+    private val purchaseReturnsEnabled: Boolean = false,
     private val clock: () -> Long
 ) {
     var state = RecordState()
@@ -88,6 +89,7 @@ internal class RecordSession(
     fun discover(profile: RecordProfile = RecordProfile.Create) {
         check(profile != RecordProfile.Posting && profile != RecordProfile.Receiving)
         check(pending == null && profile != RecordProfile.Drafts && profile != RecordProfile.Amendments)
+        if (profile == RecordProfile.Returns && RecordAction.entries.none { it.canReturn(recordPermissions, purchaseReturnsEnabled) }) return
         if (profile == RecordProfile.Openings && RecordAction.entries.none { it.opening && it.canOpenBalance(recordPermissions) }) return
         val stockGrant = when (profile) {
             RecordProfile.Inventory -> "inventory.stock.transfer"
@@ -104,6 +106,7 @@ internal class RecordSession(
         require(offered.all { it.profile == profile })
         state = RecordState(actions = state.actions.filter { it.profile != profile } +
             offered.filter {
+                (!it.returning || it.canReturn(recordPermissions, purchaseReturnsEnabled)) &&
                 (!it.opening || it.canOpenBalance(recordPermissions)) &&
                     (!it.priced || "inventory.cost.view" in recordPermissions)
             }, manualPrice = manualPrice)
@@ -198,6 +201,11 @@ internal class RecordSession(
         check(action in state.actions && parent === state.card)
         check(attempt == null)
         checkStorage()
+        if (action.returning) {
+            require(form.properties.keys.all { form.str(it).safeReturnText() })
+            if (parent != null) require(form.properties - setOf("quantity", "reason") ==
+                parent.obj("terms").obj("form").properties - setOf("quantity", "reason"))
+        }
         if (action.opening) {
             require(form.validOpeningForm())
             if (parent != null) require(form["party_code"] == parent.obj("terms").obj("form")["party_code"])
@@ -266,6 +274,7 @@ internal class RecordSession(
                     today
                 }
                 action.quoteStatus -> today
+                action.returning -> terms.str("return_date")
                 action.movement -> terms.str("movement_date")
                 action == RecordAction.EditPurchase -> terms.obj("after").str("purchase_date")
                 action.purchase -> terms.str("purchase_date")
@@ -435,7 +444,8 @@ internal class RecordSession(
     }
 
     private fun show(reply: Reply) {
-        val supported = if (state.action?.opening == true) setOf("posted", "reversed")
+        val supported = if (state.action?.returning == true) setOf("posted", "void")
+        else if (state.action?.opening == true) setOf("posted", "reversed")
         else if (state.action?.posting == true || state.action?.movement == true) setOf("posted")
         else if (state.action == RecordAction.Convert) setOf("draft", "changed", "posted", "cancelled")
         else if (state.action?.quoteStatus == true) setOf("draft", "sent", "accepted", "rejected", "expired", "converted", "changed")

@@ -56,6 +56,7 @@ private fun Json.entityDigest(id: String) = Canonical.computeDigest(listOf(str("
 internal fun Json.receiptExclusions(): List<String> {
     val terms = obj("terms")
     val action = RecordAction.from(str("action"))
+    if (action.returning) return returnIds(action).map { entityDigest(it) }
     val keys = if (action.opening) listOf("party")
         else if (action.singleWarehouse) listOf("product", "warehouse", "unit", "base_unit")
         else listOf("product", "source", "destination", "unit", "base_unit")
@@ -65,6 +66,11 @@ internal fun Json.receiptExclusions(): List<String> {
 }
 
 internal fun Json.verifyReceiptIds(action: RecordAction, excluded: List<String>) {
+    if (action.returning) {
+        require(excluded.distinct().size == 7 && excluded.size == 7 && entityDigest(obj("record").str("id")) !in excluded)
+        require(obj("record").str("number").safeReturnText())
+        return
+    }
     if (action.opening) {
         require(excluded.size == 3 && entityDigest(obj("record").str("id")) !in excluded)
         return

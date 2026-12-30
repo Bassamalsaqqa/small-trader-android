@@ -72,6 +72,24 @@ class AssistantUpdatesTest {
     @Test fun recoveredTransferRejectsCollidingIncomingIdAndPreservesProof() =
         verifyRecovery(StrictJsonParser.parseObject(contractFile("inventory/v1/examples.json")), RecordProfile.Inventory, "inventory")
 
+    @Test fun customerAndSupplierReturnsRecoverWithIndependentGrantsAndVoidStatus() {
+        for (file in listOf("examples", "purchase-examples")) {
+            val examples = StrictJsonParser.parseObject(contractFile("returns/v1/$file.json"))
+            verifyRecovery(examples, RecordProfile.Returns, "returns")
+            for (row in examples.rows("prepare")) {
+                val review = row.obj("response")
+                val terms = review.obj("terms")
+                val action = RecordAction.from(review.str("action"))
+                val other = Json(terms.properties + ("line_id" to terms.obj("product").require("id")))
+                assertThrows(IllegalArgumentException::class.java) { other.verifyReturnRevision(terms) }
+                val bad = Json(terms.properties + ("outstanding_after" to terms.require("outstanding_before")))
+                assertThrows(IllegalArgumentException::class.java) {
+                    Json(review.properties + ("terms" to bad)).verifyReturn(action, terms.obj("form"))
+                }
+            }
+        }
+    }
+
     @Test fun openingStockRequiresCostPermissionAndRecoversTheOriginalMovement() =
         verifyRecovery(StrictJsonParser.parseObject(contractFile("stock_openings/v1/examples.json")), RecordProfile.StockOpenings, "stock_openings")
 
@@ -158,7 +176,7 @@ class AssistantUpdatesTest {
                             val result = example("confirm", i)
                             if (action.excludesEntities && calls.count { it == "status" } == 1) {
                                 val record = Json(result.obj("record").properties +
-                                    ((if (action.singleWarehouse || action.opening) "id" else "incoming_id") to example("revise", i).obj("terms").obj(if (action.opening) "party" else "product").require("id")))
+                                    ((if (action.singleWarehouse || action.opening || action.returning) "id" else "incoming_id") to example("revise", i).obj("terms").obj(if (action.opening) "party" else "product").require("id")))
                                 val altered = Json(result.properties + ("record" to record))
                                 return TransportResponse(200, mapOf("Content-Type" to "application/json", "Cache-Control" to "no-store",
                                     "X-Assistant-Started-At" to result.str("saved_at"), "X-Assistant-Time" to result.str("saved_at"),
@@ -174,18 +192,27 @@ class AssistantUpdatesTest {
                     val now = day + "T" + time + "Z"
                     return TransportResponse(200, mapOf("Content-Type" to "application/json", "Cache-Control" to "no-store",
                         "X-Assistant-Started-At" to now, "X-Assistant-Time" to now, "X-Assistant-Shop-Date" to day,
-                        "X-Assistant-Record-Status" to (if (action.excludesEntities && calls.count { it == "status" } == 3) (if (action.opening) "reversed" else "posted") else if (action.opening) "posted" else "accepted")), CanonicalJsonSerializer.serialize(response))
+                        "X-Assistant-Record-Status" to (if (action.excludesEntities && calls.count { it == "status" } == 3) (if (action.returning) "void" else if (action.opening) "reversed" else "posted") else if (action.opening) "posted" else "accepted")), CanonicalJsonSerializer.serialize(response))
                 }
             }
             val api = AssistantClient(transport, "https://example.invalid", company, caps.obj("actor").str("id"), { "synthetic" }, {})
-            val required = if (action.opening) setOf("ai.assistant.use", "settings.accounting.manage") +
+            val required = if (action == RecordAction.SaleReturn) setOf("ai.assistant.use", "inventory.stock.view", "sales.return.create",
+                "sales.return.post", "sales.invoice.view", "customers.view", "sales.return.view")
+            else if (action == RecordAction.PurchaseReturn) setOf("ai.assistant.use", "inventory.stock.view", "vendors.view",
+                "purchasing.purchase.view", "purchasing.cost.view", "purchasing.return.view", "purchasing.return.manage", "ai.purchases.use")
+            else if (action.opening) setOf("ai.assistant.use", "settings.accounting.manage") +
                 (if (action == RecordAction.CustomerOpening) setOf("customers.view", "customers.manage")
                 else setOf("vendors.view", "vendors.manage", "purchasing.cost.view"))
             else setOf("inventory.stock.view", "ai.assistant.use",
                 if (action.singleWarehouse) "inventory.stock.adjust" else "inventory.stock.transfer") +
                 (if (action == RecordAction.OpeningStock) setOf("inventory.cost.view") else emptySet())
+            if (action == RecordAction.PurchaseReturn) {
+                val disabled = RecordSession(api, store, recordPermissions = required) { 0L }
+                disabled.discover(profile)
+                assertTrue(disabled.state.actions.isEmpty() && calls.isEmpty())
+            }
             if (action.excludesEntities) for (missing in required) {
-                val denied = RecordSession(api, store, recordPermissions = (required + "inventory.cost.view") - missing) { 0L }
+                val denied = RecordSession(api, store, recordPermissions = (required + "inventory.cost.view") - missing, purchaseReturnsEnabled = true) { 0L }
                 denied.discover(profile)
                 assertTrue(denied.state.actions.isEmpty())
                 assertThrows(IllegalStateException::class.java) {
@@ -201,7 +228,7 @@ class AssistantUpdatesTest {
                 assertEquals(listOf("capabilities"), calls)
                 calls.clear()
             }
-            val session = RecordSession(api, store, recordPermissions = required + "inventory.cost.view") { 0L }
+            val session = RecordSession(api, store, recordPermissions = required + "inventory.cost.view", purchaseReturnsEnabled = true) { 0L }
             session.discover(profile)
             session.prepare(action, examples.rows("prepare")[i].obj("request").obj("form"))
             val parent = checkNotNull(session.state.card)
@@ -227,7 +254,7 @@ class AssistantUpdatesTest {
             else assertNull(restored.state.lifecycle)
             if (action.excludesEntities) {
                 restored.lookup()
-                assertEquals(if (action.opening) "reversed" else "posted", restored.state.lifecycle)
+                assertEquals(if (action.returning) "void" else if (action.opening) "reversed" else "posted", restored.state.lifecycle)
                 assertEquals(example("confirm", i).obj("record"), restored.state.card!!.obj("record"))
             }
             restored.finish()

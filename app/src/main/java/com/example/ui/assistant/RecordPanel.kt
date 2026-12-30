@@ -16,6 +16,35 @@ private fun Json.labelOf(key: String) = obj(key).str("label")
 @Composable
 private fun RecordTerms(lang: AppLanguage, action: RecordAction, terms: Json, snapshot: Boolean = false) = with(lang) {
     val conversion = action == RecordAction.Convert
+    if (action.returning) {
+        val form = terms.obj("form")
+        val sale = action == RecordAction.SaleReturn
+        val source = terms.obj(action.sourceKey)
+        Text((if (sale) tr("فاتورة البيع", "Sale invoice") else tr("رقم الشراء الداخلي", "Internal purchase number")) +
+            " · " + isolate(source.str("number")) + " · " + isolate(source.str("date")))
+        Text(terms.labelOf(action.counterpartyKey))
+        Text(terms.labelOf("product") + " · " + isolate(form.str("sku")))
+        Text(tr("المخزن", "Warehouse") + " · " + terms.labelOf("warehouse"))
+        Text((if (sale) tr("المباع", "Sold") else tr("المشترى", "Purchased")) + " · " +
+            isolate(terms.str(action.originalQuantity)) + " " + terms.str("unit_label"))
+        Text(tr("المرتجع سابقًا", "Already returned") + " · " + isolate(terms.str("returned")))
+        Text(tr("المرتجع الآن", "Returning now") + " · " + isolate(form.str("quantity")) + " " + terms.str("unit_label"))
+        Text(tr("بالوحدة الأساسية", "Base quantity") + " · " + isolate(terms.str("quantity_base")))
+        Text(tr("المتبقي للإرجاع", "Still returnable") + " · " + isolate(terms.str("remaining")))
+        Text(tr("تاريخ الإرجاع", "Return date") + " · " + isolate(terms.str("return_date")))
+        Text(tr("السبب", "Reason") + " · " + form.str("reason"))
+        for ((field, label) in listOf("subtotal" to tr("المجموع الفرعي", "Subtotal"), "discount" to tr("الخصم", "Discount"),
+            "tax" to tr("الضريبة", "Tax"), "total" to tr("الإجمالي", "Total"))) {
+            Text(label + " · " + isolate(terms.str(field) + " ILS"))
+        }
+        Text(if (sale) tr("تعود البضاعة للمخزن وينخفض دين الزبون. لا ردّ نقدي.",
+            "Goods return to stock and the customer owes less. No cash refund.")
+        else tr("تخرج البضاعة من المخزن وينخفض ديننا للمورد. لا استرداد نقدي.",
+            "Goods leave stock and we owe the supplier less. No cash refund."))
+        Text(tr("المستحق قبل الإرجاع", "Due before") + " · " + isolate(terms.str("outstanding_before") + " ILS"))
+        Text(tr("المستحق بعد الإرجاع", "Due after") + " · " + isolate(terms.str("outstanding_after") + " ILS"))
+        return@with
+    }
     if (action.opening) {
         val form = terms.obj("form")
         Text(terms.labelOf("party") + " · " + isolate(form.str("party_code")))
@@ -209,6 +238,7 @@ private fun AppLanguage.lifecycleLabel(status: String?) = when (status) {
     "changed" -> tr("عُدّل لاحقًا", "Changed since save")
     "draft" -> tr("مسودة", "Draft")
     "converted" -> tr("حُوّل", "Converted")
+    "void" -> tr("ملغى", "Voided")
     "reversed" -> tr("معكوس", "Reversed")
     "posted" -> tr("مرحّل", "Posted")
     "cancelled" -> tr("ملغى", "Cancelled")
@@ -281,7 +311,7 @@ internal fun RecordPanel(lang: AppLanguage, state: RecordState, enabled: Boolean
             if (!action.quoteStatus && !action.posting) OutlinedButton({ editing = true }, enabled = enabled) { Text(tr("تعديل", "Edit")) }
             if (state.stale) Text(tr("راجع التفاصيل من جديد قبل الحفظ.", "Review the details again before saving."))
             else Button({ run { records.save(review) } }, enabled = enabled, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-                Text(if (action.posting || action.opening || action.singleWarehouse) tr("اعتماد", "Approve") + " · " + action.recordTitle(lang)
+                Text(if (action.posting || action.returning || action.opening || action.singleWarehouse) tr("اعتماد", "Approve") + " · " + action.recordTitle(lang)
                     else if (action == RecordAction.Transfer) tr("نقل المخزون", "Transfer stock")
                     else if (action.quoteStatus) tr("اعتماد تغيير الحالة فقط", "Approve status change only")
                     else if (action == RecordAction.Convert) tr("اعتماد التحويل إلى مسودة", "Approve conversion to draft")
@@ -300,6 +330,11 @@ internal fun RecordPanel(lang: AppLanguage, state: RecordState, enabled: Boolean
                     "posted" -> tr("تم ترحيل الرصيد الافتتاحي", "Opening balance posted")
                     "reversed" -> tr("تم عكس الرصيد الافتتاحي", "Opening balance reversed")
                     else -> tr("لم يتم التحقق من حالة الرصيد", "Opening balance status unverified")
+                }
+                RecordAction.SaleReturn, RecordAction.PurchaseReturn -> when (state.lifecycle) {
+                    "posted" -> tr("تم ترحيل المرتجع", "Return posted")
+                    "void" -> tr("أُلغي المرتجع لاحقًا", "Return subsequently voided")
+                    else -> tr("لم يتم التحقق من حالة المرتجع", "Return status unverified")
                 }
                 RecordAction.OpeningStock -> if (state.lifecycle == "posted") tr("تم ترحيل المخزون الافتتاحي", "Opening stock posted")
                     else tr("لم يتم التحقق من الترحيل.", "Posting unverified.")
@@ -327,9 +362,9 @@ internal fun RecordPanel(lang: AppLanguage, state: RecordState, enabled: Boolean
                     Text(tr("تحقّق من الترحيل", "Check posting"))
                 }
             }
-            if (action.opening || (action.movement && state.lifecycle == null)) {
+            if (action.returning || action.opening || (action.movement && state.lifecycle == null)) {
                 OutlinedButton({ run { records.lookup() } }, enabled = enabled) {
-                    Text(if (action.opening || action == RecordAction.OpeningStock) tr("تحقّق من الرصيد", "Check balance") else if (action.correction) tr("تحقّق من التصحيح", "Check correction") else tr("تحقّق من النقل", "Check transfer"))
+                    Text(if (action.returning) tr("تحقّق من المرتجع", "Check return") else if (action.opening || action == RecordAction.OpeningStock) tr("تحقّق من الرصيد", "Check balance") else if (action.correction) tr("تحقّق من التصحيح", "Check correction") else tr("تحقّق من النقل", "Check transfer"))
                 }
             }
             if (state.postCandidate != null) OutlinedButton({ run { records.checkPosting(result) } }, enabled = enabled) {

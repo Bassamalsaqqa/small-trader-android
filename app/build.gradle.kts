@@ -61,6 +61,8 @@ android {
     buildConfigField("boolean", "ASSISTANT_CORRECTIONS", (project.findProperty("smalltrader.assistantCorrections")?.toString()?.toBooleanStrictOrNull() ?: false).toString())
     buildConfigField("boolean", "ASSISTANT_STOCK_OPENINGS", (project.findProperty("smalltrader.assistantStockOpenings")?.toString()?.toBooleanStrictOrNull() ?: false).toString())
     buildConfigField("boolean", "ASSISTANT_STATEMENTS", (project.findProperty("smalltrader.assistantStatements")?.toString()?.toBooleanStrictOrNull() ?: false).toString())
+    buildConfigField("boolean", "ASSISTANT_RETURNS", (project.findProperty("smalltrader.assistantReturns")?.toString()?.toBooleanStrictOrNull() ?: false).toString())
+    buildConfigField("boolean", "ASSISTANT_PURCHASE_RETURNS", (project.findProperty("smalltrader.assistantPurchaseReturns")?.toString()?.toBooleanStrictOrNull() ?: false).toString())
     buildConfigField("boolean", "ASSISTANT_OPENINGS", (project.findProperty("smalltrader.assistantOpenings")?.toString()?.toBooleanStrictOrNull() ?: false).toString())
     buildConfigField("boolean", "ASSISTANT_POSTING", (project.findProperty("smalltrader.assistantPosting")?.toString()?.toBooleanStrictOrNull() ?: false).toString())
     buildConfigField("boolean", "ASSISTANT_RECEIVING", (project.findProperty("smalltrader.assistantReceiving")?.toString()?.toBooleanStrictOrNull() ?: false).toString())
