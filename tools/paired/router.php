@@ -57,9 +57,16 @@ if (getenv("PAIRED_ASSISTANT") === "synthetic-only" && str_starts_with($path, "/
             'inventory_lots', 'inventory_lot_balances', 'inventory_operations', 'sales_invoice_lot_allocations',
             'customer_payment_application_events', 'vendor_payment_application_events',
             'goods_receipt_notes', 'goods_receipt_note_lines'];
+        $businessTables = ['customers', 'vendors', 'products', 'quotations', 'sales_invoices',
+            'quotation_lines', 'sales_invoice_lines'];
+        // Only confirmation may change existing business rows or consume a document number.
+        if (!str_ends_with($path, '/confirm')) {
+            $recordTables = [...$recordTables, ...$businessTables, 'product_units', 'product_barcodes',
+                'document_sequences'];
+        }
         $recordCounts = static fn () => array_map(
             static fn ($table) => Illuminate\Support\Facades\DB::table($table)->count(),
-            ['customers', 'vendors', 'products', 'quotations', 'sales_invoices', 'quotation_lines', 'sales_invoice_lines']
+            $businessTables
         );
         $countsBefore = $recordCounts();
         $recordBefore = $fingerprint($recordTables);
