@@ -2015,6 +2015,8 @@ class InvoiceDraftPresentationTest {
         compose.onNodeWithTag(button).performClick()
         val sample = "Demo statement\nAmal 12.34 USD"
         preview.assertTextEquals(sample)
+        compose.onNodeWithText("Preview before copying").assertIsDisplayed()
+        compose.onNodeWithText("Demo statement").assertDoesNotExist()
         share.assertDoesNotExist()
         compose.onNodeWithTag("copy_customer_statement_button").performClick()
         val clipboard = app.getSystemService(ClipboardManager::class.java)!!

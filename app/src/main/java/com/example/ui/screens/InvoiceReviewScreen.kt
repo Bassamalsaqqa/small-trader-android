@@ -1782,7 +1782,7 @@ private fun DiscountAndRoundingCard(
                                         Text(
                                             text = presetLabel,
                                             style = MaterialTheme.typography.labelMedium,
-                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                            fontWeight = FontWeight.Medium
                                         )
                                     },
                                     shape = RoundedCornerShape(10.dp),
@@ -2066,7 +2066,7 @@ private fun SavedSaleDraftsCard(
                                 ""
                             }
                             Text(
-                                text = "${draft.items.basketSummary(lang)} • $draftTotalDisplay • ${draft.timestamp}$editingSuffix",
+                                text = "${draft.items.basketSummary(lang)} • $draftTotalDisplay • \u2066${draft.timestamp}\u2069$editingSuffix",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = if (draft.id == activeRecoveryDraftId) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                             )

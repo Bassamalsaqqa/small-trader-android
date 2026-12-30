@@ -1886,27 +1886,18 @@ fun ProductDetailScreen(
                     )
 
                     // Add vs Deduct Direction Chips
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
+                    DetailLine {
                         TraderFilter(
                             selected = isAddingStock,
                             onClick = { isAddingStock = true },
                             leadingIcon = { Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                            label = { Text(lang.tr("إضافة وتوريد (+)", "Add Stock (+)")) },
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 48.dp)
+                            label = { Text(lang.tr("إضافة وتوريد (+)", "Add Stock (+)")) }
                         )
                         TraderFilter(
                             selected = !isAddingStock,
                             onClick = { isAddingStock = false },
                             leadingIcon = { Icon(Icons.Default.Remove, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                            label = { Text(lang.tr("خصم / تالف (−)", "Deduct (−)")) },
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 48.dp)
+                            label = { Text(lang.tr("خصم / تالف (−)", "Deduct (−)")) }
                         )
                     }
 
@@ -2408,29 +2399,21 @@ internal fun ProductEditorDialog(
                     modifier = Modifier.fillMaxWidth().testTag("product_editor_warehouse_input")
                 )
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    TraderField(
-                        value = lotBatchText,
-                        onValueChange = { lotBatchText = it },
-                        label = { Text(lang.tr("رقم التشغيلة (Lot)", "Lot / Batch")) },
-                        singleLine = true,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("product_editor_lot_input")
-                    )
-                    TraderField(
-                        value = expiryText,
-                        onValueChange = { expiryText = WesternFormatters.sanitizeWesternDigits(it) },
-                        label = { Text(lang.tr("تاريخ الصلاحية (YYYY-MM)", "Expiry Date")) },
-                        singleLine = true,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("product_editor_expiry_input")
-                    )
-                }
+                TraderField(
+                    value = lotBatchText,
+                    onValueChange = { lotBatchText = it },
+                    label = { Text(lang.tr("رقم التشغيلة", "Lot / Batch")) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("product_editor_lot_input")
+                )
+                TraderField(
+                    value = expiryText,
+                    onValueChange = { expiryText = WesternFormatters.sanitizeWesternDigits(it) },
+                    label = { Text(lang.tr("تاريخ الصلاحية", "Expiry Date")) },
+                    textStyle = MaterialTheme.typography.bodyLarge.copy(textDirection = androidx.compose.ui.text.style.TextDirection.Ltr),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("product_editor_expiry_input")
+                )
 
                 // Weighted / Fractional goods toggle (display-only honesty)
                 TraderFilter(
@@ -2517,19 +2500,20 @@ private fun StockCountTransferPreviewDialog(
                 Text(lang.tr("للعرض فقط. لا يمكن نقل مخزون من هنا.", "Preview only. This screen cannot move stock."))
                 Text(lang.tr("مواقع الأصناف المحمّلة", "Locations in loaded items"),
                     style = MaterialTheme.typography.titleSmall)
-                Text(locations.joinToString("\n") { StitchBidiUtils.displayTokens(it) }.ifBlank { lang.tr("الموقع غير متاح", "Location unavailable") },
+                Text(locations.joinToString("\n") { "\u2068${StitchBidiUtils.displayTokens(it)}\u2069" }.ifBlank { lang.tr("الموقع غير متاح", "Location unavailable") },
                     color = MaterialTheme.colorScheme.onSurfaceVariant)
 
                 HorizontalDivider()
 
+                val shown = expiryTracked.take(4)
+                val total = WesternFormatters.formatInt(expiryTracked.size)
+                val count = WesternFormatters.formatInt(shown.size)
+                val scope = if (shown.size == expiryTracked.size) total else lang.tr("أول $count من $total", "first $count of $total")
                 Text(
-                    text = lang.tr(
-                        "أصناف بتشغيلة وتاريخ صلاحية (${WesternFormatters.formatInt(expiryTracked.size)} صنف):",
-                        "Lot & Expiry Tracked Items (${WesternFormatters.formatInt(expiryTracked.size)}):"
-                    ),
+                    text = lang.tr("أصناف بتاريخ صلاحية ($scope)", "Items with expiry dates ($scope)"),
                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
                 )
-                expiryTracked.take(4).forEach { item ->
+                shown.forEach { item ->
                     Text(
                         text = "• ${item.name(lang)} — ${lang.tr("التشغيلة:", "Lot:")} \u2066${item.lotBatchCode ?: "—"}\u2069 • ${lang.tr("صلاحية:", "Exp:")} \u2066${item.expiryDate}\u2069",
                         style = MaterialTheme.typography.bodySmall,
@@ -2541,16 +2525,16 @@ private fun StockCountTransferPreviewDialog(
                     HorizontalDivider()
                     Text(
                         text = lang.tr(
-                            "أصناف موزونة بالجرام/الكيلو (${WesternFormatters.formatInt(weightedItems.size)} صنف — عرض مرجعي):",
-                            "Weighted Goods (${WesternFormatters.formatInt(weightedItems.size)} — display reference):"
+                            "أسعار الأصناف الموزونة حسب الوحدة",
+                            "Weighted items by selling unit"
                         ),
                         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
                     )
+                    // The display flag does not establish a kilogram conversion for a pack or a tub.
                     weightedItems.forEach { item ->
                         Text(
                             text = StitchBidiUtils.displayTokens(
-                                "• ${item.name(lang)} — ${StitchBidiUtils.formatHumanMoney2dp(item.priceExact, currency, lang)} / ${item.unit(lang)}" +
-                                    " — \u20660.250\u2069 ${lang.tr("كغم", "kg")} = ${StitchBidiUtils.formatHumanMoney2dp(item.priceExact?.multiply(BigDecimal("0.25")), currency, lang)}"
+                                "• ${item.name(lang)} — ${StitchBidiUtils.formatHumanMoney2dp(item.priceExact, currency, lang)} / \u2068${item.unit(lang)}\u2069"
                             ),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant

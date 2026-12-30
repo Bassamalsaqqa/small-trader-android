@@ -6508,6 +6508,13 @@ class TraderViewModel(
                     "إجمالي ${StitchBidiUtils.formatHumanMoney2dp(tx.debitExact, txCurr, lang)} / مدفوع ${StitchBidiUtils.formatHumanMoney2dp(tx.creditExact, txCurr, lang)} / متبقي +${StitchBidiUtils.formatHumanMoney2dp(netDebit, txCurr, lang)}",
                     "Total ${StitchBidiUtils.formatHumanMoney2dp(tx.debitExact, txCurr, lang)} / Paid ${StitchBidiUtils.formatHumanMoney2dp(tx.creditExact, txCurr, lang)} / Rem +${StitchBidiUtils.formatHumanMoney2dp(netDebit, txCurr, lang)}"
                 )
+            } else if (tx.debitExact > BigDecimal.ZERO && tx.creditExact > BigDecimal.ZERO) {
+                val debit = StitchBidiUtils.formatHumanMoney2dp(tx.debitExact, txCurr, lang)
+                val credit = StitchBidiUtils.formatHumanMoney2dp(tx.creditExact, txCurr, lang)
+                val effect = if (tx.debitExact.compareTo(tx.creditExact) == 0) {
+                    lang.tr(" (دون تغيير في الرصيد)", " (balance unchanged)")
+                } else ""
+                "+$debit / -$credit$effect"
             } else {
                 StitchBidiUtils.formatHumanMoney2dp(tx.debitExact, txCurr, lang)
             }

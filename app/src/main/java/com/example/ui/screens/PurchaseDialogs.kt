@@ -983,10 +983,7 @@ fun ReceivePurchaseBillDialog(
                 }
 
                 // Bill Mode Selector
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
+                DetailLine {
                     TraderFilter(
                         selected = billMode == PurchaseBillMode.STRUCTURED,
                         enabled = !isSubmitting,
@@ -996,7 +993,7 @@ fun ReceivePurchaseBillDialog(
                         },
                         label = { Text(lang.tr("فاتورة أصناف مخزنية", "Itemized Stock Bill"), style = MaterialTheme.typography.labelSmall) },
                         shape = RoundedCornerShape(8.dp),
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("purchase_bill_mode_structured")
+                        modifier = Modifier.testTag("purchase_bill_mode_structured")
                     )
                     if (supportsFinancialOnly || billMode == PurchaseBillMode.FINANCIAL_ONLY) TraderFilter(
                         selected = billMode == PurchaseBillMode.FINANCIAL_ONLY,
@@ -1007,7 +1004,7 @@ fun ReceivePurchaseBillDialog(
                         },
                         label = { Text(lang.tr("قيد مالي فقط", "Financial-Only Bill"), style = MaterialTheme.typography.labelSmall) },
                         shape = RoundedCornerShape(8.dp),
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("purchase_bill_mode_financial")
+                        modifier = Modifier.testTag("purchase_bill_mode_financial")
                     )
                 }
 
@@ -1704,8 +1701,8 @@ fun PurchaseReturnPreviewDialog(
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     text = lang.tr(
-                        "يُخصم المرتجع من حساب المورد \u2068${supplier.name(lang)}\u2069 ومن المخزون.",
-                        "A return credits the account of \u2068${supplier.name(lang)}\u2069 and removes the goods from inventory."
+                        "عند تسجيل الإرجاع، تخرج البضاعة من المخزون ويقلّ المبلغ المستحق للمورد \u2068${supplier.name(lang)}\u2069. أي مبلغ زائد يصبح رصيدًا لنا لدى المورد.",
+                        "Posting a return removes the goods from stock and reduces what we owe \u2068${supplier.name(lang)}\u2069. Any excess becomes our credit with the supplier."
                     ),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant

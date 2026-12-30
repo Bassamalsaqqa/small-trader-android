@@ -1122,7 +1122,7 @@ fun BluetoothPrinterModalSheet(
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.SemiBold
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                DetailLine {
                     TraderFilter(
                         selected = state.receiptPaperWidthMm == 58,
                         onClick = { onSelectPaperWidth(58) },

@@ -1,7 +1,17 @@
 package com.example
 
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalDensity
@@ -13,13 +23,22 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
+import androidx.core.graphics.ColorUtils
+import com.example.data.OfflineDemoTraderRepository
 import com.example.data.SampleCatalog
 import com.example.model.*
+import com.example.ui.components.BluetoothPrinterModalSheet
 import com.example.ui.components.DocumentPreviewText
 import com.example.ui.components.SimulatedBarcodeScannerSheet
+import com.example.ui.components.TraderFilter
 import com.example.ui.screens.*
+import com.example.ui.staff.MfaMode
+import com.example.ui.staff.StaffMfaScreen
+import com.example.ui.staff.StaffWorkspaceUiState
 import com.example.ui.theme.SmallTraderTheme
+import com.example.ui.theme.TraderTheme
 import com.example.viewmodel.TraderUiState
+import com.example.viewmodel.TraderViewModel
 import com.example.viewmodel.quantityWithUnitLabel
 import org.junit.Assert.*
 import org.junit.Rule
@@ -28,7 +47,9 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import java.io.File
 import java.math.BigDecimal
+import kotlin.math.roundToInt
 
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
@@ -129,6 +150,7 @@ class InkJadeCorrectionTest {
         submit.assertIsEnabled()
     }
 
+    @Config(fontScale = 2f)
     @Test fun stockPresetsTranslateWhileTypedTextAndQuantitySurviveDirectionAndLanguageChanges() {
         val product = SampleCatalog.initialProducts.first().copy(stockCountExact = BigDecimal("18.125"))
         var saved: Pair<Int, String>? = null
@@ -138,13 +160,21 @@ class InkJadeCorrectionTest {
                     { _, _, _ -> error("Unexpected price") }, { _, qty, note -> saved = qty to note })
             }
         }
-        field("product_detail_list").performScrollToNode(hasTestTag("adjust_product_stock_button"))
-        field("adjust_product_stock_button").performScrollTo().performClick()
+        // Jump directly to the stock card. Animated list prefetch can loop on Robolectric's virtual clock.
+        field("product_detail_list").performScrollToIndex(2)
+        field("adjust_product_stock_button").performSemanticsAction(SemanticsActions.OnClick)
         val reason = field("stock_reason_input")
         reason.assertTextContains("New stock received")
         rule.runOnIdle { lang = AppLanguage.AR }
         reason.assertTextContains("استلام بضاعة جديدة للمستودع")
-        rule.onNodeWithText("خصم / تالف (−)").performScrollTo().performClick()
+        fun chooseDirection(text: String) {
+            val chip = rule.onNodeWithText(text).performScrollTo().assertIsDisplayed()
+            assertEquals(chip.getUnclippedBoundsInRoot(), chip.getBoundsInRoot())
+            val label = rule.onNodeWithText(text, useUnmergedTree = true)
+            assertEquals(2f, layout(label).layoutInput.density.fontScale, 0f)
+            chip.performTouchInput { click() }.assertIsSelected()
+        }
+        chooseDirection("خصم / تالف (−)")
         reason.assertTextContains("تالف أو منتهي الصلاحية")
         rule.onNodeWithText("تصحيح جرد فعلي (عجز)").performScrollTo().performClick()
         rule.runOnIdle { lang = AppLanguage.EN }
@@ -152,12 +182,40 @@ class InkJadeCorrectionTest {
         field("stock_delta_input").performScrollTo().performTextReplacement("٣")
         rule.onNodeWithText("15.125", substring = true).assertExists()
         reason.performScrollTo().performTextReplacement("New stock received")
-        rule.onNodeWithText("Add Stock (+)").performScrollTo().performClick()
+        chooseDirection("Add Stock (+)")
         rule.runOnIdle { lang = AppLanguage.AR }
         reason.assertTextContains("New stock received")
         field("stock_delta_input").assertTextContains("3")
         field("confirm_stock_adjust_button").performScrollTo().performClick()
         rule.runOnIdle { assertEquals(3 to "New stock received", saved) }
+    }
+
+    // The mdpi host lets us sample the painted selection mark independently of the chip's semantics.
+    private fun assertMark(chip: SemanticsNodeInteraction, selected: Boolean, capture: String? = null) {
+        rule.mainClock.advanceTimeBy(480)
+        val node = chip.assertIsDisplayed().fetchSemanticsNode()
+        assertEquals(selected, node.config[SemanticsProperties.Selected])
+        val bounds = node.boundsInWindow
+        val cx = bounds.center.x.roundToInt()
+        val cy = bounds.bottom.roundToInt() - 5
+        val bitmap = rule.runOnIdle {
+            val view = rule.activity.window.decorView
+            Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888).also { view.draw(Canvas(it)) }
+        }
+        try {
+            val fill = bitmap.getPixel(cx - 16, cy)
+            for (y in cy - 1..cy + 1) for (x in cx - 8..cx + 8) {
+                val pixel = bitmap.getPixel(x, y)
+                if (selected) assertTrue("Low-contrast selection at ($x, $y)", ColorUtils.calculateContrast(pixel, fill) >= 3.0)
+                else assertEquals("Unexpected selection at ($x, $y)", fill, pixel)
+            }
+            if (capture != null) System.getenv("TRADER_VISUAL_OUTPUT_DIR")?.let { dir ->
+                File(dir).mkdirs()
+                File(dir, "$capture.png").outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
+            }
+        } finally {
+            bitmap.recycle()
+        }
     }
 
     @Test fun everyAvailableInvoiceFilterIsWholeAndSelectableWithoutHorizontalScrollingAtDoubleText() {
@@ -166,15 +224,18 @@ class InkJadeCorrectionTest {
         val returned = first.copy(id = "returned", invoiceNumber = 800, serverPaymentStatus = "PAID",
             serverPaidExact = BigDecimal.ZERO, serverReturnedExact = first.netTotalExact)
         val controls = InvoiceHistoryControls()
+        var dark by mutableStateOf(false)
         rule.setContent {
             CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 2f)) {
-                SmallTraderTheme(isRtl = lang.isRtl) {
-                    InvoicesHistoryScreen(TraderUiState(language = lang, invoices = invoices + returned), {}, {}, controls = controls)
+                SmallTraderTheme(isRtl = lang.isRtl, darkTheme = dark) {
+                    Surface(color = TraderTheme.palette.canvas) {
+                        InvoicesHistoryScreen(TraderUiState(language = lang, invoices = invoices + returned), {}, {}, controls = controls)
+                    }
                 }
             }
         }
-        for (language in AppLanguage.entries) {
-            rule.runOnIdle { lang = language }
+        for (language in AppLanguage.entries) for (night in listOf(false, true)) {
+            rule.runOnIdle { lang = language; dark = night }
             for (filter in InvoiceFilter.entries) {
                 val chip = field("invoice_filter_${filter.name}")
                 chip.assert(!hasAnyAncestor(SemanticsMatcher.keyIsDefined(SemanticsProperties.HorizontalScrollAxisRange)))
@@ -183,9 +244,182 @@ class InkJadeCorrectionTest {
                 val label = rule.onNode(hasText(language.tr(filter.ar, filter.en) + " (", substring = true) and
                     hasAnyAncestor(hasTestTag("invoice_filter_${filter.name}")), useUnmergedTree = true)
                 assertEquals(1, layout(label).lineCount)
+                val before = chip.getUnclippedBoundsInRoot()
                 chip.performTouchInput { click() }.assertIsSelected()
                 rule.runOnIdle { assertEquals(filter, controls.filter) }
+                chip.performScrollTo()
+                assertEquals(before, chip.getBoundsInRoot())
+                val theme = if (night) "dark" else "light"
+                assertMark(chip, true, "invoice-${language.code}-$theme-320dp-200-${filter.name}")
+                for (other in InvoiceFilter.entries - filter) field("invoice_filter_${other.name}").assertIsNotSelected()
             }
+        }
+    }
+
+    @Test fun selectionIsVisibleInBothThemesWithoutMovingOrReplacingCustomIcons() {
+        var dark by mutableStateOf(false)
+        var selected by mutableStateOf(false)
+        var enabled by mutableStateOf(true)
+        rule.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 2f)) {
+                SmallTraderTheme(isRtl = lang.isRtl, darkTheme = dark) {
+                    Column(Modifier.padding(16.dp)) {
+                        TraderFilter(selected, { selected = !selected },
+                            label = { Text(lang.tr("تصحيح جرد فعلي (زيادة)", "Audit count correction (add)"), Modifier.testTag("reason")) },
+                            leadingIcon = { Icon(Icons.Default.Add, null, Modifier.size(16.dp).testTag("add")) },
+                            modifier = Modifier.testTag("option"), enabled = enabled)
+                    }
+                }
+            }
+        }
+        val chip = field("option")
+        val label = rule.onNodeWithTag("reason", useUnmergedTree = true)
+        val icon = rule.onNodeWithTag("add", useUnmergedTree = true)
+        for (language in AppLanguage.entries) for (night in listOf(false, true)) {
+            rule.runOnIdle { lang = language; dark = night; selected = false; enabled = true }
+            assertMark(chip, false)
+            val before = listOf(chip, label, icon).map { it.getUnclippedBoundsInRoot() }
+            chip.performTouchInput { click() }
+            assertMark(chip, true)
+            assertEquals(before, listOf(chip, label, icon).map { it.getBoundsInRoot() })
+            layout(label)
+            assertTrue(label.getBoundsInRoot().bottom <= chip.getBoundsInRoot().bottom - 8.dp)
+            icon.assertIsDisplayed().assertWidthIsAtLeast(16.dp).assertHeightIsAtLeast(16.dp)
+            rule.runOnIdle { enabled = false }
+            chip.assertIsSelected().assertIsNotEnabled()
+            rule.runOnIdle { enabled = true }
+            chip.performTouchInput { click() }
+            assertMark(chip, false)
+        }
+    }
+
+    @Config(fontScale = 2f)
+    @Test fun narrowChoicePairsRemainFullyReachableAtDoubleText() {
+        val pairs = listOf(
+            "staff_mfa_chip_totp" to "staff_mfa_chip_recovery",
+            "paper_width_58_chip" to "paper_width_80_chip",
+            "purchase_bill_mode_structured" to "purchase_bill_mode_financial"
+        )
+        var screen by mutableIntStateOf(0)
+        rule.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 2f)) {
+                SmallTraderTheme(isRtl = lang.isRtl) {
+                    key(lang, screen) {
+                        var mode by remember { mutableStateOf(MfaMode.TOTP) }
+                        var paper by remember { mutableIntStateOf(58) }
+                        when (screen) {
+                            0 -> StaffMfaScreen(StaffWorkspaceUiState(language = lang, mfaMode = mode),
+                                { _, _ -> error("No login") }, { mode = it }, {})
+                            1 -> BluetoothPrinterModalSheet(TraderUiState(language = lang, receiptPaperWidthMm = paper),
+                                {}, {}, {}, {}, { paper = it }, { error("No print") })
+                            else -> ReceivePurchaseBillDialog(TraderUiState(language = lang, suppliers = SampleCatalog.initialSuppliers), {})
+                        }
+                    }
+                }
+            }
+        }
+        for (language in AppLanguage.entries) for ((index, pair) in pairs.withIndex()) {
+            rule.runOnIdle { lang = language; screen = index }
+            field(pair.first).assertIsSelected()
+            for (tag in listOf(pair.second, pair.first)) {
+                val chip = field(tag).performScrollTo().assertIsDisplayed()
+                assertEquals(tag, chip.getUnclippedBoundsInRoot(), chip.getBoundsInRoot())
+                chip.assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp)
+                val label = rule.onNode(SemanticsMatcher.keyIsDefined(SemanticsProperties.Text) and
+                    hasAnyAncestor(hasTestTag(tag)), useUnmergedTree = true)
+                assertEquals(tag, 2f, layout(label).layoutInput.density.fontScale, 0f)
+                chip.performTouchInput { click() }.assertIsSelected()
+            }
+        }
+    }
+
+    @Test fun stockPreviewShowsOnlyRecordedPricesAndExplainsItsLimit() {
+        val products = SampleCatalog.initialProducts
+        val pack = products.single { it.id == "p_zaatar_jenin" }
+        rule.setContent {
+            SmallTraderTheme(isRtl = lang.isRtl) {
+                ProductsCatalogScreen(TraderUiState(language = lang, products = products), {}, {}, {})
+            }
+        }
+        field("catalog_tools").performClick()
+        field("open_stock_transfer_preview_button").performClick()
+        for (language in AppLanguage.entries) {
+            rule.runOnIdle { lang = language }
+            rule.onNodeWithText(language.tr("أول 4 من 6", "first 4 of 6"), substring = true).assertExists()
+            rule.onNodeWithText("\u2068ثلاجة الألبان المركزية \u2066#1\u2069\u2069", substring = true).assertExists()
+            val unit = "\u2068${pack.unit(language)}\u2069"
+            rule.onNodeWithText("16.50\u00A0₪\u2069 / $unit", substring = true)
+                .performScrollTo().assertIsDisplayed().assertTextContains(pack.name(language), substring = true)
+            rule.onNodeWithText("0.250", substring = true).assertDoesNotExist()
+            rule.onNodeWithText("4.13", substring = true).assertDoesNotExist()
+        }
+    }
+
+    @Config(fontScale = 2f)
+    @Test fun productEditorShowsTheFullExpiryDateAndLabelAtDoubleText() {
+        val product = SampleCatalog.initialProducts.first()
+        rule.setContent {
+            SmallTraderTheme(isRtl = lang.isRtl) {
+                ProductEditorDialog(product, lang, onDismiss = {},
+                    onConfirmSave = { _, _, _, _, _, _, _, _, _, _, _, _, _ -> error("No save") })
+            }
+        }
+        for (language in AppLanguage.entries) {
+            rule.runOnIdle { lang = language }
+            field("product_editor_expiry_input").performScrollTo().assertIsDisplayed()
+                .assertTextContains(requireNotNull(product.expiryDate))
+            val label = rule.onNodeWithText(language.tr("تاريخ الصلاحية", "Expiry Date"), useUnmergedTree = true)
+            layout(label)
+        }
+    }
+
+    @Test fun purchaseReturnExplainsTheSupplierCreditAndStockEffectInBothLanguages() {
+        val supplier = SampleCatalog.initialSuppliers.first()
+        rule.setContent { SmallTraderTheme(isRtl = lang.isRtl) { PurchaseReturnPreviewDialog(supplier, lang, {}) } }
+        for (language in AppLanguage.entries) {
+            rule.runOnIdle { lang = language }
+            val effect = rule.onNodeWithText(supplier.name(language), substring = true)
+            effect.assertTextContains(language.tr("تخرج البضاعة من المخزون", "removes the goods from stock"), substring = true)
+                .assertTextContains(language.tr("يقلّ المبلغ المستحق", "reduces what we owe"), substring = true)
+                .assertTextContains(language.tr("رصيدًا لنا لدى المورد", "our credit with the supplier"), substring = true)
+            rule.onNodeWithText(language.tr("للمعاينة فقط", "Preview only"), substring = true).assertExists()
+        }
+    }
+
+    @Test fun demoStatementExplainsEqualChargesAndPaymentsWithoutChangingTheRecordedBalance() {
+        val vm = TraderViewModel(OfflineDemoTraderRepository())
+        val state = vm.uiState.value
+        val tx = state.customerTransactions.single { it.invoiceNumber == 1042 }
+        val customer = state.customers.single { it.id == tx.customerId }
+        assertEquals(0, tx.debitExact.compareTo(tx.creditExact))
+        assertEquals(0, requireNotNull(tx.runningBalanceExact).compareTo(requireNotNull(customer.balanceExact)))
+        for (language in AppLanguage.entries) {
+            if (vm.uiState.value.language != language) vm.toggleLanguage()
+            val line = vm.formatCustomerStatementText(customer).lineSequence().single { it.contains("#INV-1042") }
+            assertTrue(line, line.contains("+\u206685.00 ₪\u2069 / -\u206685.00 ₪\u2069"))
+            assertTrue(line, line.contains(language.tr("دون تغيير في الرصيد", "balance unchanged")))
+            assertTrue(line, line.endsWith("\u2066185.00 ₪\u2069"))
+        }
+    }
+
+    @Test fun heldDraftKeepsTheDateBeforeTheTimeInEitherDirection() {
+        val timestamp = "2026-12-30 00:38"
+        val draft = SaleDraft("draft", "TEST-01", "TEST-01", timestamp, listOf(BasketItem(SampleCatalog.initialProducts.first(), 1)))
+        rule.setContent {
+            SmallTraderTheme(isRtl = lang.isRtl) {
+                InvoiceReviewScreen(TraderUiState(language = lang, savedDrafts = listOf(draft)), {}, {}, {}, {}, {}, {}, {}, {}, {},
+                    onResumeDraft = { error("No resume") })
+            }
+        }
+        for (language in AppLanguage.entries) {
+            rule.runOnIdle { lang = language }
+            val node = rule.onNodeWithText("\u2066$timestamp\u2069", substring = true, useUnmergedTree = true)
+            val result = layout(node.performScrollTo().assertIsDisplayed())
+            val start = result.layoutInput.text.text.indexOf(timestamp)
+            val time = start + timestamp.indexOf("00:38")
+            if (result.getLineForOffset(start) == result.getLineForOffset(time)) {
+                assertTrue(result.getBoundingBox(start).left < result.getBoundingBox(time).left)
+            } else assertTrue(result.getLineForOffset(start) < result.getLineForOffset(time))
         }
     }
 
