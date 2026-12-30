@@ -124,11 +124,32 @@ foreach (['customer', 'vendor'] as $i => $side) {
 }
 $movementIds = [$lines[0]->stock_movement_id, $lines[1]->stock_movement_id, $saleLine->stock_movement_id,
     $out->id, $in->id, $increase->id];
+// The fixture is untaxed. Only the sale also books cost of goods sold.
+$saleCost = $rows('stock_movements')->where('id', $saleLine->stock_movement_id)->sole()->value_delta_base;
+$journals = [['4.08'], ['50.00', BigDecimal::of($saleCost)->negated()], [$increase->value_delta_base], ['14.10'], ['14.10']];
+$lineIds = [];
+foreach ($batchIds as $index => $batchId) {
+    $batch = $rows('posting_batches')->where('id', $batchId)->sole();
+    $entries = $rows('posting_lines')->where('posting_batch_id', $batchId)->get();
+    if ($batch->status !== 'posted' || $batch->posted_by !== $owner->id || $entries->count() !== 2 * count($journals[$index])) {
+        throw new RuntimeException('Wrong journal owner, state or line count.');
+    }
+    foreach ($journals[$index] as $amount) {
+        $value = BigDecimal::of($amount);
+        if (!$value->isPositive()) {
+            throw new RuntimeException('Expected a nonzero journal amount.');
+        }
+        foreach ([['debit_base', 'credit_base'], ['credit_base', 'debit_base']] as [$side, $other]) {
+            $line = $entries->sole(static fn ($entry) => $value->isEqualTo($entry->{$side}) && BigDecimal::of($entry->{$other})->isZero());
+            $lineIds[] = $line->id;
+        }
+    }
+}
 $expectedIds = [
     'stock_movements' => $movementIds,
     'opening_trade_items' => $openingIds,
     'posting_batches' => $batchIds,
-    'posting_lines' => $rows('posting_lines')->whereIn('posting_batch_id', $batchIds)->pluck('id')->all(),
+    'posting_lines' => $lineIds,
     'inventory_operations' => $rows('stock_movements')->whereIn('id', $movementIds)
         ->whereNotNull('inventory_operation_id')->distinct()->pluck('inventory_operation_id')->all(),
 ];

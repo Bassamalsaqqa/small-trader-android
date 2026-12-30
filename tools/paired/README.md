@@ -105,3 +105,24 @@ Android revises the warehouse, converts the quotation to an unnumbered sale draf
 both synthetic contacts. Each approval response is lost. Recovery checks foreign denial, the original
 result under rollback, and the independent current state of each original record. The final verifier
 checks the links, draft lines and dates, edited parties, exact request sequence and six reconciliations.
+
+### Optional draft and posting checkpoints
+
+After the updates checkpoint, enable the next groups in order. For each name below, set
+`PAIRED_ASSISTANT_<UPPERCASE_NAME>` to the SHA-256 of the matching
+`contracts/assistant/<name>/v1/manifest.sha256` file. The runner checks the pinned values and
+the contract files in both clean checkouts. Keep the same disposable loopback slot and synthetic
+provider settings throughout.
+
+1. `catalog` and `drafts` verify a price change and edits to existing quotations and sales drafts.
+2. `directories`, `quotes` and `purchases` add unit and warehouse changes, quotation decisions and
+   a supplier draft. This checkpoint ends after 32 explicit approvals.
+3. `amendments`, `inventory`, `corrections`, `openings`, `posting` and `receiving` extend the run to
+   40 approvals. Android edits and reopens the purchase before acknowledging full delivery, then
+   separately approves receipt. It also posts a credit sale, transfers stock, records a stock
+   increase and enters one opening balance for each side of trade.
+
+The final verifier checks the original document identities, quantities, five journals and their
+debits and credits, and the two opening items. It compares the complete sets of new movement,
+inventory operation, opening item, journal and journal line IDs across the isolated database
+and checks that pre-existing rows in those tables stayed unchanged. Keep the raw checkpoints private.
