@@ -17,7 +17,14 @@ internal data class RecordState(
     val authorizedPost: RecordAction? = null,
     val deliveryInvoice: Json? = null,
     val canOpenDraft: Boolean = false
-)
+) {
+    val canFinish get() = when (card?.optional("state")) {
+        "saved" -> action?.posting != true || lifecycle == "posted"
+        "cancelled" -> true
+        "rejected" -> action == RecordAction.OpeningStock
+        else -> false
+    }
+}
 
 internal fun recordCommand(review: Json, key: String = uuid(), event: String = uuid()): Body {
     val body = review.parent() + review.pick("action_ref", "review_digest") +
@@ -328,7 +335,7 @@ internal class RecordSession(
         pending = proof
         state = RecordState(action = state.action)
         if (!action.posting && prior != null && prior[action.version] == null) records.replace(prior, null)
-        resolve(api.record(Record.Confirm, command, action.profile), proof)
+        resolve(api.record(Record.Confirm, command, action.profile), proof, initialConfirmation = true)
     }
 
     fun lookup() {
@@ -406,7 +413,7 @@ internal class RecordSession(
         if (state.action == RecordAction.Quote) require(!card.obj("record").optional("number").isNullOrBlank())
     }
 
-    private fun resolve(reply: Reply, proof: Json, lookup: String? = null) {
+    private fun resolve(reply: Reply, proof: Json, lookup: String? = null, initialConfirmation: Boolean = false) {
         val card = reply.card
         val sent = proof.require("dispatched").asLong()
         require(sent <= reply.started && proof.event() == card.event() && proof["company_id"] == card["company_id"])
@@ -432,7 +439,8 @@ internal class RecordSession(
         if (terminal != null) {
             require(terminal == outcome)
             if (terminal == "saved") require(proof.str("result_digest") == Canonical.computeDigest(card).value)
-        } else if (outcome == "saved" || outcome == "cancelled") {
+        } else if (outcome == "saved" || outcome == "cancelled" ||
+            (outcome == "rejected" && state.action == RecordAction.OpeningStock)) {
             val fields = proof.properties.toMutableMap()
             fields["terminal"] = StrictJsonString(outcome)
             if (outcome == "saved") fields["result_digest"] = StrictJsonString(Canonical.computeDigest(card).value)
@@ -440,11 +448,12 @@ internal class RecordSession(
             store.replace(proof, updated)
             pending = updated
         }
-        show(reply)
+        show(reply, initialConfirmation)
     }
 
-    private fun show(reply: Reply) {
-        val supported = if (state.action?.returning == true) setOf("posted", "void")
+    private fun show(reply: Reply, initialConfirmation: Boolean = false) {
+        val supported = if (state.action?.returning == true && initialConfirmation) setOf("posted")
+        else if (state.action?.returning == true) setOf("posted", "void")
         else if (state.action?.opening == true) setOf("posted", "reversed")
         else if (state.action?.posting == true || state.action?.movement == true) setOf("posted")
         else if (state.action == RecordAction.Convert) setOf("draft", "changed", "posted", "cancelled")
@@ -470,9 +479,7 @@ internal class RecordSession(
     }
 
     fun finish() {
-        val card = checkNotNull(state.card)
-        check(card.str("state") in setOf("saved", "cancelled"))
-        if (state.action?.posting == true && card.str("state") == "saved") check(state.lifecycle == "posted")
+        check(state.canFinish)
         if (state.action?.editingDraft == true) {
             records.read()?.let { original ->
                 check(original.optional("terminal") == "saved" && original[if (state.action?.purchase == true) "purchase_version" else "record_version"] != null &&

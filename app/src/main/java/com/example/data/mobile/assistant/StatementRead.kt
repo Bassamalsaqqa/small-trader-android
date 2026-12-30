@@ -70,5 +70,14 @@ internal data class StatementState(
     val currency: String = "",
     val metrics: List<String> = emptyList(),
     val query: StatementQuery? = null,
-    val result: Json? = null
-)
+    val result: Json? = null,
+    val partyId: String? = null
+) {
+    fun begin(next: StatementQuery, page: Int): StatementState {
+        val prior = result?.takeIf { query == next }
+        if (page != 1) check(prior != null && kotlin.math.abs(prior.require("page").asInt() - page) == 1)
+        return copy(query = next, result = null, partyId = partyId.takeIf { query == next })
+    }
+
+    fun reset() = copy(query = null, result = null, partyId = null)
+}

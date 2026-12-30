@@ -294,17 +294,15 @@ internal class AssistantSession(
     fun showStatement(query: StatementQuery, page: Int = 1) {
         val current = statements
         check(query.metric in current.metrics && !paused && pending == null && card == null && recordState.action == null)
-        val prior = current.result?.takeIf { current.query == query }
-        if (page != 1) check(prior != null && kotlin.math.abs(prior.require("page").asInt() - page) == 1)
-        statements = current.copy(query = query, result = null)
-        val request = query.request(page, prior?.obj("party")?.str("id"), uuid())
+        statements = current.begin(query, page)
+        val request = query.request(page, statements.partyId, uuid())
         val reply = api.statement(Statement.Read, request)
         reply.card.verifyStatement(recordJson(request + ("protocol_version" to 1)), reply.started, reply.observed)
-        statements = statements.copy(result = reply.card)
+        statements = statements.copy(result = reply.card, partyId = reply.card.obj("party").str("id"))
     }
 
     fun closeStatement() {
-        statements = statements.copy(query = null, result = null)
+        statements = statements.reset()
     }
 
     private fun readProfiles(): Json? {

@@ -123,7 +123,19 @@ class AssistantUpdatesTest {
     @Test fun openingReceiptsSurviveReversalWithoutReposting() =
         verifyRecovery(StrictJsonParser.parseObject(contractFile("openings/v1/examples.json")), RecordProfile.Openings, "openings")
 
-    private fun verifyRecovery(examples: Json, profile: RecordProfile, route: String) {
+    @Test fun onlyStockOpeningCanFinishAfterVerifiedRejection() {
+        verifyRecovery(StrictJsonParser.parseObject(contractFile("stock_openings/v1/examples.json")),
+            RecordProfile.StockOpenings, "stock_openings", reject = true)
+        verifyRecovery(StrictJsonParser.parseObject(contractFile("returns/v1/examples.json")),
+            RecordProfile.Returns, "returns", reject = true)
+    }
+
+    @Test fun initialReturnCannotEstablishALaterVoid() =
+        verifyRecovery(StrictJsonParser.parseObject(contractFile("returns/v1/purchase-examples.json")),
+            RecordProfile.Returns, "returns", initialVoid = true)
+
+    private fun verifyRecovery(examples: Json, profile: RecordProfile, route: String,
+                               reject: Boolean = false, initialVoid: Boolean = false) {
         fun example(path: String, i: Int) = examples.rows(path)[i].obj("response")
         for (i in examples.rows("prepare").indices) {
             val caps = example("capabilities", 0)
@@ -169,12 +181,21 @@ class AssistantUpdatesTest {
                             assertEquals(1, RecordProfile.entries.count { saved[it.version] != null })
                             assertNull(saved["form"])
                             assertNull(saved["terms"])
-                            throw IOException()
+                            if (!initialVoid) throw IOException()
+                            val result = example("confirm", i)
+                            Json(result.properties + input.properties.filterKeys { it in result.properties })
                         }
                         "status" -> {
                             assertEquals(checkNotNull(evidence).event(), input.event())
                             val result = example("confirm", i)
-                            if (action.excludesEntities && calls.count { it == "status" } == 1) {
+                            if (reject) {
+                                val rejected = examples.rows("status").first { it.obj("response").str("state") == "rejected" }.obj("response")
+                                val bound = Json(rejected.properties + input.properties.filterKeys { it in rejected.properties })
+                                val now = rejected.str("checked_at")
+                                return TransportResponse(200, mapOf("Content-Type" to "application/json", "Cache-Control" to "no-store",
+                                    "X-Assistant-Started-At" to now, "X-Assistant-Time" to now), CanonicalJsonSerializer.serialize(bound))
+                            }
+                            if (!initialVoid && action.excludesEntities && calls.count { it == "status" } == 1) {
                                 val record = Json(result.obj("record").properties +
                                     ((if (action.singleWarehouse || action.opening || action.returning) "id" else "incoming_id") to example("revise", i).obj("terms").obj(if (action.opening) "party" else "product").require("id")))
                                 val altered = Json(result.properties + ("record" to record))
@@ -187,12 +208,19 @@ class AssistantUpdatesTest {
                         }
                         else -> error("Unexpected route")
                     }
-                    val time = if (path == "status") "09:03:00" else "09:01:00"
+                    val time = if (path == "status" || path == "confirm") "09:03:00" else "09:01:00"
                     val day = example("confirm", i).str("saved_at").substringBefore("T")
                     val now = day + "T" + time + "Z"
+                    val thirdLookup = calls.count { it == "status" } == 3
+                    val lifecycle = when {
+                        initialVoid || (thirdLookup && action.returning) -> "void"
+                        thirdLookup && action.opening -> "reversed"
+                        action.opening || (thirdLookup && action.excludesEntities) -> "posted"
+                        else -> "accepted"
+                    }
                     return TransportResponse(200, mapOf("Content-Type" to "application/json", "Cache-Control" to "no-store",
                         "X-Assistant-Started-At" to now, "X-Assistant-Time" to now, "X-Assistant-Shop-Date" to day,
-                        "X-Assistant-Record-Status" to (if (action.excludesEntities && calls.count { it == "status" } == 3) (if (action.returning) "void" else if (action.opening) "reversed" else "posted") else if (action.opening) "posted" else "accepted")), CanonicalJsonSerializer.serialize(response))
+                        "X-Assistant-Record-Status" to lifecycle), CanonicalJsonSerializer.serialize(response))
                 }
             }
             val api = AssistantClient(transport, "https://example.invalid", company, caps.obj("actor").str("id"), { "synthetic" }, {})
@@ -237,9 +265,34 @@ class AssistantUpdatesTest {
             }
             session.recoverRevision()
             assertThrows(IllegalStateException::class.java) { session.save(parent) }
+            if (initialVoid) {
+                session.save(checkNotNull(session.state.card))
+                assertNull(session.state.lifecycle)
+                session.lookup()
+                assertEquals("void", session.state.lifecycle)
+                assertEquals(1, calls.count { it == "confirm" })
+                session.finish()
+                continue
+            }
             assertThrows(IOException::class.java) { session.save(checkNotNull(session.state.card)) }
             val restored = RecordSession(api, store) { 0L }
             assertTrue(restored.restore())
+            if (reject) {
+                restored.lookup()
+                assertEquals("rejected", restored.state.card!!.str("state"))
+                if (action == RecordAction.OpeningStock) {
+                    assertEquals("rejected", checkNotNull(evidence).str("terminal"))
+                    assertTrue(restored.state.canFinish)
+                    restored.finish()
+                    assertNull(evidence)
+                } else {
+                    assertFalse(restored.state.canFinish)
+                    assertThrows(IllegalStateException::class.java) { restored.finish() }
+                    assertNull(checkNotNull(evidence)["terminal"])
+                }
+                assertEquals(1, calls.count { it == "confirm" })
+                continue
+            }
             if (action.excludesEntities) {
                 val proof = checkNotNull(evidence)
                 assertEquals(example("revise", i).receiptExclusions(), proof.strings("excluded_ids"))

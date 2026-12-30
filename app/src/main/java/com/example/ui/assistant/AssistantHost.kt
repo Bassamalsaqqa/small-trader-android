@@ -162,7 +162,7 @@ internal fun AssistantHost(model: StaffWorkspaceViewModel, merchant: Boolean, co
         fun dismiss() {
             language = null
             if (!state.busy) machine.closeStatement()
-            state = state.copy(withdrawn = null, statements = state.statements.copy(query = null, result = null))
+            state = state.copy(withdrawn = null, statements = state.statements.reset())
         }
         language?.let { lang ->
             Dialog(onDismissRequest = ::dismiss,

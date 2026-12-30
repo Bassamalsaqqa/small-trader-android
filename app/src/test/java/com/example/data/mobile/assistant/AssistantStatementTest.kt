@@ -38,6 +38,25 @@ class AssistantStatementTest {
         }
     }
 
+    @Test fun failedPageRetainsPartyPinUntilQueryChangeOrExplicitReset() {
+        val first = samples.rows("read").first().obj("response")
+        val query = StatementQuery(first.str("metric"), first.str("party_code"), first.str("currency"), first.str("from"), first.str("to"))
+        val party = first.obj("party").str("id")
+        val prior = StatementState(query = query, partyId = party, result = first)
+        val failed = prior.begin(query, 2)
+        assertNull(failed.result)
+        val retry = failed.begin(query.copy(), 1)
+        val request = recordJson(query.request(1, retry.partyId, first.str("request_key")) + ("protocol_version" to 1))
+        assertEquals(party, request.str("party_id"))
+        val reassigned = Json(first.obj("party").properties + ("id" to StrictJsonString("01J00000000000000000000009")))
+        val time = instant(first.str("as_of"))
+        assertThrows(IllegalArgumentException::class.java) {
+            Json(first.properties + ("party" to reassigned)).verifyStatement(request, time, time)
+        }
+        assertNull(retry.reset().partyId)
+        assertNull(retry.begin(query.copy(code = "new"), 1).partyId)
+    }
+
     @Test fun vendorRequiresCostViewAndCustomerPermissionIsIndependent() {
         val grants = setOf("ai.assistant.use", "vendors.view", "reports.purchases.view", "vendors.statement.view",
             "purchasing.cost.view", "reports.sales.view", "customers.view", "customers.statement.view")

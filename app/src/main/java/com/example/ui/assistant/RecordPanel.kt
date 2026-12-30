@@ -390,16 +390,18 @@ internal fun RecordPanel(lang: AppLanguage, state: RecordState, enabled: Boolean
         }
         "cancelled" -> Text(tr("أُلغي الطلب.", "Request cancelled."))
         else -> {
-            if (outcome == "known_absent") {
+            if (outcome == "rejected" && action == RecordAction.OpeningStock) {
+                Text(tr("رُفض طلب المخزون الافتتاحي. لم يُرحّل.", "Opening stock was rejected and was not posted."))
+            } else if (outcome == "known_absent") {
                 Text(tr("لم يُحفظ. ألغِ المراجعة قبل البدء من جديد.", "Not saved. Cancel this review before starting again."))
                 OutlinedButton({ run { records.cancel(checkNotNull(card)) } }, enabled = enabled) {
                     Text(tr("إلغاء المراجعة", "Cancel review"))
                 }
             } else Text(tr("الحفظ غير مؤكد. لا تكرر الطلب.", "Save unconfirmed. Don’t enter it again."))
-            Button({ run { records.lookup() } }, enabled = enabled) { Text(tr("تحقّق من الحفظ", "Check original save")) }
+            if (!state.canFinish) Button({ run { records.lookup() } }, enabled = enabled) { Text(tr("تحقّق من الحفظ", "Check original save")) }
         }
     }
-    if ((outcome == "saved" && (!action.posting || state.lifecycle == "posted")) || outcome == "cancelled") {
+    if (state.canFinish) {
         Button({ run { finishRecord() } }, enabled = enabled) { Text(tr("طلب جديد", "New request")) }
     }
 }
