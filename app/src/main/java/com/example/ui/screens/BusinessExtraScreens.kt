@@ -774,7 +774,7 @@ fun AddExpenseDialog(
                             text = if (demo) lang.tr(
                                 "الوردية: \u2066${state.todayDate}\u2069 • المسؤول: \u2068${state.currentSession.name}\u2069",
                                 "Shift: \u2066${state.todayDate}\u2069 • By: \u2068${state.currentSession.name}\u2069"
-                            ) else lang.tr("المسؤول: ${state.currentSession.name}", "By ${state.currentSession.name}"),
+                            ) else lang.tr("المسؤول: \u2068${state.currentSession.name}\u2069", "By \u2068${state.currentSession.name}\u2069"),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -838,22 +838,14 @@ fun AddExpenseDialog(
                         .testTag("expense_title_input")
                 )
 
-                // Category Selection
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                // Keep the selected category visible in the same vertical flow as the other fields.
+                Column(Modifier.testTag("expense_category_row"), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
                         text = lang.tr("تصنيف المصروف *", "Expense Category *"),
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    val categoryScroll = rememberScrollState()
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("expense_category_row")
-                            .filterScrollHints(categoryScroll)
-                            .horizontalScroll(categoryScroll),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
+                    DetailLine {
                         if (state.serverExpenseCategories.isNotEmpty()) {
                             state.serverExpenseCategories.forEach { serverCat ->
                                 TraderFilter(

@@ -26,6 +26,7 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.dp
 import com.example.model.AppLanguage
 import com.example.model.InvoicePaymentStatus
@@ -171,6 +172,7 @@ internal fun InvoicesHistoryScreen(
             SearchPaper {
                 TraderField(
                     value = controls.query,
+                    textStyle = MaterialTheme.typography.bodyLarge.copy(textDirection = TextDirection.Content),
                     onValueChange = { controls.select(controls.filter, it) },
                     modifier = Modifier.fillMaxWidth().then(if (restore == -1) Modifier.focusRequester(returnFocus) else Modifier)
                         .testTag("invoice_search_input"),
@@ -249,7 +251,8 @@ private fun PostedTotals(invoices: List<InvoiceRecord>, lang: AppLanguage) {
     }
     val totals = remember(invoices) { InvoiceViewTotals(invoices) }
     fun money(value: BigDecimal) = WesternFormatters.formatReceiptMoneyBidi(value, currency, lang)
-    Surface(Modifier.fillMaxWidth(), color = TraderTheme.palette.tray, shape = MaterialTheme.shapes.medium) {
+    Surface(Modifier.fillMaxWidth().testTag("invoice_history_posted_totals"),
+        color = TraderTheme.palette.tray, shape = MaterialTheme.shapes.medium) {
         Column(Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite }.padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(lang.tr("إجمالي الفواتير المرحّلة المعروضة", "Posted invoices in view"), style = MaterialTheme.typography.bodyMedium)

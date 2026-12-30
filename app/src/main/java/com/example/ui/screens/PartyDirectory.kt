@@ -27,7 +27,6 @@ import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.PartySearch
 import com.example.model.AppLanguage
@@ -336,10 +335,9 @@ private fun <T> ContactRow(
         modifier = Modifier.fillMaxWidth().testTag("${party.tag}_row_${contact.id}")) {
         val identity: @Composable (Modifier) -> Unit = { width ->
             Column(width, verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(contact.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
-                    maxLines = if (large) 3 else 2, overflow = TextOverflow.Ellipsis)
+                Text(contact.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                 if (details.isNotEmpty()) Text(details, style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (canReadBalance) {
                     val amount = balance?.let { StitchBidiUtils.formatHumanMoney2dp(it.abs(), currency, lang) }
                     val label = when {
