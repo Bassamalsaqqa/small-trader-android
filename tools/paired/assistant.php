@@ -324,6 +324,9 @@ if ($records) {
 }
 checkAssistantReconciliations($company);
 if (isset($data['updates'])) {
+    // This checkpoint runs in a fresh CLI process. The normal quotation transition
+    // requires the authenticated fixture owner as well as the active company.
+    auth()->setUser($owner);
     AssistantPlatformFixture::acceptQuotation($company, $owner, $records[3]['record']['id']);
 }
 echo json_encode(['original_receipt' => true, 'healthy_reconciliations' => 6, 'resumed_audio_sale' => $resumed, 'cash_documents' => count($work), 'saved_records' => count($records)], JSON_THROW_ON_ERROR);
