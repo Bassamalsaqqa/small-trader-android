@@ -329,7 +329,11 @@ internal fun RecordPanel(lang: AppLanguage, state: RecordState, enabled: Boolean
             }
             state.authorizedPost?.let { target ->
                 val receiving = target == RecordAction.ReceivePurchase
-                if (receiving) Text(tr("لا تؤكد الاستلام لمجرد وصول الفاتورة.", "An invoice alone does not confirm delivery."))
+                if (receiving) {
+                    RecordTerms(lang, RecordAction.PurchaseDraft, checkNotNull(state.deliveryInvoice), snapshot = true)
+                    Text(tr("تأكد من وصول كل الكميات إلى المخزن المذكور. الفاتورة وحدها لا تثبت الاستلام.",
+                        "Check that all quantities arrived at the warehouse shown. An invoice alone does not confirm delivery."))
+                }
                 OutlinedButton({ run { records.reviewPosting(result, receivedInFull = receiving) } }, enabled = enabled,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
                     Text(if (receiving) tr("استلمت البضاعة كاملة، راجع الترحيل", "I received all goods · Review posting")

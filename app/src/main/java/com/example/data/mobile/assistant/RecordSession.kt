@@ -15,6 +15,7 @@ internal data class RecordState(
     val origin: DraftOrigin? = null,
     val postCandidate: RecordAction? = null,
     val authorizedPost: RecordAction? = null,
+    val deliveryInvoice: Json? = null,
     val canOpenDraft: Boolean = false
 )
 
@@ -111,7 +112,23 @@ internal class RecordSession(
         val action = checkNotNull(state.postCandidate)
         check(state.card === card && action.canPostDraft(recordPermissions))
         val grant = api.record(Record.Capabilities, profile = action.profile)
-        state = state.copy(postCandidate = null, authorizedPost = action.takeIf { it.key in grant.card.strings("actions") })
+        if (action.key !in grant.card.strings("actions")) {
+            state = state.copy(postCandidate = null)
+            return
+        }
+        // A receipt alone cannot tell the operator which warehouse or quantities to acknowledge.
+        val invoice = if (action == RecordAction.ReceivePurchase) {
+            val proof = checkNotNull(pending)
+            check(store.read() == proof && proof.str("result_digest") == Canonical.computeDigest(card).value)
+            val opened = api.openDraft(RecordAction.EditPurchase, card.str("operation_ref"))
+            require(opened.started >= grant.observed)
+            val snapshot = DraftOrigin.verified(card, state.lifecycle, opened, manualPrice).before
+            require(snapshot.obj("warehouse").str("label").isNotBlank())
+            require(Canonical.computeDigest(snapshot).value == proof.str("invoice_digest"))
+            checkNotNull(postingScope).verify(snapshot, true)
+            snapshot
+        } else null
+        state = state.copy(postCandidate = null, authorizedPost = action, deliveryInvoice = invoice)
     }
 
     fun reviewPosting(card: Json, receivedInFull: Boolean) {
@@ -120,6 +137,7 @@ internal class RecordSession(
         check(receivedInFull == (action == RecordAction.ReceivePurchase))
         val proof = checkNotNull(pending)
         check(store.read() == proof && proof.str("result_digest") == Canonical.computeDigest(card).value)
+        if (receivedInFull) require(Canonical.computeDigest(checkNotNull(state.deliveryInvoice)).value == proof.str("invoice_digest"))
         val source = card.str("operation_ref")
         val form = recordJson(mapOf("source" to source) + if (receivedInFull) mapOf("received_in_full" to true) else emptyMap())
         val key = uuid()
@@ -131,7 +149,7 @@ internal class RecordSession(
         require(Canonical.computeDigest(invoice).value == proof.str("invoice_digest"))
         checkNotNull(postingScope).verify(invoice, receivedInFull)
         if (!receivedInFull && !manualPrice) require(invoice.rows("lines").none { it.str("basis") == "manual" })
-        val original = state.copy(authorizedPost = null, postCandidate = action)
+        val original = state.copy(authorizedPost = null, postCandidate = action, deliveryInvoice = null)
         val slot = store
         accept(reply, action, form, null)
         postingSlot = slot

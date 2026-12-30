@@ -42,12 +42,27 @@ class AssistantPostingTest {
         }
     }
 
+    @Test fun blankWarehouseKeepsTheApprovedSalesOrReceivingDefault() {
+        for (folder in listOf("posting", "receiving")) {
+            val invoices = examples(folder).rows("prepare").map { it.obj("response").obj("terms").obj("invoice") }
+            val sample = invoices.first()
+            val form = Json(sample.obj("form").properties + ("warehouse" to StrictJsonNull))
+            val invoice = Json(sample.properties + ("form" to form))
+            val mobileDefault = "01JSZX6QRP3T8X14AA00070098"
+            assertNotEquals(mobileDefault, invoice.obj("warehouse").str("id"))
+            PostingScope("01JSZX6QRP3T8X14AA00000099", mobileDefault, "MOBILE")
+                .verify(invoice, folder == "receiving")
+        }
+    }
+
     @Test fun creditSaleRecoversOnlyByOriginalEvent() = recover(false)
     @Test fun physicalAcknowledgementIsSeparateFromPostAndRecovery() = recover(true)
 
     @Test fun cancellationAfterVerifiedAbsenceRestoresPurchaseDraft() = recover(true, cancel = true)
 
-    private fun recover(receiving: Boolean, cancel: Boolean = false) {
+    @Test fun changedWarehouseBlocksAcknowledgementBeforePrepare() = recover(true, changedWarehouse = true)
+
+    private fun recover(receiving: Boolean, cancel: Boolean = false, changedWarehouse: Boolean = false) {
         val folder = if (receiving) "receiving" else "posting"
         val draft = if (receiving) RecordAction.PurchaseDraft else RecordAction.Sale
         val create = if (receiving) "purchases" else "records"
@@ -84,6 +99,17 @@ class AssistantPostingTest {
                 val result = when (path) {
                     "$create/status" -> receipt
                     "$folder/capabilities" -> sample("capabilities")
+                    "amendments/open" -> {
+                        assertTrue(receiving)
+                        assertEquals(source["operation_ref"], input["source"])
+                        val opened = examples("amendments").rows("open").first().obj("response")
+                        val invoice = terms.obj("invoice")
+                        val warehouse = invoice.obj("warehouse")
+                        val changed = Json(warehouse.properties + ("label" to StrictJsonString("Other warehouse")))
+                        val snapshot = if (changedWarehouse) Json(invoice.properties + ("warehouse" to changed)) else invoice
+                        Json(opened.properties + mapOf("company_id" to receipt.require("company_id"),
+                            "source" to source, "terms" to snapshot))
+                    }
                     "$folder/prepare" -> {
                         assertEquals(samples.rows("prepare").first().obj("request").obj("form"), input.obj("form"))
                         assertEquals(initial, store.read())
@@ -127,10 +153,20 @@ class AssistantPostingTest {
         assertTrue(session.restore())
         session.lookup()
         val current = checkNotNull(session.state.card)
+        if (changedWarehouse) {
+            assertThrows(IllegalArgumentException::class.java) { session.checkPosting(current) }
+            assertNull(session.state.authorizedPost)
+            assertNull(session.state.deliveryInvoice)
+            assertEquals(initial, store.read())
+            assertEquals(listOf("$create/status", "$folder/capabilities", "amendments/open"), calls)
+            return
+        }
         session.checkPosting(current)
+        if (receiving) assertEquals(terms.obj("invoice"), session.state.deliveryInvoice)
         assertThrows(IllegalStateException::class.java) { session.reviewPosting(current, !receiving) }
         session.reviewPosting(current, receiving)
-        assertEquals(listOf("$create/status", "$folder/capabilities", "$folder/prepare"), calls)
+        assertEquals(listOf("$create/status", "$folder/capabilities") +
+            (if (receiving) listOf("amendments/open") else emptyList()) + "$folder/prepare", calls)
         assertThrows(IOException::class.java) { session.save(checkNotNull(session.state.card)) }
         val restored = RecordSession(api, store) { 0L }
         assertTrue(restored.restore())

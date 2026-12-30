@@ -30,7 +30,6 @@ internal fun Json.verifyPosting(action: RecordAction, input: Json) {
     if (receiving) {
         require(str("settlement") == "unpaid" && input.require("received_in_full").asBoolean() &&
             require("received_in_full").asBoolean())
-        require(!invoice.obj("form").optional("warehouse").equals("WH-TRANSIT", true))
     } else {
         require(party.str("label").trim().lowercase() !in setOf("walk-in", "walk-in customer", "عميل نقدي عابر", "زبون عابر"))
         require(str("settlement") == "deferred" && dec("amount_due").signum() > 0)
@@ -50,7 +49,8 @@ internal class PostingScope(private val walkIn: String, private val warehouse: S
     fun verify(invoice: Json, receiving: Boolean) {
         if (!receiving) require(invoice.obj("customer").str("id") != walkIn)
         val resolved = invoice.obj("warehouse").str("id")
-        if (invoice.obj("form").optional("warehouse") == null) require(resolved == warehouse)
+        // Sales and purchasing resolve their own defaults. The approved invoice digest binds that choice.
+        require(!invoice.obj("form").optional("warehouse").equals("WH-TRANSIT", true))
         if (resolved == warehouse) require(!code.equals("WH-TRANSIT", true))
     }
 }
