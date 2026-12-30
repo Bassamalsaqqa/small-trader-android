@@ -484,7 +484,7 @@ class NativeVisualEvidenceTest {
         composeTestRule.setContent {
             val state by viewModel.uiState.collectAsState()
             val currentDensity = LocalDensity.current
-            // Inject 1.5x font scale stress testing typography layout guards
+            // Exercise the compact header and product row at twice the default text scale.
             CompositionLocalProvider(
                 LocalDensity provides Density(
                     density = currentDensity.density,
@@ -512,6 +512,11 @@ class NativeVisualEvidenceTest {
         }
 
         captureViewToPng("07_compact_catalog_360dp_font2_stress.png")
+
+        val caption = composeTestRule.onNodeWithTag("sale_search_label", useUnmergedTree = true)
+        caption.readable()
+        val bounds = caption.getBoundsInRoot()
+        assertTrue("Keep the search label inside both margins: $bounds", bounds.left >= 12.dp && bounds.right <= 348.dp)
 
         val names = mutableListOf<TextLayoutResult>()
         composeTestRule.onNodeWithTag("catalog_name_p_olive_oil", useUnmergedTree = true)
@@ -1349,16 +1354,27 @@ class NativeVisualEvidenceTest {
             val editor = search.fetchSemanticsNode().boundsInRoot
             val clear = checkControl("clear_search_button").assertWidthIsAtLeast(48.dp)
             val trailing = clear.fetchSemanticsNode().boundsInRoot
-            // Both compact mdpi hosts reserve 4dp of padding at the text edge.
-            val room = (if (lang.isRtl) editor.right - trailing.right else trailing.left - editor.left) - 4f
+            val scanner = checkControl("sale_scan_barcode_button").assertWidthIsAtLeast(48.dp)
+                .fetchSemanticsNode().boundsInRoot
+            assertTrue(if (lang.isRtl) scanner.right <= trailing.left else trailing.right <= scanner.left)
+            // Both compact mdpi hosts reserve 12dp at the text edge, including for the RTL caret.
+            val room = (if (lang.isRtl) editor.right - trailing.right else trailing.left - editor.left) - 12f
             val result = mutableListOf<TextLayoutResult>()
             search.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(result) }
             val digits = result.single()
+            assertEquals(13, query.length)
             assertEquals(query, digits.layoutInput.text.text)
             assertEquals(1, digits.lineCount)
+            assertFalse(digits.isLineEllipsized(0))
+            assertEquals(query.length, digits.getLineEnd(0))
             val first = digits.getBoundingBox(0)
             val last = digits.getBoundingBox(query.lastIndex)
             assertTrue("Barcode should read left to right", first.left < last.left)
+            for (index in query.indices) {
+                val box = digits.getBoundingBox(index)
+                assertTrue("Digit $index in $box", box.width > 0f && box.left >= -1f &&
+                    box.right <= digits.size.width + 1f && box.top >= -1f && box.bottom <= digits.size.height + 1f)
+            }
             val caret = digits.getCursorRect(query.length)
             assertTrue("Cursor should follow the last digit", caret.left >= last.right - 1f)
             assertTrue("Barcode needs ${caret.right - first.left}px in $room", caret.right - first.left <= room)

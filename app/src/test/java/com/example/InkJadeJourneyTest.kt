@@ -250,6 +250,70 @@ class InkJadeJourneyTest {
     @Test @Config(qualifiers = "w920dp-h720dp-land-mdpi")
     fun trackedStockInTabletBasket() = trackedStock(true)
 
+    @Test @Config(qualifiers = "w960dp-h600dp-land-mdpi")
+    fun tabletCatalogAndLineControlsShareOneBasket() {
+        val model = TraderViewModel(OfflineDemoTraderRepository())
+        val id = "p_olive_oil"
+        fun product() = model.uiState.value.products.single { it.id == id }
+        fun control(tag: String) = field(tag).whole().assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp)
+        fun label(tag: String, value: String) =
+            rule.onNodeWithTag(tag, useUnmergedTree = true).assertTextEquals(value).readable()
+        fun checkLines(vararg quantities: Int) = rule.runOnIdle {
+            val basket = model.uiState.value.basket
+            assertEquals(quantities.toList(), basket.map { it.quantity.intValueExact() })
+            basket.zip(listOf("38.00", "40.00")).forEach { (line, price) ->
+                assertEquals(0, BigDecimal(price).compareTo(line.unitPriceExact))
+            }
+        }
+        rule.setContent { SmallTraderApp(model) }
+        field("hero_new_sale_button").tap()
+        for (lang in AppLanguage.entries) {
+            rule.runOnIdle {
+                model.setLanguage(lang)
+                model.clearBasket()
+                if (product().priceExact?.compareTo(BigDecimal("38.00")) != 0) {
+                    assertTrue(model.updateProductPrice(product(), BigDecimal("38.00")))
+                }
+            }
+            control("add_product_$id").tap()
+            checkLines(1)
+            control("inc_product_$id").assertContentDescriptionEquals(lang.tr("إضافة وحدة من الصنف", "Add one product unit")).tap()
+            checkLines(2)
+            rule.onNodeWithText(lang.tr("في السلة", "In basket"), useUnmergedTree = true).readable()
+            rule.onNodeWithText(lang.tr("كمية السطر", "Line quantity"), useUnmergedTree = true).readable()
+            label("qty_product_$id", "2")
+            label("basket_qty_$id", "2")
+            label("basket_name_$id", product().name(lang))
+            capture("tablet-quantity", lang)
+            control("basket_dec_$id").tap()
+            checkLines(1)
+            label("qty_product_$id", "1")
+            // A new catalog price must leave the earlier line and its quantity intact.
+            rule.runOnIdle { assertTrue(model.updateProductPrice(product(), BigDecimal("40.00"))) }
+            val newPrice = lang.tr("سعر الإضافة", "Add at") + " \u206640.00\u00A0₪\u2069 · " + product().unit(lang)
+            label("catalog_add_price_$id", newPrice)
+            control("inc_product_$id").tap()
+            checkLines(1, 1)
+            val (old, current) = model.uiState.value.basket
+            label("qty_product_$id", lang.tr("سطران", "2 lines"))
+            label("catalog_add_price_$id", newPrice)
+            control("dec_product_$id").assertIsNotEnabled().tap()
+            checkLines(1, 1)
+            control("basket_inc_${old.lineId}").assertContentDescriptionEquals(lang.tr("زيادة كمية السطر", "Increase line quantity")).tap()
+            checkLines(2, 1)
+            control("inc_product_$id").tap()
+            checkLines(2, 2)
+            control("basket_dec_${current.lineId}").tap()
+            checkLines(2, 1)
+            label("basket_qty_${old.lineId}", "2")
+            label("basket_qty_${current.lineId}", "1")
+            assertEquals(0, BigDecimal("116.00").compareTo(model.uiState.value.basketNetTotalExact))
+            capture("tablet-mixed-prices", lang)
+            control("basket_remove_${current.lineId}").tap()
+            checkLines(2)
+        }
+    }
+
     private fun trackedStock(wide: Boolean) {
         val demo = TraderViewModel(OfflineDemoTraderRepository()).uiState.value
         val oil = demo.products.single { it.id == "p_olive_oil" }

@@ -142,8 +142,18 @@ private fun FieldFrame(
                     Modifier.fillMaxWidth().heightIn(min = InkJade.touchMin)
                         .background(paint.background, RoundedCornerShape(InkJade.fieldRadius))
                         .padding(
-                            start = if (compactPadding) 4.dp else if (leading == null) 15.dp else 8.dp,
-                            end = if (compactPadding) 4.dp else if (trailing == null) 15.dp else 8.dp
+                            // The compact scanner has its own 48dp target with an inset icon.
+                            // Keep the space at the typing edge for the first glyph and caret.
+                            start = when {
+                                leading != null -> 8.dp
+                                compactPadding -> 12.dp
+                                else -> 15.dp
+                            },
+                            end = when {
+                                trailing == null -> 15.dp
+                                compactPadding -> 0.dp
+                                else -> 8.dp
+                            }
                         ),
                     verticalAlignment = Alignment.CenterVertically
                 ) {

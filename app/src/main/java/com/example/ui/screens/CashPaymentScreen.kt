@@ -98,6 +98,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.model.Customer
 import com.example.model.WesternFormatters
+import com.example.ui.components.DetailLine
 import com.example.ui.components.SelectAllNumericField
 import com.example.ui.components.StitchBadge
 import com.example.ui.components.StitchBadgeTone
@@ -1725,24 +1726,38 @@ private fun PartialPaymentAction(
             else lang.tr("مراجعة السداد الجزئي", "Review partial payment"))
     }
     if (reviewing && review != null) {
+        val total = StitchBidiUtils.reviewMoney(state.basketNetTotalExact, review.currency, lang)
         val paid = StitchBidiUtils.formatHumanMoney2dp(review.cash, review.currency, lang)
         val due = StitchBidiUtils.reviewMoney(review.due, review.currency, lang)
+        // Keep the number's origin inside its own measured box, even in an RTL row.
+        val amountStyle = MaterialTheme.typography.bodyLarge.copy(
+            textDirection = TextDirection.Ltr, fontWeight = FontWeight.SemiBold
+        )
         TraderDialog(
             onDismissRequest = { reviewing = false },
             title = { Text(lang.tr("سداد جزئي", "Partial payment")) },
             text = {
-                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(review.customer.name(lang))
-                    Text(
-                        partyReference(review.customer.id, review.customer.code, review.customer.phone, state.currentSession.isDemoSession),
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                    Text(lang.tr("المقبوض نقداً:", "Cash received:"))
-                    Text(paid, Modifier.fillMaxWidth(), fontWeight = FontWeight.SemiBold)
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    DetailLine {
+                        Text(review.customer.name(lang), style = MaterialTheme.typography.titleSmall)
+                        Text(
+                            partyReference(review.customer.id, review.customer.code, review.customer.phone, state.currentSession.isDemoSession),
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                    DetailLine {
+                        Text(lang.tr("إجمالي الفاتورة:", "Invoice total:"), style = MaterialTheme.typography.bodySmall)
+                        Text(total, style = amountStyle)
+                    }
+                    DetailLine {
+                        Text(lang.tr("المقبوض نقداً:", "Cash received:"), style = MaterialTheme.typography.bodySmall)
+                        Text(paid, style = amountStyle)
+                    }
                     Surface(Modifier.fillMaxWidth(), color = TraderTheme.palette.balance,
                         contentColor = TraderTheme.palette.onBalance, shape = MaterialTheme.shapes.small) {
-                        Column(Modifier.padding(12.dp)) {
-                            Text(lang.tr("المتبقي على حساب الزبون:", "Balance due on account:"))
+                        Column(Modifier.padding(8.dp)) {
+                            Text(lang.tr("المتبقي على حساب الزبون:", "Balance due on account:"),
+                                style = MaterialTheme.typography.bodySmall)
                             Text(due, Modifier.fillMaxWidth(), fontWeight = FontWeight.Bold,
                                 style = MaterialTheme.typography.titleLarge)
                         }
