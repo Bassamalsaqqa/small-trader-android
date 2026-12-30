@@ -26,9 +26,11 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.model.TraderScreen
+import com.example.model.AppLanguage
 import com.example.ui.components.BluetoothPrinterModalSheet
 import com.example.ui.components.CustomQuickItemDialog
 import com.example.ui.components.SimulatedBarcodeScannerSheet
@@ -98,10 +100,20 @@ class MainActivity : ComponentActivity() {
                     SmallTraderApp()
                 }
                 com.example.ui.navigation.AppLaunchTarget.UNCONFIGURED -> {
-                    com.example.ui.staff.StaffUnconfiguredScreen(lang = com.example.model.AppLanguage.AR)
+                    UnconfiguredLaunch()
                 }
             }
         }
+    }
+}
+
+@Composable
+internal fun UnconfiguredLaunch() {
+    // Before a workspace exists, use only the local configuration and the usual Arabic default.
+    val locale = LocalConfiguration.current.locales[0]
+    val lang = if (locale?.language == AppLanguage.EN.code) AppLanguage.EN else AppLanguage.AR
+    SmallTraderTheme(isRtl = lang.isRtl) {
+        com.example.ui.staff.StaffUnconfiguredScreen(lang)
     }
 }
 

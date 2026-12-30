@@ -1272,7 +1272,7 @@ internal fun quantityWithUnitLabel(quantity: BigDecimal, unit: String): String {
     val label = unit.trim()
     return when {
         label.isEmpty() -> amount
-        label.first().isDigit() -> "$amount × $label"
+        label.any(Char::isDigit) -> "$amount × $label"
         else -> "$amount $label"
     }
 }

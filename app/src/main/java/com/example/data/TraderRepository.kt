@@ -423,10 +423,11 @@ class OfflineDemoTraderRepository(
     }
 
     private val products = initialProducts.toMutableList()
-    private val stockMovements = SampleCatalog.initialStockMovements.toMutableList()
-    private val invoices = SampleCatalog.initialInvoices(SampleCatalog.initialProducts).toMutableList()
+    private val demoTimes = SampleCatalog.SaleTimes()
+    private val stockMovements = SampleCatalog.initialStockMovements(demoTimes).toMutableList()
+    private val invoices = SampleCatalog.initialInvoices(SampleCatalog.initialProducts, demoTimes).toMutableList()
     private val customers = SampleCatalog.initialCustomers.toMutableList()
-    private val customerTransactions = SampleCatalog.initialCustomerTransactions.toMutableList()
+    private val customerTransactions = SampleCatalog.initialCustomerTransactions(demoTimes).toMutableList()
     private val suppliers = SampleCatalog.initialSuppliers.toMutableList()
     private val purchaseBills = SampleCatalog.initialPurchaseBills.toMutableList()
     private val supplierPayments = mutableListOf<SupplierPayment>()

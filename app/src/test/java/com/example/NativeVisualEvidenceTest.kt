@@ -7,6 +7,7 @@ import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertHeightIsAtLeast
+import androidx.compose.ui.test.assertWidthIsAtLeast
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasAnyDescendant
@@ -16,6 +17,8 @@ import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.click
 
 import androidx.compose.ui.test.assertIsFocused
 import androidx.compose.ui.test.assertIsDisplayed
@@ -71,6 +74,7 @@ import com.example.viewmodel.TraderUiState
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.assertTextEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import com.example.ui.theme.SmallTraderTheme
@@ -1336,12 +1340,34 @@ class NativeVisualEvidenceTest {
             assertTrue(switchText.getLineLeft(0) >= -1f)
             assertTrue(switchText.getLineRight(0) <= switchText.size.width + 1f)
             assertEquals(switchLabel.getUnclippedBoundsInRoot(), switchLabel.getBoundsInRoot())
-            fullyVisible("sale_search_hint")
+            fullyVisible("sale_search_hint").readable()
             checkControl("add_product_p_olive_oil")
             capture("empty")
             val query = product.barcode
             search.performTextInput(query)
-            composeTestRule.onNodeWithTag("sale_search_icon", useUnmergedTree = true).assertIsDisplayed()
+            composeTestRule.onNodeWithTag("sale_search_icon", useUnmergedTree = true).assertDoesNotExist()
+            val editor = search.fetchSemanticsNode().boundsInRoot
+            val clear = checkControl("clear_search_button").assertWidthIsAtLeast(48.dp)
+            val trailing = clear.fetchSemanticsNode().boundsInRoot
+            // Both compact mdpi hosts reserve 4dp of padding at the text edge.
+            val room = (if (lang.isRtl) editor.right - trailing.right else trailing.left - editor.left) - 4f
+            val result = mutableListOf<TextLayoutResult>()
+            search.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(result) }
+            val digits = result.single()
+            assertEquals(query, digits.layoutInput.text.text)
+            assertEquals(1, digits.lineCount)
+            val first = digits.getBoundingBox(0)
+            val last = digits.getBoundingBox(query.lastIndex)
+            assertTrue("Barcode should read left to right", first.left < last.left)
+            val caret = digits.getCursorRect(query.length)
+            assertTrue("Cursor should follow the last digit", caret.left >= last.right - 1f)
+            assertTrue("Barcode needs ${caret.right - first.left}px in $room", caret.right - first.left <= room)
+            clear.performTouchInput { click() }
+            search.assertTextContains("")
+            fullyVisible("sale_search_icon")
+            clear.assertDoesNotExist()
+            checkControl("sale_scan_barcode_button").assertWidthIsAtLeast(48.dp)
+            search.performClick().performTextInput(query)
             composeTestRule.waitUntil(5000) { model.uiState.value.filteredProducts.singleOrNull()?.id == product.id }
             fullyVisible("catalog_price_p_olive_oil", scroll = true).assertTextContains("38.00", substring = true)
             list.performScrollToIndex(0)
@@ -1361,19 +1387,27 @@ class NativeVisualEvidenceTest {
             list.performScrollToIndex(0)
             composeTestRule.runOnIdle { bottom.value = 0.dp }
             search.assertIsFocused()
+            fullyVisible("catalog_name_p_olive_oil").assertTextEquals(product.name(lang)).readable()
             fullyVisible("basket_subtotal_text").assertTextContains("38.00", substring = true)
             capture("restored")
             checkControl("toggle_basket_drawer_button").performClick()
+            list.assertDoesNotExist()
+            for (action in listOf("inc", "dec")) {
+                composeTestRule.onNodeWithTag("${action}_product_p_olive_oil", useUnmergedTree = true).assertDoesNotExist()
+            }
+            checkControl("basket_return_to_products")
             fullyVisible("basket_name_p_olive_oil", scroll = true).assertTextContains(product.name(lang))
             capture("name")
             fullyVisible("basket_pack_label", scroll = true).assertTextContains(product.unit(lang), substring = true)
             capture("pack")
-            fullyVisible("basket_price_p_olive_oil", scroll = true).assertTextContains("38.00", substring = true)
+            fullyVisible("basket_price_p_olive_oil", scroll = true)
+                .assertTextContains("\u206638.00\u00A0₪\u2069 × 1 = \u206638.00\u00A0₪\u2069").readable()
             capture("details")
             fullyVisible("basket_inc_p_olive_oil", scroll = true)
             checkControl("basket_remove_p_olive_oil")
             checkControl("basket_dec_p_olive_oil")
             checkControl("basket_inc_p_olive_oil").performClick()
+            assertEquals(0, model.uiState.value.basket.single().quantity.compareTo(BigDecimal("2")))
             capture("stepper")
             fullyVisible("basket_subtotal_text", scroll = true).assertTextContains("76.00", substring = true)
             fullyVisible("basket_dec_p_olive_oil", scroll = true).performClick()
@@ -1382,6 +1416,9 @@ class NativeVisualEvidenceTest {
             checkControl("review_invoice_button")
             capture("review")
             fullyVisible("toggle_basket_drawer_button", scroll = true).performClick()
+            list.assertIsDisplayed()
+            search.assertTextContains(query)
+            composeTestRule.onNodeWithTag("basket_inc_p_olive_oil").assertDoesNotExist()
             checkControl("review_invoice_button")
             assertEquals(query, model.uiState.value.searchQuery)
             assertEquals(product.id, model.uiState.value.basket.single().product.id)

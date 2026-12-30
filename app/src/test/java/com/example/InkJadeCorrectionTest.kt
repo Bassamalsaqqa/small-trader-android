@@ -9,11 +9,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.SemanticsActions
@@ -212,6 +214,10 @@ class InkJadeCorrectionTest {
         }
         try {
             val fill = bitmap.getPixel(cx - 16, cy)
+            // Include dots alongside the rounded ends as well as descenders above the line.
+            if (selected) for (y in cy - 4..cy - 3) for (x in cx - 20..cx + 20) {
+                assertEquals("Mark touches the label at ($x, $y)", fill, bitmap.getPixel(x, y))
+            }
             for (y in cy - 1..cy + 1) for (x in cx - 8..cx + 8) {
                 val pixel = bitmap.getPixel(x, y)
                 if (selected) assertTrue("Low-contrast selection at ($x, $y)", ColorUtils.calculateContrast(pixel, fill) >= 3.0)
@@ -268,13 +274,19 @@ class InkJadeCorrectionTest {
         var dark by mutableStateOf(false)
         var selected by mutableStateOf(false)
         var enabled by mutableStateOf(true)
+        var expectedIcon = Color.Unspecified
+        var actualIcon = Color.Unspecified
         rule.setContent {
             CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 2f)) {
                 SmallTraderTheme(isRtl = lang.isRtl, darkTheme = dark) {
                     Column(Modifier.padding(16.dp)) {
+                        expectedIcon = if (selected) TraderTheme.palette.onSelection else TraderTheme.palette.secondary
                         TraderFilter(selected, { selected = !selected },
                             label = { Text(lang.tr("تصحيح جرد فعلي (زيادة)", "Audit count correction (add)"), Modifier.testTag("reason")) },
-                            leadingIcon = { Icon(Icons.Default.Add, null, Modifier.size(16.dp).testTag("add")) },
+                            leadingIcon = {
+                                actualIcon = LocalContentColor.current
+                                Icon(Icons.Default.Add, null, Modifier.size(16.dp).testTag("add"))
+                            },
                             modifier = Modifier.testTag("option"), enabled = enabled)
                     }
                 }
@@ -286,9 +298,11 @@ class InkJadeCorrectionTest {
         for (language in AppLanguage.entries) for (night in listOf(false, true)) {
             rule.runOnIdle { lang = language; dark = night; selected = false; enabled = true }
             assertMark(chip, false)
+            assertEquals(expectedIcon, actualIcon)
             val before = listOf(chip, label, icon).map { it.getUnclippedBoundsInRoot() }
             chip.performTouchInput { click() }
             assertMark(chip, true)
+            assertEquals(expectedIcon, actualIcon)
             assertEquals(before, listOf(chip, label, icon).map { it.getBoundsInRoot() })
             label.readable()
             assertTrue(label.getBoundsInRoot().bottom <= chip.getBoundsInRoot().bottom - 8.dp)

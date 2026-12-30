@@ -366,7 +366,7 @@ private fun PurchasesListView(
                                     text = formatted.getValue(currency),
                                     modifier = Modifier.fillMaxWidth(),
                                     style = amountStyle,
-                                    color = if (amount.signum() > 0) TraderTheme.financial.debit else MaterialTheme.colorScheme.onSurface
+                                    color = if (amount.signum() > 0) TraderTheme.financial.warning else MaterialTheme.colorScheme.onSurface
                                 )
                             }
                         }
@@ -681,7 +681,7 @@ private fun PurchaseBillLedgerCard(
                         else -> lang.tr(
                             "غير مدفوعة (ذمة: ${amountLabel(bill.remainingPayableExact)})",
                             "Unpaid (Due: ${amountLabel(bill.remainingPayableExact)})"
-                        ) to StitchBadgeTone.UNPAID
+                        ) to StitchBadgeTone.WARNING
                     }
                     StitchBadge(
                         text = financialText,
@@ -890,7 +890,7 @@ internal fun PurchaseBillDetailView(
                                 style = MaterialTheme.typography.titleMedium,
                                 color = when {
                                     balance.signum() < 0 -> TraderTheme.financial.income
-                                    balance.signum() > 0 -> TraderTheme.financial.debit
+                                    balance.signum() > 0 -> TraderTheme.financial.warning
                                     else -> MaterialTheme.colorScheme.onSurface
                                 }
                             )
@@ -923,7 +923,7 @@ internal fun PurchaseBillDetailView(
                             bill.remainingPayableExact.signum() == 0 && (bill.paidExact < bill.totalExact || bill.totalExact.signum() == 0) -> lang.tr("لا يوجد رصيد مستحق", "Nothing due") to StitchBadgeTone.SUCCESS
                             bill.remainingPayableExact <= BigDecimal.ZERO -> lang.tr("مدفوعة بالكامل", "Paid") to StitchBadgeTone.SUCCESS
                             bill.paidExact > BigDecimal.ZERO -> lang.tr("سداد جزئي", "Partial") to StitchBadgeTone.WARNING
-                            else -> lang.tr("غير مدفوعة", "Unpaid") to StitchBadgeTone.UNPAID
+                            else -> lang.tr("غير مدفوعة", "Unpaid") to StitchBadgeTone.WARNING
                         }
                         StitchBadge(text = pillText, tone = pillTone)
                     }

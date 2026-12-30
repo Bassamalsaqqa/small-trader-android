@@ -180,7 +180,7 @@ internal fun InvoicesHistoryScreen(
                     placeholder = { Text(lang.tr("ابحث", "Search")) },
                     leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                     trailingIcon = if (controls.query.isNotEmpty()) ({
-                        IconButton(onClick = { controls.select(controls.filter, "") }) {
+                        IconButton(onClick = { controls.select(controls.filter, "") }, modifier = Modifier.size(48.dp)) {
                             Icon(Icons.Default.Clear, lang.tr("مسح البحث", "Clear search"))
                         }
                     }) else null,

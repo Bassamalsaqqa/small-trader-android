@@ -389,6 +389,7 @@ internal fun TraderFilter(
     colors: SelectableChipColors = FilterChipDefaults.filterChipColors(
         containerColor = TraderTheme.palette.tray,
         labelColor = TraderTheme.palette.secondary,
+        iconColor = TraderTheme.palette.secondary,
         selectedContainerColor = TraderTheme.palette.selection,
         selectedLabelColor = TraderTheme.palette.onSelection,
         selectedLeadingIconColor = TraderTheme.palette.onSelection
@@ -398,7 +399,8 @@ internal fun TraderFilter(
     FilterChip(
         selected = selected, onClick = onClick, enabled = enabled, leadingIcon = leadingIcon,
         // Reserve room in both states. Selection must not move the label or displace a caller's icon.
-        label = { Box(Modifier.padding(vertical = 8.dp)) { label() } },
+        // Leave room below Arabic descenders and dots at large font scales.
+        label = { Box(Modifier.padding(top = 8.dp, bottom = 12.dp)) { label() } },
         modifier = modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).drawWithContent {
             drawContent()
             if (selected) {

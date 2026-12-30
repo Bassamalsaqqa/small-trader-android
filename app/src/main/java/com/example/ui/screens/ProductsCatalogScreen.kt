@@ -18,6 +18,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import com.example.ui.components.filterScrollHints
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -32,6 +34,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.style.LineBreak
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -103,9 +108,15 @@ import com.example.viewmodel.TraderUiState
 import com.example.viewmodel.quantityWithUnitLabel
 import java.math.RoundingMode
 
-// Isolate a fallback from a different script, leaving native units such as عبوة 1 كغم in reading order.
-private fun Product.priceUnit(lang: AppLanguage) =
-    android.text.BidiFormatter.getInstance(lang.isRtl).unicodeWrap(unit(lang))
+// Keep the price and unit together when a fallback label runs in the opposite direction.
+@Composable
+private fun Product.priceLine(caption: String, price: String, lang: AppLanguage, separator: String = " — "): String {
+    val unit = unit(lang)
+    val wrapped = android.text.BidiFormatter.getInstance(lang.isRtl).unicodeWrap(unit)
+    val divider = if (wrapped == unit) separator else "\n"
+    val unitSeparator = if (LocalDensity.current.fontScale > 1.3f) " /\n" else " / "
+    return StitchBidiUtils.displayTokens("$caption$divider$price$unitSeparator$wrapped")
+}
 
 private enum class CatalogStockFilter {
     ALL,
@@ -369,6 +380,7 @@ fun ProductsCatalogScreen(
             TraderField(
                 value = state.searchQuery,
                 onValueChange = onSearchChange,
+                textStyle = MaterialTheme.typography.bodyLarge.copy(textDirection = TextDirection.Content),
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag("catalog_search_input"),
@@ -832,6 +844,7 @@ private fun CatalogDirectoryRow(
 }
 
 @Composable
+@OptIn(ExperimentalLayoutApi::class)
 fun ProductDetailScreen(
     state: TraderUiState,
     onBack: () -> Unit,
@@ -1140,10 +1153,11 @@ fun ProductDetailScreen(
                         }
 
                         // Price and Margin Figures
-                        Row(
+                        FlowRow(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.Top
+                            maxItemsInEachRow = if (LocalDensity.current.fontScale > 1.15f) 1 else 2,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             // Selling Price (Always visible to all roles)
                             Column(modifier = Modifier.weight(1f)) {
@@ -1187,7 +1201,7 @@ fun ProductDetailScreen(
                                         text = buildString {
                                             append(lang.tr("الهامش:", "Margin:"))
                                             append(" ${StitchBidiUtils.formatHumanMoney2dp(unitMargin, state.businessInfo.defaultCurrency, lang)}")
-                                            if (marginPercent != null) append(" (${WesternFormatters.formatNumber(marginPercent)}%)")
+                                            if (marginPercent != null) append(" \u2066(${WesternFormatters.formatNumber(marginPercent)}%)\u2069")
                                         },
                                         style = MaterialTheme.typography.labelSmall.copy(
                                             color = if (unitMargin.signum() >= 0) TraderTheme.financial.income else MaterialTheme.colorScheme.error,
@@ -1681,27 +1695,33 @@ fun ProductDetailScreen(
                         .heightIn(min = 52.dp)
                         .testTag("product_detail_add_to_basket_button")
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.AddShoppingCart,
-                        contentDescription = null,
-                        modifier = Modifier.size(20.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = lang.tr("إضافة إلى سلة البيع", "Add to Basket"),
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
-                    )
-                    Spacer(modifier = Modifier.weight(1f))
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Text(
-                            text = StitchBidiUtils.formatHumanMoney2dp(product.priceExact, state.businessInfo.defaultCurrency, lang),
-                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                            color = MaterialTheme.colorScheme.onPrimary,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
-                        )
+                        Row(Modifier.align(Alignment.CenterVertically), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.AddShoppingCart, contentDescription = null, modifier = Modifier.size(20.dp))
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = lang.tr("إضافة إلى سلة البيع", "Add to Basket"),
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                            )
+                        }
+                        Surface(
+                            modifier = Modifier.align(Alignment.CenterVertically),
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
+                        ) {
+                            Text(
+                                text = StitchBidiUtils.displayTokens(
+                                    StitchBidiUtils.formatHumanMoney2dp(product.priceExact, state.businessInfo.defaultCurrency, lang)
+                                ),
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -1745,12 +1765,15 @@ fun ProductDetailScreen(
                     )
                     val previous = product.priceExact?.let { StitchBidiUtils.reviewMoney(it, state.businessInfo.defaultCurrency, lang) } ?: lang.tr("غير محدد", "Unset")
                     Text(
-                        text = "${lang.tr("السعر الحالي", "Current price")} · $previous / ${product.priceUnit(lang)}",
-                        style = MaterialTheme.typography.bodySmall
+                        text = product.priceLine(lang.tr("السعر الحالي:", "Current price:"), previous, lang, separator = " "),
+                        modifier = Modifier.testTag("selling_price_current"),
+                        style = MaterialTheme.typography.bodySmall.copy(lineBreak = LineBreak.Heading)
                     )
                     if (canViewCost && product.isStockTracked && product.costExact != null) {
                         Text(
-                            text = "${lang.tr("تكلفة الشراء المسجلة:", "Recorded Cost:")} ${StitchBidiUtils.formatHumanMoney2dp(product.costExact, state.businessInfo.defaultCurrency, lang)}",
+                            text = StitchBidiUtils.displayTokens(
+                                "${lang.tr("تكلفة الشراء المسجلة:", "Recorded Cost:")} ${StitchBidiUtils.formatHumanMoney2dp(product.costExact, state.businessInfo.defaultCurrency, lang)}"
+                            ),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -2507,10 +2530,9 @@ private fun StockCountTransferPreviewDialog(
                     // The display flag does not establish a kilogram conversion for a pack or a tub.
                     weightedItems.forEach { item ->
                         Text(
-                            text = StitchBidiUtils.displayTokens(
-                                "• ${item.name(lang)} — ${StitchBidiUtils.formatHumanMoney2dp(item.priceExact, currency, lang)} / ${item.priceUnit(lang)}"
-                            ),
-                            style = MaterialTheme.typography.bodySmall,
+                            text = item.priceLine("• ${item.name(lang)}",
+                                StitchBidiUtils.formatHumanMoney2dp(item.priceExact, currency, lang), lang),
+                            style = MaterialTheme.typography.bodySmall.copy(lineBreak = LineBreak.Heading),
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }

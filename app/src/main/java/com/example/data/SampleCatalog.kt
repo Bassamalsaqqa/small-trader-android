@@ -386,11 +386,27 @@ object SampleCatalog {
         )
     )
 
-    val initialCustomerTransactions = listOf(
+    // Related demo rows share one local clock reading. At midnight ties are unavoidable.
+    internal class SaleTimes(now: String = WesternFormatters.currentTimestamp()) {
+        private val day = now.substringBefore(' ')
+        private val minute = now.substringAfter(' ').let { it.take(2).toInt() * 60 + it.takeLast(2).toInt() }
+
+        private fun earlier(hour: Int, minutes: Int, age: Int): String {
+            val value = minOf(hour * 60 + minutes, (minute - age).coerceAtLeast(0))
+            return String.format(java.util.Locale.US, "%s %02d:%02d", day, value / 60, value % 60)
+        }
+
+        val invoice1042 = earlier(11, 45, 1)
+        val invoice1041 = earlier(10, 20, 2)
+        val invoice1040 = earlier(9, 5, 3)
+        val draft = earlier(8, 40, 4)
+    }
+
+    internal fun initialCustomerTransactions(times: SaleTimes) = listOf(
         CustomerTransaction(
             id = "ctx_101",
             customerId = "cust_01",
-            date = "${WesternFormatters.currentDate()} 11:45",
+            date = times.invoice1042,
             typeAr = "فاتورة مبيعات #INV-1042",
             typeEn = "Sales Invoice #INV-1042",
             invoiceNumber = 1042,
@@ -414,7 +430,7 @@ object SampleCatalog {
         CustomerTransaction(
             id = "ctx_103_paid",
             customerId = "cust_02",
-            date = "${WesternFormatters.currentDate()} 10:20",
+            date = times.invoice1041,
             typeAr = "فاتورة مبيعات #INV-1041",
             typeEn = "Sales Invoice #INV-1041",
             invoiceNumber = 1041,
@@ -602,11 +618,11 @@ object SampleCatalog {
         )
     )
 
-    val initialStockMovements = listOf(
+    internal fun initialStockMovements(times: SaleTimes) = listOf(
         StockMovement(
             id = "sm_01",
             productId = "p_olive_oil",
-            date = "${WesternFormatters.currentDate()} 11:45",
+            date = times.invoice1042,
             delta = -1,
             reasonAr = "مبيعات نقدية فاتورة #INV-1042",
             reasonEn = "Sales Invoice #INV-1042",
@@ -615,7 +631,7 @@ object SampleCatalog {
         StockMovement(
             id = "sm_02",
             productId = "p_zaatar_jenin",
-            date = "${WesternFormatters.currentDate()} 11:45",
+            date = times.invoice1042,
             delta = -2,
             reasonAr = "مبيعات نقدية فاتورة #INV-1042",
             reasonEn = "Sales Invoice #INV-1042",
@@ -678,7 +694,7 @@ object SampleCatalog {
                 id = "draft_101",
                 titleAr = "مسودة طلبية مطعم الياسمين التراثي",
                 titleEn = "Al-Yasmeen Restaurant Order Draft",
-                timestamp = "${WesternFormatters.currentDate()} 08:40",
+                timestamp = SaleTimes().draft,
                 items = draftItems,
                 customerId = "cust_04",
                 customerNote = "تجهيز للاستلام ظهراً",
@@ -688,7 +704,7 @@ object SampleCatalog {
         )
     }
 
-    fun initialInvoices(products: List<Product>): List<InvoiceRecord> {
+    internal fun initialInvoices(products: List<Product>, times: SaleTimes = SaleTimes()): List<InvoiceRecord> {
         val byId = products.associateBy { it.id }
         val inv1Items = listOfNotNull(
             byId["p_olive_oil"]?.let { BasketItem(it, 1) },
@@ -729,7 +745,7 @@ object SampleCatalog {
             InvoiceRecord(
                 id = "inv_1042",
                 invoiceNumber = 1042,
-                timestamp = "${WesternFormatters.currentDate()} 11:45",
+                timestamp = times.invoice1042,
                 items = inv1Items,
                 subtotalIls = 86.00,
                 discountIls = 1.00,
@@ -750,7 +766,7 @@ object SampleCatalog {
             InvoiceRecord(
                 id = "inv_1041",
                 invoiceNumber = 1041,
-                timestamp = "${WesternFormatters.currentDate()} 10:20",
+                timestamp = times.invoice1041,
                 items = inv2Items,
                 subtotalIls = 61.00,
                 discountIls = 0.00,
@@ -771,7 +787,7 @@ object SampleCatalog {
             InvoiceRecord(
                 id = "inv_1040",
                 invoiceNumber = 1040,
-                timestamp = "${WesternFormatters.currentDate()} 09:05",
+                timestamp = times.invoice1040,
                 items = inv3Items,
                 subtotalIls = 50.50,
                 discountIls = 0.50,

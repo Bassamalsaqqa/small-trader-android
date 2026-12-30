@@ -26,6 +26,7 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
 import com.example.data.PartySearch
@@ -146,12 +147,13 @@ internal fun <T> PartyDirectory(
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     TraderField(
                         value = query, onValueChange = ::search, singleLine = true,
+                        textStyle = MaterialTheme.typography.bodyLarge.copy(textDirection = TextDirection.Content),
                         modifier = Modifier.weight(1f).testTag("${tag}_search_input"),
                         label = { Text(lang.tr("الاسم أو الهاتف", "Name or phone")) },
                         placeholder = { Text(lang.tr("ابحث", "Search")) },
                         leadingIcon = { Icon(Icons.Default.Search, null) },
                         trailingIcon = if (query.isEmpty()) null else ({
-                            IconButton(onClick = { search("") }) {
+                            IconButton(onClick = { search("") }, modifier = Modifier.size(48.dp)) {
                                 Icon(Icons.Default.Close, lang.tr("مسح البحث", "Clear search"))
                             }
                         }),
