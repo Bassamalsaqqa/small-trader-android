@@ -24,6 +24,9 @@ internal fun RecordAction.recordTitle(lang: AppLanguage) = when (this) {
     RecordAction.Reopen -> lang.tr("إعادة العرض إلى مسودة", "Reopen quotation as draft")
     RecordAction.Accept -> lang.tr("تسجيل قبول العرض", "Record quotation acceptance")
     RecordAction.Reject -> lang.tr("تسجيل رفض العرض", "Record quotation rejection")
+    RecordAction.Advance -> lang.tr("صرف سلفة لموظف", "Pay employee advance")
+    RecordAction.SalaryEntry -> lang.tr("تسجيل راتب مستحق", "Record salary owed")
+    RecordAction.SalaryPayment -> lang.tr("دفع راتب", "Pay salary")
     RecordAction.EmployeeCreate -> lang.tr("إضافة موظف", "Add employee")
     RecordAction.EmployeeEdit -> lang.tr("تعديل بيانات موظف", "Edit employee details")
     RecordAction.SaleReturn -> lang.tr("إرجاع بضاعة الزبون إلى المخزون", "Restock customer return")
@@ -76,6 +79,47 @@ private class Entry(source: Json?) {
 @Composable
 internal fun RecordEditor(lang: AppLanguage, action: RecordAction, parent: Json?, enabled: Boolean,
                           manualPrice: Boolean, run: RunTask, origin: DraftOrigin? = null, back: () -> Unit) = with(lang) {
+    if (action.payroll) {
+        val prior = parent?.obj("terms")?.obj("form")
+        val entry = remember(action, parent) { Entry(prior) }
+        val salary = action == RecordAction.SalaryEntry
+        val fields = linkedMapOf("employee_code" to tr("رمز الموظف", "Employee code"))
+        if (salary) {
+            fields["period_start"] = tr("بداية الفترة YYYY-MM-DD", "Period start YYYY-MM-DD")
+            fields["period_end"] = tr("نهاية الفترة YYYY-MM-DD", "Period end YYYY-MM-DD")
+            fields["base_salary"] = tr("الراتب الأساسي", "Base salary")
+            fields["bonus"] = tr("المكافأة", "Bonus")
+            fields["deduction"] = tr("الخصم", "Deduction")
+            fields["advance_number"] = tr("رقم السلفة إن وجدت", "Advance number if applying one")
+            fields["advance_amount"] = tr("قيمة السلفة المخصومة", "Advance to apply")
+        } else {
+            fields["account"] = tr("حساب الدفع النقدي", "Cash account")
+            if (action == RecordAction.SalaryPayment) fields["salary_number"] = tr("رقم مستند الراتب", "Salary number")
+            fields["amount"] = tr("المبلغ المدفوع", "Amount to pay")
+        }
+        val amounts = setOf("base_salary", "bonus", "deduction", "advance_amount", "amount")
+        for ((field, title) in fields) {
+            val editable = prior == null || (field !in payrollSelectors &&
+                (field != "advance_amount" || prior.optional("advance_number") != null))
+            entry.field(field, if (field in amounts) title + tr(" بالشيكل", " (ILS)") else title,
+                enabled && editable, decimal = field in amounts)
+        }
+        val key = remember(action, parent) { uuid() }
+        val form = runCatching {
+            recordJson(fields.keys.associateWith { field ->
+                if (field in amounts) entry.number(field) else entry.exact(field)
+            }).also {
+                require(Payroll.Prepare.request(recordJson(mapOf("form" to it, "action" to action.key,
+                    action.version to 1, "protocol_version" to 1, "request_key" to key))))
+                it.checkPayrollForm(action, prior)
+                require(it != prior)
+            }
+        }.getOrNull()
+        Button({ run { records.prepare(action, checkNotNull(form), parent) } }, enabled = enabled && form != null,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text(tr("مراجعة", "Review")) }
+        TextButton(back, enabled = enabled) { Text(tr("رجوع", "Back")) }
+        return@with
+    }
     if (action.employee) {
         val prior = parent?.obj("terms")?.obj("form")
         val edit = action == RecordAction.EmployeeEdit

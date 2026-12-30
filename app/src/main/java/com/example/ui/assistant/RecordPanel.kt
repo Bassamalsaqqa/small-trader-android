@@ -16,6 +16,34 @@ private fun Json.labelOf(key: String) = obj(key).str("label")
 @Composable
 private fun RecordTerms(lang: AppLanguage, action: RecordAction, terms: Json, snapshot: Boolean = false) = with(lang) {
     val conversion = action == RecordAction.Convert
+    if (action.payroll) {
+        val form = terms.obj("form")
+        Text(isolate(terms.labelOf("employee")) + " · " + isolate(form.str("employee_code")))
+        Text(tr("تاريخ الترحيل", "Posting date") + " · " + isolate(terms.str("date")))
+        if (action == RecordAction.SalaryEntry) {
+            Text(tr("من", "From") + " " + isolate(form.str("period_start")) +
+                tr(" إلى ", " to ") + isolate(form.str("period_end")))
+            Text(tr("الراتب الأساسي", "Base salary") + " · " + isolate(form.str("base_salary") + " ILS"))
+            Text(tr("المكافأة", "Bonus") + " · " + isolate(form.str("bonus") + " ILS"))
+            Text(tr("الخصم", "Deduction") + " · " + isolate(form.str("deduction") + " ILS"))
+            Text(tr("المستحق قبل السلفة", "Earned before advance") + " · " + isolate(terms.str("earned") + " ILS"))
+        } else {
+            Text(tr("حساب الدفع", "Cash account") + " · " + isolate(terms.labelOf("account")))
+            Text(tr("يخرج من الحساب", "Cash leaving account") + " · " + isolate(form.str("amount") + " ILS"))
+        }
+        for (key in listOf("advance", "salary")) {
+            val source = terms[key] as? Json ?: continue
+            Text((if (key == "advance") tr("السلفة", "Advance") else tr("الراتب", "Salary")) +
+                " · " + isolate(source.str("number")))
+            Text(tr("المتبقي قبل", "Outstanding before") + " · " + isolate(source.str("outstanding") + " ILS"))
+            if (key == "advance") Text(tr("المخصوم من الراتب", "Applied to salary") + " · " + isolate(form.str("advance_amount") + " ILS"))
+            Text(tr("المتبقي بعد", "Remaining after") + " · " + isolate(source.str("remaining") + " ILS"))
+        }
+        if (action == RecordAction.SalaryEntry) {
+            Text(tr("صافي الراتب المستحق دون دفع نقدي", "Net salary owed, no cash payment") + " · " + isolate(terms.str("net") + " ILS"))
+        }
+        return@with
+    }
     if (action.employee) {
         Text(tr("رمز الموظف", "Employee code") + " · " + isolate(terms.str("code")))
         val before = terms["before"] as? Json
@@ -25,9 +53,9 @@ private fun RecordTerms(lang: AppLanguage, action: RecordAction, terms: Json, sn
             val empty = tr("غير محدد", "Not set")
             Text(label, style = MaterialTheme.typography.titleMedium)
             if (before != null && before[key] != after[key]) {
-                Text(tr("قبل", "Before") + " · " + (before.optional(key) ?: empty))
-                Text(tr("بعد", "After") + " · " + (after.optional(key) ?: tr("مسح القيمة", "Clear value")))
-            } else Text(after.optional(key) ?: empty)
+                Text(tr("قبل", "Before") + " · " + (before.optional(key)?.let(::isolate) ?: empty))
+                Text(tr("بعد", "After") + " · " + (after.optional(key)?.let(::isolate) ?: tr("مسح القيمة", "Clear value")))
+            } else Text(after.optional(key)?.let(::isolate) ?: empty)
         }
         Text(tr("تُحفظ بيانات الموظف فقط دون تغيير الراتب أو الحسابات.",
             "Only employee details change. Salary and accounting stay unchanged."))
@@ -122,7 +150,7 @@ private fun RecordTerms(lang: AppLanguage, action: RecordAction, terms: Json, sn
             "name_en" to tr("الاسم بالإنجليزية", "English name"))) {
             Text(title, style = MaterialTheme.typography.titleMedium)
             if (before != null) Text(tr("قبل", "Before") + " · " + (before.optional(key) ?: "—"))
-            Text(tr("بعد", "After") + " · " + (after.optional(key) ?: "—"))
+            Text(tr("بعد", "After") + " · " + (after.optional(key)?.let(::isolate) ?: "—"))
         }
         if (after["allows_fraction"] != null) {
             Text(if (after.require("allows_fraction").asBoolean()) tr("تسمح بالكسور", "Fractions allowed")
@@ -328,7 +356,7 @@ internal fun RecordPanel(lang: AppLanguage, state: RecordState, enabled: Boolean
             if (!action.quoteStatus && !action.posting) OutlinedButton({ editing = true }, enabled = enabled) { Text(tr("تعديل", "Edit")) }
             if (state.stale) Text(tr("راجع التفاصيل من جديد قبل الحفظ.", "Review the details again before saving."))
             else Button({ run { records.save(review) } }, enabled = enabled, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-                Text(if (action.posting || action.employee || action.returning || action.opening || action.singleWarehouse) tr("اعتماد", "Approve") + " · " + action.recordTitle(lang)
+                Text(if (action.posting || action.payroll || action.employee || action.returning || action.opening || action.singleWarehouse) tr("اعتماد", "Approve") + " · " + action.recordTitle(lang)
                     else if (action == RecordAction.Transfer) tr("نقل المخزون", "Transfer stock")
                     else if (action.quoteStatus) tr("اعتماد تغيير الحالة فقط", "Approve status change only")
                     else if (action == RecordAction.Convert) tr("اعتماد التحويل إلى مسودة", "Approve conversion to draft")
@@ -341,6 +369,8 @@ internal fun RecordPanel(lang: AppLanguage, state: RecordState, enabled: Boolean
             val result = checkNotNull(card)
             val record = result.obj("record")
             Text(when (action) {
+                RecordAction.Advance, RecordAction.SalaryEntry, RecordAction.SalaryPayment ->
+                    action.recordTitle(lang) + " · " + lifecycleLabel(state.lifecycle)
                 RecordAction.EmployeeCreate -> tr("تمت إضافة الموظف", "Employee added")
                 RecordAction.EmployeeEdit -> tr("تم تعديل بيانات الموظف", "Employee details updated")
                 RecordAction.CreditSale, RecordAction.ReceivePurchase -> if (state.lifecycle == "posted")
@@ -381,9 +411,9 @@ internal fun RecordPanel(lang: AppLanguage, state: RecordState, enabled: Boolean
                     Text(tr("تحقّق من الترحيل", "Check posting"))
                 }
             }
-            if (action.returning || action.opening || (action.movement && state.lifecycle == null)) {
+            if (action.payroll || action.returning || action.opening || (action.movement && state.lifecycle == null)) {
                 OutlinedButton({ run { records.lookup() } }, enabled = enabled) {
-                    Text(if (action.returning) tr("تحقّق من المرتجع", "Check return") else if (action.opening || action == RecordAction.OpeningStock) tr("تحقّق من الرصيد", "Check balance") else if (action.correction) tr("تحقّق من التصحيح", "Check correction") else tr("تحقّق من النقل", "Check transfer"))
+                    Text(if (action.payroll) tr("تحقّق من الترحيل", "Check posting") else if (action.returning) tr("تحقّق من المرتجع", "Check return") else if (action.opening || action == RecordAction.OpeningStock) tr("تحقّق من الرصيد", "Check balance") else if (action.correction) tr("تحقّق من التصحيح", "Check correction") else tr("تحقّق من النقل", "Check transfer"))
                 }
             }
             if (state.postCandidate != null) OutlinedButton({ run { records.checkPosting(result) } }, enabled = enabled) {

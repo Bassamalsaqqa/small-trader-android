@@ -2,7 +2,7 @@ package com.example.data.mobile.assistant
 
 import com.example.data.mobile.contract.StrictJsonNull
 
-private val forbiddenIdentityCharacters = Regex("[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]")
+internal val forbiddenIdentityCharacters = Regex("[\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}]")
 
 internal fun Json.validIdentityFields(): Boolean = properties.all { (key, field) ->
     if (field === StrictJsonNull) key in setOf("phone", "job_title", "hire_date")

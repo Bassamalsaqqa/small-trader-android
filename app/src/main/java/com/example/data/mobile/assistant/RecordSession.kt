@@ -70,6 +70,18 @@ internal class RecordSession(
         pending = null
     }
 
+    private fun requireRecoveryGrant(action: RecordAction) {
+        if (!action.employee && !action.payroll) return
+        val allowed = "employees.view" in recordPermissions && when (action) {
+            RecordAction.Advance -> "money.cash.view" in recordPermissions &&
+                ("payroll.advance.manage" in recordPermissions || "payroll.salary.view" in recordPermissions)
+            RecordAction.SalaryEntry -> "payroll.salary.view" in recordPermissions
+            RecordAction.SalaryPayment -> "money.cash.view" in recordPermissions && "payroll.salary.view" in recordPermissions
+            else -> action.employee
+        }
+        if (!allowed) throw AssistantFailure("DENIED")
+    }
+
     fun restore(): Boolean {
         // A crash between writing an edit proof and retiring its parent can leave both.
         val edit = drafts?.read()
@@ -77,6 +89,8 @@ internal class RecordSession(
         check(edit == null || amendment == null)
         val saved = amendment ?: edit ?: records.read() ?: return false
         val action = RecordAction.from(saved.str("action"))
+        requireRecoveryGrant(action)
+        if (action.payroll) require(saved.payrollProof() == saved.pick("action_digest", "target_digest"))
         if (action.posting) {
             require(edit == null || action == RecordAction.CreditSale)
             require(amendment == null || action == RecordAction.ReceivePurchase)
@@ -96,6 +110,8 @@ internal class RecordSession(
     fun discover(profile: RecordProfile = RecordProfile.Create) {
         check(profile != RecordProfile.Posting && profile != RecordProfile.Receiving)
         check(pending == null && profile != RecordProfile.Drafts && profile != RecordProfile.Amendments)
+        if (profile == RecordProfile.Payroll && RecordAction.entries.none {
+                it.payroll && recordPermissions.containsAll(it.payrollGrants()) }) return
         if (profile == RecordProfile.Staff && !recordPermissions.containsAll(
                 listOf("ai.assistant.use", "employees.view", "employees.manage"))) return
         if (profile == RecordProfile.Returns && RecordAction.entries.none { it.canReturn(recordPermissions, purchaseReturnsEnabled) }) return
@@ -115,6 +131,7 @@ internal class RecordSession(
         require(offered.all { it.profile == profile })
         state = RecordState(actions = state.actions.filter { it.profile != profile } +
             offered.filter {
+                (!it.payroll || recordPermissions.containsAll(it.payrollGrants())) &&
                 (!it.returning || it.canReturn(recordPermissions, purchaseReturnsEnabled)) &&
                 (!it.opening || it.canOpenBalance(recordPermissions)) &&
                     (!it.priced || "inventory.cost.view" in recordPermissions)
@@ -210,6 +227,7 @@ internal class RecordSession(
         check(action in state.actions && parent === state.card)
         check(attempt == null)
         checkStorage()
+        if (action.payroll) form.checkPayrollForm(action, parent?.obj("terms")?.obj("form"))
         if (action.employee) {
             require(Json(form.properties - "changes").validIdentityFields())
             if (action == RecordAction.EmployeeEdit) require(form.obj("changes").validIdentityFields())
@@ -288,6 +306,7 @@ internal class RecordSession(
                     today
                 }
                 action.quoteStatus -> today
+                action.payroll -> terms.str("date")
                 action.returning -> terms.str("return_date")
                 action.movement -> terms.str("movement_date")
                 action == RecordAction.EditPurchase -> terms.obj("after").str("purchase_date")
@@ -321,6 +340,7 @@ internal class RecordSession(
         if (sent >= instant(review.str("expires_at"))) throw AssistantFailure("STALE_REVIEW")
         val action = checkNotNull(state.action)
         val target = when {
+            action.payroll -> review.payrollProof() + ("excluded_ids" to review.receiptExclusions())
             action.excludesEntities -> mapOf("excluded_ids" to review.receiptExclusions())
             action.bindsTarget -> mapOf("target_digest" to review.obj("terms").targetDigest(action))
             else -> emptyMap()
@@ -346,6 +366,7 @@ internal class RecordSession(
     }
 
     fun lookup() {
+        requireRecoveryGrant(checkNotNull(state.action))
         val proof = checkNotNull(pending)
         val lookup = uuid()
         require(lookup != proof.str("review_ref"))
@@ -354,6 +375,7 @@ internal class RecordSession(
     }
 
     fun cancel(review: Json) {
+        requireRecoveryGrant(checkNotNull(state.action))
         check(state.card === review && attempt == null)
         val proof = pending.takeIf { receipt == null }
         if (proof == null) check(review.str("kind") == "record_review")
@@ -375,7 +397,7 @@ internal class RecordSession(
             if (action.excludesEntities) {
                 val recovered = recordJson((expected - "action_ref") + review.pick("action", "expires_at") +
                     mapOf("company_id" to api.company, "dispatched" to anchor / 1000 * 1000,
-                        "excluded_ids" to review.receiptExclusions()))
+                        "excluded_ids" to review.receiptExclusions()) + (if (action.payroll) review.payrollProof() else emptyMap()))
                 store.replace(null, recovered)
                 pending = recovered
                 state = RecordState(action = action)
@@ -430,6 +452,10 @@ internal class RecordSession(
             require(proof.parent() == card.parent() && proof["review_digest"] == card["review_digest"] &&
                 proof["action"] == card["action"])
             val action = checkNotNull(state.action)
+            if (action.payroll) {
+                require(card.payrollProof() == proof.pick("action_digest", "target_digest"))
+                require(reply.lifecycle == "posted" || (!initialConfirmation && reply.lifecycle == "reversed"))
+            }
             if (action.bindsTarget) card.verifyTarget(action, proof.str("target_digest"))
             if (action.excludesEntities) card.verifyReceiptIds(action, proof.strings("excluded_ids"))
             verifySaved(reply, sent)
@@ -461,7 +487,7 @@ internal class RecordSession(
     private fun show(reply: Reply, initialConfirmation: Boolean = false) {
         val supported = if (state.action?.returning == true && initialConfirmation) setOf("posted")
         else if (state.action?.returning == true) setOf("posted", "void")
-        else if (state.action?.opening == true) setOf("posted", "reversed")
+        else if (state.action?.opening == true || state.action?.payroll == true) setOf("posted", "reversed")
         else if (state.action?.posting == true || state.action?.movement == true) setOf("posted")
         else if (state.action == RecordAction.Convert) setOf("draft", "changed", "posted", "cancelled")
         else if (state.action?.quoteStatus == true) setOf("draft", "sent", "accepted", "rejected", "expired", "converted", "changed")

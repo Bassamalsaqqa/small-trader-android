@@ -572,6 +572,7 @@ class PairedAssistantTest {
             RecordAction.MarkSent, RecordAction.Reopen, RecordAction.Accept, RecordAction.Reject, RecordAction.PurchaseDraft,
             RecordAction.CreditSale, RecordAction.ReceivePurchase,
             RecordAction.CustomerOpening, RecordAction.VendorOpening,
+            RecordAction.Advance, RecordAction.SalaryEntry, RecordAction.SalaryPayment,
             RecordAction.EmployeeCreate, RecordAction.EmployeeEdit,
             RecordAction.SaleReturn, RecordAction.PurchaseReturn,
             RecordAction.OpeningStock, RecordAction.Increase, RecordAction.PricedIncrease, RecordAction.Decrease, RecordAction.Damage, RecordAction.Dispose,

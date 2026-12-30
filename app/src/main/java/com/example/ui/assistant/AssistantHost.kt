@@ -81,6 +81,7 @@ internal fun AssistantHost(model: StaffWorkspaceViewModel, merchant: Boolean, co
                 postingEnabled = BuildConfig.ASSISTANT_POSTING,
                 receivingEnabled = BuildConfig.ASSISTANT_RECEIVING,
                 staffEnabled = BuildConfig.ASSISTANT_STAFF,
+                payrollEnabled = BuildConfig.ASSISTANT_PAYROLL,
                 returnsEnabled = BuildConfig.ASSISTANT_RETURNS,
                 purchaseReturnsEnabled = BuildConfig.ASSISTANT_PURCHASE_RETURNS,
                 statementsEnabled = BuildConfig.ASSISTANT_STATEMENTS,

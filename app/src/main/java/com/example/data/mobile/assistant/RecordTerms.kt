@@ -8,7 +8,7 @@ internal enum class RecordProfile(val version: String) {
     Create("record_version"), Change("update_version"), Catalog("catalog_version"), Drafts("draft_version"),
     Directories("directory_version"), Quotes("quote_version"), Purchases("purchase_version"),
     Posting("posting_version"), Receiving("receiving_version"), Openings("opening_version"), Inventory("inventory_version"), Corrections("correction_version"),
-    Staff("staff_version"), Returns("return_version"), StockOpenings("stock_opening_version"), Amendments("amendment_version")
+    Payroll("payroll_version"), Staff("staff_version"), Returns("return_version"), StockOpenings("stock_opening_version"), Amendments("amendment_version")
 }
 
 internal enum class RecordAction(val key: String, val profile: RecordProfile = RecordProfile.Create) {
@@ -27,6 +27,8 @@ internal enum class RecordAction(val key: String, val profile: RecordProfile = R
     ReceivePurchase("purchase.receive_unpaid", RecordProfile.Receiving),
     CustomerOpening("customer.opening", RecordProfile.Openings),
     VendorOpening("vendor.opening", RecordProfile.Openings),
+    Advance("employee.advance", RecordProfile.Payroll), SalaryEntry("salary.entry", RecordProfile.Payroll),
+    SalaryPayment("salary.payment", RecordProfile.Payroll),
     EmployeeCreate("employee.create", RecordProfile.Staff), EmployeeEdit("employee.edit", RecordProfile.Staff),
     SaleReturn("sale.return", RecordProfile.Returns),
     PurchaseReturn("purchase.return", RecordProfile.Returns),
@@ -39,9 +41,10 @@ internal enum class RecordAction(val key: String, val profile: RecordProfile = R
 
     val posting get() = this == CreditSale || this == ReceivePurchase
     val opening get() = profile == RecordProfile.Openings
+    val payroll get() = profile == RecordProfile.Payroll
     val employee get() = profile == RecordProfile.Staff
     val returning get() = profile == RecordProfile.Returns
-    val excludesEntities get() = movement || opening || returning
+    val excludesEntities get() = movement || opening || returning || payroll
     val correction get() = profile == RecordProfile.Corrections
     val singleWarehouse get() = correction || this == OpeningStock
     val priced get() = this == PricedIncrease || this == OpeningStock
@@ -83,6 +86,7 @@ internal fun Json.verifyRecord(action: RecordAction, input: Json) {
         require(terms.obj("source").str("id") !in listOf(obj("company").str("id"), obj("actor").str("id")))
         return terms.verifyPosting(action, input)
     }
+    if (action.payroll) return verifyPayroll(action, input)
     if (action.employee) return terms.verifyEmployee(action, input)
     if (action.returning) return verifyReturn(action, input)
     if (action.opening) return terms.verifyOpening(action, input)
@@ -161,6 +165,10 @@ private fun Json.verifyTotals(requested: List<Json>? = null, purchase: Boolean =
 internal fun Json.verifyRecordIdentities(previous: Json?, action: RecordAction) {
     if (action.posting) {
         require(previous == null)
+        return
+    }
+    if (action.payroll) {
+        if (previous != null) obj("terms").verifyPayrollRevision(action, previous.obj("terms"))
         return
     }
     if (action.employee) {

@@ -120,6 +120,12 @@ class AssistantUpdatesTest {
     @Test fun correctionRecoveryRejectsReusedMovementIdAcrossAllFiveActions() =
         verifyRecovery(StrictJsonParser.parseObject(contractFile("corrections/v1/examples.json")), RecordProfile.Corrections, "corrections")
 
+    @Test fun payrollApprovalsBindSourcesAndRecoverOriginalReceipts() =
+        verifyRecovery(StrictJsonParser.parseObject(contractFile("payroll/v1/examples.json")), RecordProfile.Payroll, "payroll")
+
+    @Test fun payrollRejectionStillRequiresLookup() =
+        verifyRecovery(StrictJsonParser.parseObject(contractFile("payroll/v1/examples.json")), RecordProfile.Payroll, "payroll", reject = true)
+
     @Test fun employeeCreationAndEditsRecoverByCodeWithoutStoringIdentityFields() =
         verifyRecovery(StrictJsonParser.parseObject(contractFile("staff/v1/examples.json")), RecordProfile.Staff, "staff")
 
@@ -187,7 +193,12 @@ class AssistantUpdatesTest {
                             val saved = checkNotNull(evidence)
                             assertEquals(input.event(), saved.event())
                             if (action.bindsTarget) assertEquals(example("revise", i).obj("terms").targetDigest(action), saved.str("target_digest"))
-                            else assertNull(saved["target_digest"])
+                            else if (action.payroll) {
+                                assertEquals(example("revise", i).payrollProof(), saved.pick("action_digest", "target_digest"))
+                                for (key in listOf("employee", "employee_code", "amount", "account", "salary", "advance", "net")) {
+                                    assertNull(saved[key])
+                                }
+                            } else assertNull(saved["target_digest"])
                             assertNull(saved["vendor_invoice_number"])
                             assertNull(saved["unit_cost"])
                             assertNull(saved["action_ref"])
@@ -215,7 +226,7 @@ class AssistantUpdatesTest {
                             }
                             if (!initialVoid && action.excludesEntities && calls.count { it == "status" } == 1) {
                                 val record = Json(result.obj("record").properties +
-                                    ((if (action.singleWarehouse || action.opening || action.returning) "id" else "incoming_id") to example("revise", i).obj("terms").obj(if (action.opening) "party" else "product").require("id")))
+                                    ((if (action.payroll || action.singleWarehouse || action.opening || action.returning) "id" else "incoming_id") to example("revise", i).obj("terms").obj(if (action.payroll) "employee" else if (action.opening) "party" else "product").require("id")))
                                 val altered = Json(result.properties + ("record" to record))
                                 return TransportResponse(200, mapOf("Content-Type" to "application/json", "Cache-Control" to "no-store",
                                     "X-Assistant-Started-At" to result.str("saved_at"), "X-Assistant-Time" to result.str("saved_at"),
@@ -232,8 +243,8 @@ class AssistantUpdatesTest {
                     val thirdLookup = calls.count { it == "status" } == 3
                     val lifecycle = when {
                         initialVoid || (thirdLookup && action.returning) -> "void"
-                        thirdLookup && action.opening -> "reversed"
-                        action.opening || (thirdLookup && action.excludesEntities) -> "posted"
+                        thirdLookup && (action.opening || action.payroll) -> "reversed"
+                        action.opening || action.payroll || (thirdLookup && action.excludesEntities) -> "posted"
                         else -> "accepted"
                     }
                     return TransportResponse(200, mapOf("Content-Type" to "application/json", "Cache-Control" to "no-store",
@@ -242,7 +253,8 @@ class AssistantUpdatesTest {
                 }
             }
             val api = AssistantClient(transport, "https://example.invalid", company, caps.obj("actor").str("id"), { "synthetic" }, {})
-            val required = if (action.employee) setOf("ai.assistant.use", "employees.view", "employees.manage")
+            val required = if (action.payroll) action.payrollGrants()
+            else if (action.employee) setOf("ai.assistant.use", "employees.view", "employees.manage")
             else if (action == RecordAction.SaleReturn) setOf("ai.assistant.use", "inventory.stock.view", "sales.return.create",
                 "sales.return.post", "sales.invoice.view", "customers.view", "sales.return.view")
             else if (action == RecordAction.PurchaseReturn) setOf("ai.assistant.use", "inventory.stock.view", "vendors.view",
@@ -294,7 +306,16 @@ class AssistantUpdatesTest {
                 continue
             }
             assertThrows(IOException::class.java) { session.save(checkNotNull(session.state.card)) }
-            val restored = RecordSession(api, store) { 0L }
+            val recoveryGrants = required - setOf("ai.assistant.use", "employees.manage", "payroll.salary.post", "payroll.salary.pay")
+            if (action.employee || action.payroll) {
+                val proof = checkNotNull(evidence)
+                for (grant in recoveryGrants) {
+                    val denied = RecordSession(api, store, recordPermissions = recoveryGrants - grant) { 0L }
+                    assertThrows(AssistantFailure::class.java) { denied.restore() }
+                    assertEquals(proof, evidence)
+                }
+            }
+            val restored = RecordSession(api, store, recordPermissions = recoveryGrants) { 0L }
             assertTrue(restored.restore())
             if (reject) {
                 restored.lookup()
@@ -321,12 +342,12 @@ class AssistantUpdatesTest {
             }
             restored.lookup()
             assertEquals(example("confirm", i).obj("record"), restored.state.card!!.obj("record"))
-            if (action.opening) assertEquals("posted", restored.state.lifecycle)
+            if (action.opening || action.payroll) assertEquals("posted", restored.state.lifecycle)
             else if (action.quoteStatus) assertEquals("accepted", restored.state.lifecycle)
             else assertNull(restored.state.lifecycle)
             if (action.excludesEntities) {
                 restored.lookup()
-                assertEquals(if (action.returning) "void" else if (action.opening) "reversed" else "posted", restored.state.lifecycle)
+                assertEquals(if (action.returning) "void" else if (action.opening || action.payroll) "reversed" else "posted", restored.state.lifecycle)
                 assertEquals(example("confirm", i).obj("record"), restored.state.card!!.obj("record"))
             }
             restored.finish()

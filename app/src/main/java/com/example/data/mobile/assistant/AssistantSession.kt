@@ -34,6 +34,7 @@ internal class AssistantSession(
     receivingEnabled: Boolean = false,
     private val openingsEnabled: Boolean = false,
     private val staffEnabled: Boolean = false,
+    private val payrollEnabled: Boolean = false,
     private val returnsEnabled: Boolean = false,
     purchaseReturnsEnabled: Boolean = false,
     private val statementsEnabled: Boolean = false,
@@ -125,6 +126,7 @@ internal class AssistantSession(
                 if (profile == RecordProfile.Posting || profile == RecordProfile.Receiving) continue
                 if (profile == RecordProfile.Drafts || profile == RecordProfile.Amendments) continue
                 if (profile == RecordProfile.Staff && !staffEnabled) continue
+                if (profile == RecordProfile.Payroll && !payrollEnabled) continue
                 if (profile == RecordProfile.Returns && !returnsEnabled) continue
                 if (profile == RecordProfile.Openings && !openingsEnabled) continue
                 if (profile == RecordProfile.StockOpenings && !(inventoryEnabled && stockOpeningsEnabled)) continue

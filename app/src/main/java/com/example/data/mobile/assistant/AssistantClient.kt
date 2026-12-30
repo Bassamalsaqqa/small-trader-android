@@ -73,6 +73,10 @@ internal class AssistantClient(
             val route = Receiving.valueOf(endpoint.name)
             return send("receiving/" + route.path, route.request, route.response, body)
         }
+        if (profile == RecordProfile.Payroll) {
+            val route = Payroll.valueOf(endpoint.name)
+            return send("payroll/" + route.path, route.request, route.response, body)
+        }
         if (profile == RecordProfile.Staff) {
             val route = Staff.valueOf(endpoint.name)
             return send("staff/" + route.path, route.request, route.response, body)

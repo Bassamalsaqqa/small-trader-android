@@ -62,6 +62,7 @@ android {
     buildConfigField("boolean", "ASSISTANT_STOCK_OPENINGS", (project.findProperty("smalltrader.assistantStockOpenings")?.toString()?.toBooleanStrictOrNull() ?: false).toString())
     buildConfigField("boolean", "ASSISTANT_STATEMENTS", (project.findProperty("smalltrader.assistantStatements")?.toString()?.toBooleanStrictOrNull() ?: false).toString())
     buildConfigField("boolean", "ASSISTANT_STAFF", (project.findProperty("smalltrader.assistantStaff")?.toString()?.toBooleanStrictOrNull() ?: false).toString())
+    buildConfigField("boolean", "ASSISTANT_PAYROLL", (project.findProperty("smalltrader.assistantPayroll")?.toString()?.toBooleanStrictOrNull() ?: false).toString())
     buildConfigField("boolean", "ASSISTANT_RETURNS", (project.findProperty("smalltrader.assistantReturns")?.toString()?.toBooleanStrictOrNull() ?: false).toString())
     buildConfigField("boolean", "ASSISTANT_PURCHASE_RETURNS", (project.findProperty("smalltrader.assistantPurchaseReturns")?.toString()?.toBooleanStrictOrNull() ?: false).toString())
     buildConfigField("boolean", "ASSISTANT_OPENINGS", (project.findProperty("smalltrader.assistantOpenings")?.toString()?.toBooleanStrictOrNull() ?: false).toString())
