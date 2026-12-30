@@ -7,6 +7,17 @@ import org.junit.Test
 class AssistantExtensionTest {
     private fun examples(folder: String) = StrictJsonParser.parseObject(contractFile("$folder/v1/examples.json"))
 
+    @Test fun openingIdentifiersPreserveLeadingZerosAndRejectInvisibleReferences() {
+        val request = examples("openings").rows("prepare").first().obj("request")
+        val form = request.obj("form")
+        assertEquals("00412", form.str("party_code"))
+        assertTrue(form.validOpeningForm())
+        for (suffix in listOf("\u180B", "\uFE0F", "\uDB40\uDD00", "e\u0301")) {
+            val changed = Json(form.properties + ("original_reference" to StrictJsonString("ref" + suffix)))
+            assertFalse(changed.validOpeningForm())
+        }
+    }
+
     @Test fun existingLotCannotChangeNumberUnderTheSameIdentity() {
         val rows = examples("corrections")
         val old = rows.rows("prepare")[1].obj("response").obj("terms")
@@ -52,6 +63,7 @@ class AssistantExtensionTest {
                 assertFalse(response(Json(output.properties + ("update_version" to input.require("protocol_version")))))
             }
         }
+        Opening.entries.forEach { checkRoute("openings", it.path, it.request, it.response) }
         Correction.entries.forEach { checkRoute("corrections", it.path, it.request, it.response) }
         Inventory.entries.forEach { checkRoute("inventory", it.path, it.request, it.response) }
         Amendment.entries.forEach { checkRoute("amendments", it.path, it.request, it.response) }
@@ -107,8 +119,8 @@ class AssistantExtensionTest {
             val altered = Json(terms.properties + ("quantity_base" to StrictJsonString("0.000000")))
             assertThrows(IllegalArgumentException::class.java) { altered.verifyTransfer(input) }
             val result = samples.rows("confirm")[i].obj("response")
-            val excluded = review.transferExclusions()
-            result.verifyMovement(RecordAction.Transfer, excluded)
+            val excluded = review.receiptExclusions()
+            result.verifyReceiptIds(RecordAction.Transfer, excluded)
             val record = result.obj("record")
             val entities = listOf(review.obj("company"), review.obj("actor")) +
                 listOf("product", "source", "destination", "unit", "base_unit").map { terms.obj(it) } +
@@ -118,7 +130,7 @@ class AssistantExtensionTest {
                     val id = if (entity === record) record.require(if (key == "id") "incoming_id" else "id") else entity.require("id")
                     val wrong = Json(record.properties + (key to id))
                     assertThrows(IllegalArgumentException::class.java) {
-                        Json(result.properties + ("record" to wrong)).verifyMovement(RecordAction.Transfer, excluded)
+                        Json(result.properties + ("record" to wrong)).verifyReceiptIds(RecordAction.Transfer, excluded)
                     }
                 }
             }

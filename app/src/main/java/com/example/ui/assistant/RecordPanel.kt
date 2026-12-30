@@ -16,6 +16,19 @@ private fun Json.labelOf(key: String) = obj(key).str("label")
 @Composable
 private fun RecordTerms(lang: AppLanguage, action: RecordAction, terms: Json, snapshot: Boolean = false) = with(lang) {
     val conversion = action == RecordAction.Convert
+    if (action.opening) {
+        val form = terms.obj("form")
+        Text(terms.labelOf("party") + " · " + isolate(form.str("party_code")))
+        Text(if (action == RecordAction.CustomerOpening) tr("على الزبون للمحل", "Customer owes this shop")
+            else tr("على المحل للمورد", "This shop owes the supplier"), style = MaterialTheme.typography.titleMedium)
+        Text(isolate(form.str("amount") + " ILS"), style = MaterialTheme.typography.titleLarge)
+        Text(tr("تاريخ الرصيد", "Opening date") + " · " + isolate(form.str("opening_date")))
+        Text(tr("الاستحقاق", "Due date") + " · " + isolate(form.optional("due_date") ?: "—"))
+        Text(tr("المرجع الأصلي", "Original reference") + " · " + isolate(form.optional("original_reference") ?: "—"))
+        Text(tr("ترحيل رصيد سابق فقط، دون بيع أو شراء أو حركة نقدية أو مخزنية.",
+            "Posts a prior balance only. No sale, purchase, cash or stock movement."))
+        return@with
+    }
     if (action.movement) {
         val form = terms.obj("form")
         Text(tr("الصنف", "Product") + " · " + isolate(form.str("product")) + " → " + terms.labelOf("product"))
@@ -190,6 +203,7 @@ private fun AppLanguage.lifecycleLabel(status: String?) = when (status) {
     "changed" -> tr("عُدّل لاحقًا", "Changed since save")
     "draft" -> tr("مسودة", "Draft")
     "converted" -> tr("حُوّل", "Converted")
+    "reversed" -> tr("معكوس", "Reversed")
     "posted" -> tr("مرحّل", "Posted")
     "cancelled" -> tr("ملغى", "Cancelled")
     "expired" -> tr("منتهي", "Expired")
@@ -243,7 +257,7 @@ internal fun RecordPanel(lang: AppLanguage, state: RecordState, enabled: Boolean
             if (!action.quoteStatus) OutlinedButton({ editing = true }, enabled = enabled) { Text(tr("تعديل", "Edit")) }
             if (state.stale) Text(tr("راجع التفاصيل من جديد قبل الحفظ.", "Review the details again before saving."))
             else Button({ run { records.save(review) } }, enabled = enabled, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-                Text(if (action.correction) tr("اعتماد", "Approve") + " · " + action.recordTitle(lang)
+                Text(if (action.opening || action.correction) tr("اعتماد", "Approve") + " · " + action.recordTitle(lang)
                     else if (action == RecordAction.Transfer) tr("نقل المخزون", "Transfer stock")
                     else if (action.quoteStatus) tr("اعتماد تغيير الحالة فقط", "Approve status change only")
                     else if (action == RecordAction.Convert) tr("اعتماد التحويل إلى مسودة", "Approve conversion to draft")
@@ -256,6 +270,11 @@ internal fun RecordPanel(lang: AppLanguage, state: RecordState, enabled: Boolean
             val result = checkNotNull(card)
             val record = result.obj("record")
             Text(when (action) {
+                RecordAction.CustomerOpening, RecordAction.VendorOpening -> when (state.lifecycle) {
+                    "posted" -> tr("تم ترحيل الرصيد الافتتاحي", "Opening balance posted")
+                    "reversed" -> tr("تم عكس الرصيد الافتتاحي", "Opening balance reversed")
+                    else -> tr("لم يتم التحقق من حالة الرصيد", "Opening balance status unverified")
+                }
                 RecordAction.Increase, RecordAction.PricedIncrease, RecordAction.Decrease, RecordAction.Damage,
                 RecordAction.Dispose -> if (state.lifecycle == "posted") tr("تم ترحيل تصحيح المخزون", "Stock correction posted")
                     else tr("لم يتم التحقق من الترحيل.", "Posting unverified.")
@@ -274,9 +293,9 @@ internal fun RecordPanel(lang: AppLanguage, state: RecordState, enabled: Boolean
                 Text(tr("مرجع الوارد", "Incoming reference") + " · " + isolate(record.str("incoming_id")))
             } else Text(tr("مرجع السجل", "Record reference") + " · " + isolate(record.optional("number") ?: record.str("id")))
             Text(tr("الحالة الحالية", "Current status") + " · " + lifecycleLabel(state.lifecycle))
-            if (action.movement && state.lifecycle == null) {
+            if (action.opening || (action.movement && state.lifecycle == null)) {
                 OutlinedButton({ run { records.lookup() } }, enabled = enabled) {
-                    Text(if (action.correction) tr("تحقّق من التصحيح", "Check correction") else tr("تحقّق من النقل", "Check transfer"))
+                    Text(if (action.opening) tr("تحقّق من الرصيد", "Check balance") else if (action.correction) tr("تحقّق من التصحيح", "Check correction") else tr("تحقّق من النقل", "Check transfer"))
                 }
             }
             if (state.canOpenDraft) OutlinedButton({ run { records.openDraft(result) } }, enabled = enabled,

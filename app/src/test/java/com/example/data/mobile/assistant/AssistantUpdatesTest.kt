@@ -75,6 +75,9 @@ class AssistantUpdatesTest {
     @Test fun correctionRecoveryRejectsReusedMovementIdAcrossAllFiveActions() =
         verifyRecovery(StrictJsonParser.parseObject(contractFile("corrections/v1/examples.json")), RecordProfile.Corrections, "corrections")
 
+    @Test fun openingReceiptsSurviveReversalWithoutReposting() =
+        verifyRecovery(StrictJsonParser.parseObject(contractFile("openings/v1/examples.json")), RecordProfile.Openings, "openings")
+
     private fun verifyRecovery(examples: Json, profile: RecordProfile, route: String) {
         fun example(path: String, i: Int) = examples.rows(path)[i].obj("response")
         for (i in examples.rows("prepare").indices) {
@@ -126,9 +129,9 @@ class AssistantUpdatesTest {
                         "status" -> {
                             assertEquals(checkNotNull(evidence).event(), input.event())
                             val result = example("confirm", i)
-                            if (action.movement && calls.count { it == "status" } == 1) {
+                            if (action.excludesEntities && calls.count { it == "status" } == 1) {
                                 val record = Json(result.obj("record").properties +
-                                    ((if (action.correction) "id" else "incoming_id") to example("revise", i).obj("terms").obj("product").require("id")))
+                                    ((if (action.correction || action.opening) "id" else "incoming_id") to example("revise", i).obj("terms").obj(if (action.opening) "party" else "product").require("id")))
                                 val altered = Json(result.properties + ("record" to record))
                                 return TransportResponse(200, mapOf("Content-Type" to "application/json", "Cache-Control" to "no-store",
                                     "X-Assistant-Started-At" to result.str("saved_at"), "X-Assistant-Time" to result.str("saved_at"),
@@ -144,14 +147,17 @@ class AssistantUpdatesTest {
                     val now = day + "T" + time + "Z"
                     return TransportResponse(200, mapOf("Content-Type" to "application/json", "Cache-Control" to "no-store",
                         "X-Assistant-Started-At" to now, "X-Assistant-Time" to now, "X-Assistant-Shop-Date" to day,
-                        "X-Assistant-Record-Status" to (if (action.movement && calls.count { it == "status" } == 3) "posted" else "accepted")), CanonicalJsonSerializer.serialize(response))
+                        "X-Assistant-Record-Status" to (if (action.excludesEntities && calls.count { it == "status" } == 3) (if (action.opening) "reversed" else "posted") else if (action.opening) "posted" else "accepted")), CanonicalJsonSerializer.serialize(response))
                 }
             }
             val api = AssistantClient(transport, "https://example.invalid", company, caps.obj("actor").str("id"), { "synthetic" }, {})
-            val required = setOf("inventory.stock.view", "ai.assistant.use",
+            val required = if (action.opening) setOf("ai.assistant.use", "settings.accounting.manage") +
+                (if (action == RecordAction.CustomerOpening) setOf("customers.view", "customers.manage")
+                else setOf("vendors.view", "vendors.manage", "purchasing.cost.view"))
+            else setOf("inventory.stock.view", "ai.assistant.use",
                 if (action.correction) "inventory.stock.adjust" else "inventory.stock.transfer")
-            if (action.movement) for (missing in required) {
-                val denied = RecordSession(api, store, stockPermissions = required - missing + "inventory.cost.view") { 0L }
+            if (action.excludesEntities) for (missing in required) {
+                val denied = RecordSession(api, store, recordPermissions = required - missing + "inventory.cost.view") { 0L }
                 denied.discover(profile)
                 assertTrue(denied.state.actions.isEmpty())
                 assertThrows(IllegalStateException::class.java) {
@@ -160,14 +166,14 @@ class AssistantUpdatesTest {
                 assertTrue(calls.isEmpty())
             }
             if (action == RecordAction.PricedIncrease) {
-                val restricted = RecordSession(api, store, stockPermissions = required) { 0L }
+                val restricted = RecordSession(api, store, recordPermissions = required) { 0L }
                 restricted.discover(profile)
                 assertFalse(action in restricted.state.actions)
                 assertTrue(RecordAction.Increase in restricted.state.actions)
                 assertEquals(listOf("capabilities"), calls)
                 calls.clear()
             }
-            val session = RecordSession(api, store, stockPermissions = required + "inventory.cost.view") { 0L }
+            val session = RecordSession(api, store, recordPermissions = required + "inventory.cost.view") { 0L }
             session.discover(profile)
             session.prepare(action, examples.rows("prepare")[i].obj("request").obj("form"))
             val parent = checkNotNull(session.state.card)
@@ -179,26 +185,27 @@ class AssistantUpdatesTest {
             assertThrows(IOException::class.java) { session.save(checkNotNull(session.state.card)) }
             val restored = RecordSession(api, store) { 0L }
             assertTrue(restored.restore())
-            if (action.movement) {
+            if (action.excludesEntities) {
                 val proof = checkNotNull(evidence)
-                assertEquals(example("revise", i).transferExclusions(), proof.strings("excluded_ids"))
+                assertEquals(example("revise", i).receiptExclusions(), proof.strings("excluded_ids"))
                 assertThrows(IllegalArgumentException::class.java) { restored.lookup() }
                 assertEquals(proof, evidence)
                 assertNull(restored.state.card)
             }
             restored.lookup()
             assertEquals(example("confirm", i).obj("record"), restored.state.card!!.obj("record"))
-            if (action.quoteStatus) assertEquals("accepted", restored.state.lifecycle)
+            if (action.opening) assertEquals("posted", restored.state.lifecycle)
+            else if (action.quoteStatus) assertEquals("accepted", restored.state.lifecycle)
             else assertNull(restored.state.lifecycle)
-            if (action.movement) {
+            if (action.excludesEntities) {
                 restored.lookup()
-                assertEquals("posted", restored.state.lifecycle)
+                assertEquals(if (action.opening) "reversed" else "posted", restored.state.lifecycle)
                 assertEquals(example("confirm", i).obj("record"), restored.state.card!!.obj("record"))
             }
             restored.finish()
             assertNull(evidence)
             assertEquals(listOf("capabilities", "prepare", "revise", "revise", "confirm", "status") +
-                (if (action.movement) listOf("status", "status") else emptyList()), calls)
+                (if (action.excludesEntities) listOf("status", "status") else emptyList()), calls)
         }
     }
 }

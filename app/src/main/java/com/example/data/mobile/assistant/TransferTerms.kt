@@ -52,17 +52,23 @@ internal fun Json.checkTransferRevision(old: Json) {
 
 private fun Json.entityDigest(id: String) = Canonical.computeDigest(listOf(str("review_digest"), id)).value
 
-// Bind both movement IDs to the exclusion set without retaining merchant data across restarts.
-internal fun Json.transferExclusions(): List<String> {
+// Bind receipt IDs to the exclusion set without retaining merchant data across restarts.
+internal fun Json.receiptExclusions(): List<String> {
     val terms = obj("terms")
-    val keys = if (RecordAction.from(str("action")).correction) listOf("product", "warehouse", "unit", "base_unit")
+    val action = RecordAction.from(str("action"))
+    val keys = if (action.opening) listOf("party")
+        else if (action.correction) listOf("product", "warehouse", "unit", "base_unit")
         else listOf("product", "source", "destination", "unit", "base_unit")
     val ids = listOf(obj("company").str("id"), obj("actor").str("id")) + keys.map { terms.obj(it).str("id") } +
         listOfNotNull((terms["lot"] as? Json)?.optional("id"))
     return ids.map { entityDigest(it) }
 }
 
-internal fun Json.verifyMovement(action: RecordAction, excluded: List<String>) {
+internal fun Json.verifyReceiptIds(action: RecordAction, excluded: List<String>) {
+    if (action.opening) {
+        require(excluded.size == 3 && entityDigest(obj("record").str("id")) !in excluded)
+        return
+    }
     if (action.correction) {
         require(excluded.size in 6..7 && entityDigest(obj("record").str("id")) !in excluded)
         return

@@ -29,6 +29,8 @@ internal fun RecordAction.recordTitle(lang: AppLanguage) = when (this) {
     RecordAction.Decrease -> lang.tr("تخفيض المخزون", "Decrease stock")
     RecordAction.Damage -> lang.tr("تسجيل تلف مخزون", "Record damaged stock")
     RecordAction.Dispose -> lang.tr("إتلاف مخزون منتهي الصلاحية", "Dispose of expired stock")
+    RecordAction.CustomerOpening -> lang.tr("رصيد افتتاحي على الزبون", "Customer opening balance")
+    RecordAction.VendorOpening -> lang.tr("رصيد افتتاحي للمورد", "Supplier opening balance")
     RecordAction.Transfer -> lang.tr("نقل مخزون", "Transfer stock")
     RecordAction.EditPurchase -> lang.tr("تعديل مسودة شراء", "Edit purchase draft")
     RecordAction.PurchaseDraft -> lang.tr("مسودة شراء", "Purchase draft")
@@ -67,6 +69,25 @@ private class Entry(source: Json?) {
 @Composable
 internal fun RecordEditor(lang: AppLanguage, action: RecordAction, parent: Json?, enabled: Boolean,
                           manualPrice: Boolean, run: RunTask, origin: DraftOrigin? = null, back: () -> Unit) = with(lang) {
+    if (action.opening) {
+        val entry = remember(action, parent) { Entry(parent?.obj("terms")?.obj("form")) }
+        val labels = mapOf(
+            "party_code" to if (action == RecordAction.CustomerOpening) tr("رمز الزبون", "Customer code") else tr("رمز المورد", "Supplier code"),
+            "opening_date" to tr("تاريخ الرصيد YYYY-MM-DD", "Opening date YYYY-MM-DD"),
+            "due_date" to tr("الاستحقاق اختياري YYYY-MM-DD", "Due date if known YYYY-MM-DD"),
+            "amount" to tr("المبلغ بالشيكل مثل 125.00", "Amount in ILS, e.g. 125.00"),
+            "original_reference" to tr("المرجع الأصلي اختياري", "Original reference if known")
+        )
+        for ((key, title) in labels) entry.field(key, title, enabled, decimal = key == "amount")
+        val form = runCatching { recordJson(labels.keys.associateWith(entry::exact)) }.getOrNull()
+        val key = remember { uuid() }
+        val valid = form != null && form.validOpeningForm() && Opening.Prepare.request(recordJson(mapOf(
+            "form" to form, "action" to action.key, action.version to 1, "protocol_version" to 1, "request_key" to key)))
+        Button({ run { records.prepare(action, checkNotNull(form), parent) } }, enabled = enabled && valid,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text(tr("مراجعة الرصيد", "Review balance")) }
+        TextButton(back, enabled = enabled) { Text(tr("رجوع", "Back")) }
+        return@with
+    }
     if (action.movement) {
         MovementEditor(lang, action, parent, enabled, run, back)
         return@with

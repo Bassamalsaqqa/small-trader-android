@@ -505,6 +505,7 @@ class PairedAssistantTest {
             RecordAction.Convert, RecordAction.EditCustomer, RecordAction.EditVendor, RecordAction.EditProduct, RecordAction.EditSale, RecordAction.EditQuote,
             RecordAction.CreateUnit, RecordAction.RenameUnit, RecordAction.CreateWarehouse, RecordAction.RenameWarehouse,
             RecordAction.MarkSent, RecordAction.Reopen, RecordAction.Accept, RecordAction.Reject, RecordAction.PurchaseDraft,
+            RecordAction.CustomerOpening, RecordAction.VendorOpening,
             RecordAction.Increase, RecordAction.PricedIncrease, RecordAction.Decrease, RecordAction.Damage, RecordAction.Dispose,
             RecordAction.Transfer, RecordAction.EditPurchase -> error("Not a creation")
             RecordAction.Customer, RecordAction.Vendor -> {

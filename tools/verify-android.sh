@@ -13,6 +13,7 @@ python3 -OB tools/validate-assistant-quotes.py
 python3 -OB tools/validate-assistant-purchases.py
 python3 -OB tools/validate-assistant-inventory.py
 python3 -OB tools/validate-assistant-corrections.py
+python3 -OB tools/validate-assistant-openings.py
 python3 -OB tools/validate-assistant-amendments.py
 python3 -B tools/assistant-schema.py --check
 python3 tools/validate-mobile-contract.py

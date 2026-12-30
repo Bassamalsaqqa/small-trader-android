@@ -28,7 +28,7 @@ internal class RecordSession(
     private val manualPrice: Boolean = false,
     private val drafts: Recovery? = null, private val draftsEnabled: Boolean = false,
     private val amendments: Recovery? = null, private val amendmentsEnabled: Boolean = false,
-    private val stockPermissions: Set<String> = emptySet(),
+    private val recordPermissions: Set<String> = emptySet(),
     private val clock: () -> Long
 ) {
     var state = RecordState()
@@ -71,12 +71,13 @@ internal class RecordSession(
 
     fun discover(profile: RecordProfile = RecordProfile.Create) {
         check(pending == null && profile != RecordProfile.Drafts && profile != RecordProfile.Amendments)
+        if (profile == RecordProfile.Openings && RecordAction.entries.none { it.opening && it.canOpenBalance(recordPermissions) }) return
         val stockGrant = when (profile) {
             RecordProfile.Inventory -> "inventory.stock.transfer"
             RecordProfile.Corrections -> "inventory.stock.adjust"
             else -> null
         }
-        if (stockGrant != null && !stockPermissions.containsAll(listOf("ai.assistant.use", "inventory.stock.view", stockGrant))) {
+        if (stockGrant != null && !recordPermissions.containsAll(listOf("ai.assistant.use", "inventory.stock.view", stockGrant))) {
             state = state.copy(actions = state.actions.filterNot { it.profile == profile })
             return
         }
@@ -84,7 +85,10 @@ internal class RecordSession(
         val offered = reply.card.strings("actions").map(RecordAction::from)
         require(offered.all { it.profile == profile })
         state = RecordState(actions = state.actions.filter { it.profile != profile } +
-            offered.filter { it != RecordAction.PricedIncrease || "inventory.cost.view" in stockPermissions }, manualPrice = manualPrice)
+            offered.filter {
+                (!it.opening || it.canOpenBalance(recordPermissions)) &&
+                    (it != RecordAction.PricedIncrease || "inventory.cost.view" in recordPermissions)
+            }, manualPrice = manualPrice)
     }
 
     fun openDraft(card: Json) {
@@ -125,6 +129,7 @@ internal class RecordSession(
         check(action in state.actions && parent === state.card)
         check(attempt == null)
         checkStorage()
+        if (action.opening) require(form.validOpeningForm())
         if (action == RecordAction.Product) require(!form.optional("sku").isNullOrBlank())
         if (action.draft && !action.update && !manualPrice) check(form.rows("lines").all { it["unit_price"] === StrictJsonNull })
         val input = if (action.editingDraft) {
@@ -177,12 +182,16 @@ internal class RecordSession(
             card.verifyRecordIdentities(parent, action)
         }
         var expired = instant(card.str("expires_at")) <= reply.observed
-        if (action.draft || action.quoteStatus || action.movement) {
+        if (action.draft || action.quoteStatus || action.excludesEntities) {
             val today = reply.shopDate ?: throw AssistantFailure("STALE_REVIEW")
             val day = instant(today + "T00:00:00Z")
             val terms = card.obj("terms")
             if (action.quoteStatus) terms.verifyQuoteDate(action, today)
             val issued = when {
+                action.opening -> {
+                    require(form.str("opening_date") <= today)
+                    today
+                }
                 action.quoteStatus -> today
                 action.movement -> terms.str("movement_date")
                 action == RecordAction.EditPurchase -> terms.obj("after").str("purchase_date")
@@ -216,7 +225,7 @@ internal class RecordSession(
         if (sent >= instant(review.str("expires_at"))) throw AssistantFailure("STALE_REVIEW")
         val action = checkNotNull(state.action)
         val target = when {
-            action.movement -> mapOf("excluded_ids" to review.transferExclusions())
+            action.excludesEntities -> mapOf("excluded_ids" to review.receiptExclusions())
             action.bindsTarget -> mapOf("target_digest" to review.obj("terms").targetDigest(action))
             else -> emptyMap()
         }
@@ -261,12 +270,12 @@ internal class RecordSession(
             require(expected["payload_digest"] == result.str("payload_digest") &&
                 result["review_digest"] == review["review_digest"] && result["action"] == review["action"])
             if (action.bindsTarget) result.verifyTarget(action, review.obj("terms").targetDigest(action))
-            if (action.movement) result.verifyMovement(action, review.transferExclusions())
+            if (action.excludesEntities) result.verifyReceiptIds(action, review.receiptExclusions())
             verifySaved(reply, anchor)
-            if (action.movement) {
+            if (action.excludesEntities) {
                 val recovered = recordJson((expected - "action_ref") + review.pick("action", "expires_at") +
                     mapOf("company_id" to api.company, "dispatched" to anchor / 1000 * 1000,
-                        "excluded_ids" to review.transferExclusions()))
+                        "excluded_ids" to review.receiptExclusions()))
                 store.replace(null, recovered)
                 pending = recovered
                 state = RecordState(action = action)
@@ -312,7 +321,7 @@ internal class RecordSession(
                 proof["action"] == card["action"])
             val action = checkNotNull(state.action)
             if (action.bindsTarget) card.verifyTarget(action, proof.str("target_digest"))
-            if (action.movement) card.verifyMovement(action, proof.strings("excluded_ids"))
+            if (action.excludesEntities) card.verifyReceiptIds(action, proof.strings("excluded_ids"))
             verifySaved(reply, sent)
         } else {
             require(instant(card.str("checked_at")) in reply.started..reply.observed)
@@ -336,7 +345,8 @@ internal class RecordSession(
     }
 
     private fun show(reply: Reply) {
-        val supported = if (state.action?.movement == true) setOf("posted")
+        val supported = if (state.action?.opening == true) setOf("posted", "reversed")
+        else if (state.action?.movement == true) setOf("posted")
         else if (state.action == RecordAction.Convert) setOf("draft", "changed", "posted", "cancelled")
         else if (state.action?.quoteStatus == true) setOf("draft", "sent", "accepted", "rejected", "expired", "converted", "changed")
         else if (state.action?.purchase == true) setOf("draft", "posted", "changed", "cancelled")
