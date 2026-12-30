@@ -33,6 +33,7 @@ class AssistantComposeTest {
             }
         }
         compose.onNodeWithText("QT-2026-005", substring = true).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Document language · English").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("9.74 ILS", substring = true).performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Approve conversion to draft").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Edit").performScrollTo().performClick()

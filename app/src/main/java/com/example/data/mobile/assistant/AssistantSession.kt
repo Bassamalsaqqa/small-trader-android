@@ -95,24 +95,24 @@ internal class AssistantSession(
             reply = null
             emptyList()
         }
-        for (update in listOf(false, true)) {
-            if (paused || !canDiscoverWork || !recordsEnabled || (update && !updatesEnabled)) break
-            try {
-                records.discover(update)
-            } catch (e: AssistantFailure) {
-                if (e.code == "STOPPED") {
-                    records.clear()
-                    paused = true
-                    reply = null
-                } else if (!e.scopedDenial && e.code !in setOf("UNAVAILABLE", "RATE_LIMITED")) throw e
-            } catch (e: HttpTransportException) {
-                if (e.category !in setOf(HttpTransportException.CATEGORY_NETWORK_IO, HttpTransportException.CATEGORY_TIMEOUT,
-                        HttpTransportException.CATEGORY_READ_TIMEOUT, HttpTransportException.CATEGORY_CONNECT_TIMEOUT)) throw e
-            } catch (_: IOException) {
-                // Optional discovery outage. Existing actions retain only their own grants.
-            }
-        }
         val profileReply = try {
+            for (update in listOf(false, true)) {
+                if (paused || !canDiscoverWork || !recordsEnabled || (update && !updatesEnabled)) break
+                try {
+                    records.discover(update)
+                } catch (e: AssistantFailure) {
+                    if (e.code == "STOPPED") {
+                        records.clear()
+                        paused = true
+                        reply = null
+                    } else if (!e.scopedDenial && e.code !in setOf("UNAVAILABLE", "RATE_LIMITED")) throw e
+                } catch (e: HttpTransportException) {
+                    if (e.category !in setOf(HttpTransportException.CATEGORY_NETWORK_IO, HttpTransportException.CATEGORY_TIMEOUT,
+                            HttpTransportException.CATEGORY_READ_TIMEOUT, HttpTransportException.CATEGORY_CONNECT_TIMEOUT)) throw e
+                } catch (_: IOException) {
+                    // Optional discovery outage. Existing actions retain only their own grants.
+                }
+            }
             if (profilesEnabled) readProfiles() else null
         } catch (e: Exception) {
             recordSession?.clear()

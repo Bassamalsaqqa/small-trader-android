@@ -66,6 +66,25 @@ class AssistantHttpTest {
         }
     }
 
+    @Test fun malformedUpdatesDiscoveryCannotExposeEarlierGrants() {
+        val empty = object : Recovery {
+            override fun read(): Json? = null
+            override fun replace(expected: Json?, next: Json?) = error("No save on discovery")
+        }
+        server.enqueue(response(StrictJsonParser.parseObject(contractFile("v1/examples/sale.json")).obj("enabled")))
+        server.enqueue(response(workExample("capabilities")))
+        val wrong = recordExamples().rows("capabilities").first().obj("response")
+        server.enqueue(response(wrong))
+        server.enqueue(response(wrong))
+        val machine = AssistantSession(client, empty, "ILS", true, workflowsEnabled = true,
+            recordsEnabled = true, updatesEnabled = true, recordStore = empty)
+        assertThrows(IllegalArgumentException::class.java) { machine.open() }
+        assertTrue(machine.recordState.actions.isEmpty())
+        assertTrue(machine.workflows.isEmpty())
+        assertTrue(machine.actions.isEmpty())
+        assertEquals(4, server.requestCount)
+    }
+
     @Test fun recordsUseOnlyScopedAuthenticatedPostsAndPreserveExplicitNulls() {
         val examples = recordExamples()
         for (endpoint in Record.entries) {

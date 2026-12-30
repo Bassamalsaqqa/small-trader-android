@@ -131,7 +131,7 @@ private fun Json.verifyUpdate(action: RecordAction, input: Json) {
         val before = obj("before")
         val after = obj("after")
         require(before != after && before.properties + input.obj("changes").properties == after.properties)
-        require(obj("party").str("label") == (before.optional("name_ar") ?: before.str("name_en")))
+        require(obj("party").str("label") == (before.optional("name_ar") ?: before.optional("name_en")))
     }
 }
 
@@ -145,6 +145,6 @@ internal fun Json.targetDigest(action: RecordAction): String {
 internal fun Json.verifyTarget(action: RecordAction, digest: String) {
     val record = obj("record")
     if (action == RecordAction.Convert) {
-        require(record.optional("number") == null && CanonicalJsonSerializer.computeDigest(record.pick("id")).value != digest)
+        require(record["number"] === StrictJsonNull && CanonicalJsonSerializer.computeDigest(record.pick("id")).value != digest)
     } else require(CanonicalJsonSerializer.computeDigest(record).value == digest)
 }

@@ -153,7 +153,8 @@ private fun UpdateEditor(lang: AppLanguage, action: RecordAction, parent: Json?,
     Text(action.recordTitle(lang), style = MaterialTheme.typography.titleLarge)
     if (form == null) target.field(selector, if (conversion) tr("رقم عرض السعر", "Quotation number")
         else tr("الاسم أو الرمز بالضبط", "Exact name or code"), enabled)
-    else Text(form.str(selector))
+    else if (conversion) Text(isolate(form.str(selector)))
+    else Text(form.str(selector) + " → " + checkNotNull(parent).obj("terms").obj("party").str("label"))
     val selected = form?.str(selector) ?: target.value(selector)
     val proposal = if (conversion) {
         entry.field("warehouse", tr("المخزن (اختياري)", "Warehouse (optional)"), enabled)
@@ -180,6 +181,9 @@ private fun UpdateEditor(lang: AppLanguage, action: RecordAction, parent: Json?,
     val key = remember { uuid() }
     val valid = input != null && Update.Prepare.request(recordJson(mapOf("protocol_version" to 1,
         "update_version" to 1, "request_key" to key, "action" to action.key, "form" to input)))
+    if (!valid && selected != null) Text(if (conversion)
+        tr("راجع رقم العرض والمخزن.", "Check the quotation number and warehouse.")
+        else tr("أدخل تغييرًا واحدًا على الأقل وراجع الحقول.", "Enter at least one change and check the fields."))
     Button({ run { records.prepare(action, checkNotNull(input), parent) } }, enabled = enabled && valid,
         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text(tr("تحضير للمراجعة", "Prepare for review")) }
     TextButton(back, enabled = enabled) { Text(tr("رجوع", "Back")) }

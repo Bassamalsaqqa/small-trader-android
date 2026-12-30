@@ -9,6 +9,8 @@ import androidx.compose.ui.unit.dp
 import com.example.data.mobile.assistant.*
 import com.example.model.AppLanguage
 
+private fun languageName(code: String) = if (code == "ar") "العربية" else "English"
+
 private fun Json.labelOf(key: String) = obj(key).str("label")
 
 @Composable
@@ -17,7 +19,7 @@ private fun RecordTerms(lang: AppLanguage, action: RecordAction, terms: Json) = 
     if (action.update && !conversion) {
         Text(terms.obj("form").str("party") + " → " + terms.labelOf("party"))
         Text(tr("الرمز", "Code") + " · " + isolate(terms.optional("code") ?: "—"))
-        Text(tr("العملة", "Currency") + " · " + (terms.optional("currency") ?: "—"))
+        Text(tr("العملة", "Currency") + " · " + isolate(terms.optional("currency") ?: "—"))
         val before = terms.obj("before")
         val after = terms.obj("after")
         for ((key, label) in listOf("name_ar" to tr("الاسم بالعربية", "Arabic name"),
@@ -26,7 +28,11 @@ private fun RecordTerms(lang: AppLanguage, action: RecordAction, terms: Json) = 
             HorizontalDivider()
             fun display(value: Json): String {
                 val raw = value.optional(key) ?: return "—"
-                return if (key == "phone") isolate(raw) else raw
+                return when (key) {
+                    "phone", "name_en" -> isolate(raw)
+                    "preferred_locale" -> languageName(raw)
+                    else -> raw
+                }
             }
             Text(label, style = MaterialTheme.typography.titleMedium)
             if (before[key] == after[key]) Text(display(after) + tr(" · دون تغيير", " · Unchanged"))
@@ -64,11 +70,12 @@ private fun RecordTerms(lang: AppLanguage, action: RecordAction, terms: Json) = 
         }
         Text(tr("الزبون", "Customer") + " · " + (if (conversion) "" else form.str("customer") + " → ") + terms.labelOf("customer"))
         Text(tr("تاريخ الإصدار", "Issue date") + " · " + isolate(terms.str("issue_date")))
-        Text(tr("لغة المستند", "Document language") + " · " + form.str("document_locale"))
+        val document = if (conversion) terms else form
+        Text(tr("لغة المستند", "Document language") + " · " + languageName(document.str("document_locale")))
         if (action == RecordAction.Sale || conversion) {
             Text(tr("المخزن", "Warehouse") + " · " + (form.optional("warehouse") ?: tr("الافتراضي", "Default")) +
                 " → " + terms.labelOf("warehouse"))
-            (if (conversion) terms else form).optional("due_date")?.let { Text(tr("الاستحقاق", "Due date") + " · " + isolate(it)) }
+            document.optional("due_date")?.let { Text(tr("الاستحقاق", "Due date") + " · " + isolate(it)) }
         } else form.optional("expiry_date")?.let { Text(tr("انتهاء العرض", "Expires") + " · " + isolate(it)) }
         val sources = if (conversion) emptyList() else form.rows("lines")
         terms.rows("lines").forEachIndexed { index, line ->
