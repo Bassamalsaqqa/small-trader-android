@@ -36,7 +36,7 @@ foreach (['purchase', 'amendment', 'receiving', 'record', 'posting', 'inventory'
     $logs = array_slice($logs, match ($profile) { 'purchase' => 6, 'record' => 51, default => 0 });
     $expected = match ($profile) {
         'purchase' => ['status 200'],
-        'amendment' => ['capabilities 200', 'open 200', ...array_slice($standard, 1)],
+        'amendment' => ['capabilities 200', 'open 200', ...array_slice($standard, 1), 'open 200'],
         'opening' => [...$standard, ...$standard],
         default => $standard,
     };
@@ -106,14 +106,43 @@ foreach ([$main => 48, $second => 2] as $warehouse => $balance) {
         throw new RuntimeException('Wrong final notebook balance.');
     }
 }
+$increaseBatch = $rows('posting_batches')->where('idempotency_key', 'assistant-record:'.$events[5]['request_key'].':gl')->sole();
+if ($increaseBatch->source_id !== $increase->id || $increaseBatch->source_type !== $increase->source_type || $increaseBatch->status !== 'posted') {
+    throw new RuntimeException('Missing stock correction journal.');
+}
+$batchIds = [$purchase->posting_batch_id, $sale->posting_batch_id, $increaseBatch->id];
+$openingIds = [];
 foreach (['customer', 'vendor'] as $i => $side) {
     $item = $document('opening_trade_items', $record[6 + $i]['id']);
+    $openingIds[] = $item->id;
+    $batchIds[] = $item->posting_batch_id;
     $party = $document($side.'s', $records[$i]['record']['id']);
     if ($item->side !== $side || $item->{$side.'_id'} !== $party->id || $item->original_reference !== '00012'
         || $item->status !== 'posted' || !$item->posting_batch_id || !BigDecimal::of($item->amount_currency)->isEqualTo('14.10')) {
         throw new RuntimeException('Incorrect opening item.');
     }
 }
+$movementIds = [$lines[0]->stock_movement_id, $lines[1]->stock_movement_id, $saleLine->stock_movement_id,
+    $out->id, $in->id, $increase->id];
+$expectedIds = [
+    'stock_movements' => $movementIds,
+    'opening_trade_items' => $openingIds,
+    'posting_batches' => $batchIds,
+    'posting_lines' => $rows('posting_lines')->whereIn('posting_batch_id', $batchIds)->pluck('id')->all(),
+    'inventory_operations' => $rows('stock_movements')->whereIn('id', $movementIds)
+        ->whereNotNull('inventory_operation_id')->distinct()->pluck('inventory_operation_id')->all(),
+];
+$after = postingEvidenceSnapshot();
+foreach ($expectedIds as $table => $expected) {
+    $old = $before['checkpoint'][$table] ?? throw new RuntimeException('Missing posting baseline.');
+    $added = array_keys(array_diff_key($after[$table], $old));
+    sort($added, SORT_NUMERIC);
+    sort($expected, SORT_NUMERIC);
+    if ($added !== $expected || array_diff_assoc($old, $after[$table])) {
+        throw new RuntimeException('Additional, missing or altered posting evidence in '.$table);
+    }
+}
+unset($before['checkpoint']);
 checkAssistantReconciliations($company);
 echo json_encode($before + ['verified_approvals' => 40, 'posted_invoices' => 2, 'verified_movements' => 6,
     'posted_openings' => 2], JSON_THROW_ON_ERROR);

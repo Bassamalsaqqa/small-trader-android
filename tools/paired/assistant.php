@@ -135,6 +135,18 @@ function checkAssistantReconciliations(Company $company): void
     }
 }
 
+// Include every tenant in the isolated fixture so unrelated writes cannot hide behind a scoped count.
+function postingEvidenceSnapshot(): array
+{
+    $snapshot = [];
+    foreach (['stock_movements', 'opening_trade_items', 'posting_batches', 'posting_lines', 'inventory_operations'] as $table) {
+        $snapshot[$table] = DB::table($table)->orderBy('id')->get()
+            ->mapWithKeys(static fn ($row) => [$row->id => hash('sha256', serialize($row))])->all();
+    }
+
+    return $snapshot;
+}
+
 if ($argv[1] === 'posting') {
     if (!isset($data['posting']) || $data['posting'] !== getenv('PAIRED_ASSISTANT_POSTING')) {
         throw new RuntimeException('Missing posting guard.');

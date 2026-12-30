@@ -114,4 +114,7 @@ foreach (['ST-301', 'ST-302'] as $i => $sku) {
     }
 }
 checkAssistantReconciliations($company);
+if (isset($data['posting'])) {
+    $before['checkpoint'] = postingEvidenceSnapshot();
+}
 echo json_encode($before + ['saved_directories' => 4, 'saved_quotes' => 6, 'saved_purchases' => 1], JSON_THROW_ON_ERROR);
