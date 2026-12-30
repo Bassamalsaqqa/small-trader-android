@@ -51,7 +51,15 @@ if (getenv("PAIRED_ASSISTANT") === "synthetic-only" && str_starts_with($path, "/
     $_SERVER["HTTPS"] = "on";
     if (getenv('PAIRED_ASSISTANT_RECORDS') !== false && str_contains($path, '/records/')) {
         $recordTables = [...$financial, 'stock_movements', 'inventory_balances', 'inventory_cost_states',
-            'money_transfers', 'expenses', 'customer_payments', 'customer_payment_allocations'];
+            'money_accounts', 'money_transfers', 'expenses', 'customer_payments', 'customer_payment_allocations',
+            'inventory_lots', 'inventory_lot_balances', 'inventory_operations', 'sales_invoice_lot_allocations',
+            'customer_payment_application_events', 'vendor_payment_application_events',
+            'goods_receipt_notes', 'goods_receipt_note_lines'];
+        $recordCounts = static fn () => array_map(
+            static fn ($table) => Illuminate\Support\Facades\DB::table($table)->count(),
+            ['customers', 'vendors', 'products', 'quotations', 'sales_invoices', 'quotation_lines', 'sales_invoice_lines']
+        );
+        $countsBefore = $recordCounts();
         $recordBefore = $fingerprint($recordTables);
         if (str_ends_with($path, '/records/status')) {
             config(['assistant_platform.records_enabled' => false]);
@@ -65,7 +73,12 @@ if (getenv("PAIRED_ASSISTANT") === "synthetic-only" && str_starts_with($path, "/
 $app->handleRequest(Illuminate\Http\Request::capture());
 if (isset($recordBefore)) {
     file_put_contents(getenv('PAIRED_PRIVATE_DIR').'/record-effects',
-        $recordBefore.' '.$fingerprint($recordTables).PHP_EOL, FILE_APPEND | LOCK_EX);
+        json_encode([
+            'request' => $_SERVER['REQUEST_METHOD'].' '.basename($path).' '.http_response_code(),
+            'enabled' => config('assistant_platform.records_enabled'),
+            'unchanged' => hash_equals($recordBefore, $fingerprint($recordTables)),
+            'added' => array_map(static fn ($after, $before) => $after - $before, $recordCounts(), $countsBefore),
+        ], JSON_THROW_ON_ERROR).PHP_EOL, FILE_APPEND | LOCK_EX);
 }
 if ($count) {
     $proof = [

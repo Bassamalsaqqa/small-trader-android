@@ -93,4 +93,4 @@ contract. The synthetic test edits a customer, supplier, product, quotation draf
 before approval. It loses the first revision response and all five save responses, signs in again,
 checks foreign-company denial and recovers the same results with records disabled for status.
 The verifier checks native event identities, persisted values, delivery intents and unchanged
-financial and stock tables on every records request. Keep the private handoff and raw evidence local.
+financial and stock tables on every records request. The verifier checks the request order, HTTP status, records gate, row count changes, saved master fields, draft headers, and exact line amounts. Keep the private handoff and raw evidence local.

@@ -211,15 +211,31 @@ if ($records) {
         throw new RuntimeException('Missing record family.');
     }
     $effects = file($dir.'/record-effects', FILE_IGNORE_NEW_LINES);
-    // For each action: discovery, prepare, revise, save, denied foreign lookup, own lookup. One revision replay.
-    if (count($effects) !== 31) {
-        throw new RuntimeException('Unexpected record request count.');
-    }
-    foreach ($effects as $effect) {
-        if (!preg_match('/^([0-9a-f]{64}) \1$/D', $effect)) {
-            throw new RuntimeException('Record request changed financial or stock state.');
+    foreach (array_keys($records) as $i) {
+        $expected = ['capabilities 200', 'prepare 200', 'revise 200'];
+        if ($i === 0) {
+            $expected[] = 'revise 200'; // Lost response, same revision.
+        }
+        foreach ([...$expected, 'confirm 200', 'status 403', 'status 200'] as $request) {
+            $effect = json_decode(array_shift($effects) ?? '', true, flags: JSON_THROW_ON_ERROR);
+            $added = array_fill(0, 7, 0);
+            if ($request === 'confirm 200') {
+                $added[$i] = 1;
+                if ($i >= 3) {
+                    $added[$i + 2] = 1; // Exactly one line for each draft.
+                }
+            }
+            if ($effect['request'] !== 'POST '.$request || !$effect['unchanged'] || $effect['added'] !== $added
+                || $effect['enabled'] !== !str_starts_with($request, 'status ')) {
+                throw new RuntimeException('Record request, gate or database effects mismatch.');
+            }
         }
     }
+    if ($effects !== []) {
+        throw new RuntimeException('Unexpected extra record requests.');
+    }
+    $unit = DB::table('units')->where($scope)->where('code', 'test-ream')->sole();
+    $product = DB::table('products')->where($scope)->where('public_id', $data['products']['ST-301'])->sole();
     foreach ($records as $result) {
         $action = $result['action'];
         $row = (clone $operations)->where('operation_ref', $result['operation_ref'])->sole();
@@ -237,14 +253,49 @@ if ($records) {
             'quotation.draft' => $item->quotation_number,
             'sale.draft' => null,
         };
-        if ($number !== $result['record']['number'] || ($action !== 'sale.draft' && !$number)
-            || (str_ends_with($action, '.draft') && ($item->status !== 'draft' ||
-                !BigDecimal::of($item->grand_total_currency)->isEqualTo('50.00')))
-            || ($action === 'product.create' && ($item->sku !== 'BOOK-01' ||
-                !BigDecimal::of($item->default_sale_price_base)->isEqualTo('4.00') ||
-                !DB::table('product_barcodes')->where('product_id', $item->id)->where('barcode', '0001234')->exists()))
-            || (in_array($action, ['vendor.create', 'customer.create'], true) && $item->phone !== '00501')) {
-            throw new RuntimeException('Saved record does not match the edited review.');
+        if ($item->created_by !== $owner->id || $number !== $result['record']['number']) {
+            throw new RuntimeException('Saved record actor or number mismatch.');
+        }
+        if (str_ends_with($action, '.draft')) {
+            $sale = $action === 'sale.draft';
+            $line = DB::table($sale ? 'sales_invoice_lines' : 'quotation_lines')->where($scope)
+                ->where($sale ? 'sales_invoice_id' : 'quotation_id', $item->id)->sole();
+            $mapping = DB::table('product_units')->where('id', $line->product_unit_id)->sole();
+            if ($item->status !== 'draft' || $item->customer_id !== $invoice->customer_id
+                || $item->document_locale !== 'en' || $item->currency_code !== 'ILS'
+                || ($sale && ($item->warehouse_id !== $invoice->warehouse_id || $item->invoice_number !== null
+                    || $item->posting_batch_id !== null || $item->quotation_id !== null || $item->due_date !== null))
+                || (!$sale && (!$number || $item->expiry_date !== null || $item->converted_to_invoice_id !== null))
+                || $line->product_id !== $product->id || $mapping->product_id !== $product->id || $mapping->unit_id !== $unit->id
+                || !BigDecimal::of($line->quantity)->isEqualTo(2) || !BigDecimal::of($line->unit_price)->isEqualTo(25)
+                || $line->tax_rate_id !== null || !BigDecimal::of($line->line_tax)->isZero()
+                || !BigDecimal::of($line->line_total)->isEqualTo(50)) {
+                throw new RuntimeException('Saved draft header or line mismatch.');
+            }
+            foreach (['currency', 'base'] as $suffix) {
+                if (!BigDecimal::of($item->{'subtotal_'.$suffix})->isEqualTo(50)
+                    || !BigDecimal::of($item->{'tax_total_'.$suffix})->isZero()
+                    || !BigDecimal::of($item->{'grand_total_'.$suffix})->isEqualTo(50)) {
+                    throw new RuntimeException('Saved draft totals mismatch.');
+                }
+            }
+        } elseif ($action === 'product.create') {
+            $barcode = DB::table('product_barcodes')->where($scope)->where('product_id', $item->id)->sole();
+            if ($item->sku !== 'BOOK-01' || $item->name_en !== 'Exercise book' || $item->name_ar !== null
+                || !$item->active || !$item->track_stock || !$item->track_expiry || $item->product_type !== 'stock'
+                || $item->base_unit_id !== $unit->id || $item->default_purchase_cost_base !== null
+                || !BigDecimal::of($item->default_sale_price_base)->isEqualTo('4.00')
+                || $barcode->barcode !== '0001234' || !$barcode->is_primary || $barcode->unit_id !== $unit->id) {
+                throw new RuntimeException('Saved product mismatch.');
+            }
+        } else {
+            $vendor = $action === 'vendor.create';
+            if ($item->code !== ($vendor ? 'V-01' : 'C-01') || $item->phone !== '00501'
+                || $item->name_ar !== ($vendor ? 'ورّاق' : null) || $item->name_en !== ($vendor ? null : 'Rose Books')
+                || $item->preferred_locale !== ($vendor ? 'ar' : 'en') || $item->default_currency_code !== 'ILS'
+                || $item->status !== 'active' || (!$vendor && $item->credit_limit !== null)) {
+                throw new RuntimeException('Saved customer or vendor mismatch.');
+            }
         }
     }
 }
