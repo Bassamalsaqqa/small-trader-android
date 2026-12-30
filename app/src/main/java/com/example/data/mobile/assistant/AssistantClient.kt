@@ -20,7 +20,7 @@ internal enum class Endpoint(val path: String, val request: Rule, val response: 
 internal class AssistantFailure(val code: String, val scopedDenial: Boolean = false) : Exception()
 internal enum class DocumentStatus { Posted, Reversed }
 
-internal class Reply(val card: Json, val started: Long, val observed: Long, val documentStatus: DocumentStatus? = null, val shopDate: String? = null)
+internal class Reply(val card: Json, val started: Long, val observed: Long, val documentStatus: DocumentStatus? = null, val shopDate: String? = null, val lifecycle: String? = null)
 internal fun uuid() = UUID.randomUUID().toString()
 internal fun Json.parent() = pick("operation_ref", "review_ref", "revision")
 internal fun Json.event() = pick("operation_ref", "request_key", "client_event_id", "payload_digest")
@@ -44,6 +44,14 @@ internal class AssistantClient(
     private val denied: () -> Unit
 ) {
     fun post(endpoint: Endpoint, payload: Body) = send(endpoint.path, endpoint.request, endpoint.response, payload)
+
+    fun record(endpoint: Record, payload: Body = emptyMap()): Reply {
+        val body = payload + ("record_version" to 1)
+        val ids = listOf("operation_ref", "review_ref", "client_event_id", "request_key", "lookup_id")
+        val values = ids.mapNotNull { body[it] }
+        require(values.distinct().size == values.size)
+        return send("records/" + endpoint.path, endpoint.request, endpoint.response, body)
+    }
 
     fun work(endpoint: Workflow, payload: Body = emptyMap()): Reply =
         send("workflows/" + endpoint.path, endpoint.request, endpoint.response, payload + ("workflow_version" to 1))
@@ -70,7 +78,7 @@ internal class AssistantClient(
             token()
             throw AssistantFailure("NO_PROFILES")
         }
-        return decode(response, responseRule, optionalWork = path == "workflows/capabilities")
+        return decode(response, responseRule, optionalWork = path == "workflows/capabilities" || path == "records/capabilities")
     }
 
     fun upload(type: String, bytes: ByteArray): Body {
@@ -130,7 +138,7 @@ internal class AssistantClient(
             throw AssistantFailure(card.str("code"))
         }
         require(schema(card))
-        if (card.workflow) {
+        if (card.workflow || card["record_version"] != null) {
             val ids = listOf("request_key", "operation_ref", "review_ref", "client_event_id", "lookup_id")
                 .mapNotNull { card[it]?.asString() }
             require(ids.toSet().size == ids.size)
@@ -159,6 +167,10 @@ internal class AssistantClient(
                 else -> throw IllegalArgumentException("Invalid document status")
             }
         } else null
+        if (card["record_version"] != null) {
+            return Reply(card, start, end, shopDate = optionalHeader("X-Assistant-Shop-Date"),
+                lifecycle = optionalHeader("X-Assistant-Record-Status"))
+        }
         return Reply(card, start, end, status, today)
     }
 }

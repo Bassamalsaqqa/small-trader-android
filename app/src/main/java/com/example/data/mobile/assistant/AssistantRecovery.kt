@@ -15,9 +15,10 @@ internal interface Recovery {
 /** One unresolved dispatch per installation, origin, operator and company. No bearer or action. */
 internal class AssistantRecovery(
     directory: File, origin: String, device: String, actor: String, company: String,
-    private val crypto: SessionCryptoEngine = AndroidKeyStoreCryptoEngine("smalltrader.assistant.recovery.v1")
+    private val crypto: SessionCryptoEngine = AndroidKeyStoreCryptoEngine("smalltrader.assistant.recovery.v1"),
+    records: Boolean = false
 ) : Recovery {
-    private val scope = listOf("assistant-v1", origin, device, actor, company)
+    private val scope = listOf(if (records) "assistant-records-v1" else "assistant-v1", origin, device, actor, company)
     private val aad = Canonical.serializeToUtf8Bytes(scope)
     private val file = AtomicFile(File(directory, Canonical.computeDigest(scope).value.substringAfter(':') + ".assistant"))
 

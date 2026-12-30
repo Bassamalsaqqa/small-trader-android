@@ -32,6 +32,56 @@ class AssistantHttpTest {
         .setHeader("X-Assistant-Time", "2026-12-29T08:00:01Z")
         .setBody(CanonicalJsonSerializer.serialize(body))
 
+    @Test fun recordsUseOnlyScopedAuthenticatedPostsAndPreserveExplicitNulls() {
+        val examples = recordExamples()
+        for (endpoint in Record.entries) {
+            val row = examples.rows(endpoint.path).first()
+            val input = row.obj("request")
+            server.enqueue(response(row.obj("response")).setHeader("X-Assistant-Shop-Date", "2026-12-29"))
+            val output = client.record(endpoint, input.properties)
+            assertEquals(row.obj("response"), output.card)
+            val request = checkNotNull(server.takeRequest(2, TimeUnit.SECONDS))
+            assertEquals("POST", request.method)
+            assertEquals(prefix + "records/" + endpoint.path, request.path)
+            assertEquals("Bearer $bearer", request.getHeader("Authorization"))
+            assertNull(request.getHeader("Cookie"))
+            assertEquals(input, StrictJsonParser.parseObject(request.body.readUtf8()))
+        }
+    }
+
+    @Test fun recordDiscoveryRequiresMerchantWorkflowAndIndependentServerGrants() {
+        val empty = object : Recovery {
+            override fun read(): Json? = null
+            override fun replace(expected: Json?, next: Json?) = error("No save on discovery")
+        }
+        val base = StrictJsonParser.parseObject(contractFile("v1/examples/sale.json")).obj("enabled")
+        fun discover(enabled: Boolean, merchant: Boolean, currency: String, workflows: Boolean): AssistantSession {
+            val machine = AssistantSession(client, empty, currency, merchant, workflowsEnabled = workflows,
+                recordsEnabled = enabled, recordStore = empty)
+            machine.open()
+            return machine
+        }
+        for ((merchant, currency, workflows) in listOf(Triple(false, "ILS", true), Triple(true, "USD", true),
+            Triple(true, "ILS", false))) {
+            server.enqueue(response(base))
+            assertTrue(discover(true, merchant, currency, workflows).recordState.actions.isEmpty())
+            assertEquals(prefix + "capabilities", checkNotNull(server.takeRequest(2, TimeUnit.SECONDS)).path)
+        }
+        for (mode in listOf("off", "missing", "granted")) {
+            server.enqueue(response(base))
+            server.enqueue(response(workExample("capabilities")))
+            if (mode == "missing") server.enqueue(MockResponse().setResponseCode(404))
+            if (mode == "granted") server.enqueue(response(recordExamples().rows("capabilities").first().obj("response")))
+            val machine = discover(mode != "off", true, "ILS", true)
+            assertTrue(machine.workflows.isNotEmpty())
+            assertEquals(mode == "granted", machine.recordState.actions.isNotEmpty())
+            assertEquals(prefix + "capabilities", checkNotNull(server.takeRequest(2, TimeUnit.SECONDS)).path)
+            assertEquals(prefix + "workflows/capabilities", checkNotNull(server.takeRequest(2, TimeUnit.SECONDS)).path)
+            if (mode != "off") assertEquals(prefix + "records/capabilities", checkNotNull(server.takeRequest(2, TimeUnit.SECONDS)).path)
+        }
+        assertEquals(11, server.requestCount)
+    }
+
     @Test fun uploadUsesSeparateOneShotBinaryTransport() {
         val file = listOf(File(".."), File(".")).map { File(it, "contracts/assistant/v1/examples/other.json") }.first { it.exists() }
         val examples = StrictJsonParser.parseObject(file.readText())

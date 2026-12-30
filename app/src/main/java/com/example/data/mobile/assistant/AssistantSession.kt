@@ -17,8 +17,19 @@ internal class AssistantSession(
     private val profilesEnabled: Boolean = false,
     private val documentsEnabled: Boolean = false,
     private val workflowsEnabled: Boolean = false,
+    private val recordsEnabled: Boolean = false,
+    recordStore: Recovery? = null,
     private val elapsed: () -> Long = { SystemClock.elapsedRealtime() }
 ) {
+    private val recordSession = recordStore?.let { RecordSession(api, it, elapsed) }
+    val records get() = checkNotNull(recordSession)
+    val recordState get() = recordSession?.state ?: RecordState()
+
+    fun finishRecord() {
+        records.finish()
+        open()
+    }
+
     private val acknowledged = mutableMapOf<String, Json>()
     var prompt: String? = null
         private set
@@ -55,11 +66,12 @@ internal class AssistantSession(
     fun open() {
         check(card == null)
         pending = store.read()
-        if (pending != null || !enabled) return
+        if (pending != null || recordSession?.restore() == true || !enabled) return
         capabilities()
     }
 
     private fun capabilities() {
+        recordSession?.clear()
         profiles = null
         workflows = emptyList()
         actions = emptyList()
@@ -81,16 +93,37 @@ internal class AssistantSession(
             reply = null
             emptyList()
         }
-        if (profilesEnabled) readProfiles()?.let { result ->
+        if (!paused && canDiscoverWork && recordsEnabled) {
+            try {
+                records.discover()
+            } catch (e: AssistantFailure) {
+                if (e.code == "STOPPED") {
+                    paused = true
+                    reply = null
+                } else if (!e.scopedDenial && e.code !in setOf("UNAVAILABLE", "RATE_LIMITED")) throw e
+            } catch (e: HttpTransportException) {
+                if (e.category !in setOf(HttpTransportException.CATEGORY_NETWORK_IO, HttpTransportException.CATEGORY_TIMEOUT,
+                        HttpTransportException.CATEGORY_READ_TIMEOUT, HttpTransportException.CATEGORY_CONNECT_TIMEOUT)) throw e
+            } catch (_: IOException) {
+                // Optional discovery outage. Existing actions retain only their own grants.
+            }
+        }
+        val profileReply = try {
+            if (profilesEnabled) readProfiles() else null
+        } catch (e: Exception) {
+            recordSession?.clear()
+            throw e
+        }
+        profileReply?.let { result ->
             if (reply == null) {
                 val grants = result.strings("actions")
                 require(grants.all { it in setOf("consent", "forget", "ask", "media/review", "media/accept") })
                 if (paused) require(grants.all { it == "consent" || it == "forget" })
-                paused = "ask" !in grants && work.isEmpty()
+                paused = paused || ("ask" !in grants && work.isEmpty() && recordState.actions.isEmpty())
             }
             profiles = result
         }
-        workflows = work
+        if (!paused) workflows = work
         if (reply == null) return
         actions = reply.card.strings("actions").filter {
             when (it) {
@@ -269,6 +302,7 @@ internal class AssistantSession(
             check(card == null && requireProfile(Profile.Consent).rows("consent").any { it === item })
             check(!paused || !allowed)
         }
+        recordSession?.clear()
         profiles = null
         workflows = emptyList()
         actions = emptyList()
@@ -284,6 +318,7 @@ internal class AssistantSession(
     fun forget() {
         requireProfile(Profile.Forget)
         check(card == null)
+        recordSession?.clear()
         profiles = null
         workflows = emptyList()
         actions = emptyList()
@@ -508,7 +543,7 @@ internal class AssistantSession(
         prompt = null
         form = null
         stale = false
-        capabilities()
+        open()
     }
 
     fun clear() {
@@ -521,6 +556,7 @@ internal class AssistantSession(
         retained = null
         retryReview = null
         card = null
+        recordSession?.clear()
         profiles = null
         workflows = emptyList()
         actions = emptyList()

@@ -23,6 +23,23 @@ import org.robolectric.annotation.Config
 class AssistantComposeTest {
     @get:TestRule val compose = createComposeRule()
 
+    @Test fun arabicDraftRequiresReviewAndHidesSaveDuringEditing() {
+        val review = recordExamples().rows("prepare")[8].obj("response")
+        val records = RecordState(listOf(RecordAction.Quote), RecordAction.Quote, review)
+        var dispatches = 0
+        compose.setContent {
+            SmallTraderTheme(darkTheme = false, isRtl = true) {
+                AssistantScreen(AppLanguage.AR, "متجر", "مالك", Workspace(records = records), { dispatches++ }, close = {})
+            }
+        }
+        compose.onNodeWithText("ضريبة مشمولة", substring = true).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("حفظ المسودة فقط").performScrollTo().assertIsEnabled()
+        compose.onNodeWithText("تعديل").performScrollTo().performClick()
+        compose.onNodeWithText("حفظ المسودة فقط").assertDoesNotExist()
+        compose.onNodeWithText("تحضير للمراجعة").performScrollTo().assertIsEnabled()
+        assertEquals(0, dispatches)
+    }
+
     @Test fun englishReview() = review(AppLanguage.EN)
     @Test fun arabicReview() = review(AppLanguage.AR)
 

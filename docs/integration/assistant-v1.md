@@ -34,6 +34,14 @@ After a lost cash revision response the old review stays blocked. During the cur
 
 When present, `X-Assistant-Shop-Date` must match the date of the review for today's form. Older servers without this header retain the UTC offset check. A recovered receipt keeps its original date and digest. The separate `X-Assistant-Document-Status` header can show that a posted document has since been reversed. Without that header Android shows only the original outcome. On a sale receipt this status concerns only the referenced customer payment. The invoice and the amounts shown at posting remain unchanged. Check the current customer balance separately. A reversal never enables a retry.
 
+## Optional reviewed records
+
+The [records contract](../../contracts/assistant/records/v1/README.md) adds a default-off `smalltrader.assistantRecords` switch. Discovery requires the base assistant and workflow switches, merchant access, a two-place ILS shop and an explicit action grant from the records endpoint. A missing endpoint leaves the older flows available. No ordinary app permission changes.
+
+The merchant can review a new customer, supplier or product, or prepare up to twelve lines for a quotation or sale draft. The review shows the submitted selections alongside resolved names, units, prices, tax and totals. Edits replace the whole proposal. Only a deliberate save can confirm it. Drafts cannot post, reserve stock, collect money, convert or send. Current lifecycle and original save evidence are separate.
+
+The records recovery file uses a distinct authenticated namespace and contains only version, scope and attempt metadata. A lookup requires fresh authorization even when new work is disabled. After verified absence, cancel that exact review before preparing another. A lost revision may be recovered in memory using the original non-posting request. Never automatically retry a save. Older clients cannot read this namespace, so retain the file through rollback and resolve pending saves in a compatible client before re-entry.
+
 ## Verification and gaps
 
 Run `python3 -B tools/validate-assistant-contract.py --peer PATH_TO_ACCOUNT_CONTRACT_V1`, `python3 -OB tools/validate-assistant-profiles.py`, `python3 -OB tools/validate-assistant-workflows.py` and `python3 -B tools/assistant-schema.py --check`. The hosted verification includes the generated Kotlin constraint check, unit tests, lint and release shrinking. The separate [paired scenario](../../tools/paired/README.md#optional-assistant-v1-scenario) requires both pinned repositories and an owned disposable slot. A skipped pairing test is no evidence of settlement.

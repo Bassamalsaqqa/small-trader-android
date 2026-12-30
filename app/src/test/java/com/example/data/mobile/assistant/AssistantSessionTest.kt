@@ -62,6 +62,26 @@ class AssistantSessionTest {
         turn(sale.obj("turn").obj("input").pick("text", "kind"))
     }
 
+    @Test fun acknowledgingOrdinaryReceiptReopensSeparatePendingRecordDuringRollback() {
+        val initial = session()
+        initial.prepare()
+        initial.revise(initial.card!!, sale.obj("edit").obj("change").pick("kind", "choice_ref"))
+        assertThrows(IOException::class.java) { initial.confirm(initial.card!!) }
+        val records = object : Recovery {
+            override fun read() = recordExamples().rows("confirm").first().obj("response")
+            override fun replace(expected: Json?, next: Json?) = error("Must not discard pending record")
+        }
+        val reopened = AssistantSession(AssistantClient(transport, "https://example.invalid", company, actor,
+            { bearer }, {}), recovery, "ILS", false, enabled = false, recordStore = records)
+        reopened.open()
+        assertNull(reopened.recordState.action)
+        reopened.lookup()
+        reopened.done()
+        assertEquals(RecordAction.Customer, reopened.recordState.action)
+        assertTrue(reopened.recordState.actions.isEmpty())
+        assertEquals("status", calls.last())
+    }
+
     @Test fun editedSaleLostReplyReopensWithOnlyOriginalStatus() {
         val machine = session()
         machine.prepare()

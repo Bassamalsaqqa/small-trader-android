@@ -17,6 +17,18 @@ import java.io.File
 class AssistantRecoveryTest {
     @get:TestRule val temporary = TemporaryFolder()
 
+    @Test fun separateRecordNamespaceDoesNotLeakAcrossActorsOrIntoSaleRecovery() {
+        val key = JvmAesGcmCryptoEngine()
+        fun store(records: Boolean, actor: String = "operator") =
+            AssistantRecovery(temporary.root, "https://example.invalid", "one", actor, "A", key, records)
+        val proof = recordExamples().rows("status").first().obj("request")
+        store(true).replace(null, proof)
+        assertNull(store(false).read())
+        assertNull(store(true, "other").read())
+        assertEquals(proof, store(true).read())
+        assertFalse(temporary.root.listFiles()!!.single().readText().contains(proof.str("operation_ref")))
+    }
+
     @Test fun encryptedRestartScopeAndStorageFailures() {
         val key = JvmAesGcmCryptoEngine()
         fun store(actor: String = "operator", company: String = "A", device: String = "one") =

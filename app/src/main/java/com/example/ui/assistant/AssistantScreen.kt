@@ -69,7 +69,7 @@ internal fun AssistantScreen(
         Column(Modifier.widthIn(max = 760.dp).fillMaxSize()) {
             if (!compact) header()
             if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-            key(card) {
+            key(card, state.records.card) {
                 Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     if (compact) header()
@@ -94,6 +94,7 @@ internal fun AssistantScreen(
                         }
                     }
                     when {
+                        state.records.action != null -> RecordPanel(lang, state.records, enabled, run)
                         state.revisionLost -> {
                             Text(tr("تعذّر تأكيد التعديل. استرجع المراجعة المحدّثة قبل المتابعة.",
                                 "The edit is unconfirmed. Retrieve the updated review before continuing."))
@@ -139,7 +140,7 @@ internal fun AssistantScreen(
                                 "Assistant paused. You can withdraw consent or clear your context."))
                             ProfileControls(lang, profiles, enabled, run, paused = true)
                         }
-                        card == null && (state.actions.isNotEmpty() || profiles != null || state.workflows.isNotEmpty()) -> {
+                        card == null && (state.records.actions.isNotEmpty() || state.actions.isNotEmpty() || profiles != null || state.workflows.isNotEmpty()) -> {
                             Text(tr("شو بدك تعمل؟", "What would you like to do?"), style = MaterialTheme.typography.headlineSmall)
                             MoneyStart(lang, state, run) {
                                 hint?.let {

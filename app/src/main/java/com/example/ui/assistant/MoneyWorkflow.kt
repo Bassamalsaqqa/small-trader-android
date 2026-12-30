@@ -37,6 +37,11 @@ private fun MoneyAction.accountLabel(lang: AppLanguage) = if (this == MoneyActio
 
 @Composable
 internal fun MoneyStart(lang: AppLanguage, state: Workspace, run: RunTask, normal: @Composable () -> Unit) {
+    var record by remember(state.records.actions) { mutableStateOf<RecordAction?>(null) }
+    record?.let {
+        RecordEditor(lang, it, null, !state.busy, run) { record = null }
+        return
+    }
     var mode by remember(state.workflows) { mutableStateOf<MoneyAction?>(null) }
     val action = mode
     if (action != null) {
@@ -49,6 +54,13 @@ internal fun MoneyStart(lang: AppLanguage, state: Workspace, run: RunTask, norma
         for (option in state.workflows) {
             OutlinedButton(onClick = { mode = option }, enabled = !state.busy,
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text(option.title(lang)) }
+        }
+    }
+    if (state.records.actions.isNotEmpty()) {
+        Text(lang.tr("سجلات ومسودات", "Records and drafts"), style = MaterialTheme.typography.titleMedium)
+        for (option in state.records.actions) {
+            OutlinedButton(onClick = { record = option }, enabled = !state.busy,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text(option.recordTitle(lang)) }
         }
     }
     state.profiles?.let { ProfileControls(lang, it, !state.busy, run) }

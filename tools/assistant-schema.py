@@ -30,7 +30,7 @@ def rule(s):
             fields.append("        optional = setOf(" + ", ".join(map(literal, optional)) + ")")
         return "fields(\n" + ",\n".join(fields) + "\n    )"
     if s["type"] == "array":
-        return f'array({rule(s["items"])}, {s["minItems"]}..{s["maxItems"]}, {literal(s.get("uniqueItems", False))})'
+        return f'array({rule(s["items"])}, {s.get("minItems", 0)}..{s["maxItems"]}, {literal(s.get("uniqueItems", False))})'
     if s["type"] == "integer":
         return f'integer({s["minimum"]}..{s["maximum"]})'
     if s["type"] == "string":
@@ -86,7 +86,7 @@ internal enum class {name}(val path: String, val mutation: Boolean, val request:
     for path, route in contract["x-operations"].items():
         member = "".join(part.capitalize() for part in path.split("/"))
         request = rule(route["request"])
-        mutate = "request_key" in definitions[request]["required"]
+        mutate = all("request_key" in branch["required"] for branch in definitions[request].get("oneOf", [definitions[request]]))
         responses = [rule(item) for item in route["response"]["oneOf"]]
         options = ", ".join(model + "." + item if "." not in item else item for item in responses)
         source += f'    {member}("{path}", {literal(mutate)}, {model}.{request}, one({options})),\n'
@@ -95,3 +95,4 @@ internal enum class {name}(val path: String, val mutation: Boolean, val request:
 
 extension("Profile")
 extension("Workflow")
+extension("Record")
