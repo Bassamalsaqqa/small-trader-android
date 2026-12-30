@@ -132,7 +132,7 @@ interface ReadClientTransport {
 object EndpointSecurity {
 
     private val assistantPath = Regex(
-        "/api/mobile/assistant/v1/companies/[0-7][0-9A-HJKMNP-TV-Z]{25}/(capabilities|turn|revise|confirm|cancel|status|media/prepare|(drafts|amendments)/open|(workflows|records|updates|catalog|drafts|directories|quotes|purchases|inventory|amendments)/(capabilities|prepare|revise|confirm|cancel|status)|profiles/(capabilities|workspace|consent|forget|handoff|resume|ask|media/review|media/accept))"
+        "/api/mobile/assistant/v1/companies/[0-7][0-9A-HJKMNP-TV-Z]{25}/(capabilities|turn|revise|confirm|cancel|status|media/prepare|(drafts|amendments)/open|(workflows|records|updates|catalog|drafts|directories|quotes|purchases|inventory|corrections|amendments)/(capabilities|prepare|revise|confirm|cancel|status)|profiles/(capabilities|workspace|consent|forget|handoff|resume|ask|media/review|media/accept))"
     )
     private val ALLOWED_PATH_PATTERNS = listOf(
         assistantPath,

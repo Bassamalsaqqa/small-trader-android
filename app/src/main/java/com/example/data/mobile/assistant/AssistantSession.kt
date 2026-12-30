@@ -29,12 +29,14 @@ internal class AssistantSession(
     draftsEnabled: Boolean = false,
     draftStore: Recovery? = null,
     recordStore: Recovery? = null,
+    private val correctionsEnabled: Boolean = false,
+    inventoryCostPermission: Boolean = false,
     recordPricePermission: Boolean = false,
     private val elapsed: () -> Long = { SystemClock.elapsedRealtime() }
 ) {
     private val recordSession = recordStore?.let { RecordSession(api, it, recordPricePermission,
         draftStore, draftsEnabled && recordsEnabled && canDiscoverWork, amendmentStore,
-        amendmentsEnabled && purchasesEnabled && recordsEnabled && canDiscoverWork, elapsed) }
+        amendmentsEnabled && purchasesEnabled && recordsEnabled && canDiscoverWork, inventoryCostPermission, elapsed) }
     val records get() = checkNotNull(recordSession)
     val recordState get() = recordSession?.state ?: RecordState()
 
@@ -111,6 +113,7 @@ internal class AssistantSession(
                 if (paused || !canDiscoverWork || !recordsEnabled) break
                 // Draft editing is discovered only from a current saved receipt.
                 if (profile == RecordProfile.Drafts || profile == RecordProfile.Amendments) continue
+                if (profile == RecordProfile.Corrections && !(inventoryEnabled && correctionsEnabled)) continue
                 if (profile == RecordProfile.Inventory && !inventoryEnabled) continue
                 if (profile == RecordProfile.Change && !updatesEnabled) continue
                 if (profile == RecordProfile.Directories && !directoriesEnabled) continue

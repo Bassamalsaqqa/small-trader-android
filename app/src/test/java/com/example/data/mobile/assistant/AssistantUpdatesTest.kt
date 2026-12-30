@@ -72,6 +72,9 @@ class AssistantUpdatesTest {
     @Test fun recoveredTransferRejectsCollidingIncomingIdAndPreservesProof() =
         verifyRecovery(StrictJsonParser.parseObject(contractFile("inventory/v1/examples.json")), RecordProfile.Inventory, "inventory")
 
+    @Test fun correctionRecoveryRejectsReusedMovementIdAcrossAllFiveActions() =
+        verifyRecovery(StrictJsonParser.parseObject(contractFile("corrections/v1/examples.json")), RecordProfile.Corrections, "corrections")
+
     private fun verifyRecovery(examples: Json, profile: RecordProfile, route: String) {
         fun example(path: String, i: Int) = examples.rows(path)[i].obj("response")
         for (i in examples.rows("prepare").indices) {
@@ -123,9 +126,9 @@ class AssistantUpdatesTest {
                         "status" -> {
                             assertEquals(checkNotNull(evidence).event(), input.event())
                             val result = example("confirm", i)
-                            if (action == RecordAction.Transfer && calls.count { it == "status" } == 1) {
+                            if (action.movement && calls.count { it == "status" } == 1) {
                                 val record = Json(result.obj("record").properties +
-                                    ("incoming_id" to example("revise", i).obj("terms").obj("product").require("id")))
+                                    ((if (action.correction) "id" else "incoming_id") to example("revise", i).obj("terms").obj("product").require("id")))
                                 val altered = Json(result.properties + ("record" to record))
                                 return TransportResponse(200, mapOf("Content-Type" to "application/json", "Cache-Control" to "no-store",
                                     "X-Assistant-Started-At" to result.str("saved_at"), "X-Assistant-Time" to result.str("saved_at"),
@@ -145,7 +148,15 @@ class AssistantUpdatesTest {
                 }
             }
             val api = AssistantClient(transport, "https://example.invalid", company, caps.obj("actor").str("id"), { "synthetic" }, {})
-            val session = RecordSession(api, store) { 0L }
+            if (action == RecordAction.PricedIncrease) {
+                val restricted = RecordSession(api, store) { 0L }
+                restricted.discover(profile)
+                assertFalse(action in restricted.state.actions)
+                assertTrue(RecordAction.Increase in restricted.state.actions)
+                assertEquals(listOf("capabilities"), calls)
+                calls.clear()
+            }
+            val session = RecordSession(api, store, inventoryCostPermission = true) { 0L }
             session.discover(profile)
             session.prepare(action, examples.rows("prepare")[i].obj("request").obj("form"))
             val parent = checkNotNull(session.state.card)
@@ -157,7 +168,7 @@ class AssistantUpdatesTest {
             assertThrows(IOException::class.java) { session.save(checkNotNull(session.state.card)) }
             val restored = RecordSession(api, store) { 0L }
             assertTrue(restored.restore())
-            if (action == RecordAction.Transfer) {
+            if (action.movement) {
                 val proof = checkNotNull(evidence)
                 assertEquals(example("revise", i).transferExclusions(), proof.strings("excluded_ids"))
                 assertThrows(IllegalArgumentException::class.java) { restored.lookup() }
@@ -171,7 +182,7 @@ class AssistantUpdatesTest {
             restored.finish()
             assertNull(evidence)
             assertEquals(listOf("capabilities", "prepare", "revise", "revise", "confirm", "status") +
-                (if (action == RecordAction.Transfer) listOf("status") else emptyList()), calls)
+                (if (action.movement) listOf("status") else emptyList()), calls)
         }
     }
 }

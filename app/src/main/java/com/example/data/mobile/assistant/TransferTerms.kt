@@ -55,13 +55,18 @@ private fun Json.entityDigest(id: String) = Canonical.computeDigest(listOf(str("
 // Bind both movement IDs to the exclusion set without retaining merchant data across restarts.
 internal fun Json.transferExclusions(): List<String> {
     val terms = obj("terms")
-    val entities = listOf(obj("company"), obj("actor")) +
-        listOf("product", "source", "destination", "unit", "base_unit").map { terms.obj(it) } +
-        listOfNotNull(terms["lot"] as? Json)
-    return entities.map { entityDigest(it.str("id")) }
+    val keys = if (RecordAction.from(str("action")).correction) listOf("product", "warehouse", "unit", "base_unit")
+        else listOf("product", "source", "destination", "unit", "base_unit")
+    val ids = listOf(obj("company").str("id"), obj("actor").str("id")) + keys.map { terms.obj(it).str("id") } +
+        listOfNotNull((terms["lot"] as? Json)?.optional("id"))
+    return ids.map { entityDigest(it) }
 }
 
-internal fun Json.verifyMovementPair(excluded: List<String>) {
+internal fun Json.verifyMovement(action: RecordAction, excluded: List<String>) {
+    if (action.correction) {
+        require(excluded.size in 6..7 && entityDigest(obj("record").str("id")) !in excluded)
+        return
+    }
     require(excluded.size in 7..8)
     val record = obj("record")
     val outgoing = record.str("id")

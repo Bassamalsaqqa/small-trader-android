@@ -7,6 +7,25 @@ import org.junit.Test
 class AssistantExtensionTest {
     private fun examples(folder: String) = StrictJsonParser.parseObject(contractFile("$folder/v1/examples.json"))
 
+    @Test fun correctionRevisionsPreservePriorStockAndLotFacts() {
+        val rows = examples("corrections")
+        for ((i, row) in rows.rows("prepare").withIndex()) {
+            val response = row.obj("response")
+            val action = RecordAction.from(response.str("action"))
+            val old = response.obj("terms")
+            val revised = rows.rows("revise")[i].obj("response").obj("terms")
+            old.verifyCorrection(action, row.obj("request").obj("form"))
+            revised.verifyCorrection(action, revised.obj("form"))
+            revised.checkCorrectionRevision(old, action)
+            val wrong = Json(revised.properties + ("warehouse_after" to StrictJsonString("999.000000")))
+            assertThrows(IllegalArgumentException::class.java) { wrong.checkCorrectionRevision(old, action) }
+            if (old["lot"] is Json) {
+                val altered = Json(old.properties + ("lot_after" to StrictJsonString("999.000000")))
+                assertThrows(IllegalArgumentException::class.java) { altered.verifyCorrection(action, old.obj("form")) }
+            }
+        }
+    }
+
     @Test fun independentProfilesEnforceEveryVerbAndVersion() {
         fun checkRoute(folder: String, path: String, request: Rule, response: Rule) {
             for (row in examples(folder).rows(path)) {
@@ -18,6 +37,7 @@ class AssistantExtensionTest {
                 assertFalse(response(Json(output.properties + ("update_version" to input.require("protocol_version")))))
             }
         }
+        Correction.entries.forEach { checkRoute("corrections", it.path, it.request, it.response) }
         Inventory.entries.forEach { checkRoute("inventory", it.path, it.request, it.response) }
         Amendment.entries.forEach { checkRoute("amendments", it.path, it.request, it.response) }
         Directory.entries.forEach { checkRoute("directories", it.path, it.request, it.response) }
@@ -73,7 +93,7 @@ class AssistantExtensionTest {
             assertThrows(IllegalArgumentException::class.java) { altered.verifyTransfer(input) }
             val result = samples.rows("confirm")[i].obj("response")
             val excluded = review.transferExclusions()
-            result.verifyMovementPair(excluded)
+            result.verifyMovement(RecordAction.Transfer, excluded)
             val record = result.obj("record")
             val entities = listOf(review.obj("company"), review.obj("actor")) +
                 listOf("product", "source", "destination", "unit", "base_unit").map { terms.obj(it) } +
@@ -83,7 +103,7 @@ class AssistantExtensionTest {
                     val id = if (entity === record) record.require(if (key == "id") "incoming_id" else "id") else entity.require("id")
                     val wrong = Json(record.properties + (key to id))
                     assertThrows(IllegalArgumentException::class.java) {
-                        Json(result.properties + ("record" to wrong)).verifyMovementPair(excluded)
+                        Json(result.properties + ("record" to wrong)).verifyMovement(RecordAction.Transfer, excluded)
                     }
                 }
             }

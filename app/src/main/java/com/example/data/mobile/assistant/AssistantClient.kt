@@ -63,6 +63,10 @@ internal class AssistantClient(
             }
         }
         require(values.distinct().size == values.size)
+        if (profile == RecordProfile.Corrections) {
+            val route = Correction.valueOf(endpoint.name)
+            return send("corrections/" + route.path, route.request, route.response, body)
+        }
         if (profile == RecordProfile.Inventory) {
             val route = Inventory.valueOf(endpoint.name)
             return send("inventory/" + route.path, route.request, route.response, body)

@@ -75,6 +75,8 @@ internal fun AssistantHost(model: StaffWorkspaceViewModel, merchant: Boolean, co
                 catalogEnabled = BuildConfig.ASSISTANT_CATALOG,
                 recordPricePermission = "sales.invoice.change_price" in ready.bootstrap.staff.permissions,
                 draftsEnabled = BuildConfig.ASSISTANT_DRAFTS,
+                correctionsEnabled = BuildConfig.ASSISTANT_CORRECTIONS,
+                inventoryCostPermission = "inventory.cost.view" in ready.bootstrap.staff.permissions,
                 inventoryEnabled = BuildConfig.ASSISTANT_INVENTORY,
                 amendmentsEnabled = BuildConfig.ASSISTANT_AMENDMENTS,
                 amendmentStore = AssistantRecovery(directory, transport.validatedOrigin, session.deviceUuid.value,

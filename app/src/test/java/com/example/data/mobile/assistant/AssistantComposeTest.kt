@@ -76,6 +76,15 @@ class AssistantComposeTest {
         }
     }
 
+    @Test fun arabicCorrectionShowsLotAndStockBeforeNamedApproval() {
+        showExtension("corrections", AppLanguage.AR)
+        for (text in listOf("تشغيلة جديدة", "00091-NEW", "150.000000", "2027-06-30")) {
+            compose.onNodeWithText(text, substring = true).performScrollTo().assertIsDisplayed()
+        }
+        compose.onNode(hasText("اعتماد · زيادة المخزون بمتوسط التكلفة") and hasClickAction()).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("تكلفة الوحدة المعتمدة", substring = true).assertDoesNotExist()
+    }
+
     @Test fun transferShowsBothWarehouseBalancesAndLotBeforeApproval() {
         showExtension("inventory", AppLanguage.EN)
         for (text in listOf("WH-01", "WH-02", "90.000000", "42.000000", "00042-A", "Shelf replenishment")) {
