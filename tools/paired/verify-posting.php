@@ -125,7 +125,21 @@ foreach (['customer', 'vendor'] as $i => $side) {
 $movementIds = [$lines[0]->stock_movement_id, $lines[1]->stock_movement_id, $saleLine->stock_movement_id,
     $out->id, $in->id, $increase->id];
 // The fixture is untaxed. Only the sale also books cost of goods sold.
-$saleCost = $rows('stock_movements')->where('id', $saleLine->stock_movement_id)->sole()->value_delta_base;
+$saleMovement = $rows('stock_movements')->where('id', $saleLine->stock_movement_id)->sole();
+$saleCost = $saleMovement->value_delta_base;
+// Account records one allocation even for untracked stock. It must be the sole new allocation.
+$allocation = $rows('sales_invoice_lot_allocations')->where('sales_invoice_id', $sale->id)->sole();
+if ($allocation->sales_invoice_line_id !== $saleLine->id || $allocation->stock_movement_id !== $saleMovement->id
+    || $saleMovement->source_type !== 'sales_invoice' || $saleMovement->source_id !== $sale->id
+    || $saleLine->product_id !== $paper || $saleMovement->lot_id !== null || $allocation->inventory_lot_id !== null
+    || $allocation->lot_number !== null || $allocation->expiry_date !== null
+    || !BigDecimal::of($allocation->quantity_allocated_base)->isEqualTo('2')
+    || !BigDecimal::of($saleLine->quantity_base)->isEqualTo('2')
+    || !BigDecimal::of($allocation->unit_cost_base)->isEqualTo($saleMovement->unit_cost_base)
+    || !BigDecimal::of($allocation->total_cost_base)->isEqualTo($saleLine->cogs_total_base)
+    || !BigDecimal::of($allocation->total_cost_base)->plus($saleCost)->isZero()) {
+    throw new RuntimeException('Wrong credit sale allocation.');
+}
 $journals = [['4.08'], ['50.00', BigDecimal::of($saleCost)->negated()], [$increase->value_delta_base], ['14.10'], ['14.10']];
 $lineIds = [];
 foreach ($batchIds as $index => $batchId) {
@@ -146,6 +160,7 @@ foreach ($batchIds as $index => $batchId) {
     }
 }
 $expectedIds = [
+    'sales_invoice_lot_allocations' => [$allocation->id],
     'stock_movements' => $movementIds,
     'opening_trade_items' => $openingIds,
     'posting_batches' => $batchIds,

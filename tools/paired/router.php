@@ -100,7 +100,8 @@ if (getenv("PAIRED_ASSISTANT") === "synthetic-only" && str_starts_with($path, "/
                     'inventory' => ['stock_movements', 'inventory_balances', 'inventory_operations'],
                     'openings' => ['opening_trade_items', 'posting_batches', 'posting_lines'],
                     default => ['stock_movements', 'inventory_balances', 'inventory_operations', 'inventory_cost_states',
-                        'posting_batches', 'posting_lines', ...($extension === 'receiving' ? ['purchases', 'purchase_lines'] : [])],
+                        'posting_batches', 'posting_lines', ...($extension === 'receiving' ? ['purchases', 'purchase_lines'] : []),
+                        ...($extension === 'posting' ? ['sales_invoice_lot_allocations'] : [])],
                 };
                 $recordTables = array_diff($recordTables, $allowed);
             }

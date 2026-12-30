@@ -19,7 +19,8 @@ if (getenv('PAIRED_ASSISTANT') !== 'synthetic-only' || getenv('PAIRED_OWNED_SLOT
 }
 require __DIR__.'/boot.php';
 set_exception_handler(static function (Throwable $error): never {
-    fwrite(STDERR, 'Assistant pairing failed ('.get_class($error).").\n");
+    $location = $error->getFile() === __DIR__.'/verify-posting.php' ? ' at posting check '.$error->getLine() : '';
+    fwrite(STDERR, 'Assistant pairing failed ('.get_class($error).')'.$location.".\n");
     exit(1);
 });
 $dir = getenv('PAIRED_PRIVATE_DIR');
@@ -139,7 +140,7 @@ function checkAssistantReconciliations(Company $company): void
 function postingEvidenceSnapshot(): array
 {
     $snapshot = [];
-    foreach (['stock_movements', 'opening_trade_items', 'posting_batches', 'posting_lines', 'inventory_operations'] as $table) {
+    foreach (['stock_movements', 'opening_trade_items', 'posting_batches', 'posting_lines', 'inventory_operations', 'sales_invoice_lot_allocations'] as $table) {
         $snapshot[$table] = DB::table($table)->orderBy('id')->get()
             ->mapWithKeys(static fn ($row) => [$row->id => hash('sha256', serialize($row))])->all();
     }
