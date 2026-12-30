@@ -57,7 +57,7 @@ internal fun Json.receiptExclusions(): List<String> {
     val terms = obj("terms")
     val action = RecordAction.from(str("action"))
     val keys = if (action.opening) listOf("party")
-        else if (action.correction) listOf("product", "warehouse", "unit", "base_unit")
+        else if (action.singleWarehouse) listOf("product", "warehouse", "unit", "base_unit")
         else listOf("product", "source", "destination", "unit", "base_unit")
     val ids = listOf(obj("company").str("id"), obj("actor").str("id")) + keys.map { terms.obj(it).str("id") } +
         listOfNotNull((terms["lot"] as? Json)?.optional("id"))
@@ -69,8 +69,8 @@ internal fun Json.verifyReceiptIds(action: RecordAction, excluded: List<String>)
         require(excluded.size == 3 && entityDigest(obj("record").str("id")) !in excluded)
         return
     }
-    if (action.correction) {
-        require(excluded.size in 6..7 && entityDigest(obj("record").str("id")) !in excluded)
+    if (action.singleWarehouse) {
+        require((if (action == RecordAction.OpeningStock) excluded.size == 6 else excluded.size in 6..7) && entityDigest(obj("record").str("id")) !in excluded)
         return
     }
     require(excluded.size in 7..8)

@@ -91,10 +91,11 @@ internal class RecordSession(
         if (profile == RecordProfile.Openings && RecordAction.entries.none { it.opening && it.canOpenBalance(recordPermissions) }) return
         val stockGrant = when (profile) {
             RecordProfile.Inventory -> "inventory.stock.transfer"
-            RecordProfile.Corrections -> "inventory.stock.adjust"
+            RecordProfile.StockOpenings, RecordProfile.Corrections -> "inventory.stock.adjust"
             else -> null
         }
-        if (stockGrant != null && !recordPermissions.containsAll(listOf("ai.assistant.use", "inventory.stock.view", stockGrant))) {
+        val missingCost = profile == RecordProfile.StockOpenings && "inventory.cost.view" !in recordPermissions
+        if (missingCost || (stockGrant != null && !recordPermissions.containsAll(listOf("ai.assistant.use", "inventory.stock.view", stockGrant)))) {
             state = state.copy(actions = state.actions.filterNot { it.profile == profile })
             return
         }
@@ -104,7 +105,7 @@ internal class RecordSession(
         state = RecordState(actions = state.actions.filter { it.profile != profile } +
             offered.filter {
                 (!it.opening || it.canOpenBalance(recordPermissions)) &&
-                    (it != RecordAction.PricedIncrease || "inventory.cost.view" in recordPermissions)
+                    (!it.priced || "inventory.cost.view" in recordPermissions)
             }, manualPrice = manualPrice)
     }
 

@@ -24,6 +24,7 @@ internal fun RecordAction.recordTitle(lang: AppLanguage) = when (this) {
     RecordAction.Reopen -> lang.tr("إعادة العرض إلى مسودة", "Reopen quotation as draft")
     RecordAction.Accept -> lang.tr("تسجيل قبول العرض", "Record quotation acceptance")
     RecordAction.Reject -> lang.tr("تسجيل رفض العرض", "Record quotation rejection")
+    RecordAction.OpeningStock -> lang.tr("إدخال المخزون الافتتاحي", "Enter opening stock")
     RecordAction.Increase -> lang.tr("زيادة المخزون بمتوسط التكلفة", "Increase stock at average cost")
     RecordAction.PricedIncrease -> lang.tr("زيادة المخزون بتكلفة محددة", "Increase stock at specified cost")
     RecordAction.Decrease -> lang.tr("تخفيض المخزون", "Decrease stock")
@@ -328,14 +329,17 @@ private fun DirectoryOrQuoteEditor(lang: AppLanguage, action: RecordAction, pare
 private fun MovementEditor(lang: AppLanguage, action: RecordAction, parent: Json?, enabled: Boolean, run: RunTask, back: () -> Unit) = with(lang) {
     val entry = remember(action, parent) { Entry(parent?.obj("terms")?.obj("form")) }
     Text(action.recordTitle(lang), style = MaterialTheme.typography.titleLarge)
-    val labels = if (action.correction) buildMap {
+    if (action == RecordAction.OpeningStock) Text(tr(
+        "استخدم هذا الخيار فقط إذا لم تسجّل أي حركة لهذا الصنف في هذا المخزن من قبل. أدخل تكلفة الوحدة حتى لو كانت صفرًا.",
+        "Use only for the first movement of this product in this warehouse. Enter the unit cost, even if zero."))
+    val labels = if (action.singleWarehouse) buildMap {
         put("product", tr("رمز الصنف", "Product SKU"))
         put("warehouse", tr("رمز المخزن", "Warehouse code"))
         put("quantity", tr("الكمية", "Quantity"))
         put("unit_code", tr("رمز الوحدة", "Unit code"))
         put("lot_number", tr("رقم التشغيلة عند الحاجة", "Lot number if required"))
         if (action.increasing) put("expiry_date", tr("صلاحية تشغيلة جديدة فقط YYYY-MM-DD", "New lot expiry only YYYY-MM-DD"))
-        if (action == RecordAction.PricedIncrease) put("unit_cost_base", tr("تكلفة الوحدة بالشيكل", "Unit cost in ILS"))
+        if (action.priced) put("unit_cost_base", tr("تكلفة الوحدة بالشيكل", "Unit cost in ILS"))
         put("reason", tr("السبب", "Reason"))
     } else mapOf("product" to tr("رمز الصنف", "Product SKU"),
         "source" to tr("رمز المخزن المصدر", "Source warehouse code"),
@@ -350,20 +354,25 @@ private fun MovementEditor(lang: AppLanguage, action: RecordAction, parent: Json
             else -> entry.exact(key)
         }
     }.toMutableMap()
-    if (action.correction) {
+    if (action.singleWarehouse) {
         if (!action.increasing) fields["expiry_date"] = null
-        if (action != RecordAction.PricedIncrease) fields["unit_cost_base"] = null
+        if (!action.priced) fields["unit_cost_base"] = null
     }
     val same = fields["source"] != null && fields["source"].equals(fields["destination"], true)
     if (same) Text(tr("اختر مخزنين مختلفين.", "Choose two different warehouses."))
     val requestKey = remember { uuid() }
     val input = runCatching { recordJson(fields) }.getOrNull()
-    val rule = if (action.correction) Correction.Prepare.request else Inventory.Prepare.request
+    val rule = when {
+        action == RecordAction.OpeningStock -> StockOpening.Prepare.request
+        action.correction -> Correction.Prepare.request
+        else -> Inventory.Prepare.request
+    }
     val valid = !same && input != null && rule(recordJson(mapOf("form" to input,
         "action" to action.key, action.version to 1, "protocol_version" to 1, "request_key" to requestKey)))
     Button({ run { records.prepare(action, checkNotNull(input), parent) } }, enabled = enabled && valid,
         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-        Text(if (action.correction) tr("مراجعة التصحيح", "Review correction") else tr("مراجعة النقل", "Review transfer"))
+        Text(if (action == RecordAction.OpeningStock) tr("مراجعة المخزون الافتتاحي", "Review opening stock")
+            else if (action.correction) tr("مراجعة التصحيح", "Review correction") else tr("مراجعة النقل", "Review transfer"))
     }
     TextButton(back, enabled = enabled) { Text(tr("رجوع", "Back")) }
 }

@@ -1,9 +1,13 @@
 package com.example.data.mobile.assistant
 
+// Match Account's six-place inventory valuation before describing the journal.
+internal fun Json.openingCreatesJournal() =
+    (dec("quantity_base") * obj("form").dec("unit_cost_base")).setScale(6, java.math.RoundingMode.HALF_UP).signum() > 0
+
 internal fun Json.verifyCorrection(action: RecordAction, input: Json) {
     require(obj("form") == input && str("currency") == "ILS")
     require(!input.str("warehouse").equals("WH-TRANSIT", true))
-    require((input.optional("unit_cost_base") != null) == (action == RecordAction.PricedIncrease))
+    require((input.optional("unit_cost_base") != null) == action.priced)
     for (key in input.properties.keys) input.optional(key)?.let { require(it == it.trim()) }
     val ids = listOf("product", "warehouse", "unit").map { obj(it).str("id") }
     require(ids.distinct().size == ids.size && obj("base_unit").str("id") !in ids.take(2))
@@ -13,7 +17,8 @@ internal fun Json.verifyCorrection(action: RecordAction, input: Json) {
     if (obj("unit")["id"] == obj("base_unit")["id"]) {
         require(obj("unit") == obj("base_unit") && str("conversion_to_base") == "1.000000")
     }
-    if (action.increasing) require(dec("warehouse_after") >= quantity)
+    if (action == RecordAction.OpeningStock) require(dec("warehouse_after") == quantity)
+    else if (action.increasing) require(dec("warehouse_after") >= quantity)
     val day = instant(str("movement_date") + "T00:00:00Z")
     val lot = this["lot"] as? Json
     require(input.optional("lot_number") == lot?.str("number"))
@@ -29,6 +34,7 @@ internal fun Json.verifyCorrection(action: RecordAction, input: Json) {
     if (lot.optional("id") == null) {
         require(action.increasing && input["expiry_date"] == lot["expiry_date"] && remaining == quantity)
     } else {
+        require(action != RecordAction.OpeningStock)
         require(input.optional("expiry_date") == null && lot.str("id") !in ids && lot["id"] != obj("base_unit")["id"])
     }
 }

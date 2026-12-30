@@ -77,6 +77,10 @@ internal class AssistantClient(
             val route = Opening.valueOf(endpoint.name)
             return send("openings/" + route.path, route.request, route.response, body)
         }
+        if (profile == RecordProfile.StockOpenings) {
+            val route = StockOpening.valueOf(endpoint.name)
+            return send("stock_openings/" + route.path, route.request, route.response, body)
+        }
         if (profile == RecordProfile.Corrections) {
             val route = Correction.valueOf(endpoint.name)
             return send("corrections/" + route.path, route.request, route.response, body)

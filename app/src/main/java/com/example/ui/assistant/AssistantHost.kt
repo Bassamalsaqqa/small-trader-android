@@ -80,6 +80,7 @@ internal fun AssistantHost(model: StaffWorkspaceViewModel, merchant: Boolean, co
                     ready.bootstrap.defaultWarehouse.code),
                 postingEnabled = BuildConfig.ASSISTANT_POSTING,
                 receivingEnabled = BuildConfig.ASSISTANT_RECEIVING,
+                stockOpeningsEnabled = BuildConfig.ASSISTANT_STOCK_OPENINGS,
                 correctionsEnabled = BuildConfig.ASSISTANT_CORRECTIONS,
                 recordPermissions = ready.bootstrap.staff.permissions.toSet(),
                 inventoryEnabled = BuildConfig.ASSISTANT_INVENTORY,

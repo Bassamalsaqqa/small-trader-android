@@ -72,6 +72,33 @@ class AssistantUpdatesTest {
     @Test fun recoveredTransferRejectsCollidingIncomingIdAndPreservesProof() =
         verifyRecovery(StrictJsonParser.parseObject(contractFile("inventory/v1/examples.json")), RecordProfile.Inventory, "inventory")
 
+    @Test fun openingStockRequiresCostPermissionAndRecoversTheOriginalMovement() =
+        verifyRecovery(StrictJsonParser.parseObject(contractFile("stock_openings/v1/examples.json")), RecordProfile.StockOpenings, "stock_openings")
+
+    @Test fun openingJournalUsesSixPlaceHalfUpValuation() {
+        fun journal(quantity: String, cost: String) = recordJson(mapOf(
+            "quantity_base" to quantity, "form" to mapOf("unit_cost_base" to cost)
+        )).openingCreatesJournal()
+        assertFalse(journal("1.000000", "0.00"))
+        assertFalse(journal("0.000049", "0.01"))
+        assertTrue(journal("0.000050", "0.01"))
+        assertTrue(journal("0.000001", "0.50"))
+        assertTrue(journal("99999999999999.999999", "99999999999999.99"))
+    }
+
+    @Test fun openingStockRejectsAnExistingBalanceOrLot() {
+        val examples = StrictJsonParser.parseObject(contractFile("stock_openings/v1/examples.json"))
+        val terms = examples.rows("prepare").map { it.obj("response").obj("terms") }.first { it["lot"] is Json }
+        val input = terms.obj("form")
+        val lot = terms.obj("lot")
+        val prior = Json(lot.properties + ("id" to terms.obj("product").require("id")))
+        for ((key, value) in listOf("warehouse_after" to StrictJsonString("999999.000000"), "lot" to prior)) {
+            assertThrows(IllegalArgumentException::class.java) {
+                Json(terms.properties + (key to value)).verifyCorrection(RecordAction.OpeningStock, input)
+            }
+        }
+    }
+
     @Test fun correctionRecoveryRejectsReusedMovementIdAcrossAllFiveActions() =
         verifyRecovery(StrictJsonParser.parseObject(contractFile("corrections/v1/examples.json")), RecordProfile.Corrections, "corrections")
 
@@ -131,7 +158,7 @@ class AssistantUpdatesTest {
                             val result = example("confirm", i)
                             if (action.excludesEntities && calls.count { it == "status" } == 1) {
                                 val record = Json(result.obj("record").properties +
-                                    ((if (action.correction || action.opening) "id" else "incoming_id") to example("revise", i).obj("terms").obj(if (action.opening) "party" else "product").require("id")))
+                                    ((if (action.singleWarehouse || action.opening) "id" else "incoming_id") to example("revise", i).obj("terms").obj(if (action.opening) "party" else "product").require("id")))
                                 val altered = Json(result.properties + ("record" to record))
                                 return TransportResponse(200, mapOf("Content-Type" to "application/json", "Cache-Control" to "no-store",
                                     "X-Assistant-Started-At" to result.str("saved_at"), "X-Assistant-Time" to result.str("saved_at"),
@@ -155,9 +182,10 @@ class AssistantUpdatesTest {
                 (if (action == RecordAction.CustomerOpening) setOf("customers.view", "customers.manage")
                 else setOf("vendors.view", "vendors.manage", "purchasing.cost.view"))
             else setOf("inventory.stock.view", "ai.assistant.use",
-                if (action.correction) "inventory.stock.adjust" else "inventory.stock.transfer")
+                if (action.singleWarehouse) "inventory.stock.adjust" else "inventory.stock.transfer") +
+                (if (action == RecordAction.OpeningStock) setOf("inventory.cost.view") else emptySet())
             if (action.excludesEntities) for (missing in required) {
-                val denied = RecordSession(api, store, recordPermissions = required - missing + "inventory.cost.view") { 0L }
+                val denied = RecordSession(api, store, recordPermissions = (required + "inventory.cost.view") - missing) { 0L }
                 denied.discover(profile)
                 assertTrue(denied.state.actions.isEmpty())
                 assertThrows(IllegalStateException::class.java) {

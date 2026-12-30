@@ -7,7 +7,8 @@ import java.math.RoundingMode.HALF_UP
 internal enum class RecordProfile(val version: String) {
     Create("record_version"), Change("update_version"), Catalog("catalog_version"), Drafts("draft_version"),
     Directories("directory_version"), Quotes("quote_version"), Purchases("purchase_version"),
-    Posting("posting_version"), Receiving("receiving_version"), Openings("opening_version"), Inventory("inventory_version"), Corrections("correction_version"), Amendments("amendment_version")
+    Posting("posting_version"), Receiving("receiving_version"), Openings("opening_version"), Inventory("inventory_version"), Corrections("correction_version"),
+    StockOpenings("stock_opening_version"), Amendments("amendment_version")
 }
 
 internal enum class RecordAction(val key: String, val profile: RecordProfile = RecordProfile.Create) {
@@ -26,6 +27,7 @@ internal enum class RecordAction(val key: String, val profile: RecordProfile = R
     ReceivePurchase("purchase.receive_unpaid", RecordProfile.Receiving),
     CustomerOpening("customer.opening", RecordProfile.Openings),
     VendorOpening("vendor.opening", RecordProfile.Openings),
+    OpeningStock("stock.opening", RecordProfile.StockOpenings),
     Increase("stock.increase", RecordProfile.Corrections),
     PricedIncrease("stock.increase_priced", RecordProfile.Corrections),
     Decrease("stock.decrease", RecordProfile.Corrections),
@@ -36,8 +38,10 @@ internal enum class RecordAction(val key: String, val profile: RecordProfile = R
     val opening get() = profile == RecordProfile.Openings
     val excludesEntities get() = movement || opening
     val correction get() = profile == RecordProfile.Corrections
-    val movement get() = correction || this == Transfer
-    val increasing get() = this == Increase || this == PricedIncrease
+    val singleWarehouse get() = correction || this == OpeningStock
+    val priced get() = this == PricedIncrease || this == OpeningStock
+    val movement get() = singleWarehouse || this == Transfer
+    val increasing get() = this == Increase || priced
 
     val directory get() = profile == RecordProfile.Directories
     val quoteStatus get() = profile == RecordProfile.Quotes
@@ -75,7 +79,7 @@ internal fun Json.verifyRecord(action: RecordAction, input: Json) {
         return terms.verifyPosting(action, input)
     }
     if (action.opening) return terms.verifyOpening(action, input)
-    if (action.correction) return terms.verifyCorrection(action, input)
+    if (action.singleWarehouse) return terms.verifyCorrection(action, input)
     if (action == RecordAction.Transfer) return terms.verifyTransfer(input)
     if (action.directory) return terms.verifyDirectory(action, input)
     if (action.quoteStatus) return terms.verifyQuote(action, input)
@@ -160,7 +164,7 @@ internal fun Json.verifyRecordIdentities(previous: Json?, action: RecordAction) 
         }
         return
     }
-    if (action.correction) {
+    if (action.singleWarehouse) {
         if (previous != null) obj("terms").checkCorrectionRevision(previous.obj("terms"), action)
         return
     }

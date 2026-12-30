@@ -33,6 +33,7 @@ internal class AssistantSession(
     postingEnabled: Boolean = false,
     receivingEnabled: Boolean = false,
     private val openingsEnabled: Boolean = false,
+    private val stockOpeningsEnabled: Boolean = false,
     private val correctionsEnabled: Boolean = false,
     recordPermissions: Set<String> = emptySet(),
     recordPricePermission: Boolean = false,
@@ -119,6 +120,7 @@ internal class AssistantSession(
                 if (profile == RecordProfile.Posting || profile == RecordProfile.Receiving) continue
                 if (profile == RecordProfile.Drafts || profile == RecordProfile.Amendments) continue
                 if (profile == RecordProfile.Openings && !openingsEnabled) continue
+                if (profile == RecordProfile.StockOpenings && !(inventoryEnabled && stockOpeningsEnabled)) continue
                 if (profile == RecordProfile.Corrections && !(inventoryEnabled && correctionsEnabled)) continue
                 if (profile == RecordProfile.Inventory && !inventoryEnabled) continue
                 if (profile == RecordProfile.Change && !updatesEnabled) continue
