@@ -57,6 +57,8 @@ android {
     buildConfigField("boolean", "ASSISTANT_DIRECTORIES", (project.findProperty("smalltrader.assistantDirectories")?.toString()?.toBooleanStrictOrNull() ?: false).toString())
     buildConfigField("boolean", "ASSISTANT_QUOTES", (project.findProperty("smalltrader.assistantQuotes")?.toString()?.toBooleanStrictOrNull() ?: false).toString())
     buildConfigField("boolean", "ASSISTANT_PURCHASES", (project.findProperty("smalltrader.assistantPurchases")?.toString()?.toBooleanStrictOrNull() ?: false).toString())
+    buildConfigField("boolean", "ASSISTANT_INVENTORY", (project.findProperty("smalltrader.assistantInventory")?.toString()?.toBooleanStrictOrNull() ?: false).toString())
+    buildConfigField("boolean", "ASSISTANT_AMENDMENTS", (project.findProperty("smalltrader.assistantAmendments")?.toString()?.toBooleanStrictOrNull() ?: false).toString())
     buildConfigField("boolean", "ASSISTANT_MEDIA", (project.findProperty("smalltrader.assistantMedia")?.toString()?.toBooleanStrictOrNull() ?: false).toString())
     // No admitted document review profile in protocol v1.
     buildConfigField("boolean", "ASSISTANT_DOCUMENTS", "false")

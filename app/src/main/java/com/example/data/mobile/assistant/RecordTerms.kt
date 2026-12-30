@@ -6,7 +6,8 @@ import java.math.RoundingMode.HALF_UP
 
 internal enum class RecordProfile(val version: String) {
     Create("record_version"), Change("update_version"), Catalog("catalog_version"), Drafts("draft_version"),
-    Directories("directory_version"), Quotes("quote_version"), Purchases("purchase_version")
+    Directories("directory_version"), Quotes("quote_version"), Purchases("purchase_version"),
+    Inventory("inventory_version"), Amendments("amendment_version")
 }
 
 internal enum class RecordAction(val key: String, val profile: RecordProfile = RecordProfile.Create) {
@@ -19,16 +20,18 @@ internal enum class RecordAction(val key: String, val profile: RecordProfile = R
     CreateWarehouse("warehouse.create", RecordProfile.Directories), RenameWarehouse("warehouse.edit", RecordProfile.Directories),
     MarkSent("quotation.mark_sent", RecordProfile.Quotes), Reopen("quotation.reopen", RecordProfile.Quotes),
     Accept("quotation.accept", RecordProfile.Quotes), Reject("quotation.reject", RecordProfile.Quotes),
-    PurchaseDraft("purchase.draft", RecordProfile.Purchases);
+    PurchaseDraft("purchase.draft", RecordProfile.Purchases),
+    Transfer("stock.transfer", RecordProfile.Inventory), EditPurchase("purchase.edit", RecordProfile.Amendments);
 
     val directory get() = profile == RecordProfile.Directories
     val quoteStatus get() = profile == RecordProfile.Quotes
     val newDirectory get() = this == CreateUnit || this == CreateWarehouse
-    val purchase get() = this == PurchaseDraft
-    val bindsTarget get() = update && !purchase
+    val purchase get() = this == PurchaseDraft || this == EditPurchase
+    val bindsTarget get() = update && this != PurchaseDraft && this != Transfer
 
-    val editingDraft get() = profile == RecordProfile.Drafts
+    val editingDraft get() = profile == RecordProfile.Drafts || this == EditPurchase
     val documentType get() = when (this) {
+        EditPurchase -> PurchaseDraft
         EditSale -> Sale
         EditQuote -> Quote
         else -> this
@@ -51,6 +54,7 @@ internal fun Json.verifyRecord(action: RecordAction, input: Json) {
     val terms = obj("terms")
     val commitment = Json(properties.filterKeys { it == "action" || it == "terms" })
     require(CanonicalJsonSerializer.computeDigest(commitment).value == str("review_digest"))
+    if (action == RecordAction.Transfer) return terms.verifyTransfer(input)
     if (action.directory) return terms.verifyDirectory(action, input)
     if (action.quoteStatus) return terms.verifyQuote(action, input)
     if (action.purchase) return terms.verifyDraftValues(action, input)
@@ -122,6 +126,10 @@ private fun Json.verifyTotals(requested: List<Json>? = null, purchase: Boolean =
 
 /** Bind exact selectors across revisions, including moved and repeated lines. */
 internal fun Json.verifyRecordIdentities(previous: Json?, action: RecordAction) {
+    if (action == RecordAction.Transfer) {
+        if (previous != null) obj("terms").checkTransferRevision(previous.obj("terms"))
+        return
+    }
     if (action.directory || action.quoteStatus) {
         if (previous == null) return
         val old = previous.obj("terms")

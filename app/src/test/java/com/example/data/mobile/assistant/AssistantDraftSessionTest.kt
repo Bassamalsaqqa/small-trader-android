@@ -27,7 +27,13 @@ class AssistantDraftSessionTest {
         }
     }
 
-    @Test fun onlyReceiptCanStartEditAndRecoveryWinsAcrossNamespaces() {
+    @Test fun onlyReceiptCanStartEditAndRecoveryWinsAcrossNamespaces() = checkRecovery("records", "drafts")
+
+    @Test fun amendedSupplierDraftRecoversWithoutApprovalOrCostsOnDisk() = checkRecovery("purchases", "amendments")
+
+    private fun checkRecovery(create: String, edit: String) {
+        val samples = StrictJsonParser.parseObject(contractFile("$edit/v1/examples.json"))
+        val sources = StrictJsonParser.parseObject(contractFile("$create/v1/examples.json"))
         for ((i, row) in samples.rows("open").withIndex()) {
             val opened = row.obj("response")
             val source = opened.obj("source")
@@ -35,13 +41,13 @@ class AssistantDraftSessionTest {
             val action = RecordAction.from(opened.str("action"))
             fun sample(name: String) = samples.rows(name)[i].obj("response")
             val caps = samples.rows("capabilities").first().obj("response")
-            val base = recordExamples().rows("confirm").first {
+            val base = sources.rows("confirm").first {
                 it.obj("response").str("action") == action.documentType.key
             }.obj("response")
             val original = Json(base.properties + mapOf("operation_ref" to source.require("operation_ref"),
                 "record" to Json(source.properties - "operation_ref"), "company_id" to opened.require("company_id")))
             val initial = recordJson(original.event() + original.parent() + original.pick("action", "company_id", "review_digest") +
-                mapOf("record_version" to 1, "protocol_version" to 1, "terminal" to "saved",
+                mapOf(action.documentType.version to 1, "protocol_version" to 1, "terminal" to "saved",
                     "result_digest" to CanonicalJsonSerializer.computeDigest(original).value,
                     "dispatched" to instant(original.str("saved_at")) - 60000))
             val records = Slot(initial)
@@ -55,27 +61,27 @@ class AssistantDraftSessionTest {
                     paths += path
                     val input = StrictJsonParser.parseObject(checkNotNull(request.body))
                     val response = when (path) {
-                        "records/status" -> original
-                        "drafts/capabilities" -> if (allowed) caps else Json(caps.properties + ("actions" to StrictJsonArray(emptyList())))
-                        "drafts/open" -> {
+                        "$create/status" -> original
+                        "$edit/capabilities" -> if (allowed) caps else Json(caps.properties + ("actions" to StrictJsonArray(emptyList())))
+                        "$edit/open" -> {
                             assertEquals(row.obj("request"), input)
                             opened
                         }
-                        "drafts/prepare", "drafts/revise" -> {
+                        "$edit/prepare", "$edit/revise" -> {
                             val name = path.substringAfter('/')
                             assertEquals(samples.rows(name)[i].obj("request").obj("form"), input.obj("form"))
                             assertEquals(initial, records.read())
                             assertNull(drafts.read())
                             sample(name)
                         }
-                        "drafts/confirm" -> {
+                        "$edit/confirm" -> {
                             assertNull(records.read())
                             val proof = checkNotNull(drafts.read())
                             assertEquals(input.event(), proof.event())
-                            for (key in listOf("action_ref", "source", "form", "terms", "record_version")) assertNull(proof[key])
+                            for (key in listOf("action_ref", "source", "form", "terms", "record_version", "purchase_version", "vendor_invoice_number", "unit_cost")) assertNull(proof[key])
                             throw IOException()
                         }
-                        "drafts/status" -> {
+                        "$edit/status" -> {
                             val result = sample("confirm")
                             assertEquals(drafts.read()!!.event(), input.event())
                             Json(result.properties + input.properties.filterKeys { it in result.properties })
@@ -89,11 +95,13 @@ class AssistantDraftSessionTest {
                 }
             }
             val api = AssistantClient(transport, "https://example.invalid", company, caps.obj("actor").str("id"), { "synthetic" }, {})
-            fun worker(enabled: Boolean) = RecordSession(api, records, true, drafts, enabled) { 0L }
+            fun worker(enabled: Boolean) = if (action.purchase)
+                RecordSession(api, records, amendments = drafts, amendmentsEnabled = enabled) { 0L }
+            else RecordSession(api, records, true, drafts, enabled) { 0L }
             val machine = worker(true)
             assertTrue(machine.restore())
             machine.lookup()
-            assertEquals(listOf("records/status"), paths)
+            assertEquals(listOf("$create/status"), paths)
             val denial = assertThrows(AssistantFailure::class.java) { machine.openDraft(checkNotNull(machine.state.card)) }
             assertEquals("DRAFT_EDIT_DENIED", denial.code)
             assertFalse(machine.state.canOpenDraft)
@@ -118,8 +126,8 @@ class AssistantDraftSessionTest {
             paused.lookup()
             assertEquals(sample("confirm").obj("record"), paused.state.card!!.obj("record"))
             assertFalse(paused.state.canOpenDraft)
-            assertEquals("drafts/status", paths.last())
-            assertEquals(1, paths.count { it == "drafts/confirm" })
+            assertEquals("$edit/status", paths.last())
+            assertEquals(1, paths.count { it == "$edit/confirm" })
             paused.finish()
             assertNull(drafts.read())
             assertNull(records.read())

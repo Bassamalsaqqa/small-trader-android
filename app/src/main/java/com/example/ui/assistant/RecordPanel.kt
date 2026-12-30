@@ -16,6 +16,28 @@ private fun Json.labelOf(key: String) = obj(key).str("label")
 @Composable
 private fun RecordTerms(lang: AppLanguage, action: RecordAction, terms: Json, snapshot: Boolean = false) = with(lang) {
     val conversion = action == RecordAction.Convert
+    if (action == RecordAction.Transfer) {
+        val form = terms.obj("form")
+        Text(tr("الصنف", "Product") + " · " + isolate(form.str("product")) + " → " + terms.labelOf("product"))
+        for (key in listOf("source", "destination")) {
+            val label = if (key == "source") tr("من مخزن", "From warehouse") else tr("إلى مخزن", "To warehouse")
+            Text(label + " · " + isolate(form.str(key)) + " → " + terms.labelOf(key), style = MaterialTheme.typography.titleMedium)
+            Text(tr("الرصيد بعد النقل", "Stock after transfer") + " · " + isolate(terms.str(key + "_after")) + " " + terms.labelOf("base_unit"))
+        }
+        Text(tr("الكمية", "Quantity") + " · " + isolate(form.str("quantity")) + " " + terms.labelOf("unit") +
+            " (" + isolate(form.str("unit_code")) + ")")
+        Text(tr("التحويل للوحدة الأساسية", "Base unit conversion") + " · " +
+            isolate(form.str("quantity") + " × " + terms.str("conversion_to_base") + " = " + terms.str("quantity_base")) +
+            " " + terms.labelOf("base_unit"))
+        (terms["lot"] as? Json)?.let {
+            Text(tr("رقم التشغيلة", "Lot number") + " · " + isolate(it.str("number")))
+            Text(tr("الصلاحية", "Expires") + " · " + isolate(it.str("expiry_date")))
+        }
+        Text(tr("تاريخ الحركة", "Movement date") + " · " + isolate(terms.str("movement_date")))
+        Text(tr("السبب", "Reason") + " · " + form.str("reason"))
+        Text(tr("عند التأكيد سينتقل المخزون بين المخزنين.", "Confirming moves stock between these warehouses."))
+        return@with
+    }
     if (action.directory) {
         Text(tr("الرمز", "Code") + " · " + isolate(terms.str("code")))
         val before = terms["before"] as? Json
@@ -210,7 +232,8 @@ internal fun RecordPanel(lang: AppLanguage, state: RecordState, enabled: Boolean
             if (!action.quoteStatus) OutlinedButton({ editing = true }, enabled = enabled) { Text(tr("تعديل", "Edit")) }
             if (state.stale) Text(tr("راجع التفاصيل من جديد قبل الحفظ.", "Review the details again before saving."))
             else Button({ run { records.save(review) } }, enabled = enabled, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-                Text(if (action.quoteStatus) tr("اعتماد تغيير الحالة فقط", "Approve status change only")
+                Text(if (action == RecordAction.Transfer) tr("نقل المخزون", "Transfer stock")
+                    else if (action.quoteStatus) tr("اعتماد تغيير الحالة فقط", "Approve status change only")
                     else if (action == RecordAction.Convert) tr("اعتماد التحويل إلى مسودة", "Approve conversion to draft")
                     else if (action.editingDraft) tr("اعتماد تعديل المسودة", "Approve draft changes")
                     else if (action.draft) tr("حفظ المسودة فقط", "Save draft only") else tr("اعتماد الحفظ", "Approve and save"))
@@ -221,7 +244,9 @@ internal fun RecordPanel(lang: AppLanguage, state: RecordState, enabled: Boolean
             val result = checkNotNull(card)
             val record = result.obj("record")
             Text(when (action) {
-                RecordAction.EditSale, RecordAction.EditQuote -> tr("تم تعديل المسودة", "Draft updated")
+                RecordAction.Transfer -> if (state.lifecycle == "posted") tr("تم نقل المخزون", "Stock transferred")
+                    else tr("الإيصال متاح. لم يتم التحقق من الترحيل.", "Receipt available. Posting unverified.")
+                RecordAction.EditSale, RecordAction.EditQuote, RecordAction.EditPurchase -> tr("تم تعديل المسودة", "Draft updated")
                 RecordAction.Convert -> tr("تم تحويل العرض إلى مسودة بيع", "Quotation converted to a sale draft")
                 RecordAction.EditCustomer -> tr("تم تعديل الزبون", "Customer updated")
                 RecordAction.EditProduct -> tr("تم تعديل الصنف", "Product updated")
@@ -229,8 +254,16 @@ internal fun RecordPanel(lang: AppLanguage, state: RecordState, enabled: Boolean
                 else -> tr("تم الحفظ", "Saved")
             }, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
             Text(tr("وقت الحفظ الأصلي", "Originally saved at") + " · " + isolate(result.str("saved_at")))
-            Text(tr("مرجع السجل", "Record reference") + " · " + isolate(record.optional("number") ?: record.str("id")))
+            if (action == RecordAction.Transfer) {
+                Text(tr("مرجع الصادر", "Outgoing reference") + " · " + isolate(record.str("id")))
+                Text(tr("مرجع الوارد", "Incoming reference") + " · " + isolate(record.str("incoming_id")))
+            } else Text(tr("مرجع السجل", "Record reference") + " · " + isolate(record.optional("number") ?: record.str("id")))
             Text(tr("الحالة الحالية", "Current status") + " · " + lifecycleLabel(state.lifecycle))
+            if (action == RecordAction.Transfer && state.lifecycle == null) {
+                OutlinedButton({ run { records.lookup() } }, enabled = enabled) {
+                    Text(tr("تحقّق من النقل", "Check transfer"))
+                }
+            }
             if (state.canOpenDraft) OutlinedButton({ run { records.openDraft(result) } }, enabled = enabled,
                 modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
                 Text(tr("فتح المسودة للتعديل", "Open draft for editing"))

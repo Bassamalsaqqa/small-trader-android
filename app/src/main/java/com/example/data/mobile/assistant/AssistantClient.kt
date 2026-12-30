@@ -47,6 +47,8 @@ internal class AssistantClient(
 
     fun openDraft(action: RecordAction, source: String): Reply {
         require(action.editingDraft)
+        if (action.purchase) return send("amendments/open", Amendment.Open.request, Amendment.Open.response,
+            mapOf("action" to action.key, "source" to source, "amendment_version" to 1))
         return send("drafts/open", Draft.Open.request, Draft.Open.response,
             mapOf("action" to action.key, "source" to source, "draft_version" to 1))
     }
@@ -61,6 +63,15 @@ internal class AssistantClient(
             }
         }
         require(values.distinct().size == values.size)
+        if (profile == RecordProfile.Inventory) {
+            val route = Inventory.valueOf(endpoint.name)
+            return send("inventory/" + route.path, route.request, route.response, body)
+        }
+        if (profile == RecordProfile.Amendments) {
+            val route = Amendment.valueOf(endpoint.name)
+            require((body["form"] as? Json)?.str("source") !in values)
+            return send("amendments/" + route.path, route.request, route.response, body)
+        }
         if (profile == RecordProfile.Drafts) {
             val route = Draft.valueOf(endpoint.name)
             val source = (body["form"] as? Json)?.str("source")

@@ -69,6 +69,9 @@ class AssistantUpdatesTest {
     @Test fun purchaseRecoveryOmitsCostsAndSupplierReference() =
         verifyRecovery(StrictJsonParser.parseObject(contractFile("purchases/v1/examples.json")), RecordProfile.Purchases, "purchases")
 
+    @Test fun recoveredTransferRejectsCollidingIncomingIdAndPreservesProof() =
+        verifyRecovery(StrictJsonParser.parseObject(contractFile("inventory/v1/examples.json")), RecordProfile.Inventory, "inventory")
+
     private fun verifyRecovery(examples: Json, profile: RecordProfile, route: String) {
         fun example(path: String, i: Int) = examples.rows(path)[i].obj("response")
         for (i in examples.rows("prepare").indices) {
@@ -120,6 +123,15 @@ class AssistantUpdatesTest {
                         "status" -> {
                             assertEquals(checkNotNull(evidence).event(), input.event())
                             val result = example("confirm", i)
+                            if (action == RecordAction.Transfer && calls.count { it == "status" } == 1) {
+                                val record = Json(result.obj("record").properties +
+                                    ("incoming_id" to example("revise", i).obj("terms").obj("product").require("id")))
+                                val altered = Json(result.properties + ("record" to record))
+                                return TransportResponse(200, mapOf("Content-Type" to "application/json", "Cache-Control" to "no-store",
+                                    "X-Assistant-Started-At" to result.str("saved_at"), "X-Assistant-Time" to result.str("saved_at"),
+                                    "X-Assistant-Record-Status" to "posted"), CanonicalJsonSerializer.serialize(
+                                        Json(altered.properties + input.properties.filterKeys { it in altered.properties })))
+                            }
                             Json(result.properties + input.properties.filterKeys { it in result.properties })
                         }
                         else -> error("Unexpected route")
@@ -145,13 +157,21 @@ class AssistantUpdatesTest {
             assertThrows(IOException::class.java) { session.save(checkNotNull(session.state.card)) }
             val restored = RecordSession(api, store) { 0L }
             assertTrue(restored.restore())
+            if (action == RecordAction.Transfer) {
+                val proof = checkNotNull(evidence)
+                assertEquals(example("revise", i).transferExclusions(), proof.strings("excluded_ids"))
+                assertThrows(IllegalArgumentException::class.java) { restored.lookup() }
+                assertEquals(proof, evidence)
+                assertNull(restored.state.card)
+            }
             restored.lookup()
             assertEquals(example("confirm", i).obj("record"), restored.state.card!!.obj("record"))
             if (action.quoteStatus) assertEquals("accepted", restored.state.lifecycle)
             else assertNull(restored.state.lifecycle)
             restored.finish()
             assertNull(evidence)
-            assertEquals(listOf("capabilities", "prepare", "revise", "revise", "confirm", "status"), calls)
+            assertEquals(listOf("capabilities", "prepare", "revise", "revise", "confirm", "status") +
+                (if (action == RecordAction.Transfer) listOf("status") else emptyList()), calls)
         }
     }
 }

@@ -11,6 +11,8 @@ python3 -OB tools/validate-assistant-drafts.py
 python3 -OB tools/validate-assistant-directories.py
 python3 -OB tools/validate-assistant-quotes.py
 python3 -OB tools/validate-assistant-purchases.py
+python3 -OB tools/validate-assistant-inventory.py
+python3 -OB tools/validate-assistant-amendments.py
 python3 -B tools/assistant-schema.py --check
 python3 tools/validate-mobile-contract.py
 python3 -O tools/validate-mobile-contract.py

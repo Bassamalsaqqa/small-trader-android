@@ -24,6 +24,8 @@ internal fun RecordAction.recordTitle(lang: AppLanguage) = when (this) {
     RecordAction.Reopen -> lang.tr("إعادة العرض إلى مسودة", "Reopen quotation as draft")
     RecordAction.Accept -> lang.tr("تسجيل قبول العرض", "Record quotation acceptance")
     RecordAction.Reject -> lang.tr("تسجيل رفض العرض", "Record quotation rejection")
+    RecordAction.Transfer -> lang.tr("نقل مخزون", "Transfer stock")
+    RecordAction.EditPurchase -> lang.tr("تعديل مسودة شراء", "Edit purchase draft")
     RecordAction.PurchaseDraft -> lang.tr("مسودة شراء", "Purchase draft")
     RecordAction.Convert -> lang.tr("تحويل عرض مقبول إلى مسودة بيع", "Convert accepted quotation to sale draft")
     RecordAction.EditCustomer -> lang.tr("تعديل زبون", "Edit customer")
@@ -60,6 +62,10 @@ private class Entry(source: Json?) {
 @Composable
 internal fun RecordEditor(lang: AppLanguage, action: RecordAction, parent: Json?, enabled: Boolean,
                           manualPrice: Boolean, run: RunTask, origin: DraftOrigin? = null, back: () -> Unit) = with(lang) {
+    if (action == RecordAction.Transfer) {
+        TransferEditor(lang, parent, enabled, run, back)
+        return@with
+    }
     if (action.directory || action.quoteStatus) {
         DirectoryOrQuoteEditor(lang, action, parent, enabled, run, back)
         return@with
@@ -98,7 +104,10 @@ internal fun RecordEditor(lang: AppLanguage, action: RecordAction, parent: Json?
         }
     } else {
         if (action.purchase) {
-            entry.field("vendor", tr("اسم المورد أو رمزه", "Supplier name or code"), enabled)
+            if (action.editingDraft) {
+                Text(tr("المورد", "Supplier") + " · " + checkNotNull(terms).obj("vendor").str("label"))
+                Text(tr("لتغيير المخزن، حدّد المخزن الجديد صراحةً.", "Select a warehouse explicitly to change it."))
+            } else entry.field("vendor", tr("اسم المورد أو رمزه", "Supplier name or code"), enabled)
             entry.field("vendor_invoice_number", tr("رقم فاتورة المورد", "Supplier invoice number"), enabled)
             if (entry.exact("vendor_invoice_number") == "0") Text(tr("أدخل رقم الفاتورة كاملاً. الصفر وحده غير مقبول.",
                 "Enter the full invoice number. A single zero is invalid."))
@@ -137,7 +146,7 @@ internal fun RecordEditor(lang: AppLanguage, action: RecordAction, parent: Json?
     }
     if (action != RecordAction.Product) {
         Text(if (action.draft) tr("لغة المستند", "Document language") else tr("اللغة المفضلة", "Preferred language"))
-        if (action == RecordAction.EditSale) Text(if (arabic) "العربية" else "English")
+        if (action == RecordAction.EditSale || action == RecordAction.EditPurchase) Text(if (arabic) "العربية" else "English")
         else Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FilterChip(arabic, { arabic = true }, { Text("العربية") }, Modifier.heightIn(min = 48.dp), enabled = enabled)
             FilterChip(!arabic, { arabic = false }, { Text("English") }, Modifier.heightIn(min = 48.dp), enabled = enabled)
@@ -159,7 +168,7 @@ internal fun RecordEditor(lang: AppLanguage, action: RecordAction, parent: Json?
         }
     } else {
         if (action.purchase) {
-            fields["vendor"] = entry.value("vendor")
+            fields["vendor"] = if (action.editingDraft) entry.exact("vendor") else entry.value("vendor")
             fields["vendor_invoice_number"] = entry.exact("vendor_invoice_number")
         } else fields["customer"] = if (action.editingDraft) entry.exact("customer") else entry.value("customer")
         fields["lines"] = lines.map { it.line(manualPrice, action.purchase) }
@@ -284,5 +293,29 @@ private fun DirectoryOrQuoteEditor(lang: AppLanguage, action: RecordAction, pare
         "request_key" to key, "action" to action.key, "form" to input)))
     Button({ run { records.prepare(action, checkNotNull(input), parent) } }, enabled = enabled && valid,
         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text(tr("تحضير للمراجعة", "Prepare for review")) }
+    TextButton(back, enabled = enabled) { Text(tr("رجوع", "Back")) }
+}
+
+@Composable
+private fun TransferEditor(lang: AppLanguage, parent: Json?, enabled: Boolean, run: RunTask, back: () -> Unit) = with(lang) {
+    val entry = remember(parent) { Entry(parent?.obj("terms")?.obj("form")) }
+    Text(tr("نقل بين مخزنين", "Move between warehouses"), style = MaterialTheme.typography.titleLarge)
+    val labels = mapOf("product" to tr("رمز الصنف", "Product SKU"),
+        "source" to tr("رمز المخزن المصدر", "Source warehouse code"),
+        "destination" to tr("رمز المخزن المستلم", "Destination warehouse code"),
+        "quantity" to tr("الكمية", "Quantity"), "unit_code" to tr("رمز الوحدة", "Unit code"),
+        "lot_number" to tr("رقم التشغيلة عند الحاجة", "Lot number if required"), "reason" to tr("سبب النقل", "Reason"))
+    for ((key, label) in labels) entry.field(key, label, enabled, decimal = key == "quantity")
+    val fields = labels.keys.associateWith { key ->
+        if (key == "quantity") entry.value(key)?.let { normalizeAmount(it, true) } else entry.exact(key)
+    }
+    val same = fields["source"] != null && fields["source"].equals(fields["destination"], true)
+    if (same) Text(tr("اختر مخزنين مختلفين.", "Choose two different warehouses."))
+    val requestKey = remember { uuid() }
+    val input = runCatching { recordJson(fields) }.getOrNull()
+    val valid = !same && input != null && Inventory.Prepare.request(recordJson(mapOf("form" to input,
+        "action" to RecordAction.Transfer.key, "inventory_version" to 1, "protocol_version" to 1, "request_key" to requestKey)))
+    Button({ run { records.prepare(RecordAction.Transfer, checkNotNull(input), parent) } }, enabled = enabled && valid,
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text(tr("مراجعة النقل", "Review transfer")) }
     TextButton(back, enabled = enabled) { Text(tr("رجوع", "Back")) }
 }

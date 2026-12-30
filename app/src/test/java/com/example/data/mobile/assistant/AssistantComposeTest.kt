@@ -76,6 +76,15 @@ class AssistantComposeTest {
         }
     }
 
+    @Test fun transferShowsBothWarehouseBalancesAndLotBeforeApproval() {
+        showExtension("inventory", AppLanguage.EN)
+        for (text in listOf("WH-01", "WH-02", "90.000000", "42.000000", "00042-A", "Shelf replenishment")) {
+            compose.onNodeWithText(text, substring = true).performScrollTo().assertIsDisplayed()
+        }
+        compose.onNode(hasText("Transfer stock") and hasClickAction()).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Save draft only").assertDoesNotExist()
+    }
+
     @Test fun purchaseReviewKeepsSupplierNumberAndZeroCostItem() {
         showExtension("purchases", AppLanguage.EN)
         compose.onNodeWithText("Supplier invoice number · " + com.example.ui.assistant.isolate("000")).performScrollTo().assertIsDisplayed()

@@ -5,16 +5,41 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class AssistantDraftOriginTest {
-    private val samples = StrictJsonParser.parseObject(contractFile("drafts/v1/examples.json"))
+    @Test fun allOpensRequireOriginalIdentityAndCurrentDraft() = verify("drafts", Draft.Open.request)
+    @Test fun amendmentsRequireTheOriginalSupplierAndDate() = verify("amendments", Amendment.Open.request)
 
-    @Test fun allOpensRequireOriginalIdentityAndCurrentDraft() {
+    @Test fun omittedWarehouseCannotSilentlyUndoPreviousExplicitChange() {
+        val examples = StrictJsonParser.parseObject(contractFile("amendments/v1/examples.json"))
+        val opened = examples.rows("open").first().obj("response")
+        val source = opened.obj("source")
+        val receipt = recordJson(mapOf("company_id" to opened.str("company_id"), "state" to "saved",
+            "operation_ref" to source.str("operation_ref"), "record" to Json(source.properties - "operation_ref"),
+            "action" to "purchase.draft"))
+        val day = opened.obj("terms").str("purchase_date")
+        val now = instant(day + "T09:00:00Z")
+        val origin = DraftOrigin.verified(receipt, "draft", Reply(opened, now, now, shopDate = day), false)
+        val previous = examples.rows("prepare").first().obj("response")
+        val review = examples.rows("revise").first().obj("response")
+        val terms = review.obj("terms")
+        val after = terms.obj("after")
+        val proposed = Json(after.obj("form").properties + ("warehouse" to StrictJsonNull))
+        val reverted = Json(after.properties + mapOf("form" to proposed, "warehouse" to origin.before.obj("warehouse")))
+        val modified = Json(terms.properties + ("after" to reverted))
+        val hash = CanonicalJsonSerializer.computeDigest(mapOf("action" to origin.action, "terms" to modified))
+        val updated = Json(review.properties + mapOf("terms" to modified, "review_digest" to StrictJsonString(hash.value)))
+        origin.verifyReview(updated, proposed, null)
+        assertThrows(IllegalArgumentException::class.java) { origin.verifyReview(updated, proposed, previous) }
+    }
+
+    private fun verify(profile: String, request: Rule) {
+        val samples = StrictJsonParser.parseObject(contractFile("$profile/v1/examples.json"))
         for ((i, row) in samples.rows("open").withIndex()) {
             val input = row.obj("request")
-            assertTrue(Draft.Open.request(input))
-            assertFalse(Draft.Open.request(Json(input.properties + ("request_key" to input.require("source")))))
+            assertTrue(request(input))
+            assertFalse(request(Json(input.properties + ("request_key" to input.require("source")))))
             val opened = row.obj("response")
             val source = opened.obj("source")
-            val day = opened.obj("terms").str("issue_date")
+            val day = opened.obj("terms").str(if (profile == "amendments") "purchase_date" else "issue_date")
             val time = instant(day + "T09:00:00Z")
             val reply = Reply(opened, time, time, shopDate = day)
             val receipt = recordJson(mapOf("company_id" to opened.str("company_id"), "state" to "saved",

@@ -91,7 +91,7 @@ write(target, code)
 
 
 def extension(name):
-    folder = {"Catalog": "catalog", "Directory": "directories"}.get(name, name.lower() + "s")
+    folder = {"Inventory": "inventory", "Catalog": "catalog", "Directory": "directories"}.get(name, name.lower() + "s")
     schema_path = root / "contracts/assistant" / folder / "v1" / f"{folder}.json"
     contract = json.loads(schema_path.read_text())
     definitions = contract["$defs"]
@@ -136,3 +136,5 @@ extension("Draft")
 extension("Directory")
 extension("Purchase")
 extension("Quote")
+extension("Inventory")
+extension("Amendment")

@@ -504,7 +504,8 @@ class PairedAssistantTest {
         val form = when (action) {
             RecordAction.Convert, RecordAction.EditCustomer, RecordAction.EditVendor, RecordAction.EditProduct, RecordAction.EditSale, RecordAction.EditQuote,
             RecordAction.CreateUnit, RecordAction.RenameUnit, RecordAction.CreateWarehouse, RecordAction.RenameWarehouse,
-            RecordAction.MarkSent, RecordAction.Reopen, RecordAction.Accept, RecordAction.Reject, RecordAction.PurchaseDraft -> error("Not a creation")
+            RecordAction.MarkSent, RecordAction.Reopen, RecordAction.Accept, RecordAction.Reject, RecordAction.PurchaseDraft,
+            RecordAction.Transfer, RecordAction.EditPurchase -> error("Not a creation")
             RecordAction.Customer, RecordAction.Vendor -> {
                 val vendor = action == RecordAction.Vendor
                 mapOf("name_ar" to if (vendor) "ورّاق" else null, "name_en" to if (vendor) null else "Rose Books",

@@ -18,6 +18,8 @@ class AssistantExtensionTest {
                 assertFalse(response(Json(output.properties + ("update_version" to input.require("protocol_version")))))
             }
         }
+        Inventory.entries.forEach { checkRoute("inventory", it.path, it.request, it.response) }
+        Amendment.entries.forEach { checkRoute("amendments", it.path, it.request, it.response) }
         Directory.entries.forEach { checkRoute("directories", it.path, it.request, it.response) }
         Quote.entries.forEach { checkRoute("quotes", it.path, it.request, it.response) }
         Purchase.entries.forEach { checkRoute("purchases", it.path, it.request, it.response) }
@@ -41,6 +43,50 @@ class AssistantExtensionTest {
         val altered = Json(terms.properties + ("total" to StrictJsonString("53.01")))
         assertThrows(IllegalArgumentException::class.java) {
             altered.verifyDraftValues(RecordAction.PurchaseDraft, terms.obj("form"))
+        }
+    }
+
+    @Test fun revisionMustPreserveEachRetainedWarehouseAndUnit() {
+        val samples = examples("inventory")
+        val original = samples.rows("prepare").first().obj("response").obj("terms")
+        val revised = samples.rows("revise").first().obj("response").obj("terms")
+        revised.checkTransferRevision(original)
+        val redistributed = Json(revised.properties + mapOf(
+            "source_after" to StrictJsonString("85.000000"), "destination_after" to StrictJsonString("47.000000")))
+        redistributed.verifyTransfer(redistributed.obj("form"))
+        assertThrows(IllegalArgumentException::class.java) { redistributed.checkTransferRevision(original) }
+
+        val other = samples.rows("revise")[1].obj("response").obj("terms")
+        val fields = other.obj("form").properties + ("unit_code" to original.obj("form").require("unit_code"))
+        val remapped = Json(other.properties + ("form" to Json(fields)))
+        assertThrows(IllegalArgumentException::class.java) { remapped.checkTransferRevision(original) }
+    }
+
+    @Test fun inventoryRequiresExactConversionsAndTwoDistinctMovementIdentities() {
+        val samples = examples("inventory")
+        for ((i, example) in samples.rows("revise").withIndex()) {
+            val review = example.obj("response")
+            val terms = review.obj("terms")
+            val input = terms.obj("form")
+            terms.verifyTransfer(input)
+            val altered = Json(terms.properties + ("quantity_base" to StrictJsonString("0.000000")))
+            assertThrows(IllegalArgumentException::class.java) { altered.verifyTransfer(input) }
+            val result = samples.rows("confirm")[i].obj("response")
+            val excluded = review.transferExclusions()
+            result.verifyMovementPair(excluded)
+            val record = result.obj("record")
+            val entities = listOf(review.obj("company"), review.obj("actor")) +
+                listOf("product", "source", "destination", "unit", "base_unit").map { terms.obj(it) } +
+                listOfNotNull(terms["lot"] as? Json)
+            for (key in listOf("id", "incoming_id")) {
+                for (entity in entities + record) {
+                    val id = if (entity === record) record.require(if (key == "id") "incoming_id" else "id") else entity.require("id")
+                    val wrong = Json(record.properties + (key to id))
+                    assertThrows(IllegalArgumentException::class.java) {
+                        Json(result.properties + ("record" to wrong)).verifyMovementPair(excluded)
+                    }
+                }
+            }
         }
     }
 

@@ -29,6 +29,24 @@ class AssistantRecoveryTest {
         assertFalse(temporary.root.listFiles()!!.single().readText().contains(proof.str("operation_ref")))
     }
 
+    @Test fun supplierEditEvidenceCannotMoveToSaleDraftOrAnotherShop() {
+        val key = JvmAesGcmCryptoEngine()
+        fun slot(shop: String = "A", supplier: Boolean = true) =
+            AssistantRecovery(temporary.root, "https://example.invalid", "one", "operator", shop, key,
+                drafts = !supplier, amendments = supplier)
+        val proof = StrictJsonParser.parseObject(contractFile("amendments/v1/examples.json")).rows("status").first().obj("request")
+        slot().replace(null, proof)
+        assertEquals(proof, slot().read())
+        assertNull(slot("B").read())
+        assertNull(slot(supplier = false).read())
+        val file = temporary.root.listFiles()!!.single()
+        assertFalse(file.readText().contains(proof.str("operation_ref")))
+        slot(supplier = false).replace(null, proof)
+        file.copyTo(temporary.root.listFiles()!!.single { it != file }, overwrite = true)
+        assertThrows(SessionStorageException::class.java) { slot(supplier = false).read() }
+        assertEquals(proof, slot().read())
+    }
+
     @Test fun encryptedRestartScopeAndStorageFailures() {
         val key = JvmAesGcmCryptoEngine()
         fun store(actor: String = "operator", company: String = "A", device: String = "one") =
