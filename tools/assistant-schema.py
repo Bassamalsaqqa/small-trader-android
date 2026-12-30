@@ -21,9 +21,20 @@ def rule(s):
         checks.extend(rule(branch) for branch in s.get("allOf", []))
         return "every(" + ", ".join(checks) + ")"
     if "if" in s:
+        if "type" in s:
+            base = {k:v for k,v in s.items() if k not in ("if", "then", "else")}
+            return f'every({rule(base)}, {rule({k:v for k,v in s.items() if k not in base})})'
+        if set(s) == {"if", "then", "else"}:
+            return f'every(implies({rule(s["if"])}, {rule(s["then"])}), implies(negate({rule(s["if"])}), {rule(s["else"])}))'
         if set(s) != {"if", "then"}:
             raise ValueError("Unsupported conditional")
         return "implies(" + rule(s["if"]) + ", " + rule(s["then"]) + ")"
+    if set(s) == {"minimum"}:
+        return f'integer({s["minimum"]}..Int.MAX_VALUE)'
+    if set(s) == {"items"}:
+        return f'array({rule(s["items"])}, 0..Int.MAX_VALUE, false)'
+    if s == {"maxItems": 0}:
+        return 'array({ true }, 0..0, false)'
     if "properties" in s and "type" not in s:
         if set(s) - {"properties", "required"}:
             raise ValueError("Unsupported conditional fields")
@@ -64,10 +75,14 @@ def rule(s):
             result = "withRequiredName(" + result + ")"
         return result
     if s["type"] == "array":
+        if s == {"type": "array", "maxItems": 5}:
+            return "array({ true }, 0..5, false)"
         return f'array({rule(s["items"])}, {s.get("minItems", 0)}..{s["maxItems"]}, {literal(s.get("uniqueItems", False))})'
     if s["type"] == "integer":
         return f'integer({s["minimum"]}..{s["maximum"]})'
     if s["type"] == "string":
+        if s == {"type": "string", "minLength": 1, "maxLength": 64}:
+            return 'text(".+", 64)'
         if set(s) == {"type"}:
             return "{ it is com.example.data.mobile.contract.StrictJsonString }"
         return f'text({literal(s["pattern"])}, {s.get("maxLength", 65536)})'
@@ -131,7 +146,7 @@ internal enum class {name}(val path: String, val mutation: Boolean, val request:
                 return all(map(mutation, schema["oneOf"]))
             return "request_key" in schema["required"]
         mutate = mutation(definitions[request])
-        responses = [rule(item) for item in route["response"]["oneOf"]]
+        responses = [rule(item) for item in route["response"].get("oneOf", [route["response"]])]
         options = ", ".join(model + "." + item if "." not in item else item for item in responses)
         source += f'    {member}("{path}", {literal(mutate)}, {model}.{request}, one({options})),\n'
     write(target.with_name(model + ".kt"), source + "}\n")
@@ -154,3 +169,4 @@ extension("StockOpening")
 extension("Opening")
 extension("Posting")
 extension("Receiving")
+extension("Statement")

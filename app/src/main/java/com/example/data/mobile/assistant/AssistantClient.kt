@@ -126,6 +126,9 @@ internal class AssistantClient(
     fun work(endpoint: Workflow, payload: Body = emptyMap()): Reply =
         send("workflows/" + endpoint.path, endpoint.request, endpoint.response, payload + ("workflow_version" to 1))
 
+    fun statement(endpoint: Statement, payload: Body = emptyMap()) =
+        send("statements/" + endpoint.path, endpoint.request, endpoint.response, payload + ("statement_version" to 1))
+
     fun profile(endpoint: Profile, payload: Body = emptyMap()): Reply {
         val request = payload + ("profile_version" to 1)
         return send("profiles/" + endpoint.path, endpoint.request, endpoint.response,

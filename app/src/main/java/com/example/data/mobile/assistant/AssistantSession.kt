@@ -33,6 +33,7 @@ internal class AssistantSession(
     postingEnabled: Boolean = false,
     receivingEnabled: Boolean = false,
     private val openingsEnabled: Boolean = false,
+    private val statementsEnabled: Boolean = false,
     private val stockOpeningsEnabled: Boolean = false,
     private val correctionsEnabled: Boolean = false,
     recordPermissions: Set<String> = emptySet(),
@@ -92,6 +93,7 @@ internal class AssistantSession(
 
     private fun capabilities() {
         recordSession?.clear()
+        statements = StatementState(currency = currency)
         profiles = null
         workflows = emptyList()
         actions = emptyList()
@@ -149,11 +151,31 @@ internal class AssistantSession(
             throw e
         }
         profileReply?.let { result ->
+            if (!paused && statementsEnabled && permittedStatements.isNotEmpty()) {
+                val metrics = try {
+                    val scope = api.statement(Statement.Capabilities).card
+                    require(scope.obj("company")["id"] != scope.obj("actor")["id"])
+                    scope.strings("metrics").filter { it in permittedStatements }
+                } catch (e: AssistantFailure) {
+                    if (!e.scopedDenial && e.code !in setOf("UNAVAILABLE", "RATE_LIMITED")) throw e
+                    emptyList()
+                } catch (e: HttpTransportException) {
+                    if (e.category !in setOf(HttpTransportException.CATEGORY_NETWORK_IO, HttpTransportException.CATEGORY_TIMEOUT,
+                            HttpTransportException.CATEGORY_READ_TIMEOUT, HttpTransportException.CATEGORY_CONNECT_TIMEOUT)) throw e
+                    emptyList()
+                } catch (_: IOException) {
+                    emptyList()
+                } catch (_: IllegalArgumentException) {
+                    emptyList()
+                }
+                statements = statements.copy(metrics = metrics)
+            }
+
             if (reply == null) {
                 val grants = result.strings("actions")
                 require(grants.all { it in setOf("consent", "forget", "ask", "media/review", "media/accept") })
                 if (paused) require(grants.all { it == "consent" || it == "forget" })
-                paused = paused || ("ask" !in grants && work.isEmpty() && recordState.actions.isEmpty())
+                paused = paused || (statements.metrics.isEmpty() && "ask" !in grants && work.isEmpty() && recordState.actions.isEmpty())
             }
             profiles = result
         }
@@ -262,6 +284,26 @@ internal class AssistantSession(
         received = elapsed()
     }
 
+    private val permittedStatements = statementMetrics(recordPermissions)
+    var statements = StatementState(currency = currency)
+        private set
+
+    fun showStatement(query: StatementQuery, page: Int = 1) {
+        val current = statements
+        check(query.metric in current.metrics && !paused && pending == null && card == null && recordState.action == null)
+        val prior = current.result?.takeIf { current.query == query }
+        if (page != 1) check(prior != null && kotlin.math.abs(prior.require("page").asInt() - page) == 1)
+        statements = current.copy(query = query, result = null)
+        val request = query.request(page, prior?.obj("party")?.str("id"), uuid())
+        val reply = api.statement(Statement.Read, request)
+        reply.card.verifyStatement(recordJson(request + ("protocol_version" to 1)), reply.started, reply.observed)
+        statements = statements.copy(result = reply.card)
+    }
+
+    fun closeStatement() {
+        statements = statements.copy(query = null, result = null)
+    }
+
     private fun readProfiles(): Json? {
         val result = try {
             api.profile(Profile.Capabilities).card
@@ -337,6 +379,7 @@ internal class AssistantSession(
             check(!paused || !allowed)
         }
         recordSession?.clear()
+        statements = StatementState(currency = currency)
         profiles = null
         workflows = emptyList()
         actions = emptyList()
@@ -353,6 +396,7 @@ internal class AssistantSession(
         requireProfile(Profile.Forget)
         check(card == null)
         recordSession?.clear()
+        statements = StatementState(currency = currency)
         profiles = null
         workflows = emptyList()
         actions = emptyList()
@@ -591,6 +635,7 @@ internal class AssistantSession(
         retryReview = null
         card = null
         recordSession?.clear()
+        statements = StatementState(currency = currency)
         profiles = null
         workflows = emptyList()
         actions = emptyList()

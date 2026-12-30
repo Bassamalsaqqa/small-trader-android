@@ -80,6 +80,7 @@ internal fun AssistantHost(model: StaffWorkspaceViewModel, merchant: Boolean, co
                     ready.bootstrap.defaultWarehouse.code),
                 postingEnabled = BuildConfig.ASSISTANT_POSTING,
                 receivingEnabled = BuildConfig.ASSISTANT_RECEIVING,
+                statementsEnabled = BuildConfig.ASSISTANT_STATEMENTS,
                 stockOpeningsEnabled = BuildConfig.ASSISTANT_STOCK_OPENINGS,
                 correctionsEnabled = BuildConfig.ASSISTANT_CORRECTIONS,
                 recordPermissions = ready.bootstrap.staff.permissions.toSet(),
@@ -127,11 +128,12 @@ internal fun AssistantHost(model: StaffWorkspaceViewModel, merchant: Boolean, co
                     }
                 }
                 if (!expired && active()) {
+                    if (language == null) machine.closeStatement()
                     state = Workspace(machine.actions, machine.card, machine.pending != null, machine.stale, false, error,
                         machine.retryReview, BuildConfig.ASSISTANT_V2, machine.profiles, machine.prompt, machine.paused,
                         machine.workflows, machine.form, machine.pending?.takeIf { it.workflow }?.moneyAction(), machine.canDiscoverWork,
                         ready.bootstrap.approvedCashAccount.takeIf { it.currency == "ILS" }?.name.orEmpty(), machine.revisionLost, machine.documentStatus,
-                        machine.canWithdrawWhilePending, machine.withdrawals, machine.takeWithdrawalNotice(), machine.recordState)
+                        machine.canWithdrawWhilePending, machine.withdrawals, machine.takeWithdrawalNotice(), machine.recordState, machine.statements)
                 } else {
                     language = null
                     state = Workspace()
@@ -157,7 +159,8 @@ internal fun AssistantHost(model: StaffWorkspaceViewModel, merchant: Boolean, co
         CompositionLocalProvider(LocalAssistant provides launcher, content = content)
         fun dismiss() {
             language = null
-            state = state.copy(withdrawn = null)
+            if (!state.busy) machine.closeStatement()
+            state = state.copy(withdrawn = null, statements = state.statements.copy(query = null, result = null))
         }
         language?.let { lang ->
             Dialog(onDismissRequest = ::dismiss,
@@ -182,7 +185,8 @@ internal data class Workspace(
     val pendingWork: MoneyAction? = null, val workEnabled: Boolean = false, val cashAccount: String = "",
     val revisionLost: Boolean = false, val documentStatus: DocumentStatus? = null,
     val canWithdrawWhilePending: Boolean = false, val withdrawals: List<Json>? = null,
-    val withdrawn: String? = null, val records: RecordState = RecordState()
+    val withdrawn: String? = null, val records: RecordState = RecordState(),
+    val statements: StatementState = StatementState()
 ) {
     val canReload get() = error != null && error != "DENIED" && error != "STOPPED"
 }

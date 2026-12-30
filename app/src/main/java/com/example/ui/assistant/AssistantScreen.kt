@@ -69,7 +69,7 @@ internal fun AssistantScreen(
         Column(Modifier.widthIn(max = 760.dp).fillMaxSize()) {
             if (!compact) header()
             if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-            key(card, state.records.card) {
+            key(card, state.records.card, state.statements.result) {
                 Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     if (compact) header()
@@ -98,6 +98,7 @@ internal fun AssistantScreen(
                         }
                     }
                     when {
+                        state.statements.query != null -> StatementPanel(lang, state.statements, enabled, run)
                         state.records.action != null -> RecordPanel(lang, state.records, enabled, run)
                         state.revisionLost -> {
                             Text(tr("تعذّر تأكيد التعديل. استرجع المراجعة المحدّثة قبل المتابعة.",
@@ -146,6 +147,7 @@ internal fun AssistantScreen(
                         }
                         card == null && (state.records.actions.isNotEmpty() || state.actions.isNotEmpty() || profiles != null || state.workflows.isNotEmpty()) -> {
                             Text(tr("شو بدك تعمل؟", "What would you like to do?"), style = MaterialTheme.typography.headlineSmall)
+                            if (state.statements.metrics.isNotEmpty()) StatementPanel(lang, state.statements, enabled, run)
                             MoneyStart(lang, state, run) {
                                 hint?.let {
                                     InputChip(selected = true, onClick = { hint = null; message = "" },
