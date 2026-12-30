@@ -1,6 +1,9 @@
 package com.example.ui.screens
 
 import com.example.ui.components.DetailLine
+import com.example.ui.components.filterScrollHints
+import androidx.compose.foundation.lazy.rememberLazyListState
+import com.example.viewmodel.quantityWithUnitLabel
 import com.example.ui.components.TraderDialog
 import com.example.ui.components.TraderFilter
 import com.example.ui.components.StitchPrimaryButton
@@ -179,10 +182,11 @@ fun PhysicalGoodsReceiptDialog(
             runCatching { receivingQtyExact.intValueExact() }.isSuccess)
     val receivingQty = receivingQtyExact?.toInt() ?: 0
 
-    var editableNote by rememberSaveable(bill.id) {
-        mutableStateOf("استلام مخزني مطابق للفاتورة ${WesternFormatters.formatBillCode(bill.billNumber)}")
-    }
-    val batchNote = pending?.note ?: editableNote
+    val billCode = WesternFormatters.formatBillCode(bill.billNumber)
+    var editableNote by rememberSaveable(bill.id) { mutableStateOf<String?>(null) }
+    val batchNote = pending?.note ?: editableNote ?: lang.tr(
+        "استلام مخزني مطابق للفاتورة رقم ${billCode.removePrefix("#")}", "Goods received against bill $billCode"
+    )
     var localBusy by remember(bill.id) { mutableStateOf(false) }
     var receiptSubmission by remember(bill.id) { mutableIntStateOf(0) }
     val isSubmittingGrn = observed?.busy == true || localBusy
@@ -206,10 +210,7 @@ fun PhysicalGoodsReceiptDialog(
         },
         title = {
             Text(
-                text = lang.tr(
-                    "سند استلام بضاعة للمستودع • ${WesternFormatters.formatBillCode(bill.billNumber)}",
-                    "Goods Receipt • ${WesternFormatters.formatBillCode(bill.billNumber)}"
-                ),
+                text = lang.tr("سند استلام بضاعة للمستودع", "Goods Receipt") + " • \u2066$billCode\u2069",
                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
             )
         },
@@ -295,8 +296,10 @@ fun PhysicalGoodsReceiptDialog(
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    val lineScroll = rememberLazyListState()
                     LazyRow(
-                        modifier = Modifier.fillMaxWidth(),
+                        state = lineScroll,
+                        modifier = Modifier.fillMaxWidth().filterScrollHints(lineScroll),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         items(lines, key = { it.id }) { line ->
@@ -322,7 +325,7 @@ fun PhysicalGoodsReceiptDialog(
                     Text(selectedLine.name(lang))
                     if (pending != null) {
                         Text(lang.tr("الكمية الأصلية", "Original quantity") +
-                            " • " + receivingQtyText + " " + selectedLine.documentUnitName.orEmpty(),
+                            " • " + quantityWithUnitLabel(pending.quantity, selectedLine.documentUnitName.orEmpty()),
                             modifier = Modifier.testTag("grn_original_quantity"))
                         if (pending.note.isNotBlank()) Text(pending.note, modifier = Modifier.testTag("grn_original_note"))
                     } else if (attempt == null || attempt.loading) {
@@ -377,9 +380,8 @@ fun PhysicalGoodsReceiptDialog(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
-                                val orderedDisplay = (selectedLine?.quantityExact ?: bill.expectedQuantityExact).stripTrailingZeros().toPlainString()
                                 Text(
-                                    text = "$orderedDisplay $unitStr",
+                                    text = quantityWithUnitLabel(selectedLine?.quantityExact ?: bill.expectedQuantityExact, unitStr),
                                     style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold)
                                 )
                             }
@@ -393,9 +395,8 @@ fun PhysicalGoodsReceiptDialog(
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
-                                    val prevDisplay = previouslyReceivedExact.stripTrailingZeros().toPlainString()
                                     Text(
-                                        text = "$prevDisplay $unitStr",
+                                        text = quantityWithUnitLabel(previouslyReceivedExact, unitStr),
                                         style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold)
                                     )
                                 }
@@ -409,9 +410,8 @@ fun PhysicalGoodsReceiptDialog(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
-                                val remainingDisplay = remainingAfterThisExact.stripTrailingZeros().toPlainString()
                                 Text(
-                                    text = "$remainingDisplay $unitStr",
+                                    text = quantityWithUnitLabel(remainingAfterThisExact, unitStr),
                                     style = MaterialTheme.typography.bodySmall.copy(
                                         fontWeight = FontWeight.Bold,
                                         color = if (remainingAfterThisExact <= BigDecimal.ZERO) MaterialTheme.colorScheme.primary else TraderTheme.financial.warning
@@ -787,6 +787,7 @@ private fun BillSupplierPicker(
                 modifier = Modifier.fillMaxWidth().testTag("purchase_supplier_search_input")
             )
         }
+        val supplierScroll = rememberLazyListState()
         when {
             loading -> androidx.compose.material3.LinearProgressIndicator(Modifier.fillMaxWidth())
             failed -> TextButton(onClick = { search?.invoke(query) }, enabled = !busy,
@@ -799,7 +800,8 @@ private fun BillSupplierPicker(
                 style = MaterialTheme.typography.bodyMedium
             )
             else -> LazyRow(
-                Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp),
+                Modifier.fillMaxWidth().filterScrollHints(supplierScroll), state = supplierScroll,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 if (search == null) item {
@@ -1180,8 +1182,10 @@ fun ReceivePurchaseBillDialog(
                             }
                         }
                     } else {
+                        val productScroll = rememberLazyListState()
                         LazyRow(
-                            modifier = Modifier.fillMaxWidth().testTag("purchase_bill_product_choices"),
+                            state = productScroll,
+                            modifier = Modifier.fillMaxWidth().testTag("purchase_bill_product_choices").filterScrollHints(productScroll),
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             items(filteredTrackedProducts, key = { it.id }) { p ->
@@ -1191,7 +1195,7 @@ fun ReceivePurchaseBillDialog(
                                     onClick = {
                                         linkedProductId = p.id
                                         if (purchaseDesc.isBlank()) {
-                                            purchaseDesc = "توريد ${p.name(lang)}"
+                                            purchaseDesc = lang.tr("توريد ${p.name(lang)}", "Purchase of ${p.name(lang)}")
                                         }
                                         if (unitCostText.isBlank()) {
                                             unitCostText = p.costExact?.stripTrailingZeros()?.toPlainString().orEmpty()
@@ -1202,7 +1206,7 @@ fun ReceivePurchaseBillDialog(
                                     },
                                     label = { Text("${p.name(lang)} (${p.unit(lang)})", style = MaterialTheme.typography.labelSmall) },
                                     shape = RoundedCornerShape(8.dp),
-                                    modifier = Modifier.testTag("chip_product_${p.id}")
+                                    modifier = Modifier.widthIn(max = 236.dp).testTag("chip_product_${p.id}")
                                 )
                             }
                         }
@@ -1700,8 +1704,8 @@ fun PurchaseReturnPreviewDialog(
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     text = lang.tr(
-                        "مردودات المشتريات تخصم من ذمة المورد (${supplier.name(lang)}) وتعيد البضاعة من المخزون إلى المورد.",
-                        "Purchase returns credit supplier balance (${supplier.name(lang)}) and remove inventory."
+                        "يُخصم المرتجع من حساب المورد \u2068${supplier.name(lang)}\u2069 ومن المخزون.",
+                        "A return credits the account of \u2068${supplier.name(lang)}\u2069 and removes the goods from inventory."
                     ),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant

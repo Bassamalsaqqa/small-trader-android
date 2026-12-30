@@ -118,6 +118,8 @@ private fun PaymentDialog(
         val editable = !busy && !isRecovering
         val valid = !busy && !blocked && canSubmit && review.ready &&
             (entry.links.isEmpty() || (supportsLinks && (isRecovering || targetsError == null)))
+        // An untouched cash total follows the typed allocations, even while a bill is invalid.
+        val showProjection = valid && !isRecovering && problem == null
         val scroll = rememberScrollState()
         fun money(n: BigDecimal) = if (isRecovering) StitchBidiUtils.reviewMoney(n, currency, lang)
             else StitchBidiUtils.formatHumanMoney2dp(n, currency, lang)
@@ -139,7 +141,7 @@ private fun PaymentDialog(
             collecting -> lang.tr("قبض", "Collect")
             else -> lang.tr("دفع", "Pay")
         }
-        val submitLabel = if (review.total != null && !busy && !review.unavailable)
+        val submitLabel = if (review.total != null && !busy && review.ready)
             "$action ${money(review.total)}" else action
         fun submit() {
             if (!valid || waiting || review.total == null) return
@@ -220,7 +222,7 @@ private fun PaymentDialog(
                                     "Enter a positive amount in this currency, with at most two decimal places.") else null,
                                 "payment_amount_precision_error"
                             ) { update(entry.copy(amount = it, amountEdited = true)) }
-                            if (balance != null && review.total != null && !isRecovering) {
+                            if (showProjection && balance != null && review.total != null) {
                                 val after = balance - review.total
                                 val value = money(after.abs())
                                 val summary = when {
@@ -246,12 +248,16 @@ private fun PaymentDialog(
                                 val message = when {
                                     review.unavailable -> lang.tr("تغيّرت الفواتير أو اختلفت العملة. راجع الاختيار.", "A bill changed or uses another currency. Check your selection.")
                                     review.invalid.isNotEmpty() -> lang.tr("راجع المبلغ المخصّص لكل فاتورة.", "Check the amount applied to each bill.")
-                                    remainder == null -> lang.tr("المخصّص ${money(review.allocated)}", "Applied ${money(review.allocated)}")
-                                    remainder.signum() < 0 -> lang.tr("المخصّص يتجاوز الدفعة بـ ${money(remainder.abs())}", "Applied amount exceeds payment by ${money(remainder.abs())}")
+                                    remainder == null -> lang.tr("المحدّد ${money(review.allocated)}", "Selected ${money(review.allocated)}")
+                                    remainder.signum() < 0 -> {
+                                        val excess = StitchBidiUtils.displayTokens(money(remainder.abs()))
+                                        lang.tr("خفّض المبلغ المخصّص بمقدار $excess.", "Reduce allocations by $excess.")
+                                    }
+                                    !showProjection && !isRecovering -> null
                                     else -> lang.tr("للفواتير ${money(review.allocated)} · على الحساب ${money(remainder)}",
                                         "Applied ${money(review.allocated)} · On account ${money(remainder)}")
                                 }
-                                PaymentNotice(message, "${tag}_allocation_summary_card", invalid)
+                                if (message != null) PaymentNotice(message, "${tag}_allocation_summary_card", invalid)
                             }
                             if (!isRecovering) {
                                 PaymentPresets(
@@ -260,7 +266,7 @@ private fun PaymentDialog(
                                 )
                                 SettlementBills(
                                     party, lang, entry, review, currency, settlementTargets, isLoadingTargets, targetsHasMore,
-                                    targetsError, minorUnits, editable && supportsLinks, onRetryTargets, onLoadMoreTargets, ::update
+                                    targetsError, minorUnits, editable && supportsLinks, showProjection, onRetryTargets, onLoadMoreTargets, ::update
                                 )
                             } else {
                                 for (line in review.requested) {
@@ -404,6 +410,7 @@ private fun SettlementBills(
     error: String?,
     minorUnits: Int,
     editable: Boolean,
+    showProjection: Boolean,
     retry: (() -> Unit)?,
     more: (() -> Unit)?,
     onEntry: (PaymentEntry) -> Unit
@@ -434,7 +441,7 @@ private fun SettlementBills(
         val selected = link in entry.links
         val region = Modifier.fillMaxWidth().testTag("target_card_$link")
         val due = target.remainingAmountExact
-        val remaining = StitchBidiUtils.formatHumanMoney2dp(due, target.currency, lang)
+        val remaining = StitchBidiUtils.displayTokens(StitchBidiUtils.formatHumanMoney2dp(due, target.currency, lang))
         Column(region) {
             HorizontalDivider()
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -463,12 +470,12 @@ private fun SettlementBills(
                 val text = entry.links.getValue(link)
                 val unit = WesternFormatters.formatReceiptCurrencyTag(target.currency, lang)
                 val paid = cashValue(text, minorUnits)
-                val precisionHint = paid == null && due.cashText(minorUnits) == null
+                val precisionHint = due.cashText(minorUnits) == null && (paid == null || paid > due)
                 val correction = when {
-                    precisionHint -> lang.tr("أدخل مبلغًا بخانتين دون تجاوز المستحق.",
-                        "Enter up to two decimals without exceeding the amount due.")
-                    paid == null || paid > due || link in review.invalid ->
-                        lang.tr("أدخل مبلغًا أكبر من صفر لا يتجاوز $remaining.", "Enter more than zero and no more than $remaining.")
+                    precisionHint -> lang.tr("أدخل مبلغًا ضمن المستحق بخانتين كحد أقصى.",
+                        "Stay within the balance. Use up to two decimals.")
+                    paid == null -> lang.tr("أدخل مبلغًا موجبًا بدقة العملة.", "Enter a positive amount in this currency.")
+                    paid > due -> lang.tr("أدخل مبلغًا لا يتجاوز $remaining.", "Enter up to $remaining.")
                     else -> null
                 }
                 PaymentField(
@@ -478,8 +485,8 @@ private fun SettlementBills(
                     val links = entry.links + (link to next)
                     onEntry(if (review.unavailable) entry.copy(links = links) else entry.linked(links, minorUnits))
                 }
-                if (paid != null && correction == null && !review.unavailable) {
-                    val after = StitchBidiUtils.formatHumanMoney2dp(due - paid, target.currency, lang)
+                if (showProjection && paid != null) {
+                    val after = StitchBidiUtils.displayTokens(StitchBidiUtils.formatHumanMoney2dp(due - paid, target.currency, lang))
                     Text(lang.tr("المتبقي على المستند بعد الدفعة $after", "Document after payment $after"),
                         Modifier.padding(vertical = 6.dp).testTag("target_remainder_$suffix"),
                         style = MaterialTheme.typography.bodyMedium)

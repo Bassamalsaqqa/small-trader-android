@@ -6486,7 +6486,7 @@ class TraderViewModel(
                 "Settled Account (${StitchBidiUtils.formatHumanMoney2dp(BigDecimal.ZERO, currency, lang)})"
             )
         }
-        sb.appendLine("${lang.tr("الرصيد الحالي", "Current Balance")}: $balStr")
+        sb.appendLine(if (balExact == null) "${lang.tr("الرصيد الحالي", "Current Balance")}: $balStr" else balStr)
         if (!state.currentSession.isDemoSession) {
             sb.appendLine(
                 lang.tr(

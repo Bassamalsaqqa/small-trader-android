@@ -226,7 +226,10 @@ private fun ReceiptSummary(state: TraderUiState, doc: ReviewedReceipt, receipt: 
                     ))
                 if (doc.date.isNotBlank()) Text("\u2066${doc.date}\u2069", style = MaterialTheme.typography.bodyMedium)
             }
-            if (doc.customer.isNotBlank()) Text(lang.tr("الزبون", "Customer") + ": " + doc.customer)
+            if (doc.customer.isNotBlank()) {
+                val customer = android.text.BidiFormatter.getInstance(lang.isRtl).unicodeWrap(doc.customer)
+                Text(lang.tr("الزبون", "Customer") + ": " + customer)
+            }
             HorizontalDivider(Modifier.padding(vertical = 4.dp))
             @Composable fun line(label: String, value: BigDecimal, key: Boolean = false, total: Boolean = false) {
                 ReceiptAmount(label, WesternFormatters.formatReceiptMoneyBidi(value, a.txCurrency, lang), key, total)

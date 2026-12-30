@@ -88,8 +88,10 @@ internal fun BillDialog(
 
 @Composable
 private fun StatusNotice(lang: AppLanguage, status: String, close: () -> Unit) {
-    Surface(shape = MaterialTheme.shapes.large) {
-        Column(Modifier.verticalScroll(rememberScrollState()).padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+    Surface(Modifier.widthIn(max = 480.dp).fillMaxWidth().padding(horizontal = 16.dp), shape = MaterialTheme.shapes.large) {
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(lang.tr("فاتورة شراء", "Purchase bill"), style = MaterialTheme.typography.titleMedium)
             Text(lang.billStatus(status))
             TextButton(onClick = close) { Text(lang.tr("إغلاق", "Close")) }
         }
