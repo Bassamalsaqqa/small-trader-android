@@ -2,15 +2,15 @@
 package com.example.data.mobile.assistant
 
 private object RecordSchema {
-    val Party: Rule by lazy { fields(
+    val Party: Rule by lazy { withRequiredName(fields(
         "name_ar" to one(AssistantSchema.Label, { it === com.example.data.mobile.contract.StrictJsonNull }),
         "name_en" to one(AssistantSchema.Label, { it === com.example.data.mobile.contract.StrictJsonNull }),
         "code" to one(text("^(?=.*\\S)[^\\u0000-\\u001f\\u007f\\u202a-\\u202e\\u2066-\\u2069]+(?![\\s\\S])", 64), { it === com.example.data.mobile.contract.StrictJsonNull }),
         "phone" to one(text("^(?=.*\\S)[^\\u0000-\\u001f\\u007f\\u202a-\\u202e\\u2066-\\u2069]+(?![\\s\\S])", 64), { it === com.example.data.mobile.contract.StrictJsonNull }),
         "preferred_locale" to one(equal("en"), equal("ar")),
         "currency" to equal("ILS")
-    ) }
-    val Product: Rule by lazy { fields(
+    )) }
+    val Product: Rule by lazy { withRequiredName(fields(
         "name_ar" to one(AssistantSchema.Label, { it === com.example.data.mobile.contract.StrictJsonNull }),
         "name_en" to one(AssistantSchema.Label, { it === com.example.data.mobile.contract.StrictJsonNull }),
         "sku" to one(text("^(?=.*\\S)[^\\u0000-\\u001f\\u007f\\u202a-\\u202e\\u2066-\\u2069]+(?![\\s\\S])", 64), { it === com.example.data.mobile.contract.StrictJsonNull }),
@@ -18,8 +18,8 @@ private object RecordSchema {
         "barcode" to one(text("^(?=.*\\S)[^\\u0000-\\u001f\\u007f\\u202a-\\u202e\\u2066-\\u2069]+(?![\\s\\S])", 64), { it === com.example.data.mobile.contract.StrictJsonNull }),
         "sale_price" to one(AssistantSchema.Money, { it === com.example.data.mobile.contract.StrictJsonNull }),
         "track_expiry" to boolean
-    ) }
-    val ProductTerms: Rule by lazy { fields(
+    )) }
+    val ProductTerms: Rule by lazy { withRequiredName(fields(
         "name_ar" to one(AssistantSchema.Label, { it === com.example.data.mobile.contract.StrictJsonNull }),
         "name_en" to one(AssistantSchema.Label, { it === com.example.data.mobile.contract.StrictJsonNull }),
         "sku" to one(text("^(?=.*\\S)[^\\u0000-\\u001f\\u007f\\u202a-\\u202e\\u2066-\\u2069]+(?![\\s\\S])", 64), { it === com.example.data.mobile.contract.StrictJsonNull }),
@@ -29,7 +29,7 @@ private object RecordSchema {
         "track_expiry" to boolean,
         "unit" to AssistantSchema.NamedRecord,
         "currency" to equal("ILS")
-    ) }
+    )) }
     val InputLine: Rule by lazy { fields(
         "product" to AssistantSchema.Label,
         "unit_code" to one(text("^(?=.*\\S)[^\\u0000-\\u001f\\u007f\\u202a-\\u202e\\u2066-\\u2069]+(?![\\s\\S])", 32), { it === com.example.data.mobile.contract.StrictJsonNull }),

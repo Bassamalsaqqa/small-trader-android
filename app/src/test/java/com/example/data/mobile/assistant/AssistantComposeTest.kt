@@ -23,6 +23,84 @@ import org.robolectric.annotation.Config
 class AssistantComposeTest {
     @get:TestRule val compose = createComposeRule()
 
+    @Test fun arabicProductReviewDistinguishesMissingPriceFromZero() {
+        val review = catalogExamples().rows("prepare")[1].obj("response")
+        val state = RecordState(listOf(RecordAction.EditProduct), RecordAction.EditProduct, review)
+        compose.setContent {
+            SmallTraderTheme(darkTheme = false, isRtl = true) {
+                AssistantScreen(AppLanguage.AR, "دكان", "ندى", Workspace(records = state),
+                    { error("Viewing cannot approve") }, close = {})
+            }
+        }
+        compose.onNodeWithText("00209", substring = true).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("قبل · —").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("0.00 ILS", substring = true).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("اعتماد الحفظ").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test fun saleEditShowsBothSnapshotsAndLocksCustomerAndLanguage() {
+        val review = StrictJsonParser.parseObject(contractFile("drafts/v1/examples.json")).rows("prepare").first().obj("response")
+        val opened = StrictJsonParser.parseObject(contractFile("drafts/v1/examples.json")).rows("open").first().obj("response")
+        val source = opened.obj("source")
+        val receipt = recordJson(mapOf("company_id" to opened.str("company_id"), "state" to "saved",
+            "operation_ref" to source.str("operation_ref"), "record" to Json(source.properties - "operation_ref"), "action" to "sale.draft"))
+        val date = opened.obj("terms").str("issue_date")
+        val now = instant(date + "T09:00:00Z")
+        val origin = DraftOrigin.verified(receipt, "draft", Reply(opened, now, now, shopDate = date), true)
+        val state = RecordState(listOf(RecordAction.EditSale), RecordAction.EditSale, review, origin = origin, manualPrice = true)
+        compose.setContent {
+            SmallTraderTheme(darkTheme = false, isRtl = false) {
+                AssistantScreen(AppLanguage.EN, "Shop", "Owner", Workspace(records = state),
+                    { error("Editing cannot approve") }, close = {})
+            }
+        }
+        compose.onNodeWithText("Before editing").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("After editing").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Approve draft changes").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Edit").performScrollTo().performClick()
+        compose.onNodeWithText("Customer name or code").assertDoesNotExist()
+        compose.onNodeWithText("العربية").assertDoesNotExist()
+        compose.onNodeWithText("Warehouse (optional)").assertExists()
+        compose.onNodeWithText("Approve draft changes").assertDoesNotExist()
+    }
+
+    private fun showExtension(folder: String, language: AppLanguage) {
+        val review = StrictJsonParser.parseObject(contractFile("$folder/v1/examples.json")).rows("prepare").first().obj("response")
+        val action = RecordAction.from(review.str("action"))
+        val state = RecordState(listOf(action), action, review)
+        compose.setContent {
+            SmallTraderTheme(darkTheme = false, isRtl = language == AppLanguage.AR) {
+                AssistantScreen(language, "Shop", "Nada", Workspace(records = state),
+                    { error("No action authorized") }, close = {})
+            }
+        }
+    }
+
+    @Test fun purchaseReviewKeepsSupplierNumberAndZeroCostItem() {
+        showExtension("purchases", AppLanguage.EN)
+        compose.onNodeWithText("Supplier invoice number · " + com.example.ui.assistant.isolate("000")).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("5 × 0.00 ILS", substring = true).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("53.00 ILS", substring = true).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Save draft only").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Edit").performScrollTo().performClick()
+        compose.onAllNodesWithText("Unit cost in ILS").assertCountEquals(3)
+        compose.onNodeWithText("Save draft only").assertDoesNotExist()
+    }
+
+    @Test fun arabicQuoteStatusIsNotAnOutboundMessage() {
+        showExtension("quotes", AppLanguage.AR)
+        compose.onNodeWithText("Qt-00105", substring = true).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("لن تُرسل رسالة", substring = true).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("اعتماد تغيير الحالة فقط").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test fun unitCreationReviewShowsExactCodeAndPrecision() {
+        showExtension("directories", AppLanguage.EN)
+        compose.onNodeWithText("Code · " + com.example.ui.assistant.isolate("001")).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Decimal places · 3").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Approve and save").performScrollTo().assertIsDisplayed()
+    }
+
     @Test fun conversionShowsQuotedEconomicsAndSeparateApproval() {
         val review = updateExamples().rows("prepare").first().obj("response")
         val state = RecordState(listOf(RecordAction.Convert), RecordAction.Convert, review)

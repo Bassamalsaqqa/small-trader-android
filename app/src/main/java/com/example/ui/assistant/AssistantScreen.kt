@@ -83,6 +83,10 @@ internal fun AssistantScreen(
                             "CONFLICT" -> tr("تغيّر الطلب. تحقّق من حالته قبل المتابعة.", "Request changed. Check its status before continuing.")
                             "STOPPED" -> tr("المساعد متوقف حاليًا.", "The assistant is paused.")
                             "STALE_REVIEW" -> tr("تغيّرت التفاصيل. راجعها من جديد.", "Details changed. Review them again.")
+                            "DRAFT_EDIT_DENIED" -> tr("لا تملك صلاحية تعديل هذه المسودة. قد تتطلب أسعارها إذنًا إضافيًا.",
+                                "You can’t edit this draft. Manual prices may require extra permission.")
+                            "PRICE_PERMISSION_REQUIRED" -> tr("تحتاج لصلاحية تعديل السعر اليدوي. بقيت المسودة كما هي.",
+                                "Manual prices require price editing permission. Your draft is unchanged.")
                             "CANNOT_PREPARE" -> tr("راجع الأسماء والكميات والمبلغ.", "Check names, quantities and amount.")
                             "RATE_LIMITED" -> tr("استنى شوي وحاول مرة ثانية.", "Wait a moment and try again.")
                             else -> tr("تعذّر التحقق. تأكد من الاتصال.", "Couldn’t verify the result. Check your connection.")

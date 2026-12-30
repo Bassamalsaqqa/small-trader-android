@@ -49,9 +49,14 @@ if ($grn) {
 // Represent TLS termination only in this nonce-guarded, disposable loopback fixture.
 if (getenv("PAIRED_ASSISTANT") === "synthetic-only" && str_starts_with($path, "/api/mobile/assistant/") && $_SERVER["REMOTE_ADDR"] === "127.0.0.1") {
     $_SERVER["HTTPS"] = "on";
-    $updating = getenv('PAIRED_ASSISTANT_UPDATES') !== false && str_contains($path, '/updates/');
-    if ($updating || (getenv('PAIRED_ASSISTANT_RECORDS') !== false && str_contains($path, '/records/'))) {
-        $gate = $updating ? 'assistant_platform.updates_enabled' : 'assistant_platform.records_enabled';
+    foreach (['updates', 'records', 'catalog', 'drafts', 'directories', 'quotes', 'purchases'] as $profile) {
+        if (getenv('PAIRED_ASSISTANT_'.strtoupper($profile)) !== false && str_contains($path, '/'.$profile.'/')) {
+            $extension = $profile;
+            break;
+        }
+    }
+    if (isset($extension)) {
+        $gate = 'assistant_platform.'.$extension.'_enabled';
         $recordTables = [...$financial, 'stock_movements', 'inventory_balances', 'inventory_cost_states',
             'money_accounts', 'money_transfers', 'expenses', 'customer_payments', 'customer_payment_allocations',
             'inventory_lots', 'inventory_lot_balances', 'inventory_operations', 'sales_invoice_lot_allocations',
@@ -63,6 +68,28 @@ if (getenv("PAIRED_ASSISTANT") === "synthetic-only" && str_starts_with($path, "/
         if (!str_ends_with($path, '/confirm')) {
             $recordTables = [...$recordTables, ...$businessTables, 'product_units', 'product_barcodes',
                 'document_sequences'];
+        }
+        if (in_array($extension, ['drafts', 'catalog'], true) && str_ends_with($path, '/confirm')) {
+            $recordTables = [...$recordTables, 'document_sequences', 'product_units', 'product_barcodes', 'customers', 'vendors'];
+            if ($extension === 'drafts') {
+                $recordTables[] = 'products';
+            } else {
+                $recordTables = [...$recordTables, 'quotations', 'sales_invoices', 'quotation_lines', 'sales_invoice_lines'];
+            }
+        }
+        if (in_array($extension, ['directories', 'quotes', 'purchases'], true)) {
+            $recordTables = [...$recordTables, 'document_sequences', 'assistant_message_outbox', 'products',
+                'product_units', 'product_barcodes', 'customers', 'vendors', 'quotation_lines', 'sales_invoices', 'sales_invoice_lines'];
+            if ($extension !== 'quotes' || !str_ends_with($path, '/confirm')) {
+                $recordTables[] = 'quotations';
+            }
+            if ($extension !== 'directories' || !str_ends_with($path, '/confirm')) {
+                $recordTables = [...$recordTables, 'units', 'warehouses'];
+            }
+            if ($extension === 'purchases' && str_ends_with($path, '/confirm')) {
+                $recordTables = array_diff($recordTables, ['purchases', 'purchase_lines']);
+            }
+            $businessTables = [...$businessTables, 'units', 'warehouses', 'purchases', 'purchase_lines'];
         }
         $recordCounts = static fn () => array_map(
             static fn ($table) => Illuminate\Support\Facades\DB::table($table)->count(),
@@ -81,7 +108,7 @@ if (getenv("PAIRED_ASSISTANT") === "synthetic-only" && str_starts_with($path, "/
 }
 $app->handleRequest(Illuminate\Http\Request::capture());
 if (isset($recordBefore)) {
-    file_put_contents(getenv('PAIRED_PRIVATE_DIR').($updating ? '/update-effects' : '/record-effects'),
+    file_put_contents(getenv('PAIRED_PRIVATE_DIR').'/'.($extension === 'directories' ? 'directory' : rtrim($extension, 's')).'-effects',
         json_encode([
             'request' => $_SERVER['REQUEST_METHOD'].' '.basename($path).' '.http_response_code(),
             'enabled' => config($gate),

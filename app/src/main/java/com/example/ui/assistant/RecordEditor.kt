@@ -13,6 +13,18 @@ import com.example.model.AppLanguage
 import com.example.ui.components.TraderField
 
 internal fun RecordAction.recordTitle(lang: AppLanguage) = when (this) {
+    RecordAction.EditProduct -> lang.tr("تعديل صنف", "Edit product")
+    RecordAction.EditQuote -> lang.tr("تعديل مسودة عرض السعر", "Edit quotation draft")
+    RecordAction.EditSale -> lang.tr("تعديل مسودة البيع", "Edit sale draft")
+    RecordAction.CreateUnit -> lang.tr("وحدة جديدة", "New unit")
+    RecordAction.RenameUnit -> lang.tr("تعديل اسم وحدة", "Rename unit")
+    RecordAction.CreateWarehouse -> lang.tr("مخزن جديد", "New warehouse")
+    RecordAction.RenameWarehouse -> lang.tr("تعديل اسم مخزن", "Rename warehouse")
+    RecordAction.MarkSent -> lang.tr("تسجيل عرض أُرسل سابقًا", "Mark quotation as already sent")
+    RecordAction.Reopen -> lang.tr("إعادة العرض إلى مسودة", "Reopen quotation as draft")
+    RecordAction.Accept -> lang.tr("تسجيل قبول العرض", "Record quotation acceptance")
+    RecordAction.Reject -> lang.tr("تسجيل رفض العرض", "Record quotation rejection")
+    RecordAction.PurchaseDraft -> lang.tr("مسودة شراء", "Purchase draft")
     RecordAction.Convert -> lang.tr("تحويل عرض مقبول إلى مسودة بيع", "Convert accepted quotation to sale draft")
     RecordAction.EditCustomer -> lang.tr("تعديل زبون", "Edit customer")
     RecordAction.EditVendor -> lang.tr("تعديل مورد", "Edit supplier")
@@ -28,6 +40,7 @@ private class Entry(source: Json?) {
     init {
         source?.properties?.keys?.forEach { name -> source.optional(name)?.let { values[name] = it } }
     }
+    fun exact(key: String) = values[key]?.ifEmpty { null }
     fun value(key: String) = values[key]?.trim()?.ifEmpty { null }
     fun number(key: String) = value(key)?.let { normalizeAmount(it, false) ?: "" }
 
@@ -38,19 +51,25 @@ private class Entry(source: Json?) {
             keyboardOptions = KeyboardOptions(keyboardType = if (decimal) KeyboardType.Decimal else KeyboardType.Text))
     }
 
-    fun line(manualPrice: Boolean) = mapOf("product" to value("product"), "unit_code" to value("unit_code"),
-        "quantity" to value("quantity")?.let { normalizeAmount(it, true) }, "unit_price" to if (manualPrice) number("unit_price") else null,
+    fun line(manualPrice: Boolean, purchase: Boolean) = mapOf("product" to value("product"), "unit_code" to value("unit_code"),
+        "quantity" to value("quantity")?.let { normalizeAmount(it, true) }, (if (purchase) "unit_cost" else "unit_price") to
+            if (purchase) number("unit_cost") else if (manualPrice) number("unit_price") else null,
         "tax_code" to value("tax_code"))
 }
 
 @Composable
 internal fun RecordEditor(lang: AppLanguage, action: RecordAction, parent: Json?, enabled: Boolean,
-                          manualPrice: Boolean, run: RunTask, back: () -> Unit) = with(lang) {
-    if (action.update) {
+                          manualPrice: Boolean, run: RunTask, origin: DraftOrigin? = null, back: () -> Unit) = with(lang) {
+    if (action.directory || action.quoteStatus) {
+        DirectoryOrQuoteEditor(lang, action, parent, enabled, run, back)
+        return@with
+    }
+    if (action.update && !action.editingDraft && !action.purchase) {
         UpdateEditor(lang, action, parent, enabled, run, back)
         return@with
     }
-    val terms = parent?.obj("terms")
+    val terms = if (action.editingDraft) parent?.obj("terms")?.obj("after") ?: checkNotNull(origin).before
+        else parent?.obj("terms")
     val form = if (action.draft) terms?.obj("form") else terms
     val entry = remember(action, parent) { Entry(form) }
     val lines = remember(action, parent) {
@@ -78,12 +97,23 @@ internal fun RecordEditor(lang: AppLanguage, action: RecordAction, parent: Json?
             entry.field("phone", tr("الهاتف (اختياري)", "Phone (optional)"), enabled)
         }
     } else {
-        entry.field("customer", tr("اسم الزبون أو رمزه", "Customer name or code"), enabled)
-        if (action == RecordAction.Sale) {
+        if (action.purchase) {
+            entry.field("vendor", tr("اسم المورد أو رمزه", "Supplier name or code"), enabled)
+            entry.field("vendor_invoice_number", tr("رقم فاتورة المورد", "Supplier invoice number"), enabled)
+            if (entry.exact("vendor_invoice_number") == "0") Text(tr("أدخل رقم الفاتورة كاملاً. الصفر وحده غير مقبول.",
+                "Enter the full invoice number. A single zero is invalid."))
+        } else if (action.editingDraft) {
+            val source = checkNotNull(origin).source
+            Text(tr("المرجع", "Reference") + " · " + isolate(source.optional("number") ?: source.str("id")))
+            Text(tr("الزبون", "Customer") + " · " + checkNotNull(terms).obj("customer").str("label"))
+        } else entry.field("customer", tr("اسم الزبون أو رمزه", "Customer name or code"), enabled)
+        if (action.purchase || action.documentType == RecordAction.Sale) {
             entry.field("warehouse", tr("المخزن (اختياري)", "Warehouse (optional)"), enabled)
             entry.field("due_date", tr("الاستحقاق (اختياري) YYYY-MM-DD", "Due date (optional) YYYY-MM-DD"), enabled)
         } else entry.field("expiry_date", tr("انتهاء العرض (اختياري) YYYY-MM-DD", "Expiry (optional) YYYY-MM-DD"), enabled)
-        if (manualPrice) Text(tr("اترك الوحدة والسعر فارغين لاستخدام وحدة البيع وسعر الدليل. بدون رمز ضريبة لا تُضاف ضريبة.",
+        if (action.purchase) Text(tr("اترك الوحدة فارغة لوحدة الشراء. أدخل تكلفة كل وحدة. بدون رمز ضريبة لا تُضاف ضريبة.",
+            "Leave unit blank for the purchase unit. Enter each unit cost. A blank tax code means no tax."))
+        else if (manualPrice) Text(tr("اترك الوحدة والسعر فارغين لاستخدام وحدة البيع وسعر الدليل. بدون رمز ضريبة لا تُضاف ضريبة.",
             "Leave unit and price blank for the sale unit and catalogue price. A blank tax code means no tax."))
         else Text(tr("يُستخدم سعر الدليل. اترك الوحدة فارغة لوحدة البيع ورمز الضريبة فارغًا لعدم إضافة ضريبة.",
             "Catalogue prices apply. Leave unit blank for the sale unit and tax code blank for no tax."))
@@ -93,7 +123,8 @@ internal fun RecordEditor(lang: AppLanguage, action: RecordAction, parent: Json?
                 line.field("product", tr("اسم الصنف أو رمزه", "Product name or code"), enabled)
                 line.field("quantity", tr("الكمية", "Quantity"), enabled, true)
                 line.field("unit_code", tr("رمز الوحدة (اختياري)", "Unit code (optional)"), enabled)
-                if (manualPrice) line.field("unit_price", tr("سعر الوحدة بالشيكل (اختياري)", "Unit price in ILS (optional)"), enabled, true)
+                if (action.purchase) line.field("unit_cost", tr("تكلفة الوحدة بالشيكل", "Unit cost in ILS"), enabled, true)
+                else if (manualPrice) line.field("unit_price", tr("سعر الوحدة بالشيكل (اختياري)", "Unit price in ILS (optional)"), enabled, true)
                 line.field("tax_code", tr("رمز الضريبة (اختياري)", "Tax code (optional)"), enabled)
                 if (lines.size > 1) TextButton({ lines.remove(line) }, enabled = enabled) {
                     Text(tr("إزالة البند ", "Remove line ") + (index + 1))
@@ -106,7 +137,8 @@ internal fun RecordEditor(lang: AppLanguage, action: RecordAction, parent: Json?
     }
     if (action != RecordAction.Product) {
         Text(if (action.draft) tr("لغة المستند", "Document language") else tr("اللغة المفضلة", "Preferred language"))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (action == RecordAction.EditSale) Text(if (arabic) "العربية" else "English")
+        else Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FilterChip(arabic, { arabic = true }, { Text("العربية") }, Modifier.heightIn(min = 48.dp), enabled = enabled)
             FilterChip(!arabic, { arabic = false }, { Text("English") }, Modifier.heightIn(min = 48.dp), enabled = enabled)
         }
@@ -126,17 +158,23 @@ internal fun RecordEditor(lang: AppLanguage, action: RecordAction, parent: Json?
             fields["phone"] = entry.value("phone")
         }
     } else {
-        fields["customer"] = entry.value("customer")
-        fields["lines"] = lines.map { it.line(manualPrice) }
-        if (action == RecordAction.Sale) {
+        if (action.purchase) {
+            fields["vendor"] = entry.value("vendor")
+            fields["vendor_invoice_number"] = entry.exact("vendor_invoice_number")
+        } else fields["customer"] = if (action.editingDraft) entry.exact("customer") else entry.value("customer")
+        fields["lines"] = lines.map { it.line(manualPrice, action.purchase) }
+        if (action.purchase || action.documentType == RecordAction.Sale) {
             fields["warehouse"] = entry.value("warehouse")
             fields["due_date"] = entry.value("due_date")
         } else fields["expiry_date"] = entry.value("expiry_date")
     }
     val input = runCatching { recordJson(fields) }.getOrNull()
-    val valid = input != null && (action != RecordAction.Product || fields["sku"] != null) && (action.draft || fields["name_ar"] != null || fields["name_en"] != null) &&
-        Record.Prepare.request(recordJson(mapOf("record_version" to 1, "protocol_version" to 1,
-            "request_key" to remember { uuid() }, "action" to action.key, "form" to input)))
+    val requestKey = remember { uuid() }
+    val unchanged = origin != null && input == origin.before.obj("form")
+    if (unchanged) Text(tr("غيّر تفصيلاً واحداً على الأقل للمراجعة.", "Change at least one detail to review the edit."))
+    val valid = input != null && !unchanged && (action != RecordAction.Product || fields["sku"] != null) && (action.draft || fields["name_ar"] != null || fields["name_en"] != null) &&
+        (if (action.purchase) Purchase.Prepare.request else Record.Prepare.request)(recordJson(mapOf(action.documentType.version to 1, "protocol_version" to 1,
+            "request_key" to requestKey, "action" to action.documentType.key, "form" to input)))
     Button({ run { records.prepare(action, checkNotNull(input), parent) } }, enabled = enabled && valid,
         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text(tr("تحضير للمراجعة", "Prepare for review")) }
     TextButton(back, enabled = enabled) { Text(tr("رجوع", "Back")) }
@@ -147,15 +185,21 @@ private fun UpdateEditor(lang: AppLanguage, action: RecordAction, parent: Json?,
                          run: RunTask, back: () -> Unit) = with(lang) {
     val conversion = action == RecordAction.Convert
     val form = parent?.obj("terms")?.obj("form")
-    val selector = if (conversion) "quotation_number" else "party"
+    val product = action == RecordAction.EditProduct
+    val selector = when {
+        conversion -> "quotation_number"
+        product -> "sku"
+        else -> "party"
+    }
     val target = remember(parent, action) { Entry(null) }
     val entry = remember(parent, action) { Entry(if (conversion) form else form?.obj("changes")) }
     Text(action.recordTitle(lang), style = MaterialTheme.typography.titleLarge)
     if (form == null) target.field(selector, if (conversion) tr("رقم عرض السعر", "Quotation number")
+        else if (product) tr("رمز الصنف بالضبط", "Exact SKU")
         else tr("الاسم أو الرمز بالضبط", "Exact name or code"), enabled)
-    else if (conversion) Text(isolate(form.str(selector)))
+    else if (conversion || product) Text(isolate(form.str(selector)))
     else Text(form.str(selector) + " → " + checkNotNull(parent).obj("terms").obj("party").str("label"))
-    val selected = form?.str(selector) ?: target.value(selector)
+    val selected = form?.str(selector) ?: if (product) target.exact(selector) else target.value(selector)
     val proposal = if (conversion) {
         entry.field("warehouse", tr("المخزن (اختياري)", "Warehouse (optional)"), enabled)
         Text(tr("اتركه فارغاً للمخزن الافتراضي. ستبقى أسعار العرض.", "Leave blank for the default warehouse. Quoted prices stay unchanged."))
@@ -164,26 +208,80 @@ private fun UpdateEditor(lang: AppLanguage, action: RecordAction, parent: Json?,
         Text(tr("أدخل التغييرات فقط. تبقى القيم الأخرى كما هي.", "Enter only changes. Blank fields keep their original values."))
         entry.field("name_ar", tr("الاسم بالعربية", "Arabic name"), enabled)
         entry.field("name_en", tr("الاسم بالإنجليزية", "English name"), enabled)
-        entry.field("phone", tr("الهاتف", "Phone"), enabled)
         var locale by remember(parent, action) { mutableStateOf(entry.value("preferred_locale")) }
-        Text(tr("اللغة المفضلة", "Preferred language"))
-        for ((value, label) in listOf(null to tr("دون تغيير", "Keep current"), "ar" to "العربية", "en" to "English")) {
-            FilterChip(selected = locale == value, onClick = { locale = value }, enabled = enabled,
-                label = { Text(label) }, modifier = Modifier.heightIn(min = 48.dp))
+        if (product) entry.field("sale_price", tr("سعر البيع بالشيكل", "Sale price in ILS"), enabled, true)
+        else {
+            entry.field("phone", tr("الهاتف", "Phone"), enabled)
+            Text(tr("اللغة المفضلة", "Preferred language"))
+            for ((value, label) in listOf(null to tr("دون تغيير", "Keep current"), "ar" to "العربية", "en" to "English")) {
+                FilterChip(selected = locale == value, onClick = { locale = value }, enabled = enabled,
+                    label = { Text(label) }, modifier = Modifier.heightIn(min = 48.dp))
+            }
         }
         val changes = buildMap {
             for (key in listOf("name_ar", "name_en", "phone")) entry.value(key)?.let { put(key, it) }
-            locale?.let { put("preferred_locale", it) }
+            if (product) entry.number("sale_price")?.let { put("sale_price", it) }
+            else locale?.let { put("preferred_locale", it) }
         }
         mapOf(selector to selected, "changes" to changes)
     }
     val input = runCatching { recordJson(proposal) }.getOrNull()
     val key = remember { uuid() }
-    val valid = input != null && Update.Prepare.request(recordJson(mapOf("protocol_version" to 1,
-        "update_version" to 1, "request_key" to key, "action" to action.key, "form" to input)))
+    val validate = if (product) Catalog.Prepare.request else Update.Prepare.request
+    val valid = input != null && validate(recordJson(mapOf("protocol_version" to 1,
+        action.version to 1, "request_key" to key, "action" to action.key, "form" to input)))
     if (!valid && selected != null) Text(if (conversion)
         tr("راجع رقم العرض والمخزن.", "Check the quotation number and warehouse.")
+        else if (product && selected != selected.trim()) tr("احذف المسافات من طرفي رمز الصنف.", "Remove spaces around the SKU.")
         else tr("أدخل تغييرًا واحدًا على الأقل وراجع الحقول.", "Enter at least one change and check the fields."))
+    Button({ run { records.prepare(action, checkNotNull(input), parent) } }, enabled = enabled && valid,
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text(tr("تحضير للمراجعة", "Prepare for review")) }
+    TextButton(back, enabled = enabled) { Text(tr("رجوع", "Back")) }
+}
+
+@Composable
+private fun DirectoryOrQuoteEditor(lang: AppLanguage, action: RecordAction, parent: Json?, enabled: Boolean,
+                                   run: RunTask, back: () -> Unit) = with(lang) {
+    Text(action.recordTitle(lang), style = MaterialTheme.typography.titleLarge)
+    val form = parent?.obj("terms")?.obj("form")
+    val codeKey = if (action.quoteStatus) "quotation_number" else "code"
+    val code = remember(action, parent) { Entry(form) }
+    code.field(codeKey, if (action.quoteStatus) tr("رقم عرض السعر", "Quotation number") else tr("الرمز", "Code"),
+        enabled && parent == null)
+    val proposal = mutableMapOf<String, Any?>(codeKey to code.exact(codeKey))
+    if (action.quoteStatus) {
+        Text(tr("تسجيل الحالة فقط. لن تُرسل أي رسالة.", "Records the status only. No message will be sent."))
+    } else {
+        val names = remember(action, parent) { Entry(if (action.newDirectory) form else form?.obj("changes")) }
+        if (!action.newDirectory) Text(tr("اكتب الاسم الجديد فقط. اترك الحقل فارغًا لإبقاء الاسم السابق.",
+            "Enter only names to change. Leave a field blank to keep the current name."))
+        names.field("name_ar", if (action.newDirectory) tr("الاسم بالعربية (مطلوب)", "Arabic name (required)")
+            else tr("الاسم بالعربية", "Arabic name"), enabled)
+        names.field("name_en", tr("الاسم بالإنجليزية", "English name"), enabled)
+        val values = listOf("name_ar", "name_en").associateWith { names.exact(it) }
+        if (action.newDirectory) proposal.putAll(values)
+        else proposal["changes"] = values.filterValues { it != null }
+        if (action == RecordAction.CreateUnit) {
+            var fractional by remember(parent) { mutableStateOf(form?.get("allows_fraction")?.asBoolean() ?: false) }
+            var places by remember(parent) { mutableIntStateOf(form?.get("decimal_places")?.asInt() ?: 2) }
+            FilterChip(fractional, { fractional = !fractional }, { Text(tr("تسمح بالكسور", "Allow fractions")) },
+                Modifier.heightIn(min = 48.dp), enabled = enabled)
+            if (fractional) {
+                Text(tr("المنازل العشرية", "Decimal places"))
+                for (range in listOf(0..3, 4..6)) Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    for (count in range) FilterChip(places == count, { places = count }, { Text(count.toString()) },
+                        Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp), enabled = enabled)
+                }
+            }
+            proposal["allows_fraction"] = fractional
+            proposal["decimal_places"] = if (fractional) places else 0
+        }
+    }
+    val input = runCatching { recordJson(proposal) }.getOrNull()
+    val request = if (action.directory) Directory.Prepare.request else Quote.Prepare.request
+    val key = remember { uuid() }
+    val valid = input != null && request(recordJson(mapOf("protocol_version" to 1, action.version to 1,
+        "request_key" to key, "action" to action.key, "form" to input)))
     Button({ run { records.prepare(action, checkNotNull(input), parent) } }, enabled = enabled && valid,
         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text(tr("تحضير للمراجعة", "Prepare for review")) }
     TextButton(back, enabled = enabled) { Text(tr("رجوع", "Back")) }

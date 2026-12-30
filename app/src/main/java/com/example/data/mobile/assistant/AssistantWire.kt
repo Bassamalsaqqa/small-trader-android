@@ -11,10 +11,18 @@ internal typealias Rule = (StrictJsonElement) -> Boolean
 
 internal fun equal(expected: Any): Rule = { value ->
     when (value) {
+        is StrictJsonBoolean -> value.value == expected
         is StrictJsonString -> value.value == expected
         is StrictJsonNumber -> value.asInt() == expected
         else -> false
     }
+}
+
+internal fun every(vararg rules: Rule): Rule = { value -> rules.all { it(value) } }
+internal fun negate(rule: Rule): Rule = { !rule(it) }
+internal fun implies(condition: Rule, rule: Rule): Rule = { !condition(it) || rule(it) }
+internal fun property(key: String, rule: Rule, required: Boolean): Rule = { value ->
+    value is Json && (value[key]?.let(rule) ?: !required)
 }
 
 internal fun one(vararg rules: Rule): Rule = { value -> rules.count { it(value) } == 1 }
@@ -34,6 +42,10 @@ internal fun fields(vararg definitions: Pair<String, Rule>, optional: Set<String
     val required = rules.keys - optional
     return { obj -> obj is Json && obj.properties.size >= minimum && obj.properties.keys.containsAll(required) &&
         obj.properties.all { (name, value) -> rules[name]?.invoke(value) == true } }
+}
+
+internal fun withRequiredName(rule: Rule): Rule = {
+    it is Json && rule(it) && (it.optional("name_ar") != null || it.optional("name_en") != null)
 }
 
 internal fun Json.str(key: String) = require(key).asString()

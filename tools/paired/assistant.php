@@ -40,6 +40,14 @@ if ($argv[1] === 'seed') {
             if (getenv('PAIRED_ASSISTANT_WORKFLOWS') !== false) {
                 AssistantPlatformFixture::cashWorkflows($this->company, $this->owner);
             }
+            if (getenv('PAIRED_ASSISTANT_PURCHASES') !== false) {
+                // A sale ream and a purchase box must resolve to different mappings.
+                $product = $this->products[0];
+                \App\Models\ProductUnit::where('company_id', $this->company->id)
+                    ->where('product_id', $product->id)->update(['is_default_purchase' => false]);
+                \App\Models\ProductUnit::create(['company_id' => $this->company->id, 'product_id' => $product->id,
+                    'unit_id' => $this->products[2]->base_unit_id, 'is_default_purchase' => true, 'conversion_to_base' => '10']);
+            }
             $walkIn = app(CustomerCatalogService::class)->save($this->company, $this->owner, [
                 'name_ar' => 'نقدي', 'name_en' => 'Walk in', 'default_currency_code' => 'ILS',
                 'preferred_locale' => 'en', 'status' => 'active',
@@ -78,6 +86,16 @@ if ($argv[1] === 'seed') {
     if (getenv('PAIRED_ASSISTANT_UPDATES') !== false) {
         $profiles['updates'] = getenv('PAIRED_ASSISTANT_UPDATES');
     }
+    if (getenv('PAIRED_ASSISTANT_DRAFTS') !== false) {
+        $profiles['drafts'] = getenv('PAIRED_ASSISTANT_DRAFTS');
+        $profiles['catalog'] = getenv('PAIRED_ASSISTANT_CATALOG');
+    }
+    foreach (['directories', 'quotes', 'purchases'] as $profile) {
+        $hash = getenv('PAIRED_ASSISTANT_'.strtoupper($profile));
+        if ($hash !== false) {
+            $profiles[$profile] = $hash;
+        }
+    }
     $ordinary = json_decode(file_get_contents($dir.'/handoff.json'), true, flags: JSON_THROW_ON_ERROR);
     $data = $fixture->seed() + $profiles + ['foreign' => $ordinary['foreign_company'], 'expires' => time()+900,
         'android' => getenv('PAIRED_ANDROID_SHA'), 'backend' => getenv('PAIRED_BACKEND_SHA'),
@@ -85,7 +103,7 @@ if ($argv[1] === 'seed') {
     file_put_contents($path, json_encode($data, JSON_THROW_ON_ERROR));
     exit;
 }
-if (!in_array($argv[1], ['verify', 'updates'], true)) {
+if (!in_array($argv[1], ['verify', 'updates', 'edits', 'extensions'], true)) {
     throw new RuntimeException('Unknown fixture command.');
 }
 $data = json_decode(file_get_contents($path), true, flags: JSON_THROW_ON_ERROR);
@@ -113,6 +131,23 @@ function checkAssistantReconciliations(Company $company): void
     }
 }
 
+if ($argv[1] === 'extensions') {
+    foreach (['directories', 'quotes', 'purchases'] as $profile) {
+        if (!isset($data[$profile]) || getenv('PAIRED_ASSISTANT_'.strtoupper($profile)) !== $data[$profile]) {
+            throw new RuntimeException('Missing extended guard.');
+        }
+    }
+    require __DIR__.'/verify-extensions.php';
+    exit;
+}
+if ($argv[1] === 'edits') {
+    if (!isset($data['drafts'], $data['catalog']) || getenv('PAIRED_ASSISTANT_DRAFTS') !== $data['drafts']
+        || getenv('PAIRED_ASSISTANT_CATALOG') !== $data['catalog']) {
+        throw new RuntimeException('Missing edit guard.');
+    }
+    require __DIR__.'/verify-edits.php';
+    exit;
+}
 if ($argv[1] === 'updates') {
     if (!isset($data['updates']) || getenv('PAIRED_ASSISTANT_UPDATES') !== $data['updates']) {
         throw new RuntimeException('Missing updates guard.');

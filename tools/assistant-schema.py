@@ -13,6 +13,24 @@ def literal(value):
 
 
 def rule(s):
+    if "allOf" in s or "not" in s:
+        base = {key: value for key, value in s.items() if key not in ("allOf", "not")}
+        checks = [rule(base)] if base else []
+        if "not" in s:
+            checks.append("negate(" + rule(s["not"]) + ")")
+        checks.extend(rule(branch) for branch in s.get("allOf", []))
+        return "every(" + ", ".join(checks) + ")"
+    if "if" in s:
+        if set(s) != {"if", "then"}:
+            raise ValueError("Unsupported conditional")
+        return "implies(" + rule(s["if"]) + ", " + rule(s["then"]) + ")"
+    if "properties" in s and "type" not in s:
+        if set(s) - {"properties", "required"}:
+            raise ValueError("Unsupported conditional fields")
+        return "every(" + ", ".join(
+            f'property({literal(k)}, {rule(v)}, {literal(k in s.get("required", []))})'
+            for k, v in s["properties"].items()
+        ) + ")"
     if "$ref" in s:
         prefix = "AssistantSchema." if s["$ref"].startswith("../../v1/openapi.json#") else ""
         return prefix + s["$ref"].split("/")[-1]
@@ -30,7 +48,14 @@ def rule(s):
             fields.append("        optional = setOf(" + ", ".join(map(literal, optional)) + ")")
         if "minProperties" in s:
             fields.append(f'        minimum = {s["minProperties"]}')
-        return "fields(\n" + ",\n".join(fields) + "\n    )"
+        result = "fields(\n" + ",\n".join(fields) + "\n    )"
+        if "anyOf" in s:
+            # The closed snapshot already validates both nullable fields.
+            names = ("name_ar", "name_en")
+            if s["anyOf"] != [{"properties": {key: {"$ref": "../../v1/openapi.json#/components/schemas/Label"}}} for key in names]:
+                raise ValueError("Unrecognized anyOf")
+            result = "withRequiredName(" + result + ")"
+        return result
     if s["type"] == "array":
         return f'array({rule(s["items"])}, {s.get("minItems", 0)}..{s["maxItems"]}, {literal(s.get("uniqueItems", False))})'
     if s["type"] == "integer":
@@ -66,7 +91,7 @@ write(target, code)
 
 
 def extension(name):
-    folder = name.lower() + "s"
+    folder = {"Catalog": "catalog", "Directory": "directories"}.get(name, name.lower() + "s")
     schema_path = root / "contracts/assistant" / folder / "v1" / f"{folder}.json"
     contract = json.loads(schema_path.read_text())
     definitions = contract["$defs"]
@@ -88,7 +113,13 @@ internal enum class {name}(val path: String, val mutation: Boolean, val request:
     for path, route in contract["x-operations"].items():
         member = "".join(part.capitalize() for part in path.split("/"))
         request = rule(route["request"])
-        mutate = all("request_key" in branch["required"] for branch in definitions[request].get("oneOf", [definitions[request]]))
+        def mutation(schema):
+            if "$ref" in schema:
+                return mutation(definitions[rule(schema)])
+            if "oneOf" in schema:
+                return all(map(mutation, schema["oneOf"]))
+            return "request_key" in schema["required"]
+        mutate = mutation(definitions[request])
         responses = [rule(item) for item in route["response"]["oneOf"]]
         options = ", ".join(model + "." + item if "." not in item else item for item in responses)
         source += f'    {member}("{path}", {literal(mutate)}, {model}.{request}, one({options})),\n'
@@ -99,3 +130,9 @@ extension("Profile")
 extension("Workflow")
 extension("Record")
 extension("Update")
+extension("Catalog")
+extension("Draft")
+
+extension("Directory")
+extension("Purchase")
+extension("Quote")

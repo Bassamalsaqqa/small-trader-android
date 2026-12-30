@@ -32,13 +32,43 @@ class AssistantHttpTest {
         .setHeader("X-Assistant-Time", "2026-12-29T08:00:01Z")
         .setBody(CanonicalJsonSerializer.serialize(body))
 
+    @Test fun catalogCanBeGrantedWithoutPartyEditsAndNeverUsesTheirRoute() {
+        val examples = catalogExamples()
+        val empty = object : Recovery {
+            override fun read(): Json? = null
+            override fun replace(expected: Json?, next: Json?) = error("Discovery must not save")
+        }
+        server.enqueue(response(StrictJsonParser.parseObject(contractFile("v1/examples/sale.json")).obj("enabled")))
+        server.enqueue(response(workExample("capabilities")))
+        server.enqueue(response(recordExamples().rows("capabilities").first().obj("response")))
+        server.enqueue(response(examples.rows("capabilities").first().obj("response")))
+        val machine = AssistantSession(client, empty, "ILS", true, workflowsEnabled = true, recordsEnabled = true,
+            catalogEnabled = true, recordStore = empty)
+        machine.open()
+        assertEquals(listOf(RecordAction.EditProduct), machine.recordState.actions.filter { it.update })
+        for (path in listOf("capabilities", "workflows/capabilities", "records/capabilities", "catalog/capabilities")) {
+            assertEquals(prefix + path, checkNotNull(server.takeRequest(2, TimeUnit.SECONDS)).path)
+        }
+        for (route in Catalog.entries) {
+            val row = examples.rows(route.path).first()
+            server.enqueue(response(row.obj("response")))
+            val result = client.record(Record.valueOf(route.name), row.obj("request").properties, RecordProfile.Catalog)
+            assertEquals(row.obj("response"), result.card)
+            val sent = checkNotNull(server.takeRequest(2, TimeUnit.SECONDS))
+            assertEquals("POST", sent.method)
+            assertEquals(prefix + "catalog/" + route.path, sent.path)
+            assertEquals("Bearer $bearer", sent.getHeader("Authorization"))
+            assertEquals(row.obj("request"), StrictJsonParser.parseObject(sent.body.readUtf8()))
+        }
+    }
+
     @Test fun updateRoutesRequireIndependentGrantsAndVersion() {
         val examples = updateExamples()
         for (route in Update.entries) {
             val row = examples.rows(route.path).first()
             val input = row.obj("request")
             server.enqueue(response(row.obj("response")))
-            assertEquals(row.obj("response"), client.record(Record.valueOf(route.name), input.properties, true).card)
+            assertEquals(row.obj("response"), client.record(Record.valueOf(route.name), input.properties, RecordProfile.Change).card)
             val request = checkNotNull(server.takeRequest(2, TimeUnit.SECONDS))
             assertEquals("POST", request.method)
             assertEquals(prefix + "updates/" + route.path, request.path)

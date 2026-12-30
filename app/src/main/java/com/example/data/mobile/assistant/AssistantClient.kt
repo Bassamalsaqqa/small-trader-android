@@ -45,13 +45,45 @@ internal class AssistantClient(
 ) {
     fun post(endpoint: Endpoint, payload: Body) = send(endpoint.path, endpoint.request, endpoint.response, payload)
 
-    fun record(endpoint: Record, payload: Body = emptyMap(), update: Boolean = false): Reply {
-        val version = if (update) "update_version" else "record_version"
-        val body = payload + (version to 1)
+    fun openDraft(action: RecordAction, source: String): Reply {
+        require(action.editingDraft)
+        return send("drafts/open", Draft.Open.request, Draft.Open.response,
+            mapOf("action" to action.key, "source" to source, "draft_version" to 1))
+    }
+
+    fun record(endpoint: Record, payload: Body = emptyMap(), profile: RecordProfile = RecordProfile.Create): Reply {
+        val body = payload + (profile.version to 1)
         val ids = listOf("operation_ref", "review_ref", "client_event_id", "request_key", "lookup_id")
-        val values = ids.mapNotNull { body[it] }
+        val values = ids.mapNotNull { key ->
+            when (val raw = body[key]) {
+                is com.example.data.mobile.contract.StrictJsonString -> raw.value
+                else -> raw as String?
+            }
+        }
         require(values.distinct().size == values.size)
-        if (update) {
+        if (profile == RecordProfile.Drafts) {
+            val route = Draft.valueOf(endpoint.name)
+            val source = (body["form"] as? Json)?.str("source")
+            require(source == null || source !in values)
+            return send("drafts/" + route.path, route.request, route.response, body)
+        }
+        if (profile == RecordProfile.Directories) {
+            val route = Directory.valueOf(endpoint.name)
+            return send("directories/" + route.path, route.request, route.response, body)
+        }
+        if (profile == RecordProfile.Quotes) {
+            val route = Quote.valueOf(endpoint.name)
+            return send("quotes/" + route.path, route.request, route.response, body)
+        }
+        if (profile == RecordProfile.Purchases) {
+            val route = Purchase.valueOf(endpoint.name)
+            return send("purchases/" + route.path, route.request, route.response, body)
+        }
+        if (profile == RecordProfile.Catalog) {
+            val route = Catalog.valueOf(endpoint.name)
+            return send("catalog/" + route.path, route.request, route.response, body)
+        }
+        if (profile == RecordProfile.Change) {
             val route = Update.valueOf(endpoint.name)
             return send("updates/" + route.path, route.request, route.response, body)
         }
@@ -83,8 +115,7 @@ internal class AssistantClient(
             token()
             throw AssistantFailure("NO_PROFILES")
         }
-        return decode(response, responseRule, optionalWork = path == "workflows/capabilities" || path == "records/capabilities" ||
-            path == "updates/capabilities")
+        return decode(response, responseRule, optionalWork = path.endsWith("/capabilities") && !path.startsWith("profiles/"))
     }
 
     fun upload(type: String, bytes: ByteArray): Body {
@@ -144,7 +175,7 @@ internal class AssistantClient(
             throw AssistantFailure(card.str("code"))
         }
         require(schema(card))
-        if (card.workflow || card["record_version"] != null || card["update_version"] != null) {
+        if (card.workflow || RecordProfile.entries.any { card[it.version] != null }) {
             val ids = listOf("request_key", "operation_ref", "review_ref", "client_event_id", "lookup_id")
                 .mapNotNull { card[it]?.asString() }
             require(ids.toSet().size == ids.size)
@@ -173,7 +204,7 @@ internal class AssistantClient(
                 else -> throw IllegalArgumentException("Invalid document status")
             }
         } else null
-        if (card["record_version"] != null || card["update_version"] != null) {
+        if (RecordProfile.entries.any { card[it.version] != null }) {
             return Reply(card, start, end, shopDate = optionalHeader("X-Assistant-Shop-Date"),
                 lifecycle = optionalHeader("X-Assistant-Record-Status"))
         }

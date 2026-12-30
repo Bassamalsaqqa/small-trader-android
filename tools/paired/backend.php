@@ -79,6 +79,29 @@ try {
     if ($updatePin !== false && ($recordPin === false || $updatePin !== 'fcbea43579eb31425353c8f5f1a7f897297d918f6672f1a10c6f5a1fbf9e27c8')) {
         throw new RuntimeException('Unsupported updates contract or missing records profile.');
     }
+    $catalogPin = getenv('PAIRED_ASSISTANT_CATALOG');
+    $draftPin = getenv('PAIRED_ASSISTANT_DRAFTS');
+    if (($draftPin !== false || $catalogPin !== false) && ($updatePin === false
+        || $catalogPin !== '73c089a8a403f0c75605aa73916525c730ea280ba2db7ba5854f9adad1d5dc91'
+        || $draftPin !== 'd9b4c173698267625f5667c196155ca12031814a2c536a1aeef25f3256ffe900')) {
+        throw new RuntimeException('Unsupported edits profiles or missing prerequisite.');
+    }
+    $optional = [];
+    foreach (['directories' => '0155098c5c687ca1bc9edb90a95576196e342a7f09dbd610b44c4660615971c4',
+        'quotes' => '2181bbd3d1cdf0c37ee4c442ecd13f00ce551e29ba26c27f68c1f446136e05de',
+        'purchases' => 'd97916bb64be6d1ac1d6667471ae9a2eba8a846b124c4e335d1695c715a9b251'] as $name => $hash) {
+        $active = getenv('PAIRED_ASSISTANT_'.strtoupper($name));
+        if ($active !== false) {
+            if ($draftPin === false || $active !== $hash) {
+                throw new RuntimeException('Unsupported extended contract or missing prerequisite.');
+            }
+            $optional[$name] = $hash;
+        }
+        $env['ASSISTANT_'.strtoupper($name).'_ENABLED'] = $active === false ? 'false' : 'true';
+    }
+    if ($optional && count($optional) !== 3) {
+        throw new RuntimeException('Incomplete extended pairing.');
+    }
     $profilePin = getenv('PAIRED_ASSISTANT_PROFILES');
     if ($profilePin !== false && (!$assistant || $profilePin !== '601d83ac8e2b6a393644e454748682b1d9fd2528a49f1f0dc4bf01eed29d02e8')) {
         throw new RuntimeException('Unsupported Assistant pairing profile.');
@@ -90,7 +113,8 @@ try {
             throw new RuntimeException('Assistant pairing requires clean sources and explicit protocol pin.');
         }
         (new Process(['python3', '-B', 'tools/validate-assistant-contract.py', '--peer', $root.'/contracts/assistant/v1'], $android))->mustRun();
-        foreach (['profiles' => $profilePin, 'workflows' => $workPin, 'records' => $recordPin, 'updates' => $updatePin] as $extension => $pin) {
+        foreach (['profiles' => $profilePin, 'workflows' => $workPin, 'records' => $recordPin, 'updates' => $updatePin,
+            'catalog' => $catalogPin, 'drafts' => $draftPin] + $optional as $extension => $pin) {
             if ($pin === false) {
                 continue;
             }
@@ -104,6 +128,8 @@ try {
             (new Process(['python3', '-OB', 'tools/validate-assistant-'.$extension.'.py'], $android))->mustRun();
             $env['PAIRED_ASSISTANT_'.strtoupper($extension)] = $pin;
         }
+        $env['ASSISTANT_CATALOG_ENABLED'] = $catalogPin === false ? 'false' : 'true';
+        $env['ASSISTANT_DRAFTS_ENABLED'] = $draftPin === false ? 'false' : 'true';
         $env['ASSISTANT_UPDATES_ENABLED'] = $updatePin === false ? 'false' : 'true';
         $env['ASSISTANT_RECORDS_ENABLED'] = $recordPin === false ? 'false' : 'true';
         $env['ASSISTANT_WORKFLOWS_ENABLED'] = $workPin === false ? 'false' : 'true';
@@ -213,6 +239,8 @@ try {
         $test = new Process($gradleCommand, $android, $gradleEnv);
         $test->setTimeout(600)->start();
         $accepted = false;
+        $editing = false;
+        $extended = false;
         while ($test->isRunning()) {
             $test->checkTimeout();
             if ($updatePin !== false && !$accepted && is_file($dir.'/updates.request')) {
@@ -222,6 +250,20 @@ try {
                 $writeArtifact('before-updates.json', $before->getOutput());
                 $accepted = true;
                 $writeArtifact('updates.ready', 'accepted');
+            }
+            if ($draftPin !== false && $accepted && !$editing && is_file($dir.'/edits.request')) {
+                $checkpoint = new Process([PHP_BINARY, __DIR__.'/assistant.php', 'updates'], $root, $env);
+                $checkpoint->setTimeout(120)->mustRun();
+                $writeArtifact('before-edits.json', $checkpoint->getOutput());
+                $editing = true;
+                $writeArtifact('edits.ready', 'verified');
+            }
+            if ($optional && $editing && !$extended && is_file($dir.'/extensions.request')) {
+                $proof = new Process([PHP_BINARY, __DIR__.'/assistant.php', 'edits'], $root, $env);
+                $proof->setTimeout(120)->mustRun();
+                $writeArtifact('before-extensions.json', $proof->getOutput());
+                $extended = true;
+                $writeArtifact('extensions.ready', 'verified');
             }
             usleep(100000);
         }
@@ -235,7 +277,17 @@ try {
         if ($updatePin !== false && !$accepted) {
             throw new RuntimeException('Missing accepted quotation checkpoint.');
         }
-        $verify = new Process([PHP_BINARY, __DIR__.'/assistant.php', $accepted ? 'updates' : 'verify'], $root, $env);
+        if ($draftPin !== false && !$editing) {
+            throw new RuntimeException('Missing updates verification checkpoint.');
+        }
+        $mode = $editing ? 'edits' : ($accepted ? 'updates' : 'verify');
+        if ($optional) {
+            if (!$extended) {
+                throw new RuntimeException('Missing edits checkpoint.');
+            }
+            $mode = 'extensions';
+        }
+        $verify = new Process([PHP_BINARY, __DIR__.'/assistant.php', $mode], $root, $env);
         $verify->setTimeout(120)->mustRun();
         $result = json_decode($verify->getOutput(), true, flags: JSON_THROW_ON_ERROR);
         if (($result['original_receipt'] ?? null) !== true || ($result['healthy_reconciliations'] ?? null) !== 6) {
@@ -243,6 +295,23 @@ try {
         }
         $writeArtifact('assistant-proof.json', $verify->getOutput());
         $pins['assistant_manifest'] = $manifest;
+        if ($extended) {
+            foreach ($optional as $name => $hash) {
+                $pins['assistant_'.$name] = $hash;
+            }
+            if (($result['saved_directories'] ?? null) !== 4 || ($result['saved_quotes'] ?? null) !== 6
+                || ($result['saved_purchases'] ?? null) !== 1) {
+                throw new RuntimeException('Missing extended results.');
+            }
+        }
+        if ($editing) {
+            if (($result['saved_catalog'] ?? null) !== 1 || ($result['saved_draft_edits'] ?? null) !== 4
+                || ($result['new_draft_sources'] ?? null) !== 2) {
+                throw new RuntimeException('Missing paired draft or catalog evidence.');
+            }
+            $pins['assistant_catalog'] = $catalogPin;
+            $pins['assistant_drafts'] = $draftPin;
+        }
         if ($updatePin !== false) {
             if (($result['saved_updates'] ?? null) !== 3) {
                 throw new RuntimeException('Missing original update results.');

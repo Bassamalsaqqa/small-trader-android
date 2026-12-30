@@ -52,6 +52,11 @@ android {
     buildConfigField("boolean", "ASSISTANT_WORKFLOWS", (project.findProperty("smalltrader.assistantWorkflows")?.toString()?.toBooleanStrictOrNull() ?: false).toString())
     buildConfigField("boolean", "ASSISTANT_RECORDS", (project.findProperty("smalltrader.assistantRecords")?.toString()?.toBooleanStrictOrNull() ?: false).toString())
     buildConfigField("boolean", "ASSISTANT_UPDATES", (project.findProperty("smalltrader.assistantUpdates")?.toString()?.toBooleanStrictOrNull() ?: false).toString())
+    buildConfigField("boolean", "ASSISTANT_DRAFTS", (project.findProperty("smalltrader.assistantDrafts")?.toString()?.toBooleanStrictOrNull() ?: false).toString())
+    buildConfigField("boolean", "ASSISTANT_CATALOG", (project.findProperty("smalltrader.assistantCatalog")?.toString()?.toBooleanStrictOrNull() ?: false).toString())
+    buildConfigField("boolean", "ASSISTANT_DIRECTORIES", (project.findProperty("smalltrader.assistantDirectories")?.toString()?.toBooleanStrictOrNull() ?: false).toString())
+    buildConfigField("boolean", "ASSISTANT_QUOTES", (project.findProperty("smalltrader.assistantQuotes")?.toString()?.toBooleanStrictOrNull() ?: false).toString())
+    buildConfigField("boolean", "ASSISTANT_PURCHASES", (project.findProperty("smalltrader.assistantPurchases")?.toString()?.toBooleanStrictOrNull() ?: false).toString())
     buildConfigField("boolean", "ASSISTANT_MEDIA", (project.findProperty("smalltrader.assistantMedia")?.toString()?.toBooleanStrictOrNull() ?: false).toString())
     // No admitted document review profile in protocol v1.
     buildConfigField("boolean", "ASSISTANT_DOCUMENTS", "false")

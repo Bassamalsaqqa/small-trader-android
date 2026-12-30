@@ -19,11 +19,18 @@ internal class AssistantSession(
     private val workflowsEnabled: Boolean = false,
     private val recordsEnabled: Boolean = false,
     private val updatesEnabled: Boolean = false,
+    private val directoriesEnabled: Boolean = false,
+    private val quotesEnabled: Boolean = false,
+    private val purchasesEnabled: Boolean = false,
+    private val catalogEnabled: Boolean = false,
+    draftsEnabled: Boolean = false,
+    draftStore: Recovery? = null,
     recordStore: Recovery? = null,
     recordPricePermission: Boolean = false,
     private val elapsed: () -> Long = { SystemClock.elapsedRealtime() }
 ) {
-    private val recordSession = recordStore?.let { RecordSession(api, it, recordPricePermission, elapsed) }
+    private val recordSession = recordStore?.let { RecordSession(api, it, recordPricePermission,
+        draftStore, draftsEnabled && recordsEnabled && canDiscoverWork, elapsed) }
     val records get() = checkNotNull(recordSession)
     val recordState get() = recordSession?.state ?: RecordState()
 
@@ -96,10 +103,17 @@ internal class AssistantSession(
             emptyList()
         }
         val profileReply = try {
-            for (update in listOf(false, true)) {
-                if (paused || !canDiscoverWork || !recordsEnabled || (update && !updatesEnabled)) break
+            for (profile in RecordProfile.entries) {
+                if (paused || !canDiscoverWork || !recordsEnabled) break
+                // Draft editing is discovered only from a current saved receipt.
+                if (profile == RecordProfile.Drafts) continue
+                if (profile == RecordProfile.Change && !updatesEnabled) continue
+                if (profile == RecordProfile.Directories && !directoriesEnabled) continue
+                if (profile == RecordProfile.Quotes && !quotesEnabled) continue
+                if (profile == RecordProfile.Purchases && !purchasesEnabled) continue
+                if (profile == RecordProfile.Catalog && !catalogEnabled) continue
                 try {
-                    records.discover(update)
+                    records.discover(profile)
                 } catch (e: AssistantFailure) {
                     if (e.code == "STOPPED") {
                         records.clear()

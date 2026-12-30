@@ -14,21 +14,60 @@ private fun languageName(code: String) = if (code == "ar") "العربية" else
 private fun Json.labelOf(key: String) = obj(key).str("label")
 
 @Composable
-private fun RecordTerms(lang: AppLanguage, action: RecordAction, terms: Json) = with(lang) {
+private fun RecordTerms(lang: AppLanguage, action: RecordAction, terms: Json, snapshot: Boolean = false) = with(lang) {
     val conversion = action == RecordAction.Convert
-    if (action.update && !conversion) {
-        Text(terms.obj("form").str("party") + " → " + terms.labelOf("party"))
-        Text(tr("الرمز", "Code") + " · " + isolate(terms.optional("code") ?: "—"))
+    if (action.directory) {
+        Text(tr("الرمز", "Code") + " · " + isolate(terms.str("code")))
+        val before = terms["before"] as? Json
+        val after = terms.obj("after")
+        for ((key, title) in listOf("name_ar" to tr("الاسم بالعربية", "Arabic name"),
+            "name_en" to tr("الاسم بالإنجليزية", "English name"))) {
+            Text(title, style = MaterialTheme.typography.titleMedium)
+            if (before != null) Text(tr("قبل", "Before") + " · " + (before.optional(key) ?: "—"))
+            Text(tr("بعد", "After") + " · " + (after.optional(key) ?: "—"))
+        }
+        if (after["allows_fraction"] != null) {
+            Text(if (after.require("allows_fraction").asBoolean()) tr("تسمح بالكسور", "Fractions allowed")
+                else tr("أعداد صحيحة فقط", "Whole numbers only"))
+            Text(tr("المنازل العشرية", "Decimal places") + " · " + after.require("decimal_places").asInt())
+        }
+        Text(tr("لا تغيير للكميات أو القيود.", "No change to stock quantities or ledger entries."))
+        return@with
+    }
+    if (action.quoteStatus) {
+        val source = terms.obj("source")
+        Text(tr("رقم عرض السعر", "Quotation number") + " · " + isolate(terms.obj("form").str("quotation_number")))
+        Text(tr("الزبون", "Customer") + " · " + terms.labelOf("customer"))
+        Text(tr("تاريخ العرض", "Quotation date") + " · " + isolate(source.str("issue_date")))
+        Text(tr("انتهاء العرض", "Expires") + " · " + (source.optional("expiry_date")?.let { isolate(it) } ?: tr("غير محدد", "None")))
+        Text(tr("الإجمالي", "Total") + " · " + isolate(terms.str("total") + " ILS"))
+        Text(tr("قبل", "Before") + " · " + lifecycleLabel(terms.str("before_status")))
+        Text(tr("بعد", "After") + " · " + lifecycleLabel(terms.str("after_status")))
+        Text(tr("تسجيل الحالة فقط. لن تُرسل رسالة ولن تُنشأ فاتورة.", "Status only. No message will be sent and no invoice created."))
+        return@with
+    }
+    if (action.update && !conversion && !action.purchase) {
+        val product = action == RecordAction.EditProduct
+        if (product) {
+            Text(tr("رمز الصنف", "SKU") + " · " + isolate(terms.str("sku")) + " → " + terms.labelOf("product"))
+            Text(tr("الوحدة", "Unit") + " · " + isolate(terms.str("unit_code")))
+        } else {
+            Text(terms.obj("form").str("party") + " → " + terms.labelOf("party"))
+            Text(tr("الرمز", "Code") + " · " + isolate(terms.optional("code") ?: "—"))
+        }
         Text(tr("العملة", "Currency") + " · " + isolate(terms.optional("currency") ?: "—"))
         val before = terms.obj("before")
         val after = terms.obj("after")
-        for ((key, label) in listOf("name_ar" to tr("الاسم بالعربية", "Arabic name"),
-            "name_en" to tr("الاسم بالإنجليزية", "English name"), "phone" to tr("الهاتف", "Phone"),
-            "preferred_locale" to tr("اللغة المفضلة", "Preferred language"))) {
+        val names = listOf("name_ar" to tr("الاسم بالعربية", "Arabic name"),
+            "name_en" to tr("الاسم بالإنجليزية", "English name"))
+        val details = if (product) listOf("sale_price" to tr("سعر البيع", "Sale price"))
+            else listOf("phone" to tr("الهاتف", "Phone"), "preferred_locale" to tr("اللغة المفضلة", "Preferred language"))
+        for ((key, label) in names + details) {
             HorizontalDivider()
             fun display(value: Json): String {
                 val raw = value.optional(key) ?: return "—"
                 return when (key) {
+                    "sale_price" -> isolate("$raw ILS")
                     "phone", "name_en" -> isolate(raw)
                     "preferred_locale" -> languageName(raw)
                     else -> raw
@@ -41,7 +80,9 @@ private fun RecordTerms(lang: AppLanguage, action: RecordAction, terms: Json) = 
                 Text(tr("بعد", "After") + " · " + display(after))
             }
         }
-        Text(tr("لا تغيير مالي ولا إرسال رسائل.", "No financial changes or messages."))
+        if (product) Text(tr("لن تتغير التكلفة أو الكمية أو الضريبة أو الوحدة أو الباركود.",
+            "Cost, stock, tax, unit and barcode stay unchanged."))
+        else Text(tr("لا تغيير مالي ولا إرسال رسائل.", "No financial changes or messages."))
     } else if (!action.draft) {
         terms.optional("name_ar")?.let { Text(tr("الاسم بالعربية", "Arabic name") + " · " + it) }
         terms.optional("name_en")?.let { Text(tr("الاسم بالإنجليزية", "English name") + " · " + it) }
@@ -68,11 +109,15 @@ private fun RecordTerms(lang: AppLanguage, action: RecordAction, terms: Json) = 
             Text(tr("تاريخ العرض", "Quotation date") + " · " + isolate(source.str("issue_date")))
             Text(tr("انتهاء العرض", "Expires") + " · " + (source.optional("expiry_date")?.let { isolate(it) } ?: tr("غير محدد", "None")))
         }
-        Text(tr("الزبون", "Customer") + " · " + (if (conversion) "" else form.str("customer") + " → ") + terms.labelOf("customer"))
-        Text(tr("تاريخ الإصدار", "Issue date") + " · " + isolate(terms.str("issue_date")))
+        if (action.purchase) {
+            Text(tr("المورد", "Supplier") + " · " + form.str("vendor") + " → " + terms.labelOf("vendor"))
+            Text(tr("رقم فاتورة المورد", "Supplier invoice number") + " · " + isolate(form.str("vendor_invoice_number")))
+        } else Text(tr("الزبون", "Customer") + " · " + (if (conversion) "" else form.str("customer") + " → ") + terms.labelOf("customer"))
+        if (action.purchase) Text(tr("تاريخ الشراء", "Purchase date") + " · " + isolate(terms.str("purchase_date")))
+        else Text(tr("تاريخ الإصدار", "Issue date") + " · " + isolate(terms.str("issue_date")))
         val document = if (conversion) terms else form
         Text(tr("لغة المستند", "Document language") + " · " + languageName(document.str("document_locale")))
-        if (action == RecordAction.Sale || conversion) {
+        if (action.purchase || action == RecordAction.Sale || conversion) {
             Text(tr("المخزن", "Warehouse") + " · " + (form.optional("warehouse") ?: tr("الافتراضي", "Default")) +
                 " → " + terms.labelOf("warehouse"))
             document.optional("due_date")?.let { Text(tr("الاستحقاق", "Due date") + " · " + isolate(it)) }
@@ -83,9 +128,9 @@ private fun RecordTerms(lang: AppLanguage, action: RecordAction, terms: Json) = 
             HorizontalDivider()
             Text("${index + 1} · " + (source?.let { it.str("product") + " → " } ?: "") + line.labelOf("product"),
                 style = MaterialTheme.typography.titleMedium)
-            Text((source?.let { (it.optional("unit_code") ?: tr("وحدة البيع", "Sale unit")) + " → " } ?: "") + line.labelOf("unit"))
-            val basis = if (conversion) tr("سعر العرض", "Quoted price") else if (line.str("basis") == "manual") tr("سعر يدوي", "Manual price") else tr("سعر الدليل", "Catalogue price")
-            Text(basis + " · " + isolate(line.str("quantity") + " × " + line.str("unit_price") + " ILS"))
+            Text((source?.let { (it.optional("unit_code") ?: if (action.purchase) tr("وحدة الشراء", "Purchase unit") else tr("وحدة البيع", "Sale unit")) + " → " } ?: "") + line.labelOf("unit"))
+            val basis = if (action.purchase) tr("تكلفة الوحدة", "Unit cost") else if (conversion) tr("سعر العرض", "Quoted price") else if (line.str("basis") == "manual") tr("سعر يدوي", "Manual price") else tr("سعر الدليل", "Catalogue price")
+            Text(basis + " · " + isolate(line.str("quantity") + " × " + line.str(if (action.purchase) "unit_cost" else "unit_price") + " ILS"))
             val tax = line["tax"] as? Json
             if (tax == null) Text(tr("بدون ضريبة", "No tax")) else {
                 val mode = if (tax.str("calculation") == "inclusive") tr("ضريبة مشمولة", "Tax included")
@@ -98,9 +143,11 @@ private fun RecordTerms(lang: AppLanguage, action: RecordAction, terms: Json) = 
         Text(tr("المجموع الفرعي", "Subtotal") + " · " + isolate(terms.str("subtotal") + " ILS"))
         Text(tr("الضريبة", "Tax") + " · " + isolate(terms.str("tax_amount") + " ILS"))
         Text(tr("الإجمالي", "Total") + " · " + isolate(terms.str("total") + " ILS"), style = MaterialTheme.typography.titleLarge)
-        if (conversion) Text(tr("سيُحوّل العرض إلى مسودة بيع مرتبطة بلا رقم. لا ترحيل أو قبض أو حجز مخزون.",
+        if (action.purchase) Text(tr("مسودة شراء فقط. لا استلام بضاعة أو ترحيل أو دفع أو ذمة للمورد.",
+            "Purchase draft only. No goods receipt, posting, payment or supplier balance."))
+        else if (conversion) Text(tr("سيُحوّل العرض إلى مسودة بيع مرتبطة بلا رقم. لا ترحيل أو قبض أو حجز مخزون.",
             "Converts the quotation to a linked, unnumbered draft. No posting, payment or stock reservation."))
-        else Text(tr("مسودة فقط. لا بيع ولا قبض ولا حجز مخزون.", "Draft only. No sale, payment or stock reservation."))
+        else if (!snapshot) Text(tr("مسودة فقط. لا بيع ولا قبض ولا حجز مخزون.", "Draft only. No sale, payment or stock reservation."))
     }
 }
 
@@ -135,8 +182,10 @@ internal fun RecordPanel(lang: AppLanguage, state: RecordState, enabled: Boolean
         }
         return@with
     }
-    if (editing) {
-        RecordEditor(lang, action, card, enabled, state.manualPrice, run) { editing = false }
+    if (editing || (state.origin != null && card == null)) {
+        RecordEditor(lang, action, card, enabled, state.manualPrice, run, state.origin) {
+            if (card == null) run { records.returnToReceipt() } else editing = false
+        }
         return@with
     }
     Text(action.recordTitle(lang), Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
@@ -146,11 +195,24 @@ internal fun RecordPanel(lang: AppLanguage, state: RecordState, enabled: Boolean
             val review = checkNotNull(card)
             Text(review.labelOf("company") + " · " + review.labelOf("actor"))
             Text(tr("مراجعة ", "Review ") + review.require("revision").asInt())
-            RecordTerms(lang, action, review.obj("terms"))
-            OutlinedButton({ editing = true }, enabled = enabled) { Text(tr("تعديل", "Edit")) }
+            val terms = review.obj("terms")
+            if (action.editingDraft) {
+                val source = terms.obj("source")
+                Text(tr("مرجع المسودة", "Draft reference") + " · " + isolate(source.optional("number") ?: source.str("id")))
+                Text(tr("قبل التعديل", "Before editing"), Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
+                RecordTerms(lang, action.documentType, terms.obj("before"), snapshot = true)
+                HorizontalDivider()
+                Text(tr("بعد التعديل", "After editing"), Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
+                RecordTerms(lang, action.documentType, terms.obj("after"), snapshot = true)
+                Text(tr("تعديل المسودة نفسها فقط. لا ترحيل أو دفع أو حجز مخزون أو إرسال.",
+                    "Updates only this draft. No posting, payment, stock reservation or message."))
+            } else RecordTerms(lang, action, terms)
+            if (!action.quoteStatus) OutlinedButton({ editing = true }, enabled = enabled) { Text(tr("تعديل", "Edit")) }
             if (state.stale) Text(tr("راجع التفاصيل من جديد قبل الحفظ.", "Review the details again before saving."))
             else Button({ run { records.save(review) } }, enabled = enabled, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
-                Text(if (action == RecordAction.Convert) tr("اعتماد التحويل إلى مسودة", "Approve conversion to draft")
+                Text(if (action.quoteStatus) tr("اعتماد تغيير الحالة فقط", "Approve status change only")
+                    else if (action == RecordAction.Convert) tr("اعتماد التحويل إلى مسودة", "Approve conversion to draft")
+                    else if (action.editingDraft) tr("اعتماد تعديل المسودة", "Approve draft changes")
                     else if (action.draft) tr("حفظ المسودة فقط", "Save draft only") else tr("اعتماد الحفظ", "Approve and save"))
             }
             TextButton({ run { records.cancel(review) } }, enabled = enabled) { Text(tr("إلغاء", "Cancel")) }
@@ -159,14 +221,20 @@ internal fun RecordPanel(lang: AppLanguage, state: RecordState, enabled: Boolean
             val result = checkNotNull(card)
             val record = result.obj("record")
             Text(when (action) {
+                RecordAction.EditSale, RecordAction.EditQuote -> tr("تم تعديل المسودة", "Draft updated")
                 RecordAction.Convert -> tr("تم تحويل العرض إلى مسودة بيع", "Quotation converted to a sale draft")
                 RecordAction.EditCustomer -> tr("تم تعديل الزبون", "Customer updated")
+                RecordAction.EditProduct -> tr("تم تعديل الصنف", "Product updated")
                 RecordAction.EditVendor -> tr("تم تعديل المورد", "Supplier updated")
                 else -> tr("تم الحفظ", "Saved")
             }, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
             Text(tr("وقت الحفظ الأصلي", "Originally saved at") + " · " + isolate(result.str("saved_at")))
             Text(tr("مرجع السجل", "Record reference") + " · " + isolate(record.optional("number") ?: record.str("id")))
             Text(tr("الحالة الحالية", "Current status") + " · " + lifecycleLabel(state.lifecycle))
+            if (state.canOpenDraft) OutlinedButton({ run { records.openDraft(result) } }, enabled = enabled,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                Text(tr("فتح المسودة للتعديل", "Open draft for editing"))
+            }
         }
         "cancelled" -> Text(tr("أُلغي الطلب.", "Request cancelled."))
         else -> {

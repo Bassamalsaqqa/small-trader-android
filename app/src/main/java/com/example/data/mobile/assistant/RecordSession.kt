@@ -11,7 +11,9 @@ internal data class RecordState(
     val stale: Boolean = false,
     val revisionLost: Boolean = false,
     val lifecycle: String? = null,
-    val manualPrice: Boolean = false
+    val manualPrice: Boolean = false,
+    val origin: DraftOrigin? = null,
+    val canOpenDraft: Boolean = false
 )
 
 internal fun recordCommand(review: Json, key: String = uuid(), event: String = uuid()): Body {
@@ -22,50 +24,99 @@ internal fun recordCommand(review: Json, key: String = uuid(), event: String = u
 
 /** Serialized by AssistantHost. Status and cancellation do not need new-work grants. */
 internal class RecordSession(
-    private val api: AssistantClient, private val store: Recovery,
-    private val manualPrice: Boolean = false, private val clock: () -> Long
+    private val api: AssistantClient, private val records: Recovery,
+    private val manualPrice: Boolean = false,
+    private val drafts: Recovery? = null, private val draftsEnabled: Boolean = false,
+    private val clock: () -> Long
 ) {
     var state = RecordState()
         private set
     private data class Revision(val action: RecordAction, val form: Json, val parent: Json, val payload: Body)
     private var attempt: Revision? = null
     private var pending: Json? = null
+    private val store get() = if (state.action?.editingDraft == true) checkNotNull(drafts) else records
+    private var receipt: RecordState? = null
     private var anchor = 0L
     private var received = 0L
 
     fun clear() {
         state = RecordState()
+        receipt = null
         attempt = null
         pending = null
     }
 
     fun restore(): Boolean {
-        val saved = store.read() ?: return false
+        // A crash between writing an edit proof and retiring its parent can leave both.
+        val edit = drafts?.read()
+        val saved = edit ?: records.read() ?: return false
         val action = RecordAction.from(saved.str("action"))
+        require(action.editingDraft == (edit != null))
         require(saved.str("company_id") == api.company && saved.require(action.version).asInt() == 1)
-        require(saved[if (action.update) "record_version" else "update_version"] == null)
-        if (action.update) require(AssistantSchema.Digest(saved.require("target_digest")))
+        require(RecordProfile.entries.count { saved[it.version] != null } == 1)
+        if (action.bindsTarget) require(AssistantSchema.Digest(saved.require("target_digest")))
         pending = saved
         state = RecordState(action = action)
         return true
     }
 
-    fun discover(update: Boolean = false) {
-        check(pending == null)
-        val reply = api.record(Record.Capabilities, update = update)
+    fun discover(profile: RecordProfile = RecordProfile.Create) {
+        check(pending == null && profile != RecordProfile.Drafts)
+        val reply = api.record(Record.Capabilities, profile = profile)
         val offered = reply.card.strings("actions").map(RecordAction::from)
-        require(offered.all { it.update == update })
-        state = RecordState(actions = state.actions.filter { it.update != update } + offered, manualPrice = manualPrice)
+        require(offered.all { it.profile == profile })
+        state = RecordState(actions = state.actions.filter { it.profile != profile } + offered, manualPrice = manualPrice)
+    }
+
+    fun openDraft(card: Json) {
+        check(draftsEnabled && drafts != null && state.canOpenDraft && state.card === card)
+        val action = RecordAction.from(checkNotNull(DraftOrigin.actionFor(card, state.lifecycle)))
+        val reply = try {
+            val grants = api.record(Record.Capabilities, profile = RecordProfile.Drafts)
+            if (action.key !in grants.card.strings("actions")) throw AssistantFailure("DRAFT_EDIT_DENIED")
+            api.openDraft(action, card.str("operation_ref")).also { require(it.started >= grants.observed) }
+        } catch (error: AssistantFailure) {
+            if (!error.scopedDenial && error.code != "DRAFT_EDIT_DENIED") throw error
+            state = state.copy(canOpenDraft = false)
+            throw AssistantFailure("DRAFT_EDIT_DENIED")
+        }
+        val opened = DraftOrigin.verified(card, state.lifecycle, reply, manualPrice)
+        receipt = state
+        state = RecordState(listOf(action), action, manualPrice = manualPrice, origin = opened)
+    }
+
+    fun returnToReceipt() {
+        check(state.origin != null && attempt == null)
+        state = checkNotNull(receipt)
+        receipt = null
+    }
+
+    private fun checkStorage() {
+        if (receipt == null) {
+            check(pending == null && records.read() == null && drafts?.read() == null)
+        } else {
+            val prior = checkNotNull(pending)
+            check(prior.optional("terminal") == "saved")
+            if (prior["draft_version"] != null) check(drafts?.read() == prior)
+            else check(records.read() == prior && drafts?.read() == null)
+        }
     }
 
     fun prepare(action: RecordAction, form: Json, parent: Json? = null) {
-        check(action in state.actions && parent === state.card && pending == null && store.read() == null)
+        check(action in state.actions && parent === state.card)
         check(attempt == null)
+        checkStorage()
         if (action == RecordAction.Product) require(!form.optional("sku").isNullOrBlank())
         if (action.draft && !action.update && !manualPrice) check(form.rows("lines").all { it["unit_price"] === StrictJsonNull })
-        val payload = mapOf("action" to action.key, "form" to form, "request_key" to uuid())
+        val input = if (action.editingDraft) {
+            val opened = checkNotNull(state.origin)
+            opened.checkForm(form)
+            require(opened.before.obj("form") != form)
+            recordJson(mapOf("source" to opened.source.str("operation_ref"), "proposed" to form))
+        } else form
+        val payload = mapOf("action" to action.key, "form" to input, "request_key" to uuid())
         if (parent == null) {
-            accept(api.record(Record.Prepare, payload, action.update), action, form, null)
+            accept(api.record(Record.Prepare, payload, action.profile), action, form, null)
         } else {
             check(parent.str("kind") == "record_review" && state.action == action)
             attempt = Revision(action, form, parent, payload + parent.parent())
@@ -76,16 +127,18 @@ internal class RecordSession(
 
     // A revision never authorizes a save. Forget both reviews without issuing a cancellation.
     fun leaveRevision() {
-        check(attempt != null && state.revisionLost && pending == null)
+        check(attempt != null && state.revisionLost)
         attempt = null
+        if (receipt != null) return returnToReceipt()
         state = RecordState(actions = state.actions, manualPrice = manualPrice)
     }
 
     fun recoverRevision() {
         val revision = checkNotNull(attempt)
-        check(state.card === revision.parent && state.revisionLost && store.read() == null)
+        check(state.card === revision.parent && state.revisionLost)
+        checkStorage()
         val reply = try {
-            api.record(Record.Revise, revision.payload, revision.action.update)
+            api.record(Record.Revise, revision.payload, revision.action.profile)
         } catch (e: AssistantFailure) {
             if (e.code in setOf("CANNOT_PREPARE", "STALE_REVIEW", "CONFLICT")) {
                 attempt = null
@@ -99,13 +152,23 @@ internal class RecordSession(
 
     private fun accept(reply: Reply, action: RecordAction, form: Json, parent: Json?) {
         val card = reply.card
-        card.verifyRecord(action, form)
-        card.verifyRecordIdentities(parent, action)
+        if (action.editingDraft) checkNotNull(state.origin).verifyReview(card, form, parent)
+        else {
+            card.verifyRecord(action, form)
+            card.verifyRecordIdentities(parent, action)
+        }
         var expired = instant(card.str("expires_at")) <= reply.observed
-        if (action.draft) {
+        if (action.draft || action.quoteStatus) {
             val today = reply.shopDate ?: throw AssistantFailure("STALE_REVIEW")
             val day = instant(today + "T00:00:00Z")
-            val issued = card.obj("terms").str("issue_date")
+            val terms = card.obj("terms")
+            if (action.quoteStatus) terms.verifyQuoteDate(action, today)
+            val issued = when {
+                action.quoteStatus -> today
+                action.purchase -> terms.str("purchase_date")
+                action.editingDraft -> terms.obj("after").str("issue_date")
+                else -> terms.str("issue_date")
+            }
             if (issued > today) throw AssistantFailure("STALE_REVIEW")
             require(day <= reply.observed + 14 * 3600000L && day + 86400000L > reply.started - 12 * 3600000L)
             expired = expired || issued < today
@@ -120,24 +183,32 @@ internal class RecordSession(
         if (expired && parent == null) throw AssistantFailure("STALE_REVIEW")
         anchor = reply.observed
         received = clock()
-        state = RecordState(state.actions, action, card, stale = expired, manualPrice = manualPrice)
+        state = RecordState(state.actions, action, card, stale = expired, manualPrice = manualPrice, origin = state.origin)
     }
 
     fun save(review: Json) {
-        check(review === state.card && !state.stale && state.action in state.actions && pending == null)
+        check(review === state.card && !state.stale && state.action in state.actions)
+        checkStorage()
         check(review.str("kind") == "record_review")
         state = state.copy(stale = true)
         val sent = anchor + (clock() - received).coerceAtLeast(0)
         if (sent >= instant(review.str("expires_at"))) throw AssistantFailure("STALE_REVIEW")
         val action = checkNotNull(state.action)
-        val target = if (action.update) mapOf("target_digest" to review.obj("terms").targetDigest(action)) else emptyMap()
+        val target = if (action.bindsTarget) mapOf("target_digest" to review.obj("terms").targetDigest(action)) else emptyMap()
         val command = recordCommand(review)
         val proof = recordJson((command - "action_ref") + target + review.pick("action", "expires_at") +
             mapOf("company_id" to api.company, "dispatched" to sent / 1000 * 1000))
-        store.replace(null, proof)
+        val prior = pending
+        if (action.editingDraft) {
+            val source = checkNotNull(state.origin).source.str("operation_ref")
+            require(source !in command.values)
+            store.replace(prior?.takeIf { it["draft_version"] != null }, proof)
+        } else store.replace(null, proof)
+        receipt = null
         pending = proof
         state = RecordState(action = state.action)
-        resolve(api.record(Record.Confirm, command, action.update), proof)
+        if (prior != null && prior["draft_version"] == null) records.replace(prior, null)
+        resolve(api.record(Record.Confirm, command, action.profile), proof)
     }
 
     fun lookup() {
@@ -145,17 +216,17 @@ internal class RecordSession(
         val lookup = uuid()
         require(lookup != proof.str("review_ref"))
         state = RecordState(action = state.action)
-        resolve(api.record(Record.Status, proof.event() + ("lookup_id" to lookup), checkNotNull(state.action).update), proof, lookup)
+        resolve(api.record(Record.Status, proof.event() + ("lookup_id" to lookup), checkNotNull(state.action).profile), proof, lookup)
     }
 
     fun cancel(review: Json) {
         check(state.card === review && attempt == null)
-        val proof = pending
+        val proof = pending.takeIf { receipt == null }
         if (proof == null) check(review.str("kind") == "record_review")
         else check(review.str("state") == "known_absent")
         state = state.copy(stale = true)
         val action = checkNotNull(state.action)
-        val reply = api.record(Record.Cancel, review.parent() + ("request_key" to uuid()), action.update)
+        val reply = api.record(Record.Cancel, review.parent() + ("request_key" to uuid()), action.profile)
         val result = reply.card
         require(review.parent() == result.parent())
         require(reply.started >= (proof?.require("dispatched")?.asLong() ?: anchor))
@@ -164,8 +235,23 @@ internal class RecordSession(
             val expected = recordCommand(review, result.str("request_key"), result.str("client_event_id"))
             require(expected["payload_digest"] == result.str("payload_digest") &&
                 result["review_digest"] == review["review_digest"] && result["action"] == review["action"])
-            if (action.update) result.verifyTarget(action, review.obj("terms").targetDigest(action))
+            if (action.bindsTarget) result.verifyTarget(action, review.obj("terms").targetDigest(action))
             verifySaved(reply, anchor)
+            if (receipt != null) {
+                val proofFields = (expected - "action_ref") + review.pick("action", "expires_at") +
+                    mapOf("company_id" to api.company, "dispatched" to anchor / 1000 * 1000,
+                        "target_digest" to review.obj("terms").targetDigest(action))
+                val saved = recordJson(proofFields)
+                val old = checkNotNull(pending)
+                store.replace(old.takeIf { it["draft_version"] != null }, saved)
+                pending = saved
+                receipt = null
+                state = RecordState(action = action)
+                if (old["draft_version"] == null) records.replace(old, null)
+                return resolve(reply, saved)
+            }
+        } else if (receipt != null) {
+            return returnToReceipt()
         } else if (proof != null) {
             store.replace(proof, null)
             pending = null
@@ -176,6 +262,7 @@ internal class RecordSession(
     private fun verifySaved(reply: Reply, earliest: Long) {
         val card = reply.card
         require(instant(card.str("saved_at")) in earliest..reply.observed)
+        if (state.action?.purchase == true) require(card.obj("record")["number"] === StrictJsonNull)
         if (state.action == RecordAction.Quote) require(!card.obj("record").optional("number").isNullOrBlank())
     }
 
@@ -189,7 +276,7 @@ internal class RecordSession(
             require(proof.parent() == card.parent() && proof["review_digest"] == card["review_digest"] &&
                 proof["action"] == card["action"])
             val action = checkNotNull(state.action)
-            if (action.update) card.verifyTarget(action, proof.str("target_digest"))
+            if (action.bindsTarget) card.verifyTarget(action, proof.str("target_digest"))
             verifySaved(reply, sent)
         } else {
             require(instant(card.str("checked_at")) in reply.started..reply.observed)
@@ -214,15 +301,27 @@ internal class RecordSession(
 
     private fun show(reply: Reply) {
         val supported = if (state.action == RecordAction.Convert) setOf("draft", "changed", "posted", "cancelled")
+        else if (state.action?.quoteStatus == true) setOf("draft", "sent", "accepted", "rejected", "expired", "converted", "changed")
+        else if (state.action?.purchase == true) setOf("draft", "posted", "changed", "cancelled")
         else if (state.action?.draft == true)
             setOf("draft", "changed", "converted", "posted", "cancelled", "expired", "accepted", "rejected", "sent")
         else setOf("active", "changed", "inactive")
-        state = RecordState(action = state.action, card = reply.card, lifecycle = reply.lifecycle?.takeIf { it in supported })
+        val lifecycle = reply.lifecycle?.takeIf { it in supported }
+        state = RecordState(action = state.action, card = reply.card, lifecycle = lifecycle,
+            canOpenDraft = draftsEnabled && pending?.optional("terminal") == "saved" &&
+                DraftOrigin.actionFor(reply.card, lifecycle) != null)
     }
 
     fun finish() {
         val card = checkNotNull(state.card)
         check(card.str("state") in setOf("saved", "cancelled"))
+        if (state.action?.editingDraft == true) {
+            records.read()?.let { original ->
+                check(original.optional("terminal") == "saved" && original["record_version"] != null &&
+                    original.str("company_id") == api.company)
+                records.replace(original, null)
+            }
+        }
         pending?.let { store.replace(it, null) }
         clear()
     }

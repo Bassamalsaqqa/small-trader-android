@@ -54,7 +54,23 @@ class AssistantUpdatesTest {
         }
     }
 
-    @Test fun lostEditAndSaveRecoverOnlyThroughOriginalUpdateRoute() {
+    @Test fun lostEditAndSaveRecoverOnlyThroughOriginalUpdateRoute() =
+        verifyRecovery(examples, RecordProfile.Change, "updates")
+
+    @Test fun lostProductEditAndSaveUseOnlyCatalogRoute() =
+        verifyRecovery(catalogExamples(), RecordProfile.Catalog, "catalog")
+
+    @Test fun directoryRecoveryRetainsExactCodes() =
+        verifyRecovery(StrictJsonParser.parseObject(contractFile("directories/v1/examples.json")), RecordProfile.Directories, "directories")
+
+    @Test fun quoteRecoveryRetainsOnlyTheAuthorizedTransition() =
+        verifyRecovery(StrictJsonParser.parseObject(contractFile("quotes/v1/examples.json")), RecordProfile.Quotes, "quotes")
+
+    @Test fun purchaseRecoveryOmitsCostsAndSupplierReference() =
+        verifyRecovery(StrictJsonParser.parseObject(contractFile("purchases/v1/examples.json")), RecordProfile.Purchases, "purchases")
+
+    private fun verifyRecovery(examples: Json, profile: RecordProfile, route: String) {
+        fun example(path: String, i: Int) = examples.rows(path)[i].obj("response")
         for (i in examples.rows("prepare").indices) {
             val caps = example("capabilities", 0)
             val company = caps.obj("company").str("id")
@@ -72,7 +88,7 @@ class AssistantUpdatesTest {
             val transport = object : ReadClientTransport {
                 override fun execute(request: TransportRequest): TransportResponse {
                     EndpointSecurity.validateMethodAndPath(request.method, request.path)
-                    val path = request.path.removePrefix("/api/mobile/assistant/v1/companies/$company/updates/")
+                    val path = request.path.removePrefix("/api/mobile/assistant/v1/companies/$company/$route/")
                     calls += path
                     val input = StrictJsonParser.parseObject(checkNotNull(request.body))
                     val response = when (path) {
@@ -89,9 +105,14 @@ class AssistantUpdatesTest {
                         "confirm" -> {
                             val saved = checkNotNull(evidence)
                             assertEquals(input.event(), saved.event())
-                            assertEquals(example("revise", i).obj("terms").targetDigest(action), saved.str("target_digest"))
+                            if (action.bindsTarget) assertEquals(example("revise", i).obj("terms").targetDigest(action), saved.str("target_digest"))
+                            else assertNull(saved["target_digest"])
+                            assertNull(saved["vendor_invoice_number"])
+                            assertNull(saved["unit_cost"])
                             assertNull(saved["action_ref"])
                             assertNull(saved["record_version"])
+                            assertEquals(1, saved.require(profile.version).asInt())
+                            assertEquals(1, RecordProfile.entries.count { saved[it.version] != null })
                             assertNull(saved["form"])
                             assertNull(saved["terms"])
                             throw IOException()
@@ -104,15 +125,16 @@ class AssistantUpdatesTest {
                         else -> error("Unexpected route")
                     }
                     val time = if (path == "status") "09:03:00" else "09:01:00"
-                    val now = "2026-12-29T" + time + "Z"
+                    val day = example("confirm", i).str("saved_at").substringBefore("T")
+                    val now = day + "T" + time + "Z"
                     return TransportResponse(200, mapOf("Content-Type" to "application/json", "Cache-Control" to "no-store",
-                        "X-Assistant-Started-At" to now, "X-Assistant-Time" to now, "X-Assistant-Shop-Date" to "2026-12-29",
+                        "X-Assistant-Started-At" to now, "X-Assistant-Time" to now, "X-Assistant-Shop-Date" to day,
                         "X-Assistant-Record-Status" to "accepted"), CanonicalJsonSerializer.serialize(response))
                 }
             }
             val api = AssistantClient(transport, "https://example.invalid", company, caps.obj("actor").str("id"), { "synthetic" }, {})
             val session = RecordSession(api, store) { 0L }
-            session.discover(true)
+            session.discover(profile)
             session.prepare(action, examples.rows("prepare")[i].obj("request").obj("form"))
             val parent = checkNotNull(session.state.card)
             assertThrows(IOException::class.java) {
@@ -125,7 +147,8 @@ class AssistantUpdatesTest {
             assertTrue(restored.restore())
             restored.lookup()
             assertEquals(example("confirm", i).obj("record"), restored.state.card!!.obj("record"))
-            assertNull(restored.state.lifecycle)
+            if (action.quoteStatus) assertEquals("accepted", restored.state.lifecycle)
+            else assertNull(restored.state.lifecycle)
             restored.finish()
             assertNull(evidence)
             assertEquals(listOf("capabilities", "prepare", "revise", "revise", "confirm", "status"), calls)

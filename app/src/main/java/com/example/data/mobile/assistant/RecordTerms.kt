@@ -4,15 +4,40 @@ import com.example.data.mobile.contract.*
 import java.math.BigDecimal
 import java.math.RoundingMode.HALF_UP
 
-internal enum class RecordAction(val key: String) {
+internal enum class RecordProfile(val version: String) {
+    Create("record_version"), Change("update_version"), Catalog("catalog_version"), Drafts("draft_version"),
+    Directories("directory_version"), Quotes("quote_version"), Purchases("purchase_version")
+}
+
+internal enum class RecordAction(val key: String, val profile: RecordProfile = RecordProfile.Create) {
     Customer("customer.create"), Vendor("vendor.create"), Product("product.create"),
     Quote("quotation.draft"), Sale("sale.draft"),
-    Convert("quotation.convert"), EditCustomer("customer.edit"), EditVendor("vendor.edit");
+    Convert("quotation.convert", RecordProfile.Change), EditCustomer("customer.edit", RecordProfile.Change),
+    EditVendor("vendor.edit", RecordProfile.Change), EditProduct("product.edit", RecordProfile.Catalog),
+    EditSale("sale.edit", RecordProfile.Drafts), EditQuote("quotation.edit", RecordProfile.Drafts),
+    CreateUnit("unit.create", RecordProfile.Directories), RenameUnit("unit.edit", RecordProfile.Directories),
+    CreateWarehouse("warehouse.create", RecordProfile.Directories), RenameWarehouse("warehouse.edit", RecordProfile.Directories),
+    MarkSent("quotation.mark_sent", RecordProfile.Quotes), Reopen("quotation.reopen", RecordProfile.Quotes),
+    Accept("quotation.accept", RecordProfile.Quotes), Reject("quotation.reject", RecordProfile.Quotes),
+    PurchaseDraft("purchase.draft", RecordProfile.Purchases);
 
-    val update get() = this == Convert || this == EditCustomer || this == EditVendor
-    val version get() = if (update) "update_version" else "record_version"
+    val directory get() = profile == RecordProfile.Directories
+    val quoteStatus get() = profile == RecordProfile.Quotes
+    val newDirectory get() = this == CreateUnit || this == CreateWarehouse
+    val purchase get() = this == PurchaseDraft
+    val bindsTarget get() = update && !purchase
 
-    val draft get() = this == Quote || this == Sale || this == Convert
+    val editingDraft get() = profile == RecordProfile.Drafts
+    val documentType get() = when (this) {
+        EditSale -> Sale
+        EditQuote -> Quote
+        else -> this
+    }
+
+    val update get() = profile != RecordProfile.Create
+    val version get() = profile.version
+
+    val draft get() = purchase || editingDraft || this == Quote || this == Sale || this == Convert
     companion object {
         fun from(key: String) = entries.single { it.key == key }
     }
@@ -26,6 +51,9 @@ internal fun Json.verifyRecord(action: RecordAction, input: Json) {
     val terms = obj("terms")
     val commitment = Json(properties.filterKeys { it == "action" || it == "terms" })
     require(CanonicalJsonSerializer.computeDigest(commitment).value == str("review_digest"))
+    if (action.directory) return terms.verifyDirectory(action, input)
+    if (action.quoteStatus) return terms.verifyQuote(action, input)
+    if (action.purchase) return terms.verifyDraftValues(action, input)
     if (action.update) return terms.verifyUpdate(action, input)
     require(terms.str("currency") == "ILS")
     if (!action.draft) {
@@ -38,8 +66,18 @@ internal fun Json.verifyRecord(action: RecordAction, input: Json) {
         }
         return
     }
+    terms.verifyDraftValues(action, input)
+}
+
+internal fun Json.verifyDraftValues(action: RecordAction, input: Json) {
+    val terms = this
+    require(terms.str("currency") == "ILS")
     require(input == terms.obj("form"))
-    val date = terms.str("issue_date")
+    if (action.purchase) {
+        val reference = input.str("vendor_invoice_number")
+        require(reference.isNotBlank() && reference == reference.trim() && reference != "0")
+    }
+    val date = terms.str(if (action.purchase) "purchase_date" else "issue_date")
     val issued = instant(date + "T00:00:00Z")
     input.optional(if (action == RecordAction.Quote) "expiry_date" else "due_date")?.let {
         require(instant(it + "T00:00:00Z") >= issued)
@@ -47,10 +85,11 @@ internal fun Json.verifyRecord(action: RecordAction, input: Json) {
     val lines = terms.rows("lines")
     val requested = input.rows("lines")
     require(lines.size == requested.size)
-    terms.verifyTotals(requested)
+    terms.verifyTotals(requested, action.purchase)
 }
 
-private fun Json.verifyTotals(requested: List<Json>? = null) {
+private fun Json.verifyTotals(requested: List<Json>? = null, purchase: Boolean = false) {
+    val price = if (purchase) "unit_cost" else "unit_price"
     val terms = this
     var subtotal = BigDecimal.ZERO
     var taxes = BigDecimal.ZERO
@@ -62,11 +101,11 @@ private fun Json.verifyTotals(requested: List<Json>? = null) {
             val source = requested[index]
             require((line["tax"] as? Json)?.optional("code") == source.optional("tax_code"))
             require(line.dec("quantity").compareTo(source.dec("quantity")) == 0)
-            val manual = source.optional("unit_price")
-            require(line.str("basis") == if (manual == null) "catalogue" else "manual")
-            if (manual != null) require(line.str("unit_price") == manual)
+            val manual = source.optional(price)
+            if (!purchase) require(line.str("basis") == if (manual == null) "catalogue" else "manual")
+            if (manual != null) require(line.str(price) == manual)
         }
-        val base = (line.dec("quantity") * line.dec("unit_price")).setScale(2, HALF_UP)
+        val base = (line.dec("quantity") * line.dec(price)).setScale(2, HALF_UP)
         val tax = line["tax"] as? Json
         val rate = tax?.dec("rate")?.movePointLeft(2) ?: BigDecimal.ZERO
         val inclusive = tax?.str("calculation") == "inclusive"
@@ -83,30 +122,46 @@ private fun Json.verifyTotals(requested: List<Json>? = null) {
 
 /** Bind exact selectors across revisions, including moved and repeated lines. */
 internal fun Json.verifyRecordIdentities(previous: Json?, action: RecordAction) {
-    if (action.update) {
+    if (action.directory || action.quoteStatus) {
+        if (previous == null) return
+        val old = previous.obj("terms")
+        val next = obj("terms")
+        if (action.directory) require(old["code"] == next["code"] && old["before"] == next["before"])
+        else require(old == next)
+        return
+    }
+    if (action.update && !action.purchase) {
         if (previous == null) return
         val old = previous.obj("terms")
         val next = obj("terms")
         val changing = if (action == RecordAction.Convert) setOf("form", "warehouse", "issue_date", "due_date")
             else setOf("form", "after")
         require(old.properties - changing == next.properties - changing)
-        val selector = if (action == RecordAction.Convert) "quotation_number" else "party"
+        val selector = when (action) {
+            RecordAction.Convert -> "quotation_number"
+            RecordAction.EditProduct -> "sku"
+            else -> "party"
+        }
         require(old.obj("form")[selector] == next.obj("form")[selector])
         if (action == RecordAction.Convert && old["form"] == next["form"]) require(old["warehouse"] == next["warehouse"])
         return
     }
+    verifyDraftBindings(listOfNotNull(previous, this).map { it.obj("terms") }, action)
+}
+
+internal fun verifyDraftBindings(snapshots: List<Json>, action: RecordAction) {
     val bindings = mutableMapOf<Pair<String, String?>, String>()
     fun bind(kind: String, query: String?, resolved: Json) {
         val id = resolved.str("id")
         require(bindings.getOrPut(kind to query) { id } == id)
     }
-    for (review in listOfNotNull(previous, this)) {
-        val terms = review.obj("terms")
+    for (terms in snapshots) {
         if (action == RecordAction.Product) bind("unit", terms.str("unit_code"), terms.obj("unit"))
         if (!action.draft) continue
         val form = terms.obj("form")
-        bind("customer", form.str("customer"), terms.obj("customer"))
-        if (action == RecordAction.Sale) bind("warehouse", form.optional("warehouse"), terms.obj("warehouse"))
+        val party = if (action.purchase) "vendor" else "customer"
+        bind(party, form.str(party), terms.obj(party))
+        if (action == RecordAction.Sale || action.purchase) bind("warehouse", form.optional("warehouse"), terms.obj("warehouse"))
         for ((source, line) in form.rows("lines").zip(terms.rows("lines"))) {
             bind("product", source.str("product"), line.obj("product"))
             val code = source.optional("unit_code")
@@ -131,19 +186,39 @@ private fun Json.verifyUpdate(action: RecordAction, input: Json) {
         val before = obj("before")
         val after = obj("after")
         require(before != after && before.properties + input.obj("changes").properties == after.properties)
-        require(obj("party").str("label") == (before.optional("name_ar") ?: before.optional("name_en")))
+        val product = action == RecordAction.EditProduct
+        if (product) {
+            require(str("currency") == "ILS" && str("sku") == input.str("sku"))
+            require(str("sku").trim() == str("sku"))
+        }
+        val target = obj(if (product) "product" else "party")
+        require(target.str("label") == (before.optional("name_ar") ?: before.optional("name_en")))
     }
 }
 
 // Only the digest travels to encrypted storage. The source and result ids must differ on conversion.
 internal fun Json.targetDigest(action: RecordAction): String {
+    if (action.directory || action.quoteStatus) {
+        val target = when {
+            action.newDirectory -> mapOf("number" to str("code"))
+            action.directory -> mapOf("id" to obj("before").str("id"), "number" to str("code"))
+            else -> mapOf("id" to obj("source").str("id"), "number" to obj("form").str("quotation_number"))
+        }
+        return CanonicalJsonSerializer.computeDigest(target).value
+    }
+    if (action.editingDraft) return CanonicalJsonSerializer.computeDigest(Json(obj("source").properties - "operation_ref")).value
     val target = if (action == RecordAction.Convert) obj("source").pick("id")
+        else if (action == RecordAction.EditProduct) mapOf("id" to obj("product").str("id"), "number" to str("sku"))
         else mapOf("id" to obj("party").str("id"), "number" to optional("code"))
     return CanonicalJsonSerializer.computeDigest(target).value
 }
 
 internal fun Json.verifyTarget(action: RecordAction, digest: String) {
     val record = obj("record")
+    if (action.newDirectory) {
+        require(CanonicalJsonSerializer.computeDigest(record.pick("number")).value == digest)
+        return
+    }
     if (action == RecordAction.Convert) {
         require(record["number"] === StrictJsonNull && CanonicalJsonSerializer.computeDigest(record.pick("id")).value != digest)
     } else require(CanonicalJsonSerializer.computeDigest(record).value == digest)

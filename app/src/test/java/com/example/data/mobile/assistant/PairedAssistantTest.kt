@@ -306,7 +306,7 @@ class PairedAssistantTest {
                 else recordJson(mapOf("party" to original.obj("record").str("number"),
                     "changes" to mapOf("phone" to if (revised) "00503" else "00502")))
                 val flow = RecordSession(api(company), storage()) { android.os.SystemClock.elapsedRealtime() }
-                flow.discover(update = true)
+                flow.discover(RecordProfile.Change)
                 assertTrue(action in flow.state.actions)
                 flow.prepare(action, input(false))
                 val firstReview = checkNotNull(flow.state.card)
@@ -335,7 +335,7 @@ class PairedAssistantTest {
                 assertEquals(action, recovered.recordState.action)
                 val proof = checkNotNull(storage().read())
                 val denied = assertThrows(AssistantFailure::class.java) {
-                    api(handoff.str("foreign")).record(Record.Status, proof.event() + ("lookup_id" to uuid()), true)
+                    api(handoff.str("foreign")).record(Record.Status, proof.event() + ("lookup_id" to uuid()), RecordProfile.Change)
                 }
                 assertEquals("DENIED", denied.code)
                 recovered.records.lookup()
@@ -351,12 +351,160 @@ class PairedAssistantTest {
                 assertEquals(if (index == 0) "converted" else "changed", historical.lifecycle)
             }
             File(dir, "updates-result.json").writeText(CanonicalJsonSerializer.serialize(updates))
+            handoff["drafts"]?.let { draftPin ->
+                require(draftPin.asString() == "d9b4c173698267625f5667c196155ca12031814a2c536a1aeef25f3256ffe900")
+                require(handoff.str("catalog") == "73c089a8a403f0c75605aa73916525c730ea280ba2db7ba5854f9adad1d5dc91")
+                check(File(dir, "edits.request").createNewFile())
+                val until = System.nanoTime() + 150_000_000_000L
+                while (!File(dir, "edits.ready").exists()) {
+                    check(System.nanoTime() < until)
+                    Thread.sleep(100)
+                }
+                val evidence = mutableListOf<Json>()
+                val drafts = AssistantRecovery(dir, origin, device.value, actor, company, keys, drafts = true)
+                fun session() = RecordSession(api(company), storage(), false, drafts, true) {
+                    android.os.SystemClock.elapsedRealtime()
+                }
+                fun recover(flow: RecordSession, action: RecordAction): RecordSession {
+                    val review = checkNotNull(flow.state.card)
+                    assertThrows(IOException::class.java) { flow.save(review) }
+                    val next = session()
+                    assertTrue(next.restore())
+                    val proof = checkNotNull(if (action.editingDraft) drafts.read() else storage().read())
+                    assertNull(proof["action_ref"])
+                    val denied = assertThrows(AssistantFailure::class.java) {
+                        api(handoff.str("foreign")).record(Record.Status, proof.event() + ("lookup_id" to uuid()), action.profile)
+                    }
+                    assertEquals("DENIED", denied.code)
+                    next.lookup()
+                    assertEquals(committed, next.state.card)
+                    assertEquals(action, next.state.action)
+                    val lifecycle = when (action) {
+                        RecordAction.MarkSent -> "sent"
+                        RecordAction.Accept -> "accepted"
+                        RecordAction.Reject -> "rejected"
+                        RecordAction.Reopen -> "draft"
+                        else -> if (action.draft) "draft" else "active"
+                    }
+                    assertEquals(lifecycle, next.state.lifecycle)
+                    evidence += checkNotNull(next.state.card)
+                    assertEquals(13 + evidence.size, approvals)
+                    return next
+                }
+                val product = session()
+                product.discover(RecordProfile.Catalog)
+                fun price(value: String) = recordJson(mapOf("sku" to "BOOK-01", "changes" to mapOf("sale_price" to value)))
+                product.prepare(RecordAction.EditProduct, price("4.15"))
+                product.prepare(RecordAction.EditProduct, price("4.25"), product.state.card)
+                assertEquals("4.00", product.state.card!!.obj("terms").obj("before").str("sale_price"))
+                recover(product, RecordAction.EditProduct).finish()
+                assertEquals(saved[2].obj("record"), evidence.single().obj("record"))
+                for (edit in listOf(RecordAction.EditSale, RecordAction.EditQuote)) {
+                    val type = edit.documentType
+                    var flow = session()
+                    flow.discover()
+                    flow.prepare(type, syntheticForm(type, true))
+                    flow = recover(flow, type)
+                    val initial = checkNotNull(flow.state.card)
+                    for ((quantity, total) in listOf("4" to "100.00", "2" to "50.00")) {
+                        flow.openDraft(checkNotNull(flow.state.card))
+                        val before = checkNotNull(flow.state.origin).before
+                        assertEquals(if (quantity == "4") "50.00" else "100.00", before.str("total"))
+                        val form = before.obj("form")
+                        val line = form.rows("lines").single()
+                        fun proposed(amount: String) = Json(form.properties + ("lines" to StrictJsonArray(
+                            listOf(Json(line.properties + ("quantity" to StrictJsonString(amount))))
+                        )))
+                        flow.prepare(edit, proposed("3"))
+                        val parent = checkNotNull(flow.state.card)
+                        flow.prepare(edit, proposed(quantity), parent)
+                        assertThrows(IllegalStateException::class.java) { flow.save(parent) }
+                        assertEquals(total, flow.state.card!!.obj("terms").obj("after").str("total"))
+                        flow = recover(flow, edit)
+                        assertEquals(initial.obj("record"), flow.state.card!!.obj("record"))
+                    }
+                    val stale = assertThrows(AssistantFailure::class.java) {
+                        api(company).openDraft(edit, initial.str("operation_ref"))
+                    }
+                    assertEquals("STALE_REVIEW", stale.code)
+                    val old = api(company).record(Record.Status, initial.event() + ("lookup_id" to uuid()))
+                    assertEquals(initial, old.card)
+                    assertEquals("changed", old.lifecycle)
+                    flow.finish()
+                    assertNull(drafts.read())
+                    assertNull(storage().read())
+                }
+                File(dir, "edits-result.json").writeText(CanonicalJsonSerializer.serialize(evidence))
+                handoff["purchases"]?.let { purchasePin ->
+                    require(purchasePin.asString() == "d97916bb64be6d1ac1d6667471ae9a2eba8a846b124c4e335d1695c715a9b251")
+                    require(handoff.str("directories") == "0155098c5c687ca1bc9edb90a95576196e342a7f09dbd610b44c4660615971c4")
+                    require(handoff.str("quotes") == "2181bbd3d1cdf0c37ee4c442ecd13f00ce551e29ba26c27f68c1f446136e05de")
+                    check(File(dir, "extensions.request").createNewFile())
+                    val waitUntil = System.nanoTime() + 150_000_000_000L
+                    while (!File(dir, "extensions.ready").exists()) {
+                        check(System.nanoTime() < waitUntil)
+                        Thread.sleep(100)
+                    }
+                    fun submit(action: RecordAction, input: Json, changed: Json? = null): Json {
+                        val flow = session()
+                        flow.discover(action.profile)
+                        flow.prepare(action, input)
+                        if (changed != null) flow.prepare(action, changed, checkNotNull(flow.state.card))
+                        if (action.purchase) {
+                            val terms = checkNotNull(flow.state.card).obj("terms")
+                            assertEquals("3.06", terms.str("total"))
+                            val selections = terms.rows("lines").mapIndexed { index, line ->
+                                val productId = line.obj("product").str("id")
+                                assertEquals(handoff.obj("products").str("ST-30" + (index + 1)), productId)
+                                mapOf("product" to productId, "unit" to line.obj("unit").str("id"))
+                            }
+                            File(dir, "purchase-selection.json").writeText(CanonicalJsonSerializer.serialize(
+                                mapOf("warehouse" to terms.obj("warehouse").str("id"), "lines" to selections)))
+                        }
+                        if (action.quoteStatus) assertEquals("status_only_no_contact", flow.state.card!!.obj("terms").str("effect"))
+                        val verified = recover(flow, action)
+                        val result = checkNotNull(verified.state.card)
+                        verified.finish()
+                        return result.obj("record")
+                    }
+                    for ((create, rename) in listOf(RecordAction.CreateUnit to RecordAction.RenameUnit,
+                        RecordAction.CreateWarehouse to RecordAction.RenameWarehouse)) {
+                        val code = if (create == RecordAction.CreateUnit) "0015" else "0016"
+                        val precision = if (create == RecordAction.CreateUnit) mapOf("allows_fraction" to true, "decimal_places" to 4)
+                            else emptyMap()
+                        val original = submit(create, recordJson(mapOf("code" to code, "name_ar" to "سجل تجريبي",
+                            "name_en" to null) + precision))
+                        fun renameTo(value: String) = recordJson(mapOf("code" to code, "changes" to mapOf("name_en" to value)))
+                        assertEquals(code, original.str("number"))
+                        assertEquals(original, submit(rename, renameTo("First"), renameTo("Revised")))
+                    }
+                    val first = evidence[6].obj("record")
+                    val second = submit(RecordAction.Quote, syntheticForm(RecordAction.Quote, true))
+                    for ((document, decision) in listOf(first to RecordAction.Accept, second to RecordAction.Reject)) {
+                        val input = recordJson(mapOf("quotation_number" to document.str("number")))
+                        val transitions = if (document == first)
+                            listOf(RecordAction.MarkSent, RecordAction.Reopen, RecordAction.MarkSent, decision)
+                        else listOf(RecordAction.MarkSent, decision)
+                        for (transition in transitions) assertEquals(document, submit(transition, input))
+                    }
+                    fun purchase(quantity: String) = recordJson(mapOf("vendor" to "الورق", "vendor_invoice_number" to "00023",
+                        "warehouse" to null, "document_locale" to "ar", "due_date" to null, "lines" to listOf(
+                            mapOf("product" to "ST-301", "quantity" to quantity, "unit_cost" to "1.02", "unit_code" to null, "tax_code" to null),
+                            mapOf("product" to "ST-302", "quantity" to "1", "unit_cost" to "0.00", "unit_code" to null, "tax_code" to null))))
+                    val target = submit(RecordAction.PurchaseDraft, purchase("2"), purchase("3"))
+                    assertSame(StrictJsonNull, target["number"])
+                    assertEquals(32, approvals)
+                    File(dir, "extensions-result.json").writeText(CanonicalJsonSerializer.serialize(evidence.drop(7)))
+                }
+            }
         }
     }
 
     private fun syntheticForm(action: RecordAction, revised: Boolean): Json {
         val form = when (action) {
-            RecordAction.Convert, RecordAction.EditCustomer, RecordAction.EditVendor -> error("Not a creation")
+            RecordAction.Convert, RecordAction.EditCustomer, RecordAction.EditVendor, RecordAction.EditProduct, RecordAction.EditSale, RecordAction.EditQuote,
+            RecordAction.CreateUnit, RecordAction.RenameUnit, RecordAction.CreateWarehouse, RecordAction.RenameWarehouse,
+            RecordAction.MarkSent, RecordAction.Reopen, RecordAction.Accept, RecordAction.Reject, RecordAction.PurchaseDraft -> error("Not a creation")
             RecordAction.Customer, RecordAction.Vendor -> {
                 val vendor = action == RecordAction.Vendor
                 mapOf("name_ar" to if (vendor) "ورّاق" else null, "name_en" to if (vendor) null else "Rose Books",
