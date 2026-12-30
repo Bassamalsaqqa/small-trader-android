@@ -92,6 +92,9 @@ internal fun RecordPanel(lang: AppLanguage, state: RecordState, enabled: Boolean
         Button({ run { records.recoverRevision() } }, enabled = enabled) {
             Text(tr("استعادة المراجعة", "Recover review"))
         }
+        OutlinedButton({ run { records.leaveRevision() } }, enabled = enabled) {
+            Text(tr("الخروج دون حفظ", "Leave without saving"))
+        }
         return@with
     }
     if (editing) {

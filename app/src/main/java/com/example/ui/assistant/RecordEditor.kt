@@ -35,8 +35,8 @@ private class Entry(source: Json?) {
             keyboardOptions = KeyboardOptions(keyboardType = if (decimal) KeyboardType.Decimal else KeyboardType.Text))
     }
 
-    fun line() = mapOf("product" to value("product"), "unit_code" to value("unit_code"),
-        "quantity" to value("quantity")?.let { normalizeAmount(it, true) }, "unit_price" to number("unit_price"),
+    fun line(manualPrice: Boolean) = mapOf("product" to value("product"), "unit_code" to value("unit_code"),
+        "quantity" to value("quantity")?.let { normalizeAmount(it, true) }, "unit_price" to if (manualPrice) number("unit_price") else null,
         "tax_code" to value("tax_code"))
 }
 
@@ -120,7 +120,7 @@ internal fun RecordEditor(lang: AppLanguage, action: RecordAction, parent: Json?
         }
     } else {
         fields["customer"] = entry.value("customer")
-        fields["lines"] = lines.map { it.line() }
+        fields["lines"] = lines.map { it.line(manualPrice) }
         if (action == RecordAction.Sale) {
             fields["warehouse"] = entry.value("warehouse")
             fields["due_date"] = entry.value("due_date")

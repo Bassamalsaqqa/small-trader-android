@@ -15,7 +15,10 @@ class AssistantRecordsTest {
     private val actor = example("capabilities").obj("actor").str("id")
     private var evidence: Json? = null
     private val recovery = object : Recovery {
-        override fun read() = evidence
+        override fun read(): Json? {
+            if (readFails) throw IOException()
+            return evidence
+        }
         override fun replace(expected: Json?, next: Json?) {
             check(expected == evidence)
             evidence = next
@@ -24,6 +27,7 @@ class AssistantRecordsTest {
     private val calls = mutableListOf<String>()
     private var index = 0
     private val revisions = mutableListOf<Json>()
+    private var readFails = false
     private var loseRevision = false
     private var status: Json? = null
     private var lateSave: Json? = null
@@ -138,6 +142,39 @@ class AssistantRecordsTest {
         assertEquals("cancelled", session.state.card!!.str("state"))
         assertNull(evidence)
         assertEquals(1, calls.count { it == "confirm" })
+    }
+
+    @Test fun lostSaveKeepsItsProofThroughStorageFailure() {
+        val session = reviewed()
+        assertThrows(IOException::class.java) { session.save(checkNotNull(session.state.card)) }
+        val proof = checkNotNull(evidence)
+        readFails = true
+        assertThrows(IOException::class.java) { session.lookup() }
+        assertThrows(IllegalStateException::class.java) { session.leaveRevision() }
+        assertSame(proof, evidence)
+        readFails = false
+        session.lookup()
+        assertEquals("saved", session.state.card!!.str("state"))
+        assertEquals(1, calls.count { it == "confirm" })
+    }
+
+    @Test fun leavingAnUnconfirmedRevisionCannotSendOrReviveTheParent() {
+        val session = session()
+        session.discover()
+        session.prepare(RecordAction.Customer, examples.rows("prepare").first().obj("request").obj("form"))
+        val parent = checkNotNull(session.state.card)
+        loseRevision = true
+        assertThrows(IOException::class.java) {
+            session.prepare(RecordAction.Customer, examples.rows("revise").first().obj("request").obj("form"), parent)
+        }
+        assertThrows(IOException::class.java) { session.recoverRevision() }
+        session.leaveRevision()
+        assertTrue(RecordAction.Customer in session.state.actions)
+        assertNull(session.state.action)
+        assertNull(session.state.card)
+        assertThrows(IllegalStateException::class.java) { session.save(parent) }
+        assertThrows(IllegalStateException::class.java) { session.recoverRevision() }
+        assertEquals(listOf("capabilities", "prepare", "revise", "revise"), calls)
     }
 
     @Test fun interruptedRevisionReplaysOnlyTheSameNonPostingRequest() {

@@ -69,6 +69,13 @@ internal class RecordSession(
         }
     }
 
+    // A revision never authorizes a save. Forget both reviews without issuing a cancellation.
+    fun leaveRevision() {
+        check(attempt != null && state.revisionLost && pending == null)
+        attempt = null
+        state = RecordState(actions = state.actions, manualPrice = manualPrice)
+    }
+
     fun recoverRevision() {
         val revision = checkNotNull(attempt)
         check(state.card === revision.parent && state.revisionLost && store.read() == null)
