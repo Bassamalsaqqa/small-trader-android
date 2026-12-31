@@ -49,6 +49,8 @@ def rule(s):
             return "PurchaseSchema.PurchaseTerms"
         prefix = "AssistantSchema." if s["$ref"].startswith("../../v1/openapi.json#") else ""
         return prefix + s["$ref"].split("/")[-1]
+    if s == {"anyOf": [{"$ref": "#/$defs/Instant"}, {"type": "null"}]}:
+        return rule({"oneOf": s["anyOf"]})
     if "oneOf" in s:
         return "one(" + ", ".join(map(rule, s["oneOf"])) + ")"
     if "const" in s:
@@ -115,7 +117,7 @@ write(target, code)
 
 
 def extension(name):
-    folder = {"PayrollReversal": "payroll_reversals", "StaffReport": "staff_reports", "Payroll": "payroll", "Staff": "staff", "StockOpening": "stock_openings", "Posting": "posting", "Receiving": "receiving", "Inventory": "inventory", "Catalog": "catalog", "Directory": "directories"}.get(name, name.lower() + "s")
+    folder = {"Sharing": "sharing", "PayrollReversal": "payroll_reversals", "StaffReport": "staff_reports", "Payroll": "payroll", "Staff": "staff", "StockOpening": "stock_openings", "Posting": "posting", "Receiving": "receiving", "Inventory": "inventory", "Catalog": "catalog", "Directory": "directories"}.get(name, name.lower() + "s")
     schema_path = root / "contracts/assistant" / folder / "v1" / f"{folder}.json"
     contract = json.loads(schema_path.read_text())
     definitions = contract["$defs"]
@@ -170,6 +172,7 @@ extension("Opening")
 extension("Posting")
 extension("Receiving")
 extension("Statement")
+extension("Sharing")
 extension("StaffReport")
 extension("Return")
 extension("Staff")

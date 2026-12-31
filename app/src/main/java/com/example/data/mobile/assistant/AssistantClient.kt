@@ -145,6 +145,9 @@ internal class AssistantClient(
     fun staffReport(endpoint: StaffReport, payload: Body = emptyMap()) =
         send("staff_reports/" + endpoint.path, endpoint.request, endpoint.response, payload + ("staff_report_version" to 1))
 
+    fun sharing(endpoint: Sharing, payload: Body = emptyMap()) =
+        send("sharing/" + endpoint.path, endpoint.request, endpoint.response, payload + ("sharing_version" to 1))
+
     fun statement(endpoint: Statement, payload: Body = emptyMap()) =
         send("statements/" + endpoint.path, endpoint.request, endpoint.response, payload + ("statement_version" to 1))
 

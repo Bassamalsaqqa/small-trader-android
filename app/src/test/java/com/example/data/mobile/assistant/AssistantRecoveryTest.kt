@@ -17,6 +17,20 @@ import java.io.File
 class AssistantRecoveryTest {
     @get:TestRule val temporary = TemporaryFolder()
 
+    @Test fun sharingProofIsBoundToOriginDeviceActorAndShop() {
+        val key = JvmAesGcmCryptoEngine()
+        fun slot(origin: String = "https://example.invalid", device: String = "one", actor: String = "Alice", shop: String = "A") =
+            AssistantRecovery(temporary.root, origin, device, actor, shop, key, sharing = true)
+        val proof = sharingExamples().rows("status").first().obj("request")
+        slot().replace(null, proof)
+        assertEquals(proof, slot().read())
+        assertNull(slot(shop = "B").read())
+        assertNull(slot(actor = "Bob").read())
+        assertNull(slot(device = "two").read())
+        assertNull(slot(origin = "https://other.invalid").read())
+        assertFalse(temporary.root.listFiles()!!.single().readText().contains(proof.str("review_digest")))
+    }
+
     @Test fun separateRecordNamespaceDoesNotLeakAcrossActorsOrIntoSaleRecovery() {
         val key = JvmAesGcmCryptoEngine()
         fun store(records: Boolean, actor: String = "operator") =

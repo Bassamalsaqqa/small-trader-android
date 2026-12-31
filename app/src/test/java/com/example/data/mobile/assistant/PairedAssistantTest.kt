@@ -583,6 +583,11 @@ class PairedAssistantTest {
                             }
                             val offset = evidence.size
                             verifyStaffPair(api(company), handoff, saved.take(2), ::submit)
+                            if (handoff["sharing"] != null) {
+                                verifySharingPair(handoff, upstream, origin, { bearer }, grants) {
+                                    AssistantRecovery(dir, origin, device.value, actor, company, keys, sharing = true)
+                                }
+                            }
                             assertEquals(48, approvals)
                             File(dir, "staff-result.json").writeText(CanonicalJsonSerializer.serialize(evidence.drop(offset)))
                         }

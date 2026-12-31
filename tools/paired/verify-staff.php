@@ -114,6 +114,16 @@ foreach ($after['document_sequences'] as $id => $sequence) {
 if ($previous || $expectedSequences) {
     throw new RuntimeException('Missing payroll sequence.');
 }
+$sharing = getenv('PAIRED_ASSISTANT_SHARING') !== false;
+if ($sharing) {
+    $outcomes = DB::table('assistant_statement_reviews')->where('company_id', $company->id)
+        ->where('actor_id', $owner->id)->orderBy('id')->pluck('state')->all();
+    if ($outcomes !== ['not_simulated', 'simulated'] || DB::table('assistant_statement_simulations')->count() !== 1
+        || DB::table('assistant_message_outbox')->count() !== 0) {
+        throw new RuntimeException('Unexpected statement simulation effects.');
+    }
+    $before['sharing_recovered'] = $outcomes;
+}
 $standard = ['capabilities 200', 'prepare 200', 'confirm 200', 'status 403', 'status 200'];
 $revision = [$standard[0], $standard[1], 'revise 200', ...array_slice($standard, 2)];
 foreach ([
@@ -121,7 +131,9 @@ foreach ([
     'payroll' => [...$standard, ...$standard, ...$standard],
     'payroll_reversal' => [...$revision, ...$revision, ...$revision],
     'staff_report' => ['capabilities 200', 'search 200', 'read 200', 'read 200', 'read 200'],
-    'statement' => ['capabilities 200', 'read 200', 'read 200'],
+    'statement' => ['capabilities 200', 'read 200', 'read 200', ...($sharing ? ['read 200', 'read 200'] : [])],
+    ...($sharing ? ['sharing' => ['capabilities 200', 'review 200', 'status 200', 'approve 200',
+        'capabilities 200', 'review 200', 'approve 200', 'status 200']] : []),
 ] as $profile => $expected) {
     $logs = file($dir.'/'.$profile.'-effects', FILE_IGNORE_NEW_LINES);
     if (count($logs) !== count($expected)) {
@@ -130,7 +142,7 @@ foreach ([
     foreach ($expected as $index => $request) {
         $effect = json_decode($logs[$index], true, flags: JSON_THROW_ON_ERROR);
         if (!$effect['unchanged'] || $effect['added'] !== array_fill(0, 7, 0) || $effect['request'] !== 'POST '.$request
-            || $effect['enabled'] !== !str_starts_with($request, 'status ')) {
+            || $effect['enabled'] !== ($profile === 'sharing' || !str_starts_with($request, 'status '))) {
             throw new RuntimeException('Unexpected staff effects for '.$profile.' '.$request);
         }
     }

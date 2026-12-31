@@ -69,7 +69,7 @@ internal fun AssistantScreen(
         Column(Modifier.widthIn(max = 760.dp).fillMaxSize()) {
             if (!compact) header()
             if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-            key(card, state.records.card, state.statements.result) {
+            key(card, state.records.card, state.statements.result, state.sharing.active, state.sharing.pending) {
                 Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     if (compact) header()
@@ -98,7 +98,11 @@ internal fun AssistantScreen(
                         }
                     }
                     when {
-                        state.statements.query != null || state.statements.search != null -> StatementPanel(lang, state.statements, enabled, run, review)
+                        state.sharing.active -> SharingPanel(lang, state.sharing, enabled, run)
+                        state.statements.query != null || state.statements.search != null -> {
+                            StatementPanel(lang, state.statements, enabled, run, review)
+                            if (state.sharing.available && review != null) SharingStart(lang, state.statements, enabled, run)
+                        }
                         state.records.action != null -> RecordPanel(lang, state.records, enabled, run)
                         state.revisionLost -> {
                             Text(tr("تعذّر تأكيد التعديل. استرجع المراجعة المحدّثة قبل المتابعة.",

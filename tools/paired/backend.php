@@ -140,6 +140,13 @@ try {
         $optional += $staffPins;
         $env['AI_ASSISTANT_ENABLED'] = $env['AI_QUESTIONS_ENABLED'] = 'true';
     }
+    $sharingPin = getenv('PAIRED_ASSISTANT_SHARING');
+    if ($sharingPin !== false) {
+        if (!$staffPair || $sharingPin !== '07d59cf78707f4dc29380ec4d7c8df6f2ca2997ac68dfb82ac0efcaf74245e19') {
+            throw new RuntimeException('Unsupported synthetic sharing profile.');
+        }
+        $optional['sharing'] = $sharingPin;
+    }
     $profilePin = getenv('PAIRED_ASSISTANT_PROFILES');
     if ($profilePin !== false && (!$assistant || $profilePin !== '9c8ec2712748f4ad8c53d2cc4622fa32fca835b8d9c4c7cc170f0d2ee6920b0f')) {
         throw new RuntimeException('Unsupported Assistant pairing profile.');
@@ -368,6 +375,9 @@ try {
                 throw new RuntimeException('Missing or unsafe suggested price read.');
             }
             $result['verified_catalogue_reads'] = 1;
+        }
+        if ($sharingPin !== false && ($result['sharing_recovered'] ?? null) !== ['not_simulated', 'simulated']) {
+            throw new RuntimeException('Missing sharing outcomes.');
         }
         $writeArtifact('assistant-proof.json', json_encode($result, JSON_THROW_ON_ERROR));
         $pins['assistant_manifest'] = $manifest;

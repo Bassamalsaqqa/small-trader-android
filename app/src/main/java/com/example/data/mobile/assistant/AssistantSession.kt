@@ -45,8 +45,31 @@ internal class AssistantSession(
     recordPermissions: Set<String> = emptySet(),
     recordPricePermission: Boolean = false,
     cataloguePricesEnabled: Boolean = false,
+    sharingStore: Recovery? = null,
+    sharingAccess: () -> Boolean = { false },
     private val elapsed: () -> Long = { SystemClock.elapsedRealtime() }
 ) {
+    private val sharing = sharingStore?.let { StatementSharing(api, it, recordPermissions, elapsed, sharingAccess) }
+    val sharingState get() = sharing?.state ?: SharingState()
+
+    fun reviewSharing(selection: StatementState) {
+        check(enabled && !paused && statements === selection && pending == null && card == null && recordState.action == null)
+        checkNotNull(sharing).review(selection)
+    }
+
+    fun approveSharing(review: Json) {
+        check(enabled && !paused && statements.result != null)
+        checkNotNull(sharing).approve(review)
+    }
+
+    fun cancelSharing() = checkNotNull(sharing).cancel()
+    fun reconcileSharing() = checkNotNull(sharing).reconcile()
+
+    fun finishSharing() {
+        checkNotNull(sharing).finish()
+        open()
+    }
+
     private val cataloguePrices = cataloguePricesEnabled && "ai.assistant.use" in recordPermissions &&
         ("inventory.stock.view" in recordPermissions || "inventory.product.manage" in recordPermissions)
     private val recordSession = recordStore?.let { RecordSession(api, it, recordPricePermission,
@@ -96,7 +119,7 @@ internal class AssistantSession(
     fun open() {
         check(card == null)
         pending = store.read()
-        if (pending != null || recordSession?.restore() == true || !enabled) return
+        if (pending != null || recordSession?.restore() == true || sharing?.restore() == true || !enabled) return
         capabilities()
     }
 
@@ -168,6 +191,7 @@ internal class AssistantSession(
                 val trade = if (permittedStatements.isEmpty()) emptyList() else discoverMetrics(permittedStatements) {
                     api.statement(Statement.Capabilities).card
                 }
+                if ("customers.statement" in trade && sharing != null) optionalDiscovery { sharing.discover() }
                 var discovery: Json? = null
                 val staff = if (!payrollReports) emptyList() else discoverMetrics(listOf(PAYROLL_STATEMENT)) {
                     api.staffReport(StaffReport.Capabilities).card.also { discovery = it }
@@ -289,21 +313,26 @@ internal class AssistantSession(
     }
 
     private fun discoverMetrics(allowed: List<String>, fetch: () -> Json): List<String> =
-        try {
+        optionalDiscovery {
             val scope = fetch()
             require(scope.obj("company")["id"] != scope.obj("actor")["id"])
             scope.strings("metrics").filter { it in allowed }
+        }.orEmpty()
+
+    private fun <T> optionalDiscovery(fetch: () -> T): T? =
+        try {
+            fetch()
         } catch (e: AssistantFailure) {
             if (!e.scopedDenial && e.code !in setOf("UNAVAILABLE", "RATE_LIMITED")) throw e
-            emptyList()
+            null
         } catch (e: HttpTransportException) {
             if (e.category !in setOf(HttpTransportException.CATEGORY_NETWORK_IO, HttpTransportException.CATEGORY_TIMEOUT,
                     HttpTransportException.CATEGORY_READ_TIMEOUT, HttpTransportException.CATEGORY_CONNECT_TIMEOUT)) throw e
-            emptyList()
+            null
         } catch (_: IOException) {
-            emptyList()
+            null
         } catch (_: IllegalArgumentException) {
-            emptyList()
+            null
         }
 
     private val payrollReports = staffReportsEnabled && canReadPayroll(recordPermissions)
@@ -348,6 +377,7 @@ internal class AssistantSession(
     }
 
     fun closeStatement() {
+        sharing?.cancel()
         statements = statements.reset()
     }
 
@@ -680,6 +710,7 @@ internal class AssistantSession(
     }
 
     fun clear() {
+        sharing?.clear()
         documentStatus = null
         revision = null
         form = null

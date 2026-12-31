@@ -60,7 +60,15 @@ The encrypted records slot also serializes updates. Its version selects one rout
 
 In a merchant workspace with the statements profile enabled, **Review full statement** opens the selected currency and dates in a secure read-only dialog. It requires the Assistant customer statement permissions and the ordinary `sales.statement.view` grant. The authenticated merchant read uses the resolved customer ID. Android verifies the period, selected ledger, balances and current page again. If verification fails, close the review and request a fresh statement. The dialog keeps the selected ledger in memory only.
 
-The review cannot issue a document, create a link or send a message. Issued statements can include other currencies. Any future delivery needs separate scope, recipient, channel and approval checks.
+This single-currency view cannot issue a document, create a link or send a message.
+
+## Optional synthetic statement sharing
+
+The separate [sharing v1 profile](../../contracts/assistant/sharing/v1/README.md) requires the default-off `smalltrader.assistantSharing` switch, the Assistant, profiles and statements gates, merchant authentication, all customer statement permissions and `sales.document.share`. Account must independently advertise availability and authorize an existing password-protected, actor-issued statement with an exact synthetic recipient grant. No live delivery adapter, raw contact, URL or password is used by Android.
+
+From a verified customer page, explicitly choose to review **all currencies** for simulated WhatsApp. The frozen copy can differ from the live statement. Review the customer, shop, masked recipient, dates, language, issue time, link expiry, opening balances, entries and totals for each currency. Approval is a separate action and expires within five minutes. Account rechecks the original grant, suppression and link status under lock. The web share manager owns revocation.
+
+Before approval leaves the device, Android encrypts only the status fields under a separate origin, device, actor and company namespace. The original approval cannot be reconstructed from local storage as an authorized action. After interruption, **Check original approval** retrieves the matching receipt or atomically closes an unprocessed review. Missing, denied, malformed and mismatched replies never count as absence. Preserve unresolved proof through reauthentication. A successful simulation records no delivery to a customer.
 
 ## Verification and gaps
 

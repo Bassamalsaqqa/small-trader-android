@@ -56,6 +56,27 @@ if ($argv[1] === 'seed') {
                     'statement_reports' => \App\Application\AI\Insights\StatementPolicy::KEYS];
                 $policy->update(['settings' => $settings]);
             }
+            $sharing = [];
+            if (getenv('PAIRED_ASSISTANT_SHARING') !== false) {
+                \Tests\Support\SyntheticStatementRecipient::configure();
+                \Illuminate\Support\Facades\Http::preventStrayRequests();
+                $this->actingAs($this->owner);
+                app(CompanyContext::class)->setCompany($this->company, $this->owner);
+                $this->customer->update(['whatsapp' => '15550102030', 'code' => '000940']);
+                $from = $this->priorInvoice->issue_date->toDateString();
+                $periods = [];
+                foreach ([1, 2] as $days) {
+                    $to = $this->priorInvoice->issue_date->copy()->addDays($days)->toDateString();
+                    $share = app(\App\Services\Sales\PublicShareService::class)->createShare(
+                        $this->company, $this->owner, \App\Models\PublicShare::SUBJECT_CUSTOMER_STATEMENT,
+                        $this->customer->id, now()->addDay(), bin2hex(random_bytes(12)),
+                        scope: ['from' => $from, 'to' => $to, 'locale' => 'en'])['share'];
+                    \Tests\Support\SyntheticStatementRecipient::grant($share, $this->customer);
+                    $periods[] = $to;
+                }
+                $sharing = ['sharing' => getenv('PAIRED_ASSISTANT_SHARING'), 'sharing_from' => $from,
+                    'sharing_to' => $periods, 'sharing_party' => $this->customer->public_id];
+            }
             $walkIn = app(CustomerCatalogService::class)->save($this->company, $this->owner, [
                 'name_ar' => 'نقدي', 'name_en' => 'Walk in', 'default_currency_code' => 'ILS',
                 'preferred_locale' => 'en', 'status' => 'active',
@@ -67,7 +88,7 @@ if ($argv[1] === 'seed') {
             $password = bin2hex(random_bytes(24));
             $this->owner->forceFill(['password' => password_hash($password, PASSWORD_BCRYPT)])->save();
 
-            return ['company' => $this->company->public_id, 'actor' => $this->owner->public_id,
+            return $sharing + ['company' => $this->company->public_id, 'actor' => $this->owner->public_id,
                 'email' => $this->owner->email, 'password' => $password, 'instruction' => self::SALE_EN, 'correction' => self::SALE_AR,
                 'payroll_cash' => $this->cash->name_ar, 'warehouse_code' => $this->warehouse->code, 'shop_date' => now($this->company->timezone)->toDateString(),
                 'prior' => $this->priorInvoice->id, 'source' => $this->priorInvoice->public_id,

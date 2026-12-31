@@ -89,6 +89,16 @@ internal fun AssistantHost(model: StaffWorkspaceViewModel, merchant: Boolean, re
                 returnsEnabled = BuildConfig.ASSISTANT_RETURNS,
                 purchaseReturnsEnabled = BuildConfig.ASSISTANT_PURCHASE_RETURNS,
                 statementsEnabled = BuildConfig.ASSISTANT_STATEMENTS,
+                sharingStore = if (merchant && repository != null && BuildConfig.ASSISTANT_V2 && BuildConfig.ASSISTANT_PROFILES &&
+                    BuildConfig.ASSISTANT_STATEMENTS && BuildConfig.ASSISTANT_SHARING)
+                    AssistantRecovery(directory, transport.validatedOrigin, session.deviceUuid.value, session.actorUlid.value,
+                        company.value, sharing = true) else null,
+                sharingAccess = {
+                    active() && repository != null && repository.companyId == company && repository.actorId == session.actorUlid &&
+                        repository.deviceId == session.deviceUuid && ready.bootstrap.staff.id == session.actorUlid &&
+                        !repository.customerDirectoryAccess.value.denied && repository.getCurrentSession().canReadCustomerStatement() &&
+                        session.expiresAtEpochMs > System.currentTimeMillis()
+                },
                 staffReportsEnabled = BuildConfig.ASSISTANT_STAFF_REPORTS,
                 stockOpeningsEnabled = BuildConfig.ASSISTANT_STOCK_OPENINGS,
                 correctionsEnabled = BuildConfig.ASSISTANT_CORRECTIONS,
@@ -144,7 +154,7 @@ internal fun AssistantHost(model: StaffWorkspaceViewModel, merchant: Boolean, re
                         machine.retryReview, BuildConfig.ASSISTANT_V2, machine.profiles, machine.prompt, machine.paused,
                         machine.workflows, machine.form, machine.pending?.takeIf { it.workflow }?.moneyAction(), machine.canDiscoverWork,
                         ready.bootstrap.approvedCashAccount.takeIf { it.currency == "ILS" }?.name.orEmpty(), machine.revisionLost, machine.documentStatus,
-                        machine.canWithdrawWhilePending, machine.withdrawals, machine.takeWithdrawalNotice(), machine.recordState, machine.statements)
+                        machine.canWithdrawWhilePending, machine.withdrawals, machine.takeWithdrawalNotice(), machine.recordState, machine.statements, machine.sharingState)
                 } else {
                     language = null
                     state = Workspace()
@@ -157,7 +167,7 @@ internal fun AssistantHost(model: StaffWorkspaceViewModel, merchant: Boolean, re
                 pruneAssistantMedia(cache, System.currentTimeMillis())
             }
         }
-        val launcher: OpenAssistant? = if (!expired && (state.records.action != null || state.records.actions.isNotEmpty() || state.pending || state.workflows.isNotEmpty() || state.card != null || state.profiles != null || state.actions.isNotEmpty() ||
+        val launcher: OpenAssistant? = if (!expired && (state.sharing.active || state.records.action != null || state.records.actions.isNotEmpty() || state.pending || state.workflows.isNotEmpty() || state.card != null || state.profiles != null || state.actions.isNotEmpty() ||
             (state.canReload && BuildConfig.ASSISTANT_V2))) {
             { lang, night, hint ->
                 if (active()) {
@@ -172,7 +182,7 @@ internal fun AssistantHost(model: StaffWorkspaceViewModel, merchant: Boolean, re
             dialogGeneration++
             language = null
             if (!state.busy) machine.closeStatement()
-            state = state.copy(withdrawn = null, statements = state.statements.reset())
+            state = state.copy(withdrawn = null, statements = state.statements.reset(), sharing = if (state.busy) SharingState() else machine.sharingState)
         }
         language?.let { lang ->
             Dialog(onDismissRequest = ::dismiss,
@@ -181,6 +191,10 @@ internal fun AssistantHost(model: StaffWorkspaceViewModel, merchant: Boolean, re
                     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                         val page = state.statements
                         val access = repository?.customerDirectoryAccess?.collectAsState()?.value
+                        LaunchedEffect(access, state.sharing.active) {
+                            if (access?.denied == true && state.sharing.active) dismiss()
+                        }
+                        if (access?.denied == true && state.sharing.active) return@Surface
                         val review: StatementReview? = if (merchant && repository != null && access?.denied == false &&
                             repository.companyId == company && repository.actorId == session.actorUlid &&
                             repository.deviceId == session.deviceUuid && ready.bootstrap.staff.id == session.actorUlid &&
@@ -222,7 +236,8 @@ internal data class Workspace(
     val revisionLost: Boolean = false, val documentStatus: DocumentStatus? = null,
     val canWithdrawWhilePending: Boolean = false, val withdrawals: List<Json>? = null,
     val withdrawn: String? = null, val records: RecordState = RecordState(),
-    val statements: StatementState = StatementState()
+    val statements: StatementState = StatementState(),
+    val sharing: SharingState = SharingState()
 ) {
     val canReload get() = error != null && error != "DENIED" && error != "STOPPED"
 }

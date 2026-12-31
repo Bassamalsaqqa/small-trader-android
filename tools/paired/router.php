@@ -52,7 +52,7 @@ if (getenv("PAIRED_ASSISTANT") === "synthetic-only" && str_starts_with($path, "/
     $_SERVER["HTTPS"] = "on";
     foreach (['updates', 'records', 'catalog', 'drafts', 'directories', 'quotes', 'purchases',
         'amendments', 'inventory', 'corrections', 'openings', 'posting', 'receiving',
-        'staff', 'payroll', 'payroll_reversals', 'staff_reports', 'statements'] as $profile) {
+        'staff', 'payroll', 'payroll_reversals', 'staff_reports', 'statements', 'sharing'] as $profile) {
         if (getenv('PAIRED_ASSISTANT_'.strtoupper($profile)) !== false && str_contains($path, '/'.$profile.'/')) {
             $extension = $profile;
             break;
@@ -126,9 +126,15 @@ if (getenv("PAIRED_ASSISTANT") === "synthetic-only" && str_starts_with($path, "/
             static fn ($table) => Illuminate\Support\Facades\DB::table($table)->count(),
             $businessTables
         );
+        if ($extension === 'sharing') {
+            \Illuminate\Support\Facades\Http::preventStrayRequests();
+            \Tests\Support\SyntheticStatementRecipient::configure();
+            $gate = 'assistant_messaging.statement_sharing';
+            $recordTables = [...$recordTables, 'public_shares', 'assistant_statement_consents', 'assistant_message_outbox'];
+        }
         $countsBefore = $recordCounts();
         $recordBefore = $fingerprint($recordTables);
-        if (str_ends_with($path, '/status')) {
+        if ($extension !== 'sharing' && str_ends_with($path, '/status')) {
             config([$gate => false]);
         }
     }

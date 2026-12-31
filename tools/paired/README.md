@@ -140,3 +140,15 @@ and opening stock are outside this scenario.
 
 Require the final success line after teardown and a zero process exit. Keep the pinned evidence
 from any failed cleanup separate from a successful rerun.
+
+### Optional synthetic statement sharing
+
+Run only with the complete staff checkpoint on matching clean Android and Account revisions.
+Set `PAIRED_ASSISTANT_SHARING` to the SHA-256 of the pinned sharing manifest. The owned test
+database gets two password-protected statement snapshots for the same synthetic customer
+with separate date ranges and recipient grants. The first scenario delays the approval
+until status has closed its review. The second discards a successful response and recovers
+the original receipt. Both recreate the native session from encrypted proof. The verifier
+requires one simulation, zero outbox messages and unchanged protected data, including issued
+links and consents. Keep raw proof and temporary credentials private. This scenario never
+requests delivery through a provider.

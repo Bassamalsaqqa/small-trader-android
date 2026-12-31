@@ -23,6 +23,30 @@ import org.robolectric.annotation.Config
 class AssistantComposeTest {
     @get:TestRule val compose = createComposeRule()
 
+    @Test fun sharingEnglish() = checkSharing(AppLanguage.EN, 0)
+    @Test fun sharingArabic() = checkSharing(AppLanguage.AR, 1)
+
+    private fun checkSharing(lang: AppLanguage, index: Int) {
+        val card = sharingExamples().rows("review")[index].obj("response")
+        val sharing = SharingState(review = card, deadline = android.os.SystemClock.elapsedRealtime() + 300_000)
+        var requests = 0
+        compose.setContent {
+            SmallTraderTheme(darkTheme = false, isRtl = lang.isRtl) {
+                AssistantScreen(lang, "Shop", "Actor", Workspace(sharing = sharing), { requests++ }, close = {})
+            }
+        }
+        compose.onNodeWithText(lang.tr("محاكاة واتساب فقط", "WhatsApp simulation only")).assertExists()
+        compose.onAllNodesWithText(card.str("recipient"), substring = true).assertCountEquals(2)
+        for (ledger in card.rows("currencies")) {
+            compose.onAllNodesWithText(ledger.str("currency"), substring = true).assertCountEquals(5 + ledger.rows("rows").size * 3)
+            for (row in ledger.rows("rows")) compose.onNodeWithText(row.str("number"), substring = true).assertExists()
+        }
+        compose.runOnIdle { assertEquals(0, requests) }
+        compose.onNodeWithText(lang.tr("اعتماد محاكاة كل العملات فقط", "Approve simulation for all currencies"))
+            .performScrollTo().performClick()
+        compose.runOnIdle { assertEquals(1, requests) }
+    }
+
     @Test fun statementReviewEnglish() = checkStatementReview(AppLanguage.EN)
     @Test fun statementReviewArabic() = checkStatementReview(AppLanguage.AR)
 
