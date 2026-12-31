@@ -33,7 +33,9 @@ import com.example.data.mobile.merchantread.LiveCustomerStatement
 import com.example.data.mobile.merchantread.LiveShiftSummary
 import com.example.model.*
 import com.example.ui.components.TraderDialog
+import com.example.ui.navigation.MerchantAction
 import com.example.ui.screens.*
+import com.example.ui.shell.QuickPartyPickerDialog
 import com.example.ui.theme.SmallTraderTheme
 import com.example.ui.theme.TraderTheme
 import com.example.viewmodel.ExpenseRecovery
@@ -97,6 +99,140 @@ class InkJadeJourneyTest {
 
     @Test fun twoBottlesPaidThroughReceiptHomeAndHistoryEnglish() = paidSale(AppLanguage.EN)
     @Test fun twoBottlesPaidThroughReceiptHomeAndHistoryArabic() = paidSale(AppLanguage.AR)
+
+    @Test fun homeDistinguishesMissingRecentInvoicesFromAConfirmedEmptyList() {
+        val session = SampleCatalog.demoStaff.first().copy(isDemoSession = false,
+            permissions = setOf("reports.financial.view", "sales.invoice.view"))
+        var state by mutableStateOf(TraderUiState(currentSession = session))
+        rule.setContent {
+            SmallTraderTheme(isRtl = state.language.isRtl) {
+                Surface {
+                    HomeScreen(state, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})
+                }
+            }
+        }
+        for (lang in AppLanguage.entries) {
+            val sample = postedHomeSample(lang)
+            val missing = sample.copy(recentInvoices = emptyList())
+            val zero = missing.copy(salesTodayCount = 0, salesTodayTotal = BigDecimal.ZERO)
+            val ready = TraderUiState(language = lang, currentSession = session, liveHomeMetrics = sample)
+            val count = lang.tr("عدد الفواتير \u20663\u2069", "3 invoices")
+            val unavailable = lang.tr("تعذّر عرض آخر الفواتير.", "Recent invoices unavailable.")
+            val empty = lang.tr("لا توجد فواتير حديثة.", "No recent invoices.")
+            fun absent(text: String) {
+                rule.onAllNodesWithText(text, substring = true, useUnmergedTree = true).assertCountEquals(0)
+                rule.onAllNodesWithContentDescription(text, substring = true, useUnmergedTree = true).assertCountEquals(0)
+            }
+            fun noSalesData() {
+                for (value in listOf(count, "172.00", "INV-1048", lang.tr("أمل", "Amal"), empty)) absent(value)
+                field("recent_invoice_1048").assertDoesNotExist()
+            }
+            rule.runOnIdle { state = ready.copy(liveHomeMetrics = missing) }
+            field("home_sales_total").readable().ordered("172.00", "USD")
+            rule.onNodeWithText(count).readable()
+            rule.onNodeWithText(unavailable).readable()
+            absent(empty)
+            absent(lang.tr("لا توجد فواتير بعد.", "No invoices yet."))
+            capture("recent-missing", lang)
+            rule.runOnIdle { state = ready.copy(liveHomeMetrics = zero) }
+            rule.onNodeWithText(empty).readable()
+            absent(unavailable)
+            capture("recent-empty", lang)
+            rule.runOnIdle { state = ready.copy(liveHomeMetrics = missing.copy(salesTodayCount = null, salesTodayTotal = null)) }
+            noSalesData()
+            rule.onNodeWithText(unavailable).readable()
+            rule.runOnIdle { state = ready.copy(invoiceAccessDenied = true) }
+            noSalesData()
+            rule.onNodeWithText(unavailable).readable()
+            rule.runOnIdle { state = ready.copy(currentSession = session.copy(permissions = setOf("reports.financial.view"))) }
+            noSalesData()
+            field("view_all_invoices_button").assertDoesNotExist()
+            for (status in listOf(ReadStatus.LOADING, ReadStatus.FAILED)) {
+                rule.runOnIdle { state = ready.copy(readStatus = mapOf(TraderScreen.HOME to status)) }
+                noSalesData()
+                if (status == ReadStatus.FAILED) rule.onNodeWithText(unavailable).readable() else absent(unavailable)
+            }
+            rule.runOnIdle { state = ready }
+            rule.onNodeWithText(count).readable()
+            absent(unavailable)
+            absent(empty)
+            field("recent_invoice_1048").whole()
+            field("recent_invoice_1047").performScrollTo().whole()
+            capture("recent-loaded", lang)
+            // A zero count is scoped to today. Yesterday's invoices can still be recent.
+            rule.runOnIdle { state = ready.copy(liveHomeMetrics = zero.copy(
+                recentInvoices = listOf(sample.recentInvoices.first().copy(date = "2026-01-01")))) }
+            field("recent_invoice_1048").whole()
+            absent(empty)
+        }
+    }
+
+    // Simulate 320 × 720 dp after reserving 24 dp for status and 48 dp for navigation.
+    @Test @Config(qualifiers = "w320dp-h648dp-port-mdpi", fontScale = 2f,
+        instrumentedPackages = ["androidx.compose.foundation.lazy.layout"])
+    fun chooseTheRightAccountAfterScrollingSimilarNamesAtDoubleText() {
+        val config = rule.activity.resources.configuration
+        assertEquals(320, config.screenWidthDp)
+        assertEquals(648, config.screenHeightDp)
+        assertEquals(2f, config.fontScale, 0f)
+        val people = (1..5).map { n ->
+            Customer("party_0$n", "مخبز الزيتون للحلويات فرع $n", "Olive Bakery and Sweets Branch $n",
+                phone = "0599-23450$n", code = "ACCT-2026-00$n", balanceExact = BigDecimal("1234.56"))
+        }
+        val suppliers = people.map {
+            Supplier(it.id, it.nameAr, it.nameEn, phone = it.phone, code = it.code, balanceOwedExact = it.balanceExact)
+        }
+        val session = SampleCatalog.demoStaff.first().copy(isDemoSession = false, permissions = setOf(
+            "customers.view", "money.receipt.create", "vendors.view", "purchasing.cost.view", "money.vendor_payment.create"))
+        var state by mutableStateOf(TraderUiState(currentSession = session, customers = people, suppliers = suppliers))
+        var action by mutableStateOf(MerchantAction.COLLECT)
+        val picks = mutableListOf<String>()
+        rule.setContent {
+            SmallTraderTheme(isRtl = state.language.isRtl) {
+                key(action, state.language) {
+                    QuickPartyPickerDialog(state, action, {}, {}, {},
+                        { picks += "collect-${it.id}" }, { picks += "pay-${it.id}" })
+                }
+            }
+        }
+        for (lang in AppLanguage.entries) for (mode in listOf(MerchantAction.COLLECT, MerchantAction.PAY)) {
+            rule.runOnIdle {
+                action = mode
+                state = state.copy(language = lang, currentSession = session)
+            }
+            val prefix = if (mode == MerchantAction.COLLECT) "collect" else "pay"
+            val list = field("quick_party_options")
+            rule.onNodeWithText(lang.tr("اسم، هاتف، رمز", "Name, phone, code"), useUnmergedTree = true).readable()
+            field("quick_party_option_${people.first().id}").assertIsDisplayed()
+            for (party in people.takeLast(2)) {
+                list.performScrollToKey(party.id)
+                val tag = "quick_party_option_${party.id}"
+                val name = textIn(tag, party.name(lang)).readable()
+                assertEquals(2f, name.layoutInput.density.fontScale, 0f)
+                val code = requireNotNull(party.code)
+                val phone = requireNotNull(party.phone)
+                textIn(tag, code).readable().ordered("ACCT", code.takeLast(3))
+                textIn(tag, phone).readable().ordered("0599", phone.takeLast(3))
+                textIn(tag, "1,234.56").readable().ordered("1,234.56", "₪")
+                val option = field(tag).assertHeightIsAtLeast(48.dp).whole()
+                if (party == people.last()) {
+                    capture("$prefix-identity-200", lang, dialog = true)
+                    val before = picks.size
+                    option.tap()
+                    rule.runOnIdle {
+                        assertEquals(before + 1, picks.size)
+                        assertEquals("$prefix-${party.id}", picks.last())
+                    }
+                }
+            }
+            if (mode == MerchantAction.PAY) {
+                rule.runOnIdle { state = state.copy(currentSession = session.copy(permissions = setOf("vendors.view"))) }
+                list.performScrollToKey(people.last().id)
+                textIn("quick_party_option_${people.last().id}", lang.tr("غير متاح", "Unavailable")).readable()
+                rule.onAllNodesWithText("1,234.56", substring = true, useUnmergedTree = true).assertCountEquals(0)
+            }
+        }
+    }
 
     @Test fun demoRowsShareSaleTimesWithoutMovingTodaysSalesIntoTheFuture() {
         for (clock in listOf("00:00", "00:02", "06:50", "10:21", "11:45", "16:00")) {

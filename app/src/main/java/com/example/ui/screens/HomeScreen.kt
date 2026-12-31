@@ -30,6 +30,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.data.mobile.merchantread.MerchantReadAdapter
@@ -71,12 +72,13 @@ fun HomeScreen(
     val activeBasket = state.basket.isNotEmpty()
     val status = state.readStatus[TraderScreen.HOME]
     val live = if (demo || status == ReadStatus.LOADING || status == ReadStatus.FAILED) null else state.liveHomeMetrics
-    val recent = remember(live, state.invoices, session) {
+    val invoiceMetrics = live?.takeIf { session.canReadInvoices() && !state.invoiceAccessDenied }
+    val recent = remember(invoiceMetrics, state.invoices, session) {
         when {
             !session.canReadInvoices() -> emptyList()
             // Preserve posting order for demo sales recorded in the same minute.
             demo -> state.invoices.take(2)
-            else -> live?.recentInvoices.orEmpty().take(2).map { MerchantReadAdapter.toDomainInvoiceRecord(it) }
+            else -> invoiceMetrics?.recentInvoices.orEmpty().take(2).map { MerchantReadAdapter.toDomainInvoiceRecord(it) }
         }
     }
 
@@ -167,9 +169,9 @@ fun HomeScreen(
                         var expanded by rememberSaveable(session.id) { mutableStateOf(false) }
                         val currency = live?.businessInfo?.defaultCurrency
                         val sales = if (demo) com.example.ui.components.StitchBidiUtils.formatIls(state.todaySalesTotalIls)
-                            else live?.salesTodayTotal?.takeIf { session.canReadInvoices() }
+                            else invoiceMetrics?.salesTodayTotal
                                 ?.let { WesternFormatters.formatReceiptMoneyBidi(it, currency, lang) }
-                        val count = if (demo) state.todayInvoiceCount else live?.salesTodayCount?.takeIf { session.canReadInvoices() }
+                        val count = if (demo) state.todayInvoiceCount else invoiceMetrics?.salesTodayCount
                         SalesMetric(lang, sales, count)
                         if (expanded) {
                             if (demo) {
@@ -232,7 +234,9 @@ fun HomeScreen(
                 }
                 if (recent.isEmpty()) {
                     when {
-                        demo || live != null -> Text(lang.tr("لا توجد فواتير بعد.", "No invoices yet."))
+                        demo -> Text(lang.tr("لا توجد فواتير بعد.", "No invoices yet."))
+                        invoiceMetrics?.salesTodayCount == 0 && invoiceMetrics.salesTodayTotal?.signum() == 0 ->
+                            Text(lang.tr("لا توجد فواتير حديثة.", "No recent invoices."))
                         status != ReadStatus.LOADING -> Text(lang.tr("تعذّر عرض آخر الفواتير.", "Recent invoices unavailable."))
                     }
                 }
@@ -340,8 +344,13 @@ private fun SalesMetric(lang: AppLanguage, sales: String?, count: Int?) {
     val rtl = LocalLayoutDirection.current == LayoutDirection.Rtl
     Surface(shape = MaterialTheme.shapes.medium, color = p.sales, contentColor = p.onSales) {
         BoxWithConstraints(Modifier.fillMaxWidth().heightIn(min = 136.dp)) {
+            val amount = sales ?: "—"
+            val amountStyle = MaterialTheme.typography.displayLarge.copy(fontWeight = FontWeight.Bold)
+            val measurer = rememberTextMeasurer()
+            val textFraction = 0.65f
+            val available = with(LocalDensity.current) { (maxWidth * textFraction - 32.dp).toPx() }
             val illustrated = maxWidth >= 280.dp && LocalDensity.current.fontScale <= 1.15f &&
-                (sales?.length ?: 0) <= 14
+                measurer.measure(amount, style = amountStyle, softWrap = false).size.width <= available
             if (illustrated) {
                 val width = maxWidth * 0.44f
                 val fade = listOf(p.sales, p.sales.copy(alpha = 0f))
@@ -351,12 +360,11 @@ private fun SalesMetric(lang: AppLanguage, sales: String?, count: Int?) {
                     Box(Modifier.matchParentSize().background(Brush.horizontalGradient(if (rtl) fade.reversed() else fade)))
                 }
             }
-            Column(Modifier.align(Alignment.CenterStart).fillMaxWidth(if (illustrated) 0.65f else 1f).padding(16.dp),
+            Column(Modifier.align(Alignment.CenterStart).fillMaxWidth(if (illustrated) textFraction else 1f).padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(lang.tr("إجمالي فواتير البيع قبل المرتجعات", "Sales invoices before returns"),
                     style = MaterialTheme.typography.titleSmall)
-                Text(sales ?: "—", Modifier.testTag("home_sales_total"), style = MaterialTheme.typography.displayLarge,
-                    fontWeight = FontWeight.Bold)
+                Text(amount, Modifier.testTag("home_sales_total"), style = amountStyle)
                 if (count != null) Text(lang.tr("عدد الفواتير \u2066$count\u2069", "$count invoices"),
                     style = MaterialTheme.typography.bodySmall)
             }

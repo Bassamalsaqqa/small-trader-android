@@ -1,5 +1,7 @@
 package com.example.ui.shell
 
+import com.example.ui.components.DetailLine
+import com.example.ui.components.DocumentPreviewText
 import com.example.ui.components.TraderDialog
 import com.example.ui.components.StitchTonalButton
 import com.example.ui.components.TraderField
@@ -24,10 +26,11 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.dp
 import com.example.data.PartySearch
 import com.example.ui.screens.PartySearchContinuation
+import com.example.ui.screens.partyReference
 import com.example.model.Customer
 import com.example.model.Supplier
 import com.example.model.TraderScreen
@@ -162,9 +165,9 @@ fun QuickPartyPickerDialog(
         title = {
             Text(
                 text = if (isCollect) {
-                    lang.tr("قبض من زبون — اختر الحساب", "Receive Payment — Choose Customer")
+                    lang.tr("قبض من زبون", "Collect from customer")
                 } else {
-                    lang.tr("دفع لمورد — اختر الحساب", "Pay Supplier — Choose Account")
+                    lang.tr("دفع لمورد", "Pay supplier")
                 },
                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
             )
@@ -181,21 +184,11 @@ fun QuickPartyPickerDialog(
                         if (isCollect) onSearchCustomers(next) else onSearchSuppliers(next)
                     },
                     singleLine = true,
-                    label = { Text(lang.tr("البحث", "Search")) },
-                    placeholder = {
-                        Text(
-                            text = lang.tr(
-                                "ابحث بالاسم، رقم الهاتف، أو الكود...",
-                                "Search by name, phone, or code..."
-                            ),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    },
+                    label = { Text(lang.tr("اسم، هاتف، رمز", "Name, phone, code")) },
                     leadingIcon = {
                         Icon(
                             imageVector = Icons.Default.Search,
-                            contentDescription = null,
+                            contentDescription = lang.tr("البحث", "Search"),
                             tint = androidx.compose.material3.LocalContentColor.current,
                             modifier = Modifier.size(18.dp)
                         )
@@ -378,7 +371,7 @@ fun QuickPartyPickerDialog(
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f, fill = false)
-                            .heightIn(max = 320.dp),
+                            .testTag("quick_party_options"),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         if (isCollect) {
@@ -391,18 +384,13 @@ fun QuickPartyPickerDialog(
                                     bal < BigDecimal.ZERO -> financial.income
                                     else -> MaterialTheme.colorScheme.onSurfaceVariant
                                 }
-                                val subParts = buildList {
-                                    customer.phone?.takeIf { it.isNotBlank() }?.let { add("\u2066$it\u2069") }
-                                    customer.address(lang).takeIf { it.isNotBlank() }?.let { add(it) }
-                                    if (customer.code.isNullOrBlank()) {
-                                        add("\u2066#${customer.id.takeLast(6)}\u2069")
-                                    }
-                                }.joinToString(" • ")
                                 QuickPartyRow(
                                     id = customer.id,
                                     name = customer.name(lang),
                                     code = customer.code,
-                                    subtitle = subParts,
+                                    phone = customer.phone,
+                                    detail = customer.address(lang),
+                                    demo = isDemo,
                                     balanceText = balText,
                                     balanceColor = balColor,
                                     onClick = { onSelectCustomer(customer) }
@@ -425,18 +413,13 @@ fun QuickPartyPickerDialog(
                                     effectiveBal < BigDecimal.ZERO -> financial.income
                                     else -> MaterialTheme.colorScheme.onSurfaceVariant
                                 }
-                                val subParts = buildList {
-                                    supplier.phone?.takeIf { it.isNotBlank() }?.let { add("\u2066$it\u2069") }
-                                    supplier.company(lang).takeIf { it.isNotBlank() }?.let { add(it) }
-                                    if (supplier.code.isNullOrBlank()) {
-                                        add("\u2066#${supplier.id.takeLast(6)}\u2069")
-                                    }
-                                }.joinToString(" • ")
                                 QuickPartyRow(
                                     id = supplier.id,
                                     name = supplier.name(lang),
                                     code = supplier.code,
-                                    subtitle = subParts,
+                                    phone = supplier.phone,
+                                    detail = supplier.company(lang),
+                                    demo = isDemo,
                                     balanceText = balText,
                                     balanceColor = balColor,
                                     onClick = { onSelectSupplier(supplier) }
@@ -467,7 +450,9 @@ private fun QuickPartyRow(
     id: String,
     name: String,
     code: String?,
-    subtitle: String,
+    phone: String?,
+    detail: String,
+    demo: Boolean,
     balanceText: String,
     balanceColor: Color,
     onClick: () -> Unit
@@ -481,62 +466,29 @@ private fun QuickPartyRow(
             .heightIn(min = 52.dp)
             .testTag("quick_party_option_$id")
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp)
         ) {
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Text(
-                        text = name,
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
+            DetailLine {
+                Text(name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                DocumentPreviewText(
+                    balanceText, MaterialTheme.typography.labelLarge.copy(
+                        fontWeight = FontWeight.Bold, fontFamily = MonoFontFamily, color = balanceColor
                     )
-                    if (!code.isNullOrBlank()) {
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant,
-                        ) {
-                            Text(
-                                text = code,
-                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                            )
-                        }
-                    }
-                }
-                if (subtitle.isNotBlank()) {
-                    Text(
-                        text = subtitle,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
+                )
             }
-            Spacer(modifier = Modifier.width(8.dp))
-            Text(
-                text = balanceText,
-                style = MaterialTheme.typography.labelLarge.copy(
-                    fontWeight = FontWeight.Bold,
-                    fontFamily = MonoFontFamily
-                ),
-                color = balanceColor
+            val identityStyle = MaterialTheme.typography.bodySmall.copy(
+                color = MaterialTheme.colorScheme.onSurfaceVariant, textDirection = TextDirection.ContentOrLtr
             )
+            DetailLine {
+                Text(code?.takeIf { it.isNotBlank() } ?: partyReference(id, null, demo = demo),
+                    style = identityStyle, fontFamily = MonoFontFamily)
+                if (!phone.isNullOrBlank()) Text(phone, style = identityStyle.copy(textDirection = TextDirection.Ltr))
+            }
+            if (detail.isNotBlank() && detail != name) {
+                Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
         }
     }
 }
