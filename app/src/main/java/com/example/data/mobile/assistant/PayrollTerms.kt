@@ -86,3 +86,9 @@ internal fun Json.verifyPayrollReceipt(action: RecordAction, excluded: List<Stri
     require(excluded.size in counts && excluded.distinct().size == excluded.size)
     require(payrollIdDigest(obj("record").str("id")) !in excluded && obj("record").validIdentityFields())
 }
+
+internal fun Json.verifyPayrollEvidence(proof: Json, lifecycle: String?, initialConfirmation: Boolean) {
+    require(payrollProof() == proof.pick("action_digest", "target_digest"))
+    require(instant(str("saved_at")) < instant(proof.str("expires_at")))
+    require(lifecycle == "posted" || (!initialConfirmation && lifecycle == "reversed"))
+}

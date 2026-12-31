@@ -120,6 +120,29 @@ class AssistantUpdatesTest {
     @Test fun correctionRecoveryRejectsReusedMovementIdAcrossAllFiveActions() =
         verifyRecovery(StrictJsonParser.parseObject(contractFile("corrections/v1/examples.json")), RecordProfile.Corrections, "corrections")
 
+    @Test fun payrollBindsNamedPartiesAndRequiresCommitBeforeExpiry() {
+        val data = StrictJsonParser.parseObject(contractFile("payroll/v1/examples.json"))
+        val parent = data.rows("prepare").first().obj("response")
+        val review = data.rows("revise").first().obj("response")
+        for (key in listOf("actor", "company")) {
+            val changed = Json(review.obj(key).properties + ("label" to StrictJsonString("Other")))
+            assertThrows(IllegalArgumentException::class.java) {
+                Json(review.properties + (key to changed)).verifyRecordIdentities(parent, RecordAction.Advance)
+            }
+        }
+        val saved = data.rows("confirm").first().obj("response")
+        val proof = recordJson(review.payrollProof() + review.pick("expires_at"))
+        saved.verifyPayrollEvidence(proof, "posted", true)
+        saved.verifyPayrollEvidence(proof, "reversed", false)
+        for (status in listOf(null, "reversed", "active")) {
+            assertThrows(IllegalArgumentException::class.java) { saved.verifyPayrollEvidence(proof, status, true) }
+        }
+        for (time in listOf(review.str("expires_at"), "2026-12-30T23:59:59Z")) {
+            val late = Json(saved.properties + ("saved_at" to StrictJsonString(time)))
+            assertThrows(IllegalArgumentException::class.java) { late.verifyPayrollEvidence(proof, "posted", false) }
+        }
+    }
+
     @Test fun payrollApprovalsBindSourcesAndRecoverOriginalReceipts() =
         verifyRecovery(StrictJsonParser.parseObject(contractFile("payroll/v1/examples.json")), RecordProfile.Payroll, "payroll")
 

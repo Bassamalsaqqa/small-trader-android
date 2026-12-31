@@ -168,7 +168,10 @@ internal fun Json.verifyRecordIdentities(previous: Json?, action: RecordAction) 
         return
     }
     if (action.payroll) {
-        if (previous != null) obj("terms").verifyPayrollRevision(action, previous.obj("terms"))
+        if (previous != null) {
+            require(this["actor"] == previous["actor"] && this["company"] == previous["company"])
+            obj("terms").verifyPayrollRevision(action, previous.obj("terms"))
+        }
         return
     }
     if (action.employee) {

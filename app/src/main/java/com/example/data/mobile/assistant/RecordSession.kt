@@ -453,8 +453,7 @@ internal class RecordSession(
                 proof["action"] == card["action"])
             val action = checkNotNull(state.action)
             if (action.payroll) {
-                require(card.payrollProof() == proof.pick("action_digest", "target_digest"))
-                require(reply.lifecycle == "posted" || (!initialConfirmation && reply.lifecycle == "reversed"))
+                card.verifyPayrollEvidence(proof, reply.lifecycle, initialConfirmation)
             }
             if (action.bindsTarget) card.verifyTarget(action, proof.str("target_digest"))
             if (action.excludesEntities) card.verifyReceiptIds(action, proof.strings("excluded_ids"))
