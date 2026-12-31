@@ -35,13 +35,16 @@ internal fun confirmation(review: Json, key: String = uuid(), event: String = uu
     return body + ("payload_digest" to Canonical.computeDigest(body).value)
 }
 
+internal val receiptRoute = Regex("(records|drafts|posting|receiving)/(confirm|cancel|status)")
+
 internal class AssistantClient(
     private val transport: ReadClientTransport,
     private val origin: String,
     val company: String,
     val actor: String,
     private val token: () -> String,
-    private val denied: () -> Unit
+    private val denied: () -> Unit,
+    private val receiptLifecycle: Boolean = false
 ) {
     fun post(endpoint: Endpoint, payload: Body, saleHandoff: Boolean = false): Reply {
         require(!saleHandoff || endpoint == Endpoint.Capabilities)
@@ -182,11 +185,13 @@ internal class AssistantClient(
 
     private fun send(path: String, requestRule: Rule, responseRule: Rule, payload: Body, cataloguePrices: Boolean = false, followUp: Boolean = false, aliases: Boolean = false,
         balanceChoices: Boolean = false, selection: String? = null, saleHandoff: Boolean = false): Reply {
+        val extendedReceipt = receiptLifecycle && receiptRoute.matches(path)
         val body = Canonical.serialize(payload + ("protocol_version" to 1))
         require(body.toByteArray().size <= 1048576 && requestRule(StrictJsonParser.parse(body)))
         val request = TransportRequest(HttpMethod.POST, "/api/mobile/assistant/v1/companies/$company/" + path,
             origin, headers = mapOf("Accept" to "application/json", "Content-Type" to "application/json",
                 "Authorization" to "Bearer " + token()) +
+                (if (extendedReceipt) mapOf("X-Assistant-Receipt-Lifecycle" to "1") else emptyMap()) +
                 (if (saleHandoff) mapOf("X-Assistant-Sale-Handoff" to "1") else emptyMap()) +
                 (if (balanceChoices) mapOf("X-Assistant-Balance-Choices" to "1") else emptyMap()) +
                 (if (selection != null) mapOf("X-Assistant-Balance-Choice" to selection) else emptyMap()) +
@@ -203,7 +208,7 @@ internal class AssistantClient(
             token()
             throw AssistantFailure("NO_PROFILES")
         }
-        return decode(response, responseRule, optionalWork = path.endsWith("/capabilities") && !path.startsWith("profiles/"))
+        return decode(response, responseRule, extendedReceipt = extendedReceipt, optionalWork = path.endsWith("/capabilities") && !path.startsWith("profiles/"))
     }
 
     fun upload(type: String, bytes: ByteArray): Body {
@@ -222,7 +227,7 @@ internal class AssistantClient(
         return result.card.pick("media_ref", "operation_ref") + ("kind" to "media")
     }
 
-    private fun decode(response: TransportResponse, schema: Rule, optionalWork: Boolean = false): Reply {
+    private fun decode(response: TransportResponse, schema: Rule, optionalWork: Boolean = false, extendedReceipt: Boolean = false): Reply {
         token() // discard a completion from a different workspace
         fun header(name: String) = response.headers.entries.single { it.key.equals(name, true) }.value
         fun verifiedBody(): Json {
@@ -293,8 +298,22 @@ internal class AssistantClient(
             }
         } else null
         if (RecordProfile.entries.any { card[it.version] != null }) {
-            return Reply(card, start, end, shopDate = optionalHeader("X-Assistant-Shop-Date"),
-                lifecycle = optionalHeader("X-Assistant-Record-Status"))
+            val status = optionalHeader("X-Assistant-Record-Status")
+            // OkHttp joins repeated values with commas. A lifecycle must be a single state.
+            require(status == null || ',' !in status)
+            val echo = optionalHeader("X-Assistant-Receipt-Lifecycle")
+            // Return receipts already support void independently of this extension.
+            if (echo != null || status == "removed" || (status == "void" && card[RecordProfile.Returns.version] == null)) {
+                require(extendedReceipt && echo == "1" && card.str("kind") == "record_result" && card.str("state") == "saved")
+                val action = RecordAction.from(card.str("action"))
+                require(card[action.version] != null)
+                require(when (status) {
+                    "removed" -> action == RecordAction.Sale || action == RecordAction.EditSale
+                    "void" -> action.posting
+                    else -> false
+                })
+            }
+            return Reply(card, start, end, shopDate = optionalHeader("X-Assistant-Shop-Date"), lifecycle = status)
         }
         if (card["staff_report_version"] != null) return Reply(card, start, end, shopDate = requireNotNull(optionalHeader("X-Assistant-Shop-Date")).also { businessDay(it) })
         return Reply(card, start, end, status, today, followUps = optionalHeader("X-Assistant-Follow-Up") == "1",

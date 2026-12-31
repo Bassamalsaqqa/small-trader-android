@@ -20,7 +20,7 @@ internal data class RecordState(
     val canOpenDraft: Boolean = false
 ) {
     val canFinish get() = when (card?.optional("state")) {
-        "saved" -> action?.posting != true || lifecycle == "posted"
+        "saved" -> action?.posting != true || lifecycle == "posted" || lifecycle == "void"
         "cancelled" -> true
         "rejected" -> action == RecordAction.OpeningStock
         else -> false
@@ -508,7 +508,9 @@ internal class RecordSession(
         val supported = if (state.action?.returning == true && initialConfirmation) setOf("posted")
         else if (state.action?.returning == true) setOf("posted", "void")
         else if (state.action?.opening == true || state.action?.payroll == true) setOf("posted", "reversed")
-        else if (state.action?.posting == true || state.action?.movement == true) setOf("posted")
+        else if (state.action?.posting == true) setOf("posted", "void")
+        else if (state.action?.movement == true) setOf("posted")
+        else if (reply.lifecycle == "removed" && (state.action == RecordAction.Sale || state.action == RecordAction.EditSale)) setOf("removed")
         else if (state.action == RecordAction.Convert) setOf("draft", "changed", "posted", "cancelled")
         else if (state.action?.quoteStatus == true) setOf("draft", "sent", "accepted", "rejected", "expired", "converted", "changed")
         else if (state.action?.purchase == true) setOf("draft", "posted", "changed", "cancelled")

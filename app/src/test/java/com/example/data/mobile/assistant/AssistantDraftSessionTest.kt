@@ -54,6 +54,8 @@ class AssistantDraftSessionTest {
             val drafts = Slot()
             var allowed = false
             val paths = mutableListOf<String>()
+            var deleted = false
+            var conflicting = false
             val transport = object : ReadClientTransport {
                 override fun execute(request: TransportRequest): TransportResponse {
                     EndpointSecurity.validateMethodAndPath(request.method, request.path)
@@ -91,10 +93,15 @@ class AssistantDraftSessionTest {
                     val now = sample("confirm").str("saved_at")
                     return TransportResponse(200, mapOf("Content-Type" to "application/json", "Cache-Control" to "no-store",
                         "X-Assistant-Started-At" to now, "X-Assistant-Time" to now, "X-Assistant-Shop-Date" to now.substringBefore("T"),
-                        "X-Assistant-Record-Status" to "draft"), CanonicalJsonSerializer.serialize(response))
+                        "X-Assistant-Record-Status" to when {
+                            conflicting -> "removed, draft"
+                            deleted -> "removed"
+                            else -> "draft"
+                        }) + (if (deleted) mapOf("X-Assistant-Receipt-Lifecycle" to "1") else emptyMap()),
+                        CanonicalJsonSerializer.serialize(response))
                 }
             }
-            val api = AssistantClient(transport, "https://example.invalid", company, caps.obj("actor").str("id"), { "synthetic" }, {})
+            val api = AssistantClient(transport, "https://example.invalid", company, caps.obj("actor").str("id"), { "synthetic" }, {}, receiptLifecycle = action == RecordAction.EditSale)
             fun worker(enabled: Boolean) = if (action.purchase)
                 RecordSession(api, records, amendments = drafts, amendmentsEnabled = enabled) { 0L }
             else RecordSession(api, records, true, drafts, enabled) { 0L }
@@ -128,6 +135,20 @@ class AssistantDraftSessionTest {
             assertFalse(paused.state.canOpenDraft)
             assertEquals("$edit/status", paths.last())
             assertEquals(1, paths.count { it == "$edit/confirm" })
+            if (action == RecordAction.EditSale) {
+                val proof = drafts.read()
+                conflicting = true
+                assertThrows(IllegalArgumentException::class.java) { paused.lookup() }
+                assertEquals(proof, drafts.read())
+                assertFalse(paused.state.canFinish)
+                conflicting = false
+                deleted = true
+                paused.lookup()
+                assertEquals("removed", paused.state.lifecycle)
+                assertFalse(paused.state.canOpenDraft)
+                assertNull(paused.state.postCandidate)
+                assertEquals(sample("confirm").obj("record"), paused.state.card!!.obj("record"))
+            }
             paused.finish()
             assertNull(drafts.read())
             assertNull(records.read())

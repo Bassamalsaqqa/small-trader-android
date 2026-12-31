@@ -62,7 +62,14 @@ class AssistantPostingTest {
 
     @Test fun changedWarehouseBlocksAcknowledgementBeforePrepare() = recover(true, changedWarehouse = true)
 
-    private fun recover(receiving: Boolean, cancel: Boolean = false, changedWarehouse: Boolean = false) {
+    @Test fun deletedDraftCannotBeReopenedOrPosted() = recover(false, removed = true)
+    @Test fun laterVoidsRecoverTheOriginalSaleAndPurchase() {
+        recover(false, voided = true)
+        recover(true, voided = true)
+    }
+
+    private fun recover(receiving: Boolean, cancel: Boolean = false, changedWarehouse: Boolean = false,
+        removed: Boolean = false, voided: Boolean = false) {
         val folder = if (receiving) "receiving" else "posting"
         val draft = if (receiving) RecordAction.PurchaseDraft else RecordAction.Sale
         val create = if (receiving) "purchases" else "records"
@@ -135,14 +142,21 @@ class AssistantPostingTest {
                     }
                     else -> error(path)
                 }
-                val status = if (path == "$create/status") "draft" else if (calls.count { it == "$folder/status" } == 2) "posted" else "unknown"
+                val status = when {
+                    path == "$create/status" -> if (removed) "removed" else "draft"
+                    path == "$folder/status" && voided -> "void"
+                    calls.count { it == "$folder/status" } == 2 -> "posted"
+                    else -> "unknown"
+                }
+                val echo = if (status == "removed" || (status == "void" && calls.count { it == path } == 2))
+                    mapOf("X-Assistant-Receipt-Lifecycle" to "1") else emptyMap()
                 val now = if (path == "$folder/status") "2026-12-30T09:03:00Z" else "2026-12-30T09:01:00Z"
                 return TransportResponse(200, mapOf("Content-Type" to "application/json", "Cache-Control" to "no-store",
                     "X-Assistant-Started-At" to now, "X-Assistant-Time" to now, "X-Assistant-Shop-Date" to "2026-12-30",
-                    "X-Assistant-Record-Status" to status), CanonicalJsonSerializer.serialize(result))
+                    "X-Assistant-Record-Status" to status) + echo, CanonicalJsonSerializer.serialize(result))
             }
         }
-        val api = AssistantClient(transport, "https://example.invalid", company, review.obj("actor").str("id"), { "synthetic" }, {})
+        val api = AssistantClient(transport, "https://example.invalid", company, review.obj("actor").str("id"), { "synthetic" }, {}, receiptLifecycle = removed || voided)
         val grants = setOf("ai.assistant.use", "ai.sales.use", "customers.view", "sales.invoice.create",
             "sales.invoice.view", "sales.invoice.edit_draft", "sales.invoice.post", "ai.purchases.use", "vendors.view",
             "purchasing.purchase.view", "purchasing.cost.view", "purchasing.purchase.create", "purchasing.purchase.edit_draft",
@@ -153,6 +167,17 @@ class AssistantPostingTest {
         assertTrue(session.restore())
         session.lookup()
         val current = checkNotNull(session.state.card)
+        if (removed) {
+            assertEquals(receipt, current)
+            assertEquals("removed", session.state.lifecycle)
+            assertFalse(session.state.canOpenDraft)
+            assertNull(session.state.postCandidate)
+            assertThrows(IllegalStateException::class.java) { session.checkPosting(current) }
+            assertEquals(listOf("records/status"), calls)
+            session.finish()
+            assertNull(store.read())
+            return
+        }
         if (changedWarehouse) {
             assertThrows(IllegalArgumentException::class.java) { session.checkPosting(current) }
             assertNull(session.state.authorizedPost)
@@ -170,6 +195,19 @@ class AssistantPostingTest {
         assertThrows(IOException::class.java) { session.save(checkNotNull(session.state.card)) }
         val restored = RecordSession(api, store) { 0L }
         assertTrue(restored.restore())
+        if (voided) {
+            val pending = store.read()
+            assertThrows(IllegalArgumentException::class.java) { restored.lookup() }
+            assertEquals(pending, store.read())
+            assertFalse(restored.state.canFinish)
+            restored.lookup()
+            assertEquals("void", restored.state.lifecycle)
+            assertEquals(sample("confirm").obj("record"), restored.state.card!!.obj("record"))
+            assertEquals(1, calls.count { it == "$folder/confirm" })
+            restored.finish()
+            assertNull(store.read())
+            return
+        }
         restored.lookup()
         if (cancel) {
             assertEquals("known_absent", restored.state.card!!.str("state"))

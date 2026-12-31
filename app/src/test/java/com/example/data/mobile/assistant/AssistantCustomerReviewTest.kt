@@ -36,8 +36,7 @@ internal object ReviewFixture {
     fun jodState() = state.copy(currency = "JOD", query = query.copy(currency = "JOD"),
         result = recordJson(page.properties + ("currency" to "JOD")))
 
-    fun jodWire(rows: List<CustomerStatementEntry> = jodEntries()): CustomerStatementResponse {
-        val totals = page.obj("summary")
+    fun jodWire(rows: List<CustomerStatementEntry> = jodEntries(), totals: Json = page.obj("summary")): CustomerStatementResponse {
         fun amount(field: String) = totals.dec(field).setScale(3).toPlainString()
         val amounts = listOf("current", "days_1_30", "days_31_60", "days_61_90", "days_90_plus", "total")
         val ledger = mapOf("currency" to "JOD", "opening_balance" to amount("opening"), "closing_balance" to amount("closing"),
@@ -61,6 +60,19 @@ internal object ReviewFixture {
 }
 
 class AssistantCustomerReviewTest {
+    @Test fun exactThreePlaceJodPaymentMatchesTwoPlaceSummary() = runBlocking {
+        val original = ReviewFixture.jodEntries()
+        val payment = "12.750".toBigDecimal()
+        val rows = original.dropLast(1) + original.last().copy(credit = payment, balance = "-17.500".toBigDecimal())
+        val totals = page.obj("summary")
+        val summary = recordJson(totals.properties + mapOf("closing" to "-17.50",
+            "credits" to (totals.dec("credits") + "7.75".toBigDecimal()).toPlainString()))
+        val selected = ReviewFixture.jodState()
+        val state = selected.copy(result = recordJson(selected.result!!.properties + ("summary" to summary)))
+        val review = state.readCustomerReview { _, _, _ -> Result.success(ReviewFixture.jodWire(rows, summary)) }
+        assertEquals(payment, review.ledger.entries.last().credit)
+    }
+
     @Test fun jodRequiresAnExactAmountEvenWhenLedgerBalances() {
         val rows = ReviewFixture.jodEntries()
         val state = ReviewFixture.jodState()

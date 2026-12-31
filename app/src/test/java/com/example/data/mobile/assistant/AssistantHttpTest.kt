@@ -283,6 +283,50 @@ class AssistantHttpTest {
         assertEquals(4, server.requestCount)
     }
 
+    @Test fun laterDeletionOrVoidRequiresOptInMatchingActionAndSingleEcho() {
+        val key = "X-Assistant-Receipt-Lifecycle"
+        val extended = AssistantClient(OkHttpTransport(origin, true), origin, company, actor,
+            { bearer }, { denied = true }, receiptLifecycle = true)
+        for ((folder, action) in mapOf("records" to RecordAction.Sale, "drafts" to RecordAction.EditSale,
+            "posting" to RecordAction.CreditSale, "receiving" to RecordAction.ReceivePurchase)) {
+            val examples = StrictJsonParser.parseObject(contractFile("$folder/v1/examples.json"))
+            val status = if (action.posting) "void" else "removed"
+            for (route in listOf(Record.Status, Record.Cancel, Record.Confirm)) {
+                val row = examples.rows("confirm").first { it.obj("response").optional("action") == action.key &&
+                    it.obj("response").str("state") == "saved" }
+                val result = row.obj("response")
+                val input = when (route) {
+                    Record.Cancel -> result.parent() + ("request_key" to uuid())
+                    Record.Status -> result.event() + ("lookup_id" to uuid())
+                    else -> row.obj("request").properties
+                }
+                fun read(api: AssistantClient, value: String, echo: String?, duplicate: Boolean = false): Reply {
+                    val reply = response(row.obj("response")).setHeader("X-Assistant-Record-Status", value)
+                    if (echo != null) reply.setHeader(key, echo)
+                    if (duplicate) reply.addHeader("X-Assistant-Record-Status", "draft")
+                    server.enqueue(reply)
+                    try {
+                        return api.record(route, input, action.profile)
+                    } finally {
+                        val request = checkNotNull(server.takeRequest(2, TimeUnit.SECONDS))
+                        assertEquals(prefix + folder + "/" + route.path, request.path)
+                        assertEquals(if (api === extended) listOf("1") else emptyList<String>(), request.headers.values(key))
+                    }
+                }
+                assertEquals(status, read(extended, status, "1").lifecycle)
+                assertThrows(IllegalArgumentException::class.java) { read(client, status, "1") }
+                assertThrows(IllegalArgumentException::class.java) { read(extended, status, null) }
+                if (!action.posting) assertThrows(IllegalArgumentException::class.java) {
+                    read(extended, status, null, duplicate = true)
+                }
+                assertThrows(IllegalArgumentException::class.java) { read(extended, status, "1, 1") }
+                assertThrows(IllegalArgumentException::class.java) {
+                    read(extended, if (action.posting) "removed" else "void", "1")
+                }
+            }
+        }
+    }
+
     @Test fun recordsUseOnlyScopedAuthenticatedPostsAndPreserveExplicitNulls() {
         val examples = recordExamples()
         for (endpoint in Record.entries) {

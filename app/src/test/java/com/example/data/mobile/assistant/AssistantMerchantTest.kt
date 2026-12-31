@@ -151,6 +151,7 @@ class AssistantMerchantTest {
     private fun editedSale(lang: AppLanguage) = with(lang) {
         val request = tr("بيع للندى ٤ رزم ورق A4 و٣ دفاتر جامعية وعلبتين حبر أقلام. قبضت ١٠٠",
             "Sell 4 reams ST-301, 3 ST-302 and 2 ST-303 to Al Nada Books, ILS 100 cash received")
+        if (isRtl) machine = handoffSession()
         for (revision in 1..4) responses.add(review(lang, revision))
         show(lang)
         type(request)
@@ -194,10 +195,34 @@ class AssistantMerchantTest {
             commands.last().second.obj("change").plain())
         assertEquals(3, fourth.obj("terms").rows("lines").size)
         listOf(first, second, third).forEachIndexed { index, retired ->
-            assertEquals(retired.parent(), commands[index + 2].second.parent())
+            assertEquals(retired.parent(), commands.filter { it.first == "revise" }[index].second.parent())
             assertThrows(IllegalStateException::class.java) { machine.confirm(retired) }
         }
-        assertEquals(listOf("capabilities", "turn", "revise", "revise", "revise"), commands.map { it.first })
+        assertEquals(List(if (isRtl) 3 else 1) { "capabilities" } + listOf("turn", "revise", "revise", "revise"),
+            commands.map { it.first })
+        if (isRtl) {
+            val draft = clarificationExamples().obj("draft")
+            val terms = draft.obj("terms")
+            val form = terms.obj("form")
+            val customer = fourth.obj("terms").obj("customer")
+            val inputs = form.rows("lines")
+            val items = terms.rows("lines")
+            val amended = recordJson(terms.properties + mapOf("customer" to customer, "subtotal" to "192.00", "total" to "192.00",
+                "form" to (form.properties + mapOf("customer" to customer.str("label"),
+                    "lines" to listOf(inputs.first().properties + ("quantity" to "5")) + inputs.drop(1))),
+                "lines" to listOf(items.first().properties + mapOf("quantity" to "5", "total" to "120.00")) + items.drop(1)))
+            val digest = Canonical.computeDigest(draft.pick("action") + ("terms" to amended)).value
+            responses.add(recordJson(draft.properties + mapOf("terms" to amended, "review_digest" to digest)))
+            tap("تصحيح الطلب")
+            type("اعملها نقدي، لا، خلّيها عالحساب")
+            tap("تحويل إلى مسودة بيع آجل")
+            compose.onNodeWithText("حفظ المسودة فقط").performScrollTo().assertIsDisplayed()
+            assertEquals("sale-handoff", commands.last().first)
+            assertEquals(fourth.parent(), commands.last().second.parent())
+            assertEquals(amended, machine.recordState.card!!.obj("terms"))
+            assertThrows(IllegalStateException::class.java) { machine.confirm(fourth) }
+            assertFalse(commands.any { it.first == "confirm" })
+        }
     }
 
     @Test fun incompleteArabic() = incomplete(AppLanguage.AR)
@@ -311,11 +336,12 @@ class AssistantMerchantTest {
     @Test fun unpaidHandoffArabic() = unpaidHandoff(AppLanguage.AR)
     @Test fun unpaidHandoffEnglish() = unpaidHandoff(AppLanguage.EN)
 
-    private fun unpaidHandoff(lang: AppLanguage) = with(lang) {
-        machine = AssistantSession(api, store, "ILS", true, workflowsEnabled = true, recordsEnabled = true,
+    private fun handoffSession() = AssistantSession(api, store, "ILS", true, workflowsEnabled = true, recordsEnabled = true,
             draftsEnabled = true, recordStore = store, draftStore = store, postingEnabled = true,
             postingScope = PostingScope("walk-in", "warehouse", "MAIN"), recordPermissions = grants,
             recordPricePermission = true, handoffEnabled = true)
+    private fun unpaidHandoff(lang: AppLanguage) = with(lang) {
+        machine = handoffSession()
         responses.add(sale.obj("revised"))
         responses.add(clarificationExamples().obj("draft"))
         show(lang)

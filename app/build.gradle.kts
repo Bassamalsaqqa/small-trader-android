@@ -52,6 +52,7 @@ android {
     buildConfigField("boolean", "ASSISTANT_FOLLOW_UPS", (project.findProperty("smalltrader.assistantFollowUps")?.toString()?.toBooleanStrictOrNull() ?: false).toString())
     buildConfigField("boolean", "ASSISTANT_ALIASES", (project.findProperty("smalltrader.assistantAliases")?.toString()?.toBooleanStrictOrNull() ?: false).toString())
     buildConfigField("boolean", "ASSISTANT_BALANCE_CHOICES", (project.findProperty("smalltrader.assistantBalanceChoices")?.toString()?.toBooleanStrictOrNull() ?: false).toString())
+    buildConfigField("boolean", "ASSISTANT_RECEIPT_LIFECYCLE", (project.findProperty("smalltrader.assistantReceiptLifecycle")?.toString()?.toBooleanStrictOrNull() ?: false).toString())
     buildConfigField("boolean", "ASSISTANT_SALE_HANDOFF", (project.findProperty("smalltrader.assistantSaleHandoff")?.toString()?.toBooleanStrictOrNull() ?: false).toString())
     buildConfigField("boolean", "ASSISTANT_CATALOGUE_PRICES", (project.findProperty("smalltrader.assistantCataloguePrices")?.toString()?.toBooleanStrictOrNull() ?: false).toString())
     buildConfigField("boolean", "ASSISTANT_WORKFLOWS", (project.findProperty("smalltrader.assistantWorkflows")?.toString()?.toBooleanStrictOrNull() ?: false).toString())

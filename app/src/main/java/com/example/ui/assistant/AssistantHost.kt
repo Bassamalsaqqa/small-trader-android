@@ -66,6 +66,7 @@ internal fun AssistantHost(model: StaffWorkspaceViewModel, merchant: Boolean, re
         }
         val machine = remember {
             val client = AssistantClient(transport, transport.validatedOrigin, company.value, session.actorUlid.value,
+                receiptLifecycle = BuildConfig.ASSISTANT_RECEIPT_LIFECYCLE,
                 token = {
                     if (!active() || session.expiresAtEpochMs <= System.currentTimeMillis()) throw AssistantFailure("DENIED")
                     session.token

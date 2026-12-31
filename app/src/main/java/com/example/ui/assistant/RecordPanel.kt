@@ -309,6 +309,7 @@ private fun AppLanguage.lifecycleLabel(status: String?) = when (status) {
     "changed" -> tr("عُدّل لاحقًا", "Changed since save")
     "draft" -> tr("مسودة", "Draft")
     "converted" -> tr("حُوّل", "Converted")
+    "removed" -> tr("حُذفت المسودة لاحقًا", "Draft later deleted")
     "void" -> tr("ملغى", "Voided")
     "reversed" -> tr("معكوس", "Reversed")
     "posted" -> tr("مرحّل", "Posted")
@@ -400,8 +401,11 @@ internal fun RecordPanel(lang: AppLanguage, state: RecordState, enabled: Boolean
                     action.recordTitle(lang) + " · " + lifecycleLabel(state.lifecycle)
                 RecordAction.EmployeeCreate -> tr("تمت إضافة الموظف", "Employee added")
                 RecordAction.EmployeeEdit -> tr("تم تعديل بيانات الموظف", "Employee details updated")
-                RecordAction.CreditSale, RecordAction.ReceivePurchase -> if (state.lifecycle == "posted")
-                    tr("تم ترحيل الفاتورة", "Invoice posted") else tr("لم يُتحقق من الترحيل", "Posting unverified")
+                RecordAction.CreditSale, RecordAction.ReceivePurchase -> when (state.lifecycle) {
+                    "posted" -> tr("تم ترحيل الفاتورة", "Invoice posted")
+                    "void" -> tr("رُحّلت الفاتورة ثم أُلغيت", "Invoice posted and later voided")
+                    else -> tr("لم يُتحقق من الترحيل", "Posting unverified")
+                }
                 RecordAction.CustomerOpening, RecordAction.VendorOpening -> when (state.lifecycle) {
                     "posted" -> tr("تم ترحيل الرصيد الافتتاحي", "Opening balance posted")
                     "reversed" -> tr("تم عكس الرصيد الافتتاحي", "Opening balance reversed")

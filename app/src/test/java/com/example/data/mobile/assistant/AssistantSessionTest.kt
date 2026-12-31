@@ -1,5 +1,8 @@
 package com.example.data.mobile.assistant
 
+import com.example.data.ProductSearch
+import com.example.model.Product
+import com.example.model.ProductCategory
 import com.example.data.mobile.contract.*
 import com.example.data.mobile.readclient.*
 import com.example.ui.assistant.normalizeAmount
@@ -53,13 +56,79 @@ class AssistantSessionTest {
             return TransportResponse(200, headers, CanonicalJsonSerializer.serialize(reply(path, command).plain()))
         }
     }
-    private fun session(write: Boolean = true) = AssistantSession(
+    private fun session(write: Boolean = true, enabled: Boolean = true, clock: () -> Long = { 0L }) = AssistantSession(
         AssistantClient(transport, "https://example.invalid", company, actor, { bearer }, {}),
-        recovery, "ILS", write, elapsed = { 0L }
+        recovery, "ILS", write, enabled = enabled, elapsed = clock
     )
     private fun AssistantSession.prepare() {
         open()
         turn(sale.obj("turn").obj("input").pick("text", "kind"))
+    }
+
+    @Test fun expiryRequiresRenewalAndSeparateApprovalEvenWithIdenticalTerms() {
+        var elapsed = 0L
+        val machine = session(clock = { elapsed })
+        machine.prepare()
+        val prior = machine.card!!
+        elapsed = 180_000L
+        assertEquals("STALE_REVIEW", assertThrows(AssistantFailure::class.java) { machine.confirm(prior) }.code)
+        assertTrue(machine.stale)
+        assertNull(saved)
+        headers = headers + mapOf("X-Assistant-Started-At" to "2026-12-29T08:05:00Z",
+            "X-Assistant-Time" to "2026-12-29T08:05:00Z")
+        val original = reply
+        reply = { path, body ->
+            if (path == "revise") {
+                assertEquals("refresh", body.obj("change").str("kind"))
+                Json(prior.properties + sale.obj("revised").properties.filterKeys {
+                    it in setOf("action_ref", "review_ref", "revision", "expires_at")
+                })
+            } else original(path, body)
+        }
+        machine.revise(prior, mapOf("kind" to "refresh"))
+        assertFalse(machine.stale)
+        assertEquals(prior.obj("terms"), machine.card!!.obj("terms"))
+        assertThrows(IllegalStateException::class.java) { machine.confirm(prior) }
+        assertEquals(listOf("capabilities", "turn", "capabilities", "revise"), calls)
+        assertNull(saved)
+    }
+
+    @Test fun ordinarySearchIsIndependentOfAssistantState() {
+        val products = List(1000) { i ->
+            Product("syn_$i", "ورق $i", "Paper $i", ProductCategory.ROASTERY, "8800000000$i",
+                "12.75".toBigDecimal(), unitAr = "رزمة", unitEn = "ream", stockCount = 10, accentHex = 0xFF255FD6L)
+        }
+        val modes = listOf("disabled", "idle", "active")
+        val target = products.last()
+        val queries = listOf(target.barcode, "Paper 999", "ورق ٩٩٩")
+        val measure = System.getenv("ASSISTANT_SEARCH_TIMING") == "1"
+        // Rotate order to distribute JVM warmup and collection across all three modes.
+        repeat(if (measure) 36 else 1) { round ->
+            modes.indices.forEach { offset ->
+                val mode = modes[(round + offset) % modes.size]
+                calls.clear()
+                val start = System.nanoTime()
+                val machine = session(enabled = mode != "disabled")
+                machine.open()
+                if (mode == "active") {
+                    machine.turn(sale.obj("turn").obj("input").pick("text", "kind"))
+                    machine.revise(machine.card!!, sale.obj("edit").obj("change").pick("kind", "choice_ref"))
+                    assertEquals("168.00", machine.card!!.obj("terms").str("total"))
+                }
+                val setup = System.nanoTime() - start
+                val review = machine.card
+                val before = calls.toList()
+                assertEquals(when (mode) { "disabled" -> 0; "idle" -> 1; else -> 3 }, before.size)
+                val search = System.nanoTime()
+                val results = queries.map { ProductSearch.search(products, it).first() }
+                val duration = System.nanoTime() - search
+                assertTrue(results.all { it == target })
+                assertEquals(before, calls)
+                assertSame(review, machine.card)
+                assertNull(saved)
+                if (measure && round >= 6) println("ASSISTANT_SEARCH_NS $mode $setup $duration")
+            }
+        }
     }
 
     @Test fun acknowledgingOrdinaryReceiptReopensSeparatePendingRecordDuringRollback() {
