@@ -120,6 +120,14 @@ class AssistantInvoicePhotoTest {
                 edits[i].performScrollTo().performTextReplacement(value)
                 edits[i].assertTextContains(value)
             }
+            // Leaving removes both local corrections. Reopening the original evidence
+            // must never display an edited value as server-extracted text.
+            compose.runOnIdle { shown.value = null }
+            compose.onAllNodes(hasSetTextAction()).assertCountEquals(0)
+            compose.runOnIdle { shown.value = checkNotNull(machine.card) }
+            val reopened = compose.onAllNodes(hasSetTextAction()).assertCountEquals(2)
+            reopened[0].assertTextContains("Sample supplier")
+            reopened[1].assertTextContains("P-0042")
             assertEquals("P-0042", machine.card!!.str("number"))
             assertNull(machine.pending)
             assertEquals(5, server.requestCount)
