@@ -588,7 +588,7 @@ internal class AssistantSession(
 
     fun ask(text: String) {
         discardSalesTurn()
-        require(!ForgetShortcut.matches(text))
+        require(missingFact(text) == null && !ForgetShortcut.matches(text))
         SalesTurn.requireIndependent(text)
         require(!privatePayrollText(text))
         val grants = requireProfile(Profile.Ask)
@@ -640,7 +640,7 @@ internal class AssistantSession(
 
     fun turn(input: Body, expectedRecord: String? = null) {
         check(pending == null && card == null && actions.isNotEmpty() && input["kind"] == "text")
-        require(!ForgetShortcut.matches(input["text"] as String))
+        require(missingFact(input["text"] as String) == null && !ForgetShortcut.matches(input["text"] as String))
         SalesTurn.requireIndependent(input["text"] as String)
         require(!privatePayrollText(input["text"] as String))
         val reply = api.post(Endpoint.Turn, mapOf("request_key" to uuid(), "input" to input))

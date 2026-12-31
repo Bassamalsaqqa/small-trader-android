@@ -139,7 +139,9 @@ internal fun ProfileCard(lang: AppLanguage, card: Json, state: Workspace, run: R
             val invalid = !valid && text != card.str("text")
             TraderField(text, { if (it.length <= 4096) text = it }, Modifier.fillMaxWidth(),
                 label = { Text(tr("نص التسجيل", "Transcript")) }, enabled = enabled && !state.stale, isError = invalid)
-            if (ForgetShortcut.matches(text)) Text(tr("استخدم حذف الاختصار من شاشة المساعد.", "Delete shortcuts from the assistant home screen."))
+            val missing = remember(text) { missingFact(text) }
+            if (missing != null) Text(missing.hint(lang, reviewing = false))
+            else if (ForgetShortcut.matches(text)) Text(tr("استخدم حذف الاختصار من شاشة المساعد.", "Delete shortcuts from the assistant home screen."))
             else if (invalid) Text(tr("أدخل نصًا واضحًا دون رموز تحكم.", "Enter plain text without control characters."),
                 color = MaterialTheme.colorScheme.error)
             Button(onClick = { run { acceptTranscript(card, text) } },

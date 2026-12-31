@@ -1,6 +1,8 @@
 package com.example.ui.assistant
 
 import com.example.data.mobile.assistant.privatePayrollText
+import com.example.data.mobile.assistant.MissingFact
+import com.example.model.AppLanguage
 
 /** Only a hint for a new form. Never use a typed name as an employee identifier. */
 internal class AdvanceHint(val name: String, val amount: String)
@@ -34,4 +36,23 @@ internal fun advanceHint(raw: String): AdvanceHint? {
     if (whole.length > 12 || (whole.length > 1 && whole.first().digitToInt() == 0)) return null
     val amount = normalizeAmount(digits, false) ?: return null
     return if (amount.toBigDecimal().signum() > 0) AdvanceHint(name, amount) else null
+}
+
+internal fun MissingFact.hint(lang: AppLanguage, reviewing: Boolean) = with(lang) {
+    when (this@hint) {
+        MissingFact.ExactCash -> if (reviewing) tr("عدّل المقبوض نقدًا واكتب المبلغ بالأرقام.",
+            "Edit Cash received and enter the exact amount in digits.")
+        else tr("من مين قبضت؟ اكتب المبلغ بالأرقام واسم الزبون.", "Who paid you? Enter the exact amount in digits and the customer’s name.")
+        MissingFact.Approval -> tr("الكلام وحده لا يعتمد أي حركة. راجع التفاصيل واستخدم زر الاعتماد.",
+            "Words alone cannot approve a transaction. Check the details and use the approval button.")
+        MissingFact.NoCollection, MissingFact.Credit -> if (reviewing)
+            tr("المراجعة الحالية تشمل قبضًا نقديًا. لإجراء بيع آجل، ألغِ الطلب أولًا ثم افتح مسودة بيع للزبون.",
+                "This review includes cash. For an unpaid sale, cancel this request first, then open a sale draft for the customer.")
+        else tr("لم يُسجّل قبض. من هو الزبون وما الأصناف والكميات للبيع الآجل؟",
+            "No payment recorded. Which customer, items and quantities are for the unpaid sale?")
+        MissingFact.Direction -> tr("هل تقصد بيعًا، أم قبضًا، أم دفعًا، أم رصيدًا افتتاحيًا؟",
+            "Do you mean a sale, a receipt, a payment or an opening balance?")
+        MissingFact.PriceHistory -> tr("حدّد الزبون والصنف والوحدة بالضبط. سعر الرزمة لا ينطبق على الكرتونة.",
+            "Specify the customer, item and exact unit. A ream price does not apply to a carton.")
+    }
 }

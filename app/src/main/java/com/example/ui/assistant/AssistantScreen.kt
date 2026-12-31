@@ -39,6 +39,7 @@ internal fun AssistantScreen(
     }
     val sent = state.prompt
     val enabled = !state.busy
+    var correction by remember(card) { mutableStateOf("") }
     val editing = remember(card) { mutableStateOf<String?>(null) }
     val header: @Composable () -> Unit = {
         Row(Modifier.fillMaxWidth().background(TraderTheme.palette.nav).padding(12.dp)) {
@@ -182,6 +183,7 @@ internal fun AssistantScreen(
                                         message = tr("سعر ", "Price of ")
                                     }) { Text(tr("استعلام عن سعر البيع", "Check a sale price")) }
                                 }
+                                val missing = remember(message) { missingFact(message) }
                                 val statement = remember(message) { ShortCashStatement.parse(message) }
                                 val local = remember(message, profiles) {
                                     localPrompt(message, canAsk && profiles != null && "inventory.expiry" in profiles.strings("metrics"))
@@ -195,7 +197,7 @@ internal fun AssistantScreen(
                                     !state.revisionLost && !state.stale && state.prompt == null && hint == null &&
                                     state.statements.query == null && state.statements.search == null
                                 val forgetting = ForgetShortcut.matches(message)
-                                val allowed = if (forgetting) state.aliases.enabled else if (local != null) canStart else if (statement != null) statement.action in state.workflows
+                                val allowed = if (missing != null) false else if (forgetting) state.aliases.enabled else if (local != null) canStart else if (statement != null) statement.action in state.workflows
                                     else canAsk || state.actions.isNotEmpty()
                                 fun send() {
                                     if (message.isBlank() || !enabled || !allowed) return
@@ -225,7 +227,9 @@ internal fun AssistantScreen(
                                     enabled = enabled, label = { Text(tr("اكتب طلبك", "Your request")) },
                                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                                     keyboardActions = KeyboardActions(onSend = { send() }))
-                                if (local == LocalPrompt.Cheque) {
+                                if (missing != null) {
+                                    Text(missing.hint(lang, reviewing = false))
+                                } else if (local == LocalPrompt.Cheque) {
                                     Text(tr("هل الشيك وارد أم صادر؟ تأكّد من اسم الساحب والمبلغ والعملة وتاريخ الاستحقاق. لم يُسجّل شيء.",
                                         "Is the cheque incoming or outgoing? Check the drawer, amount, currency and due date. Nothing has been recorded."))
                                 } else if (local == LocalPrompt.Expiry) {
@@ -279,7 +283,7 @@ internal fun AssistantScreen(
                                     Text(tr("تحديث المراجعة", "Refresh review"))
                                 }
                             } else if (terms != null) {
-                                SaleReview(lang, card, enabled, run, editing)
+                                SaleReview(lang, card, enabled, run, editing, correction) { correction = it }
                             } else {
                                 Text(when (card.str("field")) {
                                     "customer" -> tr("أي زبون؟", "Which customer?")
@@ -293,7 +297,10 @@ internal fun AssistantScreen(
                                         enabled = enabled) { Text(option.str("label")) }
                                 }
                             }
-                            TextButton(onClick = { run { cancel(card) } }, enabled = enabled) { Text(tr("إلغاء", "Cancel")) }
+                            TextButton(onClick = {
+                                if (editing.value == "correction") message = correction
+                                run { cancel(card) }
+                            }, enabled = enabled) { Text(tr("إلغاء", "Cancel")) }
                         }
                     }
                     if (card != null && (profileCard || kind == "work_receipt" || kind == "answer" || kind == "receipt" ||
@@ -324,7 +331,8 @@ internal fun AssistantScreen(
 }
 
 @Composable
-private fun SaleReview(lang: AppLanguage, card: Json, enabled: Boolean, run: RunTask, editing: MutableState<String?>) = with(lang) {
+private fun SaleReview(lang: AppLanguage, card: Json, enabled: Boolean, run: RunTask, editing: MutableState<String?>,
+    correction: String, update: (String) -> Unit) = with(lang) {
     val terms = card.obj("terms")
     val currency = terms.str("currency")
     Text(tr("فاتورة بيع · بانتظار اعتمادك", "Sale · Awaiting approval"), style = MaterialTheme.typography.titleLarge)
@@ -375,6 +383,33 @@ private fun SaleReview(lang: AppLanguage, card: Json, enabled: Boolean, run: Run
     }
     Text(tr("الضريبة ", "Tax ") + terms.money("tax"))
     EditDecimal(lang, tr("المقبوض نقدًا", "Cash received"), "cash_received", terms, enabled, card, run, editing)
+    if (editing.value == "correction") {
+        TraderField(correction, { if (it.length <= 256) update(it) }, Modifier.fillMaxWidth(),
+            label = { Text(tr("ما الذي تغيّر؟", "What changed?")) }, enabled = enabled)
+        val missing = remember(correction) { missingFact(correction) }
+        val change = remember(card, correction) { saleCorrection(card, correction) }
+        if (change != null) {
+            Button(onClick = { run { revise(card, change) } }, enabled = enabled) {
+                Text(tr("تحديث المراجعة", "Update review"))
+            }
+        } else {
+            Text(missing?.hint(lang, reviewing = true) ?: tr(
+                "اكتب مثلًا «قبضت ٨٠٫٥٠» أو ارجع للمراجعة لتعديل الكمية أو السعر.",
+                "Try “Cash received 80.50” or return to review to edit quantity or price."))
+            if (missing == MissingFact.ExactCash) {
+                TextButton(onClick = { editing.value = "cash_received" }, enabled = enabled) {
+                    Text(tr("تعديل المقبوض نقدًا", "Edit cash received"))
+                }
+            }
+        }
+        TextButton(onClick = { update(""); editing.value = null }, enabled = enabled) {
+            Text(tr("تجاهل التصحيح والعودة للمراجعة", "Discard correction and return to review"))
+        }
+    } else if (editing.value == null) {
+        TextButton(onClick = { editing.value = "correction" }, enabled = enabled) {
+            Text(tr("تصحيح الطلب", "Correct request"))
+        }
+    }
 }
 
 @Composable
