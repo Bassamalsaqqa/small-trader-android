@@ -34,6 +34,10 @@ if ($employee->public_id !== $events[0]['record']['id'] || $employee->name !== '
     || $events[0]['record'] !== $events[1]['record']) {
     throw new RuntimeException('Employee edit mismatch.');
 }
+$expectedRows = ['employees' => [$employee->id]];
+$baseline = $before['staff_baseline'];
+unset($before['staff_baseline']);
+$documents = [];
 foreach ([
     2 => ['employee_advances', 'advance_number', 'amount', '20.15'],
     3 => ['salary_entries', 'salary_number', 'net_payable', '90.11'],
@@ -42,6 +46,24 @@ foreach ([
     $document = DB::table($table)->where($scope)->where('employee_id', $employee->id)->sole();
     $batch = DB::table('posting_batches')->where($scope)->where('id', $document->posting_batch_id)->sole();
     $inverse = DB::table('posting_batches')->where($scope)->where('reversal_of_id', $batch->id)->sole();
+    $documents[$index] = $document;
+    $expectedRows[$table] = [$document->id];
+    foreach ([$batch, $inverse] as $journal) {
+        $expectedRows['posting_batches'][] = $journal->id;
+        $lines = DB::table('posting_lines')->where($scope)->where('posting_batch_id', $journal->id)->get();
+        $sides = $index === 3 ? [['100.12'], ['10.01', '90.11']] : [[$expected], [$expected]];
+        if ($journal->id === $inverse->id) {
+            $sides = array_reverse($sides);
+        }
+        foreach ($sides as $side => $amounts) {
+            [$column, $other] = $side === 0 ? ['debit_base', 'credit_base'] : ['credit_base', 'debit_base'];
+            foreach ($amounts as $value) {
+                $line = $lines->sole(static fn ($row) => BigDecimal::of($row->{$column})->isEqualTo($value)
+                    && BigDecimal::of($row->{$other})->isZero());
+                $expectedRows['posting_lines'][] = $line->id;
+            }
+        }
+    }
     $receipt = $events[$index]['record'];
     $correction = $events[9 - $index]['record'];
     if ($document->status !== 'reversed' || $document->public_id !== $receipt['id'] || $document->{$number} !== $receipt['number']
@@ -50,6 +72,47 @@ foreach ([
         || $batch->reversed_by_batch_id !== $inverse->id) {
         throw new RuntimeException('Incorrect payroll history for '.$table);
     }
+}
+foreach (['salary_advance_allocations' => ['employee_advance_id', 2, '10.01'],
+    'salary_payment_allocations' => ['salary_payment_id', 4, '40.02']] as $table => [$key, $index, $amount]) {
+    $allocation = DB::table($table)->where($scope)->where('salary_entry_id', $documents[3]->id)->sole();
+    if ($allocation->{$key} !== $documents[$index]->id || $allocation->status !== 'reversed'
+        || !BigDecimal::of($allocation->allocated_amount)->isEqualTo($amount)) {
+        throw new RuntimeException('Incorrect payroll allocation release.');
+    }
+    $expectedRows[$table] = [$allocation->id];
+}
+$after = staffSnapshot();
+foreach ($expectedRows as $table => $ids) {
+    $old = $baseline[$table] ?? [];
+    $added = array_keys(array_diff_key($after[$table], $old));
+    sort($added, SORT_NUMERIC);
+    sort($ids, SORT_NUMERIC);
+    if ($added !== $ids || array_diff_assoc($old, $after[$table])) {
+        throw new RuntimeException('Unrelated writes in '.$table);
+    }
+}
+$expectedSequences = ['employee_advance' => 2, 'salary_entry' => 3, 'salary_payment' => 4];
+$previous = $baseline['document_sequences'] ?? [];
+foreach ($after['document_sequences'] as $id => $sequence) {
+    $old = $previous[$id] ?? null;
+    unset($previous[$id]);
+    if ($old === $sequence) {
+        continue;
+    }
+    $type = $sequence['document_type'];
+    $next = $old['next_number'] ?? 1;
+    $number = $sequence['prefix'].'-'.($sequence['year'] > 0 ? $sequence['year'].'-' : '')
+        .str_pad((string) $next, $sequence['padding'], '0', STR_PAD_LEFT);
+    if (!isset($expectedSequences[$type]) || $sequence['company_id'] !== $company->id
+        || $sequence['next_number'] !== $next + 1 || $events[$expectedSequences[$type]]['record']['number'] !== $number
+        || ($old && array_diff_assoc($old, $sequence, ['updated_at' => $old['updated_at'], 'next_number' => $next]))) {
+        throw new RuntimeException('Unexpected document number change.');
+    }
+    unset($expectedSequences[$type]);
+}
+if ($previous || $expectedSequences) {
+    throw new RuntimeException('Missing payroll sequence.');
 }
 $standard = ['capabilities 200', 'prepare 200', 'confirm 200', 'status 403', 'status 200'];
 $revision = [$standard[0], $standard[1], 'revise 200', ...array_slice($standard, 2)];

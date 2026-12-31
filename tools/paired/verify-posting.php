@@ -179,6 +179,9 @@ foreach ($expectedIds as $table => $expected) {
     }
 }
 unset($before['checkpoint']);
+if (isset($data['staff'])) {
+    $before['staff_baseline'] = staffSnapshot();
+}
 checkAssistantReconciliations($company);
 echo json_encode($before + ['verified_approvals' => 40, 'posted_invoices' => 2, 'verified_movements' => 6,
     'posted_openings' => 2], JSON_THROW_ON_ERROR);

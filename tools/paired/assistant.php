@@ -158,6 +158,20 @@ function postingEvidenceSnapshot(): array
     return $snapshot;
 }
 
+function staffSnapshot(): array
+{
+    $snapshot = [];
+    foreach (['employees', 'employee_advances', 'salary_entries', 'salary_payments', 'salary_advance_allocations',
+        'salary_payment_allocations', 'posting_batches', 'posting_lines', 'document_sequences'] as $table) {
+        foreach (DB::table($table)->orderBy('id')->get() as $row) {
+            $snapshot[$table][$row->id] = $table === 'document_sequences'
+                ? (array) $row : hash('sha256', serialize($row));
+        }
+    }
+
+    return $snapshot;
+}
+
 if ($argv[1] === 'staff') {
     if (!isset($data['staff']) || $data['staff'] !== getenv('PAIRED_ASSISTANT_STAFF')) {
         throw new RuntimeException('Missing staff guard.');
