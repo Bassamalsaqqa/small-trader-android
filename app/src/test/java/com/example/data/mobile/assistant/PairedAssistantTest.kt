@@ -385,7 +385,7 @@ class PairedAssistantTest {
                 val amendments = AssistantRecovery(dir, origin, device.value, actor, company, keys, amendments = true)
                 val postings = handoff["posting"] != null
                 fun session() = RecordSession(api(company), storage(), false, drafts, true, amendments, postings,
-                    grants, postings, postings, postingScope) {
+                    grants, postings, postings, postingScope, purchaseReturnsEnabled = handoff["returns"] != null) {
                     android.os.SystemClock.elapsedRealtime()
                 }
                 fun recover(flow: RecordSession, action: RecordAction): RecordSession {
@@ -412,7 +412,7 @@ class PairedAssistantTest {
                         RecordAction.Reject -> "rejected"
                         RecordAction.Reopen -> "draft"
                         else -> when {
-                            action.posting || action.opening || action.movement || action.payroll -> "posted"
+                            action.posting || action.opening || action.movement || action.payroll || action.returning -> "posted"
                             action.draft -> "draft"
                             else -> "active"
                         }
@@ -481,6 +481,19 @@ class PairedAssistantTest {
                         flow.discover(action.profile)
                         flow.prepare(action, input)
                         if (changed != null) flow.prepare(action, changed, checkNotNull(flow.state.card))
+                        if (action.returning) {
+                            val terms = checkNotNull(flow.state.card).obj("terms")
+                            val sale = action == RecordAction.SaleReturn
+                            assertEquals(if (sale) "1.000000" else "10.000000", terms.str("quantity_base"))
+                            assertEquals(if (sale) "25.00" else "1.02", terms.str("total"))
+                            assertEquals(if (sale) "50.00" else "4.08", terms.str("outstanding_before"))
+                            assertEquals(if (sale) "25.00" else "3.06", terms.str("outstanding_after"))
+                        }
+                        if (action == RecordAction.OpeningStock) {
+                            val terms = checkNotNull(flow.state.card).obj("terms")
+                            assertEquals("2.000000", terms.str("warehouse_after"))
+                            assertEquals("2.000000", terms.str("lot_after"))
+                        }
                         if (action.purchase) {
                             val terms = checkNotNull(flow.state.card).obj("terms")
                             assertEquals("3.06", terms.str("total"))
@@ -590,6 +603,28 @@ class PairedAssistantTest {
                             }
                             assertEquals(48, approvals)
                             File(dir, "staff-result.json").writeText(CanonicalJsonSerializer.serialize(evidence.drop(offset)))
+                            if (handoff["returns"] != null) {
+                                require(handoff.str("returns") == "e3a2d829ae97bd427099e5fb0186c6a15cb624e06ad86bff42c8302953ba6595")
+                                require(handoff.str("stock_openings") == "2b486650a84ff4c6b0db0beb7dc823154f4039c31c6331c1514956fa80bb87d3")
+                                check(File(dir, "returns.request").createNewFile())
+                                val deadlineReturns = System.nanoTime() + 150_000_000_000L
+                                while (!File(dir, "returns.ready").exists()) {
+                                    check(System.nanoTime() < deadlineReturns)
+                                    Thread.sleep(100)
+                                }
+                                val prior = evidence.size
+                                for ((action, index) in listOf(RecordAction.SaleReturn to 3, RecordAction.PurchaseReturn to 1)) {
+                                    val original = evidence[start + index].obj("record")
+                                    submit(action, recordJson(mapOf(action.sourceKey + "_number" to original.str("number"),
+                                        "sku" to "ST-301", "quantity" to "1", "reason" to "Wrong size")))
+                                }
+                                submit(RecordAction.OpeningStock, recordJson(mapOf("product" to "BOOK-01",
+                                    "warehouse" to source, "unit_code" to "test-ream", "quantity" to "2",
+                                    "unit_cost_base" to "3.25", "reason" to "Initial count", "lot_number" to "00007",
+                                    "expiry_date" to java.time.LocalDate.parse(handoff.str("shop_date")).plusYears(1).toString())))
+                                assertEquals(51, approvals)
+                                File(dir, "returns-result.json").writeText(CanonicalJsonSerializer.serialize(evidence.drop(prior)))
+                            }
                         }
                     }
                 }

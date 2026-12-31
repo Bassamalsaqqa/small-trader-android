@@ -152,3 +152,13 @@ the original receipt. Both recreate the native session from encrypted proof. The
 requires one simulation, zero outbox messages and unchanged protected data, including issued
 links and consents. Keep raw proof and temporary credentials private. This scenario never
 requests delivery through a provider.
+
+### Optional returns and initial stock checkpoint
+
+Add both pinned manifest hashes with `PAIRED_ASSISTANT_RETURNS` and
+`PAIRED_ASSISTANT_STOCK_OPENINGS` after enabling the complete synthetic sharing scenario.
+The harness checks the existing 48 approvals before it returns one sale unit, returns a box
+of ten base units from the posted purchase, and opens an expiry-tracked lot for a new product.
+Each confirmation loses its reply. The original actor must recover the same receipt with
+new work stopped, and a foreign company must be denied. Require 51 approvals, nine verified
+movements and six healthy reconciliations. Nothing in this scenario enables a live provider.

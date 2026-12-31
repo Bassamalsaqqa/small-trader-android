@@ -52,7 +52,7 @@ if (getenv("PAIRED_ASSISTANT") === "synthetic-only" && str_starts_with($path, "/
     $_SERVER["HTTPS"] = "on";
     foreach (['updates', 'records', 'catalog', 'drafts', 'directories', 'quotes', 'purchases',
         'amendments', 'inventory', 'corrections', 'openings', 'posting', 'receiving',
-        'staff', 'payroll', 'payroll_reversals', 'staff_reports', 'statements', 'sharing'] as $profile) {
+        'staff', 'payroll', 'payroll_reversals', 'staff_reports', 'statements', 'sharing', 'returns', 'stock_openings'] as $profile) {
         if (getenv('PAIRED_ASSISTANT_'.strtoupper($profile)) !== false && str_contains($path, '/'.$profile.'/')) {
             $extension = $profile;
             break;
@@ -120,6 +120,19 @@ if (getenv("PAIRED_ASSISTANT") === "synthetic-only" && str_starts_with($path, "/
                     default => [],
                 };
                 $recordTables = array_diff($recordTables, $allowed);
+            }
+        }
+        if (in_array($extension, ['returns', 'stock_openings'], true)) {
+            $recordTables = [...$recordTables, ...$businessTables, 'assistant_message_outbox', 'opening_trade_items',
+                'sales_returns', 'sales_return_lines', 'sales_return_lot_allocations', 'purchase_returns',
+                'purchase_return_lines', 'purchase_return_allocations'];
+            if (str_ends_with($path, '/confirm')) {
+                $specific = $extension === 'returns'
+                    ? ['sales_returns', 'sales_return_lines', 'sales_return_lot_allocations', 'purchase_returns',
+                        'purchase_return_lines', 'purchase_return_allocations']
+                    : ['inventory_lots', 'inventory_lot_balances'];
+                $recordTables = array_diff($recordTables, [...$specific, 'stock_movements', 'inventory_balances',
+                    'inventory_operations', 'inventory_cost_states', 'posting_batches', 'posting_lines']);
             }
         }
         $recordCounts = static fn () => array_map(

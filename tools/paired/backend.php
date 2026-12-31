@@ -147,6 +147,21 @@ try {
         }
         $optional['sharing'] = $sharingPin;
     }
+    $returnsPair = getenv('PAIRED_ASSISTANT_RETURNS') !== false;
+    foreach ([
+        'returns' => 'e3a2d829ae97bd427099e5fb0186c6a15cb624e06ad86bff42c8302953ba6595',
+        'stock_openings' => '2b486650a84ff4c6b0db0beb7dc823154f4039c31c6331c1514956fa80bb87d3',
+    ] as $name => $hash) {
+        $active = getenv('PAIRED_ASSISTANT_'.strtoupper($name));
+        if ($returnsPair ? ($sharingPin === false || $active !== $hash) : $active !== false) {
+            throw new RuntimeException('Incomplete inventory pairing or unsupported profile.');
+        }
+        if ($returnsPair) {
+            $optional[$name] = $hash;
+        }
+        $env['ASSISTANT_'.strtoupper($name).'_ENABLED'] = $returnsPair ? 'true' : 'false';
+    }
+    $env['ASSISTANT_PURCHASE_RETURNS_ENABLED'] = $returnsPair ? 'true' : 'false';
     $profilePin = getenv('PAIRED_ASSISTANT_PROFILES');
     if ($profilePin !== false && (!$assistant || $profilePin !== '9c8ec2712748f4ad8c53d2cc4622fa32fca835b8d9c4c7cc170f0d2ee6920b0f')) {
         throw new RuntimeException('Unsupported Assistant pairing profile.');
@@ -167,6 +182,9 @@ try {
             $files = [$extension.'.json', 'examples.json', 'README.md', 'manifest.sha256'];
             if (in_array($extension, ['openings', 'posting', 'receiving'], true)) {
                 $files[] = 'openapi.json';
+            }
+            if ($extension === 'returns') {
+                $files[] = 'purchase-examples.json';
             }
             foreach ($files as $name) {
                 if (!is_file($root.$folder.$name) ||
@@ -292,6 +310,7 @@ try {
         $extended = false;
         $posted = false;
         $staffReady = false;
+        $returnsReady = false;
         while ($test->isRunning()) {
             $test->checkTimeout();
             if ($updatePin !== false && !$accepted && is_file($dir.'/updates.request')) {
@@ -330,6 +349,13 @@ try {
                 $staffReady = true;
                 $writeArtifact('staff.ready', 'verified');
             }
+            if ($returnsPair && $staffReady && !$returnsReady && is_file($dir.'/returns.request')) {
+                $proof = new Process([PHP_BINARY, __DIR__.'/assistant.php', 'staff'], $root, $env);
+                $proof->setTimeout(120)->mustRun();
+                $writeArtifact('before-returns.json', $proof->getOutput());
+                $returnsReady = true;
+                $writeArtifact('returns.ready', 'verified');
+            }
             usleep(100000);
         }
         $test->wait();
@@ -360,6 +386,12 @@ try {
                 throw new RuntimeException('Missing pre-payroll posting verification.');
             }
             $mode = 'staff';
+            if ($returnsPair) {
+                if (!$returnsReady) {
+                    throw new RuntimeException('Missing returns checkpoint.');
+                }
+                $mode = 'returns';
+            }
         }
         $verify = new Process([PHP_BINARY, __DIR__.'/assistant.php', $mode], $root, $env);
         $verify->setTimeout(120)->mustRun();
@@ -367,7 +399,7 @@ try {
         if (($result['original_receipt'] ?? null) !== true || ($result['healthy_reconciliations'] ?? null) !== 6) {
             throw new RuntimeException('Incomplete Assistant evidence.');
         }
-        if ($posting && ($result['verified_approvals'] ?? null) !== ($staffPair ? 48 : 40)) {
+        if ($posting && ($result['verified_approvals'] ?? null) !== ($returnsPair ? 51 : ($staffPair ? 48 : 40))) {
             throw new RuntimeException('Missing posting outcomes.');
         }
         if ($profilePin !== false) {

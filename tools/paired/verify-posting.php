@@ -168,16 +168,7 @@ $expectedIds = [
     'inventory_operations' => $rows('stock_movements')->whereIn('id', $movementIds)
         ->whereNotNull('inventory_operation_id')->distinct()->pluck('inventory_operation_id')->all(),
 ];
-$after = postingEvidenceSnapshot();
-foreach ($expectedIds as $table => $expected) {
-    $old = $before['checkpoint'][$table] ?? throw new RuntimeException('Missing posting baseline.');
-    $added = array_keys(array_diff_key($after[$table], $old));
-    sort($added, SORT_NUMERIC);
-    sort($expected, SORT_NUMERIC);
-    if ($added !== $expected || array_diff_assoc($old, $after[$table])) {
-        throw new RuntimeException('Additional, missing or altered posting evidence in '.$table);
-    }
-}
+checkPostingEvidence($before['checkpoint'], $expectedIds);
 unset($before['checkpoint']);
 if (isset($data['staff'])) {
     $before['staff_baseline'] = staffSnapshot();

@@ -147,6 +147,9 @@ foreach ([
         }
     }
 }
+if (isset($data['returns'])) {
+    $before['checkpoint'] = postingEvidenceSnapshot();
+}
 checkAssistantReconciliations($company);
 echo json_encode(array_replace($before, ['verified_approvals' => 48, 'staff_changes' => 2,
     'payroll_documents' => 3, 'payroll_inverses' => 3, 'staff_pages' => 3, 'trade_pages' => 2]), JSON_THROW_ON_ERROR);
