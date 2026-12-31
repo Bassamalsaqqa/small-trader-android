@@ -14,7 +14,10 @@ private val unitNames = listOf(
 )
 private val numbers = listOf("واحد واحدة وحدة", "تنين اتنين اثنين ثنتين", "ثلاث ثلاثة تلات تلاتة",
     "أربع اربع أربعة اربعة", "خمس خمسة", "ست ستة", "سبع سبعة", "ثمان ثمانية تمان تمانية", "تسع تسعة", "عشر عشرة")
-    .flatMapIndexed { index, words -> words.split(' ').map { it to (index + 1).toString() } }.toMap()
+    .flatMapIndexed { index, words -> words.split(' ').map { it to (index + 1).toString() } }.toMap() + mapOf(
+        "عشرين" to "20", "ثلاثين" to "30", "أربعين" to "40", "خمسين" to "50", "ستين" to "60",
+        "سبعين" to "70", "ثمانين" to "80", "تسعين" to "90", "مية" to "100", "مئة" to "100", "ميتين" to "200"
+    )
 private val positiveInteger = Regex("[1-9][0-9]{0,13}")
 
 internal fun saleCorrection(card: Json, raw: String): Body? {

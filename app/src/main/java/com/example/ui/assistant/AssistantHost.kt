@@ -57,6 +57,13 @@ internal fun AssistantHost(model: StaffWorkspaceViewModel, merchant: Boolean, re
                         repository.deviceId == session.deviceUuid && ready.bootstrap.staff.id == session.actorUlid &&
                         !repository.customerDirectoryAccess.value.denied && repository.getCurrentSession().canReadCustomerStatement() &&
                         session.expiresAtEpochMs > System.currentTimeMillis()
+        fun balanceAccess(role: String): Long? {
+            if (!active()) return null
+            if (repository == null) return if (merchant) null else 0L
+            if (repository.companyId != company || repository.actorId != session.actorUlid || repository.deviceId != session.deviceUuid) return null
+            val access = if (role == "customer") repository.customerDirectoryAccess else repository.supplierDirectoryAccess
+            return access.value.takeUnless { it.denied }?.revision
+        }
         val machine = remember {
             val client = AssistantClient(transport, transport.validatedOrigin, company.value, session.actorUlid.value,
                 token = {
@@ -71,7 +78,7 @@ internal fun AssistantHost(model: StaffWorkspaceViewModel, merchant: Boolean, re
             AssistantSession(client, recovery, ready.bootstrap.baseCurrency,
                 merchant && ready.bootstrap.currencyMinorUnits == 2,
                 enabled = BuildConfig.ASSISTANT_V2, mediaQualified = BuildConfig.ASSISTANT_MEDIA,
-                balanceChoicesEnabled = BuildConfig.ASSISTANT_BALANCE_CHOICES,
+                balanceChoicesEnabled = BuildConfig.ASSISTANT_BALANCE_CHOICES, balanceAccess = ::balanceAccess,
                 handoffEnabled = BuildConfig.ASSISTANT_SALE_HANDOFF,
                 aliasesEnabled = BuildConfig.ASSISTANT_ALIASES,
                 followUpsEnabled = BuildConfig.ASSISTANT_FOLLOW_UPS,
@@ -117,6 +124,8 @@ internal fun AssistantHost(model: StaffWorkspaceViewModel, merchant: Boolean, re
                     session.actorUlid.value, company.value, records = true))
         }
         var state by remember { mutableStateOf(Workspace()) }
+        var displayedAccess by remember { mutableStateOf<Pair<Long?, Long?>?>(null) }
+        fun directoryRevisions() = balanceAccess("customer") to balanceAccess("vendor")
         var language by remember { mutableStateOf<AppLanguage?>(null) }
         var dialogGeneration by remember { mutableStateOf(0L) }
         var dark by remember { mutableStateOf(false) }
@@ -149,6 +158,7 @@ internal fun AssistantHost(model: StaffWorkspaceViewModel, merchant: Boolean, re
             if (expired || state.busy || !active()) return
             val generation = dialogGeneration
             val visible = visibility
+            val startedAccess = directoryRevisions()
             state = state.copy(busy = true, error = null, withdrawn = null)
             scope.launch {
                 val error = withContext(Dispatchers.IO) {
@@ -172,6 +182,13 @@ internal fun AssistantHost(model: StaffWorkspaceViewModel, merchant: Boolean, re
                         machine.abandonSalesRead()
                         machine.discardBalanceList()
                         if (state.aliases.enabled) machine.closeStatement()
+                    }
+                    if (machine.balanceList != null || machine.card?.optional("metric") == "record.balance") {
+                        displayedAccess = startedAccess
+                        if (startedAccess != directoryRevisions()) {
+                            machine.discardBalanceList()
+                            machine.abandonSalesRead()
+                        }
                     }
                     if (!canReadCustomer()) machine.restrictShortcuts()
                     state = Workspace(machine.actions, machine.card, machine.pending != null, machine.stale, false, error,
@@ -216,8 +233,18 @@ internal fun AssistantHost(model: StaffWorkspaceViewModel, merchant: Boolean, re
                     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                         val page = state.statements
                         val access = repository?.customerDirectoryAccess?.collectAsState()?.value
+                        val supplier = repository?.supplierDirectoryAccess?.collectAsState()?.value
+                        val balanceVisible = state.balances != null || state.card?.optional("metric") == "record.balance"
+                        val revokedBalance = balanceVisible && (displayedAccess != directoryRevisions() ||
+                            access?.denied == true && state.balances?.role != "vendor" ||
+                            supplier?.denied == true && state.balances?.role != "customer")
                         val revoke = state.aliases.memory != null && !canReadCustomer()
-                        LaunchedEffect(access, state.sharing.active, revoke) {
+                        LaunchedEffect(access, state.sharing.active, revoke, revokedBalance) {
+                            if (revokedBalance) {
+                                if (!state.busy) machine.abandonSalesRead()
+                                dismiss()
+                                state = state.copy(card = null, prompt = null, balanceCode = null)
+                            }
                             if (revoke) {
                                 if (!state.busy) machine.restrictShortcuts()
                                 dismiss()
@@ -225,7 +252,7 @@ internal fun AssistantHost(model: StaffWorkspaceViewModel, merchant: Boolean, re
                             }
                             if (access?.denied == true && state.sharing.active) dismiss()
                         }
-                        if (revoke || access?.denied == true && state.sharing.active) return@Surface
+                        if (revokedBalance || revoke || access?.denied == true && state.sharing.active) return@Surface
                         val review: StatementReview? = if (merchant && repository != null && access?.denied == false &&
                             repository.companyId == company && repository.actorId == session.actorUlid &&
                             repository.deviceId == session.deviceUuid && ready.bootstrap.staff.id == session.actorUlid &&

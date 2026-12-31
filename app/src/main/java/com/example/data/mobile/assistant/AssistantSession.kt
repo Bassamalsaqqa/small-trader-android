@@ -51,6 +51,7 @@ internal class AssistantSession(
     private val aliasAccess: () -> Boolean = { false },
     followUpsEnabled: Boolean = false,
     balanceChoicesEnabled: Boolean = false,
+    private val balanceAccess: (String) -> Long? = { 0L },
     private val handoffEnabled: Boolean = false,
     private val wallClock: () -> Long = System::currentTimeMillis,
     private val elapsed: () -> Long = { SystemClock.elapsedRealtime() }
@@ -166,6 +167,7 @@ internal class AssistantSession(
     private val offerChoices = balanceChoicesEnabled && "ai.assistant.use" in grants
     private var negotiatedChoices = false
     private var selection: BalanceSelection? = null
+    private var choiceRevision: Long? = null
     var balanceCode: String? = null
         private set
     val balanceList get() = selection?.visible
@@ -179,14 +181,17 @@ internal class AssistantSession(
         try {
             check(negotiatedChoices && card == null && !paused && "record.balance" in actions)
             requireProfile(Profile.Ask)
+            val revision = checkNotNull(choiceRevision)
+            check(balanceAccess(list.role) == revision)
             val reply = current.select(api, option, elapsed())
+            check(balanceAccess(list.role) == revision)
             check(elapsed() < list.deadline)
             accept(reply, null)
             balanceCode = option.code
             prompt = current.question
         } catch (e: Exception) {
             negotiatedChoices = false
-            if (e is AssistantFailure && e.code == "DENIED") throw e
+            if (e is kotlinx.coroutines.CancellationException || e is AssistantFailure && e.code == "DENIED" && !e.scopedDenial) throw e
             throw AssistantFailure("RESELECT_BALANCE")
         }
     }
@@ -664,10 +669,16 @@ internal class AssistantSession(
         val prices = cataloguePrices && "catalogue.sale-price" in grants.strings("metrics")
         check(selection == null)
         val choices = negotiatedChoices && !paused && "record.balance" in actions
+        val access = if (choices) listOf("customer", "vendor").associateWith(balanceAccess) else emptyMap()
         val reply = api.profile(Profile.Ask, mapOf("text" to text), cataloguePrices = prices, balanceChoices = choices)
         if (reply.card.str("kind") == "balance_choices") {
             check(choices)
-            selection = BalanceSelection(text, reply, elapsed(), this.grants)
+            val list = BalanceSelection(text, reply, elapsed(), this.grants)
+            val role = list.visible.role
+            val revision = access[role]
+            if (revision == null || balanceAccess(role) != revision) throw AssistantFailure("RESELECT_BALANCE")
+            choiceRevision = revision
+            selection = list
             return
         }
         if (reply.card.str("kind") != "insight") {
@@ -764,7 +775,10 @@ internal class AssistantSession(
         val retry = switching
         val request = retry ?: run {
             check(canSwitch && authorized(parent))
-            if (anchor + (elapsed() - received) >= instant(parent.str("expires_at"))) throw AssistantFailure("STALE_REVIEW")
+            if (anchor + (elapsed() - received) >= instant(parent.str("expires_at"))) {
+                stale = true
+                throw AssistantFailure("STALE_REVIEW")
+            }
             parent.parent() + parent.pick("review_digest") + ("request_key" to uuid())
         }
         stale = true

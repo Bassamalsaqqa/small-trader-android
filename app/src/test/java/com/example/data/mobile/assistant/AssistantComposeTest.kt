@@ -38,8 +38,11 @@ class AssistantComposeTest {
             SmallTraderTheme(darkTheme = false, isRtl = lang.isRtl) {
                 AssistantScreen(lang, "Shop", "Actor", state.value, {
                     requests++
-                    state.value = if (requests == 1) state.value.copy(error = "NAME_UNAVAILABLE")
-                        else state.value.copy(error = null, aliases = state.value.aliases.copy(notice = "saved"))
+                    state.value = when (requests) {
+                        1 -> state.value.copy(error = "NAME_UNAVAILABLE")
+                        2 -> state.value.copy(error = null, aliases = state.value.aliases.copy(notice = "saved"))
+                        else -> state.value.copy(error = "STALE_REVIEW", aliases = state.value.aliases.reset().copy(saveRefused = true))
+                    }
                 }, close = {})
             }
         }
@@ -53,7 +56,12 @@ class AssistantComposeTest {
         field.performScrollTo().performTextReplacement("Two")
         save.performScrollTo().performClick()
         compose.onNodeWithText(tr("حُفظ الاختصار.", "Shortcut saved.")).performScrollTo().assertIsDisplayed()
-        assertEquals(2, requests)
+        compose.onNodeWithText(tr("احفظ اختصارًا لهذا الزبون", "Save a shortcut for this customer")).performScrollTo().performClick()
+        field.performScrollTo().performTextReplacement("Three")
+        save.performScrollTo().performClick()
+        field.assertTextContains("Three")
+        compose.onNodeWithText(tr("اختر اسمًا آخر", "Try another name"), substring = true).performScrollTo().assertIsDisplayed()
+        assertEquals(3, requests)
     }
 
     private fun checkAlias(lang: AppLanguage) {

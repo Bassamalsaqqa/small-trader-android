@@ -105,6 +105,45 @@ class AssistantMerchantTest {
             mapOf("terms" to body, "review_digest" to Canonical.computeDigest(body).value))
     }
 
+    @Test fun newBuyerRequiresFreshSaleReview() = changeBuyer(AppLanguage.EN, RecordAction.Sale, 4)
+    @Test fun newBuyerRequiresFreshQuoteReview() = changeBuyer(AppLanguage.AR, RecordAction.Quote, 8)
+
+    private fun changeBuyer(lang: AppLanguage, action: RecordAction, index: Int) = with(lang) {
+        machine = AssistantSession(api, store, "ILS", true, workflowsEnabled = true, recordsEnabled = true,
+            recordStore = store, recordPricePermission = true, recordPermissions = grants)
+        machine.records.discover()
+        val original = recordExamples().rows("prepare")[index].obj("response")
+        responses.add(original)
+        val terms = original.obj("terms")
+        machine.records.prepare(action, terms.obj("form"))
+        val parent = checkNotNull(machine.recordState.card)
+        val form = recordJson(terms.obj("form").properties + ("customer" to "C-002"))
+        val changed = recordJson(terms.properties + mapOf("form" to form,
+            "customer" to mapOf("id" to "01JSZX6QRP3T8X14AA00000099", "label" to "C-002")))
+        val digest = Canonical.computeDigest(mapOf("action" to action.key, "terms" to changed)).value
+        responses.add(recordJson(original.properties + mapOf("terms" to changed, "revision" to 2, "review_ref" to uuid(),
+            "action_ref" to "2".repeat(43), "review_digest" to digest)))
+        val view = mutableStateOf(machine.recordState)
+        compose.setContent {
+            SmallTraderTheme(darkTheme = false, isRtl = lang.isRtl) {
+                AssistantScreen(lang, "Shop", "Operator", Workspace(records = view.value), { task ->
+                    machine.task()
+                    view.value = machine.recordState
+                }, close = {})
+            }
+        }
+        tap(tr("تعديل", "Edit"))
+        compose.onNodeWithText(tr("سعر الوحدة بالشيكل (اختياري)", "Unit price in ILS (optional)"))
+            .performScrollTo().performTextReplacement("12.75")
+        compose.onNodeWithText(tr("اسم الزبون أو رمزه", "Customer name or code"))
+            .performScrollTo().performTextReplacement("C-002")
+        tap(tr("تحضير للمراجعة", "Prepare for review"))
+        assertEquals(form, commands.last().second.obj("form"))
+        assertEquals(digest, checkNotNull(machine.recordState.card).str("review_digest"))
+        assertThrows(IllegalStateException::class.java) { machine.records.save(parent) }
+        assertEquals(listOf("capabilities", "prepare", "revise"), commands.map { it.first })
+    }
+
     @Test fun editedSaleEnglish() = editedSale(AppLanguage.EN)
     @Test fun editedSaleArabic() = editedSale(AppLanguage.AR)
 
@@ -122,6 +161,12 @@ class AssistantMerchantTest {
             return checkNotNull(machine.card)
         }
         val first = verify("172.00", "72.00")
+        tap(tr("تصحيح الطلب", "Correct request"))
+        type(tr("اعتمدها", "Approve it"))
+        compose.onNodeWithText(tr("تجاهل التصحيح وارجع", "Discard the correction"), substring = true).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText(tr("اعتماد البيع ", "Approve sale "), substring = true).assertIsNotEnabled()
+        tap(tr("تجاهل التصحيح والعودة للمراجعة", "Discard correction and return to review"))
+        assertSame(first, verify("172.00", "72.00"))
         compose.onNodeWithText("INV-1032", substring = true).performScrollTo().assertIsDisplayed()
         fun correct(text: String) {
             tap(tr("تصحيح الطلب", "Correct request"))
@@ -296,6 +341,10 @@ class AssistantMerchantTest {
             "Cash received 80 and confirm", "ما قبضت ١٠٠", "موافق اعتمدها", "قبضت مية إلا خمسة")) {
             assertNull(invalid, saleCorrection(first, invalid))
         }
+        val ten = recordJson(mapOf("terms" to mapOf("lines" to listOf(paper.properties + ("quantity" to "10")))))
+        assertEquals("20", saleCorrection(ten, "قصدي عشرين رزمة مش عشرة")?.get("quantity"))
+        assertEquals("200", saleCorrection(ten, "قصدي ميتين رزمة مش عشرة")?.get("quantity"))
+        assertNull(saleCorrection(ten, "قصدي مية رزمة مش عشرين"))
         val repeated = recordJson(mapOf("terms" to mapOf("lines" to listOf(paper.plain(), paper.plain()),
             "customer" to first.obj("terms").obj("customer").plain())))
         assertNull(saleCorrection(repeated, "I meant 5 reams not 4"))

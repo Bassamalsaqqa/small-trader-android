@@ -43,8 +43,11 @@ internal fun MissingFact.hint(lang: AppLanguage, reviewing: Boolean) = with(lang
         MissingFact.ExactCash -> if (reviewing) tr("عدّل المقبوض نقدًا واكتب المبلغ بالأرقام.",
             "Edit Cash received and enter the exact amount in digits.")
         else tr("من مين قبضت؟ اكتب المبلغ بالأرقام واسم الزبون.", "Who paid you? Enter the exact amount in digits and the customer’s name.")
-        MissingFact.Approval -> tr("الكلام وحده لا يعتمد أي حركة. راجع التفاصيل واستخدم زر الاعتماد.",
-            "Words alone cannot approve a transaction. Check the details and use the approval button.")
+        MissingFact.Approval -> if (reviewing)
+            tr("الكلام وحده لا يعتمد البيع. تجاهل التصحيح وارجع للمراجعة، ثم تحقّق من التفاصيل قبل الاعتماد.",
+                "Words alone cannot approve a sale. Discard the correction and return to review. Check the details before approving.")
+        else tr("الكلام وحده لا يعتمد أي حركة. حضّر الطلب للمراجعة أولًا.",
+            "Words alone cannot approve a transaction. Prepare a request for review first.")
         MissingFact.NoCollection, MissingFact.Credit -> if (reviewing)
             tr("المراجعة الحالية تشمل قبضًا نقديًا. لإجراء بيع آجل، ألغِ الطلب أولًا ثم افتح مسودة بيع للزبون.",
                 "This review includes cash. For an unpaid sale, cancel this request first, then open a sale draft for the customer.")

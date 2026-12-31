@@ -43,11 +43,11 @@ class AssistantClarificationTest {
     private fun take() = checkNotNull(server.takeRequest(2, TimeUnit.SECONDS))
     @After fun close() = server.shutdown()
 
-    private fun balance(echo: String = "1", permissions: Set<String> = grants): AssistantSession {
+    private fun balance(echo: String = "1", permissions: Set<String> = grants, access: (String) -> Long? = { 0L }): AssistantSession {
         server.enqueue(response(enabled))
         server.enqueue(response(profileExample("capabilities")).setHeader("X-Assistant-Balance-Choices", echo))
         return AssistantSession(api, cash, "ILS", true, profilesEnabled = true, balanceChoicesEnabled = true,
-            recordPermissions = permissions, elapsed = { now }).also { it.open() }
+            recordPermissions = permissions, balanceAccess = access, elapsed = { now }).also { it.open() }
     }
 
     private fun answer(choice: Json) = recordJson(StrictJsonParser.parseObject(contractFile("v1/examples/other.json"))
@@ -106,6 +106,58 @@ class AssistantClarificationTest {
             assertNull(session.balanceList)
             assertEquals(count + if (mode in listOf("expired", "cancelled")) 0 else 1, server.requestCount)
         }
+    }
+
+    @Test fun changedDirectoryBlocksPendingSelectionAndDiscardsInFlightAnswer() {
+        val choices = examples.obj("choices")
+        for (during in listOf(false, true)) {
+            var revision: Long? = 1L
+            var calls = 0
+            val session = balance { role ->
+                if (role == "customer" && during && ++calls == 4) revision = 2L
+                revision
+            }
+            server.enqueue(response(choices))
+            session.ask(question)
+            val list = checkNotNull(session.balanceList)
+            val count = server.requestCount
+            if (during) server.enqueue(response(answer(choices.rows("choices").first()))) else revision = null
+            assertEquals("RESELECT_BALANCE", assertThrows(AssistantFailure::class.java) {
+                session.chooseBalance(list, list.options.first())
+            }.code)
+            assertEquals(count + if (during) 1 else 0, server.requestCount)
+            assertNull(session.card)
+            assertNull(session.balanceList)
+        }
+    }
+
+    @Test fun onlyVerifiedChoiceRefusalAllowsNewDiscovery() {
+        for ((status, scoped) in listOf(403 to true, 401 to false, 403 to false)) {
+            val machine = balance()
+            server.enqueue(response(examples.obj("choices")))
+            machine.ask(question)
+            val list = checkNotNull(machine.balanceList)
+            val denial = recordJson(mapOf("protocol_version" to 1, "kind" to "exception", "code" to "DENIED_WITHOUT_DATA"))
+            server.enqueue((if (scoped) response(denial) else MockResponse()).setResponseCode(status))
+            assertEquals(if (scoped) "RESELECT_BALANCE" else "DENIED", assertThrows(AssistantFailure::class.java) {
+                machine.chooseBalance(list, list.options.first())
+            }.code)
+            assertNull(machine.card)
+            assertNull(machine.balanceList)
+        }
+    }
+
+    @Test fun locallyExpiredSwitchRequiresRefreshWithoutSending() {
+        val session = partial()
+        now += 86_400_000L
+        val count = server.requestCount
+        assertEquals("STALE_REVIEW", assertThrows(AssistantFailure::class.java) {
+            session.switchToCredit(checkNotNull(session.card))
+        }.code)
+        assertTrue(session.stale)
+        assertFalse(session.canSwitch)
+        assertFalse(session.uncertainSwitch)
+        assertEquals(count, server.requestCount)
     }
 
     @Test fun missingEchoOrMissingRoleGrantCannotDisplayChoices() {
