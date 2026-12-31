@@ -149,11 +149,25 @@ internal fun ProfileCard(lang: AppLanguage, card: Json, state: Workspace, run: R
                 Text(tr("تحضير الطلب للمراجعة", "Prepare for review"))
             }
         }
-        "invoice_document" -> {
-            Text(tr("صورة غير مؤكدة · صفحة ١", "Unverified photo · Page 1"))
-            Text(tr("الدفع غير مؤكّد. لم يُسجَّل شراء أو دفع.", "Payment is unverified. No purchase or payment was recorded."))
-            Text(tr("المورّد في الصورة", "Supplier in photo") + " · " + documentText(card.str("supplier")))
-            Text(tr("رقم الفاتورة في الصورة", "Invoice number in photo") + " · " + documentText(card.str("number")))
-        }
+        "invoice_document" -> InvoicePhotoReview(lang, card, com.example.BuildConfig.ASSISTANT_DOCUMENTS)
+    }
+}
+
+// Edits live only in this composition. No accounting command or network callback is available here.
+@Composable
+internal fun InvoicePhotoReview(lang: AppLanguage, card: Json, editable: Boolean) = with(lang) {
+    Text(tr("صورة غير مؤكدة · صفحة ١", "Unverified photo · Page 1"))
+    Text(tr("الدفع غير مؤكّد. لم يُسجَّل شراء أو دفع.", "Payment is unverified. No purchase or payment was recorded."))
+    Text(tr("المورّد في الصورة", "Supplier in photo") + " · " + documentText(card.str("supplier")))
+    Text(tr("رقم الفاتورة في الصورة", "Invoice number in photo") + " · " + documentText(card.str("number")))
+    if (editable) key(card.str("operation_ref"), card.str("review_ref"), card.require("revision")) {
+        var supplier by remember { mutableStateOf(card.str("supplier").replace(documentBreaks, " ")) }
+        var number by remember { mutableStateOf(card.str("number").replace(documentBreaks, " ")) }
+        Text(tr("التصحيحات على هذه الشاشة فقط. ستُحذف عند المغادرة.",
+            "Corrections stay on this screen and are discarded when you leave."))
+        TraderField(supplier, { supplier = it }, Modifier.fillMaxWidth(),
+            label = { Text(tr("اسم المورّد المصحّح", "Corrected supplier")) })
+        TraderField(number, { number = it }, Modifier.fillMaxWidth(),
+            label = { Text(tr("رقم الفاتورة المصحّح", "Corrected invoice number")) })
     }
 }

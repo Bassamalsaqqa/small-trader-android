@@ -76,7 +76,8 @@ private fun photo(input: InputStream): ByteArray {
 @Suppress("DEPRECATION")
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun MediaControls(lang: AppLanguage, enabled: Boolean, run: RunTask, profiles: Json) = with(lang) {
+internal fun MediaControls(lang: AppLanguage, enabled: Boolean, run: RunTask, profiles: Json,
+    documentsEnabled: Boolean = com.example.BuildConfig.ASSISTANT_DOCUMENTS) = with(lang) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var attachment by remember { mutableStateOf<Pair<String, ByteArray>?>(null) }
@@ -175,8 +176,8 @@ internal fun MediaControls(lang: AppLanguage, enabled: Boolean, run: RunTask, pr
         TextButton(onClick = { attachment = null }, enabled = enabled) { Text(tr("إزالة", "Remove")) }
     } else {
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (com.example.BuildConfig.ASSISTANT_DOCUMENTS && profiles.permitsMedia("vision")) TextButton(onClick = { permission.launch(Manifest.permission.CAMERA) }, enabled = enabled) { Text(tr("تصوير", "Camera")) }
-            if (com.example.BuildConfig.ASSISTANT_DOCUMENTS && profiles.permitsMedia("vision")) TextButton(onClick = { picker.launch(arrayOf("image/jpeg", "image/png")) }, enabled = enabled) { Text(tr("صورة", "Photo")) }
+            if (documentsEnabled && profiles.permitsMedia("vision")) TextButton(onClick = { permission.launch(Manifest.permission.CAMERA) }, enabled = enabled) { Text(tr("تصوير", "Camera")) }
+            if (documentsEnabled && profiles.permitsMedia("vision")) TextButton(onClick = { picker.launch(arrayOf("image/jpeg", "image/png")) }, enabled = enabled) { Text(tr("صورة", "Photo")) }
             if (profiles.permitsMedia("audio")) TextButton(onClick = { mic.launch(Manifest.permission.RECORD_AUDIO) }, enabled = enabled) { Text(tr("تسجيل", "Voice")) }
         }
     }
