@@ -49,6 +49,13 @@ if ($argv[1] === 'seed') {
                 \App\Models\ProductUnit::create(['company_id' => $this->company->id, 'product_id' => $product->id,
                     'unit_id' => $this->products[2]->base_unit_id, 'is_default_purchase' => true, 'conversion_to_base' => '10']);
             }
+            if (getenv('PAIRED_ASSISTANT_STAFF') !== false) {
+                $policy = \App\Models\AiCompanyPolicy::where('company_id', $this->company->id)->sole();
+                $settings = $policy->settings ?? [];
+                $settings['questions'] = ['enabled' => true, 'allowed_reports' => ['sales.summary'],
+                    'statement_reports' => \App\Application\AI\Insights\StatementPolicy::KEYS];
+                $policy->update(['settings' => $settings]);
+            }
             $walkIn = app(CustomerCatalogService::class)->save($this->company, $this->owner, [
                 'name_ar' => 'نقدي', 'name_en' => 'Walk in', 'default_currency_code' => 'ILS',
                 'preferred_locale' => 'en', 'status' => 'active',
@@ -62,7 +69,7 @@ if ($argv[1] === 'seed') {
 
             return ['company' => $this->company->public_id, 'actor' => $this->owner->public_id,
                 'email' => $this->owner->email, 'password' => $password, 'instruction' => self::SALE_EN, 'correction' => self::SALE_AR,
-                'warehouse_code' => $this->warehouse->code, 'shop_date' => now($this->company->timezone)->toDateString(),
+                'payroll_cash' => $this->cash->name_ar, 'warehouse_code' => $this->warehouse->code, 'shop_date' => now($this->company->timezone)->toDateString(),
                 'prior' => $this->priorInvoice->id, 'source' => $this->priorInvoice->public_id,
                 'products' => collect($this->products)->pluck('public_id', 'sku')->all()];
         }
@@ -101,6 +108,9 @@ if ($argv[1] === 'seed') {
     if (getenv('PAIRED_ASSISTANT_POSTING') !== false) {
         $profiles['posting'] = getenv('PAIRED_ASSISTANT_POSTING');
     }
+    if (getenv('PAIRED_ASSISTANT_STAFF') !== false) {
+        $profiles['staff'] = getenv('PAIRED_ASSISTANT_STAFF');
+    }
     $ordinary = json_decode(file_get_contents($dir.'/handoff.json'), true, flags: JSON_THROW_ON_ERROR);
     $data = $fixture->seed() + $profiles + ['foreign' => $ordinary['foreign_company'], 'expires' => time()+900,
         'android' => getenv('PAIRED_ANDROID_SHA'), 'backend' => getenv('PAIRED_BACKEND_SHA'),
@@ -108,7 +118,7 @@ if ($argv[1] === 'seed') {
     file_put_contents($path, json_encode($data, JSON_THROW_ON_ERROR));
     exit;
 }
-if (!in_array($argv[1], ['verify', 'updates', 'edits', 'extensions', 'posting'], true)) {
+if (!in_array($argv[1], ['verify', 'updates', 'edits', 'extensions', 'posting', 'staff'], true)) {
     throw new RuntimeException('Unknown fixture command.');
 }
 $data = json_decode(file_get_contents($path), true, flags: JSON_THROW_ON_ERROR);
@@ -148,6 +158,13 @@ function postingEvidenceSnapshot(): array
     return $snapshot;
 }
 
+if ($argv[1] === 'staff') {
+    if (!isset($data['staff']) || $data['staff'] !== getenv('PAIRED_ASSISTANT_STAFF')) {
+        throw new RuntimeException('Missing staff guard.');
+    }
+    require __DIR__.'/verify-staff.php';
+    exit;
+}
 if ($argv[1] === 'posting') {
     if (!isset($data['posting']) || $data['posting'] !== getenv('PAIRED_ASSISTANT_POSTING')) {
         throw new RuntimeException('Missing posting guard.');

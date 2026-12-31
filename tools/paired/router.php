@@ -50,7 +50,8 @@ if ($grn) {
 if (getenv("PAIRED_ASSISTANT") === "synthetic-only" && str_starts_with($path, "/api/mobile/assistant/") && $_SERVER["REMOTE_ADDR"] === "127.0.0.1") {
     $_SERVER["HTTPS"] = "on";
     foreach (['updates', 'records', 'catalog', 'drafts', 'directories', 'quotes', 'purchases',
-        'amendments', 'inventory', 'corrections', 'openings', 'posting', 'receiving'] as $profile) {
+        'amendments', 'inventory', 'corrections', 'openings', 'posting', 'receiving',
+        'staff', 'payroll', 'payroll_reversals', 'staff_reports', 'statements'] as $profile) {
         if (getenv('PAIRED_ASSISTANT_'.strtoupper($profile)) !== false && str_contains($path, '/'.$profile.'/')) {
             $extension = $profile;
             break;
@@ -102,6 +103,20 @@ if (getenv("PAIRED_ASSISTANT") === "synthetic-only" && str_starts_with($path, "/
                     default => ['stock_movements', 'inventory_balances', 'inventory_operations', 'inventory_cost_states',
                         'posting_batches', 'posting_lines', ...($extension === 'receiving' ? ['purchases', 'purchase_lines'] : []),
                         ...($extension === 'posting' ? ['sales_invoice_lot_allocations'] : [])],
+                };
+                $recordTables = array_diff($recordTables, $allowed);
+            }
+        }
+        if (in_array($extension, ['staff', 'payroll', 'payroll_reversals', 'staff_reports', 'statements'], true)) {
+            $recordTables = [...$recordTables, ...$businessTables, 'assistant_message_outbox', 'opening_trade_items',
+                'employees', 'employee_advances', 'salary_entries', 'salary_payments', 'salary_advance_allocations',
+                'salary_payment_allocations', 'document_sequences'];
+            if (str_ends_with($path, '/confirm')) {
+                $allowed = match ($extension) {
+                    'staff' => ['employees'],
+                    'payroll', 'payroll_reversals' => ['employee_advances', 'salary_entries', 'salary_payments',
+                        'salary_advance_allocations', 'salary_payment_allocations', 'posting_batches', 'posting_lines', 'document_sequences'],
+                    default => [],
                 };
                 $recordTables = array_diff($recordTables, $allowed);
             }

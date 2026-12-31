@@ -121,6 +121,25 @@ try {
     if ($posting) {
         $optional += $postingPins;
     }
+    $staffPair = getenv('PAIRED_ASSISTANT_STAFF') !== false;
+    $staffPins = [
+        'staff' => '6aa6e49bacb60a2e503b2915cc0146bc63f4281d124ab204563fa8d1e4ae550a',
+        'payroll' => 'c9484d0c837aff65b686108d50b8ffd837b2d0d570eab9256b7e073ecd9a0d1c',
+        'payroll_reversals' => '669d385ea5d59c73570c327d779b085c11b4efa3e3c37939e196a0983ff0aa05',
+        'statements' => '024c7361aa47cb1122e121a245a0119d3644da8d34f61d29d19af53992a21bc6',
+        'staff_reports' => 'd1238eece450ab7c1422d8c265f7f6ded21603f8da3d8cddf8a51ae28c4bd9ee',
+    ];
+    foreach ($staffPins as $name => $hash) {
+        $active = getenv('PAIRED_ASSISTANT_'.strtoupper($name));
+        if ($staffPair ? (!$posting || $active !== $hash) : $active !== false) {
+            throw new RuntimeException('Incomplete staff pairing or unsupported profile.');
+        }
+        $env['ASSISTANT_'.strtoupper($name).'_ENABLED'] = $staffPair ? 'true' : 'false';
+    }
+    if ($staffPair) {
+        $optional += $staffPins;
+        $env['AI_ASSISTANT_ENABLED'] = $env['AI_QUESTIONS_ENABLED'] = 'true';
+    }
     $profilePin = getenv('PAIRED_ASSISTANT_PROFILES');
     if ($profilePin !== false && (!$assistant || $profilePin !== '601d83ac8e2b6a393644e454748682b1d9fd2528a49f1f0dc4bf01eed29d02e8')) {
         throw new RuntimeException('Unsupported Assistant pairing profile.');
@@ -148,7 +167,7 @@ try {
                     throw new RuntimeException('Account and Android extension contracts differ.');
                 }
             }
-            (new Process(['python3', '-OB', 'tools/validate-assistant-'.$extension.'.py'], $android))->mustRun();
+            (new Process(['python3', '-OB', 'tools/validate-assistant-'.str_replace('_', '-', $extension).'.py'], $android))->mustRun();
             $env['PAIRED_ASSISTANT_'.strtoupper($extension)] = $pin;
         }
         $env['ASSISTANT_CATALOG_ENABLED'] = $catalogPin === false ? 'false' : 'true';
@@ -265,6 +284,7 @@ try {
         $editing = false;
         $extended = false;
         $posted = false;
+        $staffReady = false;
         while ($test->isRunning()) {
             $test->checkTimeout();
             if ($updatePin !== false && !$accepted && is_file($dir.'/updates.request')) {
@@ -296,6 +316,13 @@ try {
                 $posted = true;
                 $writeArtifact('posting.ready', 'verified');
             }
+            if ($staffPair && $posted && !$staffReady && is_file($dir.'/staff.request')) {
+                $proof = new Process([PHP_BINARY, __DIR__.'/assistant.php', 'posting'], $root, $env);
+                $proof->setTimeout(120)->mustRun();
+                $writeArtifact('before-staff.json', $proof->getOutput());
+                $staffReady = true;
+                $writeArtifact('staff.ready', 'verified');
+            }
             usleep(100000);
         }
         $test->wait();
@@ -321,13 +348,19 @@ try {
             }
             $mode = $posting ? 'posting' : 'extensions';
         }
+        if ($staffPair) {
+            if (!$staffReady) {
+                throw new RuntimeException('Missing pre-payroll posting verification.');
+            }
+            $mode = 'staff';
+        }
         $verify = new Process([PHP_BINARY, __DIR__.'/assistant.php', $mode], $root, $env);
         $verify->setTimeout(120)->mustRun();
         $result = json_decode($verify->getOutput(), true, flags: JSON_THROW_ON_ERROR);
         if (($result['original_receipt'] ?? null) !== true || ($result['healthy_reconciliations'] ?? null) !== 6) {
             throw new RuntimeException('Incomplete Assistant evidence.');
         }
-        if ($posting && ($result['verified_approvals'] ?? null) !== 40) {
+        if ($posting && ($result['verified_approvals'] ?? null) !== ($staffPair ? 48 : 40)) {
             throw new RuntimeException('Missing posting outcomes.');
         }
         $writeArtifact('assistant-proof.json', $verify->getOutput());

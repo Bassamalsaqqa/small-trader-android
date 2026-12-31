@@ -397,7 +397,7 @@ class PairedAssistantTest {
                         RecordAction.Reject -> "rejected"
                         RecordAction.Reopen -> "draft"
                         else -> when {
-                            action.posting || action.opening || action.movement -> "posted"
+                            action.posting || action.opening || action.movement || action.payroll -> "posted"
                             action.draft -> "draft"
                             else -> "active"
                         }
@@ -559,6 +559,18 @@ class PairedAssistantTest {
                         }
                         assertEquals(40, approvals)
                         File(dir, "posting-result.json").writeText(CanonicalJsonSerializer.serialize(evidence.drop(start)))
+                        if (handoff["staff"] != null) {
+                            check(File(dir, "staff.request").createNewFile())
+                            val deadline = System.nanoTime() + 150_000_000_000L
+                            while (!File(dir, "staff.ready").exists()) {
+                                check(System.nanoTime() < deadline)
+                                Thread.sleep(100)
+                            }
+                            val offset = evidence.size
+                            verifyStaffPair(api(company), handoff, saved.take(2), ::submit)
+                            assertEquals(48, approvals)
+                            File(dir, "staff-result.json").writeText(CanonicalJsonSerializer.serialize(evidence.drop(offset)))
+                        }
                     }
                 }
             }
