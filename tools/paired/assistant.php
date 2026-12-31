@@ -120,7 +120,7 @@ if ($argv[1] === 'seed') {
         $profiles['drafts'] = getenv('PAIRED_ASSISTANT_DRAFTS');
         $profiles['catalog'] = getenv('PAIRED_ASSISTANT_CATALOG');
     }
-    foreach (['directories', 'quotes', 'purchases', 'returns', 'stock_openings', 'aliases'] as $profile) {
+    foreach (['directories', 'quotes', 'purchases', 'returns', 'stock_openings', 'aliases', 'clarifications'] as $profile) {
         $hash = getenv('PAIRED_ASSISTANT_'.strtoupper($profile));
         if ($hash !== false) {
             $profiles[$profile] = $hash;
@@ -142,7 +142,7 @@ if ($argv[1] === 'seed') {
     file_put_contents($path, json_encode($data, JSON_THROW_ON_ERROR));
     exit;
 }
-if (!in_array($argv[1], ['verify', 'updates', 'edits', 'extensions', 'posting', 'staff', 'returns'], true)) {
+if (!in_array($argv[1], ['verify', 'updates', 'edits', 'extensions', 'posting', 'staff', 'returns', 'homonyms', 'clarifications'], true)) {
     throw new RuntimeException('Unknown fixture command.');
 }
 $data = json_decode(file_get_contents($path), true, flags: JSON_THROW_ON_ERROR);
@@ -213,6 +213,13 @@ function checkPostingEvidence(array $baseline, array $expectedIds): void
     }
 }
 
+if (in_array($argv[1], ['homonyms', 'clarifications'], true)) {
+    if (!isset($data['clarifications']) || $data['clarifications'] !== getenv('PAIRED_ASSISTANT_CLARIFICATIONS')) {
+        throw new RuntimeException('Missing clarification guards.');
+    }
+    require __DIR__.'/verify-clarifications.php';
+    exit;
+}
 if ($argv[1] === 'returns') {
     if (!isset($data['returns'], $data['stock_openings']) || $data['returns'] !== getenv('PAIRED_ASSISTANT_RETURNS')
         || $data['stock_openings'] !== getenv('PAIRED_ASSISTANT_STOCK_OPENINGS')) {

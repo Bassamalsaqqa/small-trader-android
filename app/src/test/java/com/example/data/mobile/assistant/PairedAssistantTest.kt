@@ -681,12 +681,61 @@ class PairedAssistantTest {
                                     "expiry_date" to java.time.LocalDate.parse(handoff.str("shop_date")).plusYears(1).toString())))
                                 assertEquals(51, approvals)
                                 File(dir, "returns-result.json").writeText(CanonicalJsonSerializer.serialize(evidence.drop(prior)))
+                                if (handoff["clarifications"] != null) {
+                                    verifyClarifications(dir, handoff, api(company), grants, checkNotNull(postingScope))
+                                    assertEquals(51, approvals)
+                                }
                             }
                         }
                     }
                 }
             }
         }
+    }
+
+    private fun verifyClarifications(dir: File, handoff: Json, api: AssistantClient, grants: Set<String>, scope: PostingScope) {
+        require(handoff.str("clarifications") == "24736cb06dd9b32e9ccee86ee547d497b3e945e09289f55d83afc77af0b65232")
+        check(File(dir, "clarifications.request").createNewFile())
+        val deadline = System.nanoTime() + 150_000_000_000L
+        while (!File(dir, "clarifications.ready").exists()) {
+            check(System.nanoTime() < deadline)
+            Thread.sleep(100)
+        }
+        val noApproval = object : Recovery {
+            override fun read(): Json? = null
+            override fun replace(expected: Json?, next: Json?) = error("No approval in this phase")
+        }
+        for ((question, role) in listOf("How much does Ahmad owe us?" to "customer", "قديش إلنا عند أحمد؟" to "customer",
+                "What do we owe Ahmad?" to "vendor", "قديش علينا لأحمد؟" to "vendor")) {
+            val session = AssistantSession(api, noApproval, "ILS", false, profilesEnabled = true,
+                balanceChoicesEnabled = true, recordPermissions = grants)
+            session.open()
+            session.ask(question)
+            assertNull(session.card)
+            val choices = checkNotNull(session.balanceList)
+            assertEquals(role, choices.role)
+            assertEquals(2, choices.options.size)
+            val code = if (role == "customer") "Customer2" else "VENDOR2"
+            session.chooseBalance(choices, choices.options.single { it.code == code })
+            assertEquals("0.00", checkNotNull(session.card).str("balance"))
+            assertNull(session.balanceList)
+        }
+        val session = AssistantSession(api, noApproval, "ILS", true, workflowsEnabled = true,
+            recordsEnabled = true, draftsEnabled = true, postingEnabled = true, postingScope = scope,
+            recordStore = noApproval, draftStore = noApproval, handoffEnabled = true, recordPermissions = grants,
+            recordPricePermission = "sales.invoice.change_price" in grants)
+        session.open()
+        session.turn(mapOf("kind" to "text", "text" to handoff.str("instruction")))
+        val original = checkNotNull(session.card)
+        assertEquals(3, original.obj("terms").rows("lines").size)
+        assertTrue(session.canSwitch)
+        session.switchToCredit(original)
+        assertNull(session.card)
+        val draft = checkNotNull(session.recordState.card)
+        draft.verifyHandoff(original)
+        assertThrows(IllegalStateException::class.java) { session.confirm(original) }
+        File(dir, "clarifications-result.json").writeText(CanonicalJsonSerializer.serialize(
+            mapOf("sale.cash.partial" to original.str("operation_ref"), "sale.draft" to draft.str("operation_ref"))))
     }
 
     private fun syntheticForm(action: RecordAction, revised: Boolean): Json {

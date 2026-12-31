@@ -177,6 +177,13 @@ try {
         $optional['aliases'] = $aliasPin;
     }
     $env['ASSISTANT_ALIASES_ENABLED'] = $aliasPin === false ? 'false' : 'true';
+    $clarifications = getenv('PAIRED_ASSISTANT_CLARIFICATIONS');
+    if ($clarifications !== false) {
+        if ($aliasPin === false || $clarifications !== '24736cb06dd9b32e9ccee86ee547d497b3e945e09289f55d83afc77af0b65232') {
+            throw new RuntimeException('Expected complete synthetic pairing for clarifications.');
+        }
+        $optional['clarifications'] = $clarifications;
+    }
     $profilePin = getenv('PAIRED_ASSISTANT_PROFILES');
     if ($profilePin !== false && (!$assistant || $profilePin !== '9c8ec2712748f4ad8c53d2cc4622fa32fca835b8d9c4c7cc170f0d2ee6920b0f')) {
         throw new RuntimeException('Unsupported Assistant pairing profile.');
@@ -326,6 +333,7 @@ try {
         $posted = false;
         $staffReady = false;
         $returnsReady = false;
+        $choicesReady = false;
         while ($test->isRunning()) {
             $test->checkTimeout();
             if ($updatePin !== false && !$accepted && is_file($dir.'/updates.request')) {
@@ -371,6 +379,14 @@ try {
                 $returnsReady = true;
                 $writeArtifact('returns.ready', 'verified');
             }
+            if ($clarifications !== false && $returnsReady && !$choicesReady && is_file($dir.'/clarifications.request')) {
+                $proof = new Process([PHP_BINARY, __DIR__.'/assistant.php', 'returns'], $root, $env);
+                $proof->setTimeout(120)->mustRun();
+                $writeArtifact('before-clarifications.json', $proof->getOutput());
+                (new Process([PHP_BINARY, __DIR__.'/assistant.php', 'homonyms'], $root, $env))->setTimeout(120)->mustRun();
+                $choicesReady = true;
+                $writeArtifact('clarifications.ready', 'verified');
+            }
             usleep(100000);
         }
         $test->wait();
@@ -405,7 +421,10 @@ try {
                 if (!$returnsReady) {
                     throw new RuntimeException('Missing returns checkpoint.');
                 }
-                $mode = 'returns';
+                if ($clarifications !== false && !$choicesReady) {
+                    throw new RuntimeException('Missing verified returns before clarifications.');
+                }
+                $mode = $choicesReady ? 'clarifications' : 'returns';
             }
         }
         $verify = new Process([PHP_BINARY, __DIR__.'/assistant.php', $mode], $root, $env);

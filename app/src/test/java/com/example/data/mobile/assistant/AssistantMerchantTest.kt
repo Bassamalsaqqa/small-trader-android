@@ -60,7 +60,7 @@ class AssistantMerchantTest {
     private fun show(lang: AppLanguage) {
         machine.open()
         fun snapshot() = Workspace(actions = machine.actions, card = machine.card, prompt = machine.prompt, stale = machine.stale,
-            profiles = machine.profiles, records = machine.recordState, balances = machine.balanceList, canSwitch = machine.canSwitch)
+            profiles = machine.profiles, records = machine.recordState, balances = machine.balanceList, balanceCode = machine.balanceCode, canSwitch = machine.canSwitch)
         val state = mutableStateOf(snapshot())
         compose.setContent {
             SmallTraderTheme(darkTheme = false, isRtl = lang.isRtl) {
@@ -211,6 +211,21 @@ class AssistantMerchantTest {
         compose.onNodeWithText(tr("اعتماد البيع ", "Approve sale "), substring = true).assertDoesNotExist()
     }
 
+    @Test fun cancellingPickerReturnsToOriginalQuestionWithoutSendingAgain() {
+        machine = AssistantSession(api, store, "ILS", true, profilesEnabled = true, balanceChoicesEnabled = true,
+            recordPermissions = grants)
+        val examples = clarificationExamples()
+        val question = examples.obj("ask").str("text")
+        responses.add(examples.obj("choices"))
+        show(AppLanguage.EN)
+        type(question)
+        tap("Send")
+        tap("Cancel")
+        compose.onNode(hasSetTextAction()).assertIsFocused().assertTextContains(question)
+        assertNull(machine.balanceList)
+        assertEquals(listOf("capabilities", "capabilities", "ask"), commands.map { it.first })
+    }
+
     @Test fun customerHomonymsEnglish() = homonyms(AppLanguage.EN, false)
     @Test fun customerHomonymsArabic() = homonyms(AppLanguage.AR, false)
     @Test fun vendorHomonymsEnglish() = homonyms(AppLanguage.EN, true)
@@ -238,6 +253,7 @@ class AssistantMerchantTest {
         assertNull(headers.last()["X-Assistant-Balance-Choice"])
         assertEquals(question, commands.last().second.str("text"))
         compose.onNodeWithText(options.last().str("code"), substring = true).performScrollTo().performClick()
+        compose.onNodeWithText(options.last().str("code"), substring = true).performScrollTo().assertIsDisplayed()
         assertEquals(options.last().str("token"), headers.last()["X-Assistant-Balance-Choice"])
         assertEquals(question, commands.last().second.str("text"))
         compose.onNodeWithText("68.00 ILS", substring = true).performScrollTo().assertIsDisplayed()

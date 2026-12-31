@@ -9,6 +9,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -37,6 +39,7 @@ internal fun AssistantScreen(
     LaunchedEffect(card) {
         if (kind == "work_review" && state.prompt != null) message = ""
     }
+    var returnToQuestion by remember { mutableStateOf(false) }
     val sent = state.prompt
     val enabled = !state.busy
     var correction by remember(card) { mutableStateOf("") }
@@ -103,7 +106,7 @@ internal fun AssistantScreen(
                         }
                     }
                     when {
-                        state.balances != null -> BalancePicker(lang, state.balances, enabled, run)
+                        state.balances != null -> BalancePicker(lang, state.balances, enabled, run) { returnToQuestion = true }
                         state.aliases.choice != null -> AliasPanel(lang, state, run)
                         state.sharing.active -> SharingPanel(lang, state.sharing, enabled, run)
                         state.statements.query != null || state.statements.search != null -> {
@@ -229,7 +232,14 @@ internal fun AssistantScreen(
                                         else turn(mapOf("kind" to "text", "text" to input), expected)
                                     }
                                 }
-                                TraderField(message, { if (it.length <= 4096) { hint = null; message = it } }, Modifier.fillMaxWidth(),
+                                val questionField = remember { FocusRequester() }
+                                LaunchedEffect(returnToQuestion, enabled) {
+                                    if (returnToQuestion && enabled) {
+                                        returnToQuestion = false
+                                        questionField.requestFocus()
+                                    }
+                                }
+                                TraderField(message, { if (it.length <= 4096) { hint = null; message = it } }, Modifier.fillMaxWidth().focusRequester(questionField),
                                     enabled = enabled, label = { Text(tr("اكتب طلبك", "Your request")) },
                                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                                     keyboardActions = KeyboardActions(onSend = { send() }))
@@ -255,7 +265,7 @@ internal fun AssistantScreen(
                         }
                         kind == "answer" && card != null -> {
                             Text(card.money("balance"), style = MaterialTheme.typography.headlineMedium)
-                            Text(card.label("record") + " · " + when (card.str("direction")) {
+                            Text(card.label("record") + state.balanceCode?.let { " · " + isolate(it) }.orEmpty() + " · " + when (card.str("direction")) {
                                 "owed_to_shop" -> tr("عليه للمحل", "Owes the shop")
                                 "owed_by_shop" -> tr("له على المحل", "Owed by the shop")
                                 else -> tr("مسدّد", "Settled")

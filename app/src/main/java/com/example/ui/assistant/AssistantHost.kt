@@ -178,7 +178,7 @@ internal fun AssistantHost(model: StaffWorkspaceViewModel, merchant: Boolean, re
                         machine.retryReview, BuildConfig.ASSISTANT_V2, machine.profiles, machine.prompt, machine.paused,
                         machine.workflows, machine.form, machine.pending?.takeIf { it.workflow }?.moneyAction(), machine.canDiscoverWork,
                         ready.bootstrap.approvedCashAccount.takeIf { it.currency == "ILS" }?.name.orEmpty(), machine.revisionLost, machine.documentStatus,
-                        machine.canWithdrawWhilePending, machine.withdrawals, machine.takeWithdrawalNotice(), machine.recordState, machine.statements, machine.sharingState, machine.salesTurn, machine.aliases, machine.balanceList, machine.canSwitch, machine.uncertainSwitch)
+                        machine.canWithdrawWhilePending, machine.withdrawals, machine.takeWithdrawalNotice(), machine.recordState, machine.statements, machine.sharingState, machine.salesTurn, machine.aliases, machine.balanceList, machine.canSwitch, machine.uncertainSwitch, machine.balanceCode)
                 } else {
                     language = null
                     state = Workspace()
@@ -272,7 +272,7 @@ internal data class Workspace(
     val salesTurn: SalesTurn? = null,
     val aliases: AliasState = AliasState(),
     val balances: BalanceList? = null,
-    val canSwitch: Boolean = false, val uncertainSwitch: Boolean = false
+    val canSwitch: Boolean = false, val uncertainSwitch: Boolean = false, val balanceCode: String? = null
 ) {
     val canReload get() = error != null && error != "DENIED" && error != "STOPPED"
 }

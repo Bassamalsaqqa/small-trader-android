@@ -180,3 +180,14 @@ unselected. A second lookup must resolve to the same customer before the stateme
 can open. The test confirms deletion for the displayed revision and checks absence
 through a new lookup and a database count. The verifier checks all seven shortcut
 requests, including rejection of a nickname that identifies another customer, and the three additional statement requests against protected records.
+
+### Optional account choices and cash review retirement
+
+Set `PAIRED_ASSISTANT_CLARIFICATIONS` to the SHA-256 of the clarifications manifest
+with the complete shortcuts checkpoint. After verifying all 51 existing approvals,
+the harness seeds two synthetic customers and two suppliers sharing a name. Four
+English and Arabic questions must each return a choice and a separately authorized
+answer. The verifier checks all eight reads and compares business records across
+the whole phase. A new three-line cash review must end cancelled, with the sealed
+review discarded. Its replacement must be an unsaved sale draft awaiting approval.
+No additional delivery, invoice, payment, posting or stock movement is expected.

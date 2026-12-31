@@ -16,7 +16,7 @@ import com.example.model.AppLanguage
 import kotlinx.coroutines.delay
 
 @Composable
-internal fun BalancePicker(lang: AppLanguage, list: BalanceList, enabled: Boolean, run: RunTask) = with(lang) {
+internal fun BalancePicker(lang: AppLanguage, list: BalanceList, enabled: Boolean, run: RunTask, onCancel: () -> Unit) = with(lang) {
     val focus = remember(list) { FocusRequester() }
     LaunchedEffect(list, enabled) {
         if (enabled) {
@@ -34,5 +34,5 @@ internal fun BalancePicker(lang: AppLanguage, list: BalanceList, enabled: Boolea
             Text("\u2068" + option.label + "\u2069" + option.code?.let { " · " + isolate(it) }.orEmpty())
         }
     }
-    TextButton(onClick = { run { discardBalanceList() } }, enabled = enabled) { Text(tr("إلغاء", "Cancel")) }
+    TextButton(onClick = { onCancel(); run { discardBalanceList() } }, enabled = enabled) { Text(tr("إلغاء", "Cancel")) }
 }
