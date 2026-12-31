@@ -682,7 +682,7 @@ class PairedAssistantTest {
                                 assertEquals(51, approvals)
                                 File(dir, "returns-result.json").writeText(CanonicalJsonSerializer.serialize(evidence.drop(prior)))
                                 if (handoff["clarifications"] != null) {
-                                    verifyClarifications(dir, handoff, api(company), grants, checkNotNull(postingScope))
+                                    verifyClarifications(dir, handoff, api(company), grants, checkNotNull(postingScope), terms)
                                     assertEquals(51, approvals)
                                 }
                             }
@@ -693,7 +693,7 @@ class PairedAssistantTest {
         }
     }
 
-    private fun verifyClarifications(dir: File, handoff: Json, api: AssistantClient, grants: Set<String>, scope: PostingScope) {
+    private fun verifyClarifications(dir: File, handoff: Json, api: AssistantClient, grants: Set<String>, scope: PostingScope, pinned: Json) {
         require(handoff.str("clarifications") == "24736cb06dd9b32e9ccee86ee547d497b3e945e09289f55d83afc77af0b65232")
         check(File(dir, "clarifications.request").createNewFile())
         val deadline = System.nanoTime() + 150_000_000_000L
@@ -726,8 +726,20 @@ class PairedAssistantTest {
             recordPricePermission = "sales.invoice.change_price" in grants)
         session.open()
         session.turn(mapOf("kind" to "text", "text" to handoff.str("instruction")))
+        // Directory creation earlier in this scenario introduced another warehouse.
+        // Match the original fixture's public suffix, never the first available option.
+        val warehouse = checkNotNull(session.card)
+        assertEquals("choice", warehouse.str("kind"))
+        assertEquals("warehouse", warehouse.str("field"))
+        val id = pinned.obj("warehouse").str("id")
+        val option = warehouse.rows("options").single { it.str("label").endsWith(" · " + id.takeLast(6)) }
+        session.revise(warehouse, option.pick("choice_ref") + ("kind" to "choose"))
         val original = checkNotNull(session.card)
-        assertEquals(3, original.obj("terms").rows("lines").size)
+        val fresh = original.obj("terms")
+        for (key in listOf("warehouse", "customer", "cash_account")) {
+            assertEquals(pinned.obj(key).str("id"), fresh.obj(key).str("id"))
+        }
+        assertEquals(3, fresh.rows("lines").size)
         assertTrue(session.canSwitch)
         session.switchToCredit(original)
         assertNull(session.card)
