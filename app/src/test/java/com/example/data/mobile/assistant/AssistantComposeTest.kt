@@ -23,6 +23,28 @@ import org.robolectric.annotation.Config
 class AssistantComposeTest {
     @get:TestRule val compose = createComposeRule()
 
+    @Config(qualifiers = "w320dp-h640dp")
+    @Test fun aliasEnglish() = checkAlias(AppLanguage.EN)
+    @Config(qualifiers = "w320dp-h640dp")
+    @Test fun aliasArabic() = checkAlias(AppLanguage.AR)
+
+    private fun checkAlias(lang: AppLanguage) {
+        val match = StrictJsonParser.parseObject(contractFile("aliases/v1/examples.json")).rows("lookup").first().obj("response")
+        val choice = AliasChoice("الندى", match.str("revision"), match.obj("match"), instant("2026-12-31T12:03:00Z"))
+        var requests = 0
+        compose.setContent {
+            SmallTraderTheme(darkTheme = false, isRtl = lang.isRtl) {
+                CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 2f)) {
+                    AssistantScreen(lang, "Shop", "Actor", Workspace(aliases = AliasState(true, uuid(), choice)),
+                        { requests++ }, close = {})
+                }
+            }
+        }
+        compose.onNodeWithText(lang.tr("عرض كشف ", "Show statement for "), substring = true).assertIsNotEnabled()
+        compose.onNodeWithText(lang.tr("انسَ هالاختصار", "Forget this shortcut")).performScrollTo().assertIsDisplayed().performClick()
+        compose.runOnIdle { assertEquals(1, requests) }
+    }
+
     @Test fun followUpEnglish() = checkFollowUp(AppLanguage.EN)
     @Test fun followUpArabic() = checkFollowUp(AppLanguage.AR)
 

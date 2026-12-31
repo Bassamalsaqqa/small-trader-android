@@ -170,3 +170,13 @@ revision that supports native follow-up negotiation. Two synthetic English and A
 questions must resolve to the prior calendar month in the shop timezone and preserve ILS.
 The verifier expects a fresh ordinary read before each follow-up, four unchanged financial
 fingerprints, no new approvals and the same final reconciliations.
+
+### Optional customer statement shortcuts
+
+Set `PAIRED_ASSISTANT_ALIASES` to the SHA-256 of the alias manifest with the sales
+follow-up checkpoint. The synthetic user grants memory access and saves a shortcut
+for a customer shown on a statement. The first lookup must leave the customer
+unselected. A second lookup must resolve to the same customer before the statement
+can open. The test confirms deletion for the displayed revision and checks absence
+through a new lookup and a database count. The verifier checks all six shortcut
+requests and the three additional statement requests against protected records.

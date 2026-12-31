@@ -120,7 +120,7 @@ if ($argv[1] === 'seed') {
         $profiles['drafts'] = getenv('PAIRED_ASSISTANT_DRAFTS');
         $profiles['catalog'] = getenv('PAIRED_ASSISTANT_CATALOG');
     }
-    foreach (['directories', 'quotes', 'purchases', 'returns', 'stock_openings'] as $profile) {
+    foreach (['directories', 'quotes', 'purchases', 'returns', 'stock_openings', 'aliases'] as $profile) {
         $hash = getenv('PAIRED_ASSISTANT_'.strtoupper($profile));
         if ($hash !== false) {
             $profiles[$profile] = $hash;

@@ -52,7 +52,7 @@ if (getenv("PAIRED_ASSISTANT") === "synthetic-only" && str_starts_with($path, "/
     $_SERVER["HTTPS"] = "on";
     foreach (['updates', 'records', 'catalog', 'drafts', 'directories', 'quotes', 'purchases',
         'amendments', 'inventory', 'corrections', 'openings', 'posting', 'receiving',
-        'staff', 'payroll', 'payroll_reversals', 'staff_reports', 'statements', 'sharing', 'returns', 'stock_openings'] as $profile) {
+        'staff', 'payroll', 'payroll_reversals', 'staff_reports', 'statements', 'sharing', 'returns', 'stock_openings', 'aliases'] as $profile) {
         if (getenv('PAIRED_ASSISTANT_'.strtoupper($profile)) !== false && str_contains($path, '/'.$profile.'/')) {
             $extension = $profile;
             break;
@@ -108,7 +108,7 @@ if (getenv("PAIRED_ASSISTANT") === "synthetic-only" && str_starts_with($path, "/
                 $recordTables = array_diff($recordTables, $allowed);
             }
         }
-        if (in_array($extension, ['staff', 'payroll', 'payroll_reversals', 'staff_reports', 'statements'], true)) {
+        if (in_array($extension, ['staff', 'payroll', 'payroll_reversals', 'staff_reports', 'statements', 'aliases'], true)) {
             $recordTables = [...$recordTables, ...$businessTables, 'assistant_message_outbox', 'opening_trade_items',
                 'employees', 'employee_advances', 'salary_entries', 'salary_payments', 'salary_advance_allocations',
                 'salary_payment_allocations', 'document_sequences'];
@@ -139,6 +139,13 @@ if (getenv("PAIRED_ASSISTANT") === "synthetic-only" && str_starts_with($path, "/
             static fn ($table) => Illuminate\Support\Facades\DB::table($table)->count(),
             $businessTables
         );
+        if ($extension === 'aliases') {
+            \Illuminate\Support\Facades\Http::preventStrayRequests();
+            $recordTables = [...$recordTables, 'assistant_preferences', 'assistant_operations', 'public_shares'];
+            if (str_ends_with($path, '/lookup')) {
+                $recordTables[] = 'assistant_customer_aliases';
+            }
+        }
         if ($extension === 'sharing') {
             \Illuminate\Support\Facades\Http::preventStrayRequests();
             \Tests\Support\SyntheticStatementRecipient::configure();
@@ -175,7 +182,7 @@ if (isset($priceBefore)) {
         json_encode($effect, JSON_THROW_ON_ERROR).PHP_EOL, FILE_APPEND | LOCK_EX);
 }
 if (isset($recordBefore)) {
-    file_put_contents(getenv('PAIRED_PRIVATE_DIR').'/'.($extension === 'directories' ? 'directory' : rtrim($extension, 's')).'-effects',
+    file_put_contents(getenv('PAIRED_PRIVATE_DIR').'/'.(['directories' => 'directory', 'aliases' => 'alias'][$extension] ?? rtrim($extension, 's')).'-effects',
         json_encode([
             'request' => $_SERVER['REQUEST_METHOD'].' '.basename($path).' '.http_response_code(),
             'enabled' => config($gate),

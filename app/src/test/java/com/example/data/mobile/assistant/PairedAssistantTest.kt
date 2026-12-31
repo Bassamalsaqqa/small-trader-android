@@ -622,6 +622,36 @@ class PairedAssistantTest {
                                     AssistantRecovery(dir, origin, device.value, actor, company, keys, sharing = true)
                                 }
                             }
+                            if (handoff["aliases"] != null) {
+                                val day = handoff.str("shop_date")
+                                val record = saved[0].obj("record")
+                                val query = StatementQuery("customers.statement", record.str("number"), "ILS", day, day)
+                                val shortcuts = AssistantSession(api(company), AssistantRecovery(dir, origin, device.value, actor, company, keys),
+                                    "ILS", false, profilesEnabled = true, statementsEnabled = true, aliasesEnabled = true,
+                                    aliasAccess = { true }, recordPermissions = grants)
+                                shortcuts.open()
+                                assertNotNull(shortcuts.aliases.memory)
+                                shortcuts.showStatement(query)
+                                assertEquals(record.str("id"), shortcuts.statements.partyId)
+                                shortcuts.saveShortcut("الندى", shortcuts.statements)
+                                assertEquals("saved", shortcuts.aliases.notice)
+                                shortcuts.closeStatement()
+                                shortcuts.findShortcut("الندى")
+                                assertNull(shortcuts.statements.result)
+                                val suggestion = checkNotNull(shortcuts.aliases.choice)
+                                assertEquals("native", suggestion.match!!.str("source"))
+                                shortcuts.selectShortcut(suggestion, query)
+                                assertEquals(record.str("id"), shortcuts.statements.partyId)
+                                assertTrue(shortcuts.statements.result!!.rows("rows").any { it.str("type") == "opening_balance" })
+                                shortcuts.closeStatement()
+                                shortcuts.requestForget("Forget shortcut الندى")
+                                assertTrue(shortcuts.aliases.deleting)
+                                shortcuts.forgetShortcut(checkNotNull(shortcuts.aliases.choice))
+                                shortcuts.findShortcut("الندى")
+                                assertNull(shortcuts.aliases.choice!!.revision)
+                                assertNull(shortcuts.aliases.choice!!.match)
+                                assertNull(shortcuts.pending)
+                            }
                             assertEquals(48, approvals)
                             File(dir, "staff-result.json").writeText(CanonicalJsonSerializer.serialize(evidence.drop(offset)))
                             if (handoff["returns"] != null) {

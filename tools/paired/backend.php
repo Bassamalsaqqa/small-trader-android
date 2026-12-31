@@ -169,6 +169,14 @@ try {
         }
         $env['PAIRED_ASSISTANT_FOLLOW_UP'] = '1';
     }
+    $aliasPin = getenv('PAIRED_ASSISTANT_ALIASES');
+    if ($aliasPin !== false) {
+        if ($followUp !== '1' || $aliasPin !== '0b7da4e91314fae8d0888bf7384bc61c8fcd8846e2dfa23cb374554f3f95e48f') {
+            throw new RuntimeException('Expected complete synthetic pairing for shortcuts.');
+        }
+        $optional['aliases'] = $aliasPin;
+    }
+    $env['ASSISTANT_ALIASES_ENABLED'] = $aliasPin === false ? 'false' : 'true';
     $profilePin = getenv('PAIRED_ASSISTANT_PROFILES');
     if ($profilePin !== false && (!$assistant || $profilePin !== '9c8ec2712748f4ad8c53d2cc4622fa32fca835b8d9c4c7cc170f0d2ee6920b0f')) {
         throw new RuntimeException('Unsupported Assistant pairing profile.');

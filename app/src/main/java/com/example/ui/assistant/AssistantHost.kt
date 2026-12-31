@@ -53,6 +53,10 @@ internal fun AssistantHost(model: StaffWorkspaceViewModel, merchant: Boolean, re
         val scope = rememberCoroutineScope()
         fun active() = scope.isActive && model.getCoordinator() === coordinator &&
             coordinator.isScopeActive(generation, company) && coordinator.authState === ready
+        fun canReadCustomer() = active() && repository != null && repository.companyId == company && repository.actorId == session.actorUlid &&
+                        repository.deviceId == session.deviceUuid && ready.bootstrap.staff.id == session.actorUlid &&
+                        !repository.customerDirectoryAccess.value.denied && repository.getCurrentSession().canReadCustomerStatement() &&
+                        session.expiresAtEpochMs > System.currentTimeMillis()
         val machine = remember {
             val client = AssistantClient(transport, transport.validatedOrigin, company.value, session.actorUlid.value,
                 token = {
@@ -67,6 +71,7 @@ internal fun AssistantHost(model: StaffWorkspaceViewModel, merchant: Boolean, re
             AssistantSession(client, recovery, ready.bootstrap.baseCurrency,
                 merchant && ready.bootstrap.currencyMinorUnits == 2,
                 enabled = BuildConfig.ASSISTANT_V2, mediaQualified = BuildConfig.ASSISTANT_MEDIA,
+                aliasesEnabled = BuildConfig.ASSISTANT_ALIASES,
                 followUpsEnabled = BuildConfig.ASSISTANT_FOLLOW_UPS,
                 profilesEnabled = BuildConfig.ASSISTANT_PROFILES, documentsEnabled = BuildConfig.ASSISTANT_DOCUMENTS,
                 workflowsEnabled = BuildConfig.ASSISTANT_WORKFLOWS,
@@ -94,12 +99,8 @@ internal fun AssistantHost(model: StaffWorkspaceViewModel, merchant: Boolean, re
                     BuildConfig.ASSISTANT_STATEMENTS && BuildConfig.ASSISTANT_SHARING)
                     AssistantRecovery(directory, transport.validatedOrigin, session.deviceUuid.value, session.actorUlid.value,
                         company.value, sharing = true) else null,
-                sharingAccess = {
-                    active() && repository != null && repository.companyId == company && repository.actorId == session.actorUlid &&
-                        repository.deviceId == session.deviceUuid && ready.bootstrap.staff.id == session.actorUlid &&
-                        !repository.customerDirectoryAccess.value.denied && repository.getCurrentSession().canReadCustomerStatement() &&
-                        session.expiresAtEpochMs > System.currentTimeMillis()
-                },
+                sharingAccess = ::canReadCustomer,
+                aliasAccess = ::canReadCustomer,
                 staffReportsEnabled = BuildConfig.ASSISTANT_STAFF_REPORTS,
                 stockOpeningsEnabled = BuildConfig.ASSISTANT_STOCK_OPENINGS,
                 correctionsEnabled = BuildConfig.ASSISTANT_CORRECTIONS,
@@ -128,7 +129,8 @@ internal fun AssistantHost(model: StaffWorkspaceViewModel, merchant: Boolean, re
         fun endTurn() {
             visibility++
             if (!state.busy) machine.discardSalesTurn()
-            state = state.copy(salesTurn = null)
+            if (!state.busy && state.aliases.choice != null) machine.closeStatement()
+            state = state.copy(salesTurn = null, aliases = state.aliases.reset())
         }
         LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { endTurn() }
         LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
@@ -161,12 +163,16 @@ internal fun AssistantHost(model: StaffWorkspaceViewModel, merchant: Boolean, re
                     if (language == null || generation != dialogGeneration) {
                         machine.closeStatement()
                     }
-                    if (visible != visibility || language == null) machine.abandonSalesRead()
+                    if (visible != visibility || language == null) {
+                        machine.abandonSalesRead()
+                        if (state.aliases.enabled) machine.closeStatement()
+                    }
+                    if (!canReadCustomer()) machine.restrictShortcuts()
                     state = Workspace(machine.actions, machine.card, machine.pending != null, machine.stale, false, error,
                         machine.retryReview, BuildConfig.ASSISTANT_V2, machine.profiles, machine.prompt, machine.paused,
                         machine.workflows, machine.form, machine.pending?.takeIf { it.workflow }?.moneyAction(), machine.canDiscoverWork,
                         ready.bootstrap.approvedCashAccount.takeIf { it.currency == "ILS" }?.name.orEmpty(), machine.revisionLost, machine.documentStatus,
-                        machine.canWithdrawWhilePending, machine.withdrawals, machine.takeWithdrawalNotice(), machine.recordState, machine.statements, machine.sharingState, machine.salesTurn)
+                        machine.canWithdrawWhilePending, machine.withdrawals, machine.takeWithdrawalNotice(), machine.recordState, machine.statements, machine.sharingState, machine.salesTurn, machine.aliases)
                 } else {
                     language = null
                     state = Workspace()
@@ -204,10 +210,16 @@ internal fun AssistantHost(model: StaffWorkspaceViewModel, merchant: Boolean, re
                     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                         val page = state.statements
                         val access = repository?.customerDirectoryAccess?.collectAsState()?.value
-                        LaunchedEffect(access, state.sharing.active) {
+                        val revoke = state.aliases.memory != null && !canReadCustomer()
+                        LaunchedEffect(access, state.sharing.active, revoke) {
+                            if (revoke) {
+                                if (!state.busy) machine.restrictShortcuts()
+                                dismiss()
+                                state = state.copy(aliases = AliasState(enabled = true))
+                            }
                             if (access?.denied == true && state.sharing.active) dismiss()
                         }
-                        if (access?.denied == true && state.sharing.active) return@Surface
+                        if (revoke || access?.denied == true && state.sharing.active) return@Surface
                         val review: StatementReview? = if (merchant && repository != null && access?.denied == false &&
                             repository.companyId == company && repository.actorId == session.actorUlid &&
                             repository.deviceId == session.deviceUuid && ready.bootstrap.staff.id == session.actorUlid &&
@@ -251,7 +263,8 @@ internal data class Workspace(
     val withdrawn: String? = null, val records: RecordState = RecordState(),
     val statements: StatementState = StatementState(),
     val sharing: SharingState = SharingState(),
-    val salesTurn: SalesTurn? = null
+    val salesTurn: SalesTurn? = null,
+    val aliases: AliasState = AliasState()
 ) {
     val canReload get() = error != null && error != "DENIED" && error != "STOPPED"
 }

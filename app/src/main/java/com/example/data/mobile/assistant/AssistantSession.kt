@@ -47,6 +47,8 @@ internal class AssistantSession(
     cataloguePricesEnabled: Boolean = false,
     sharingStore: Recovery? = null,
     sharingAccess: () -> Boolean = { false },
+    private val aliasesEnabled: Boolean = false,
+    private val aliasAccess: () -> Boolean = { false },
     followUpsEnabled: Boolean = false,
     private val wallClock: () -> Long = System::currentTimeMillis,
     private val elapsed: () -> Long = { SystemClock.elapsedRealtime() }
@@ -70,6 +72,63 @@ internal class AssistantSession(
     fun finishSharing() {
         checkNotNull(sharing).finish()
         open()
+    }
+
+    private val shortcuts = CustomerAliases(api, aliasAccess)
+    val aliases get() = shortcuts.state
+    private var aliasMode: String? = null
+
+    private fun requireAliasAccess() {
+        check(aliases.enabled && profiles != null && card == null && pending == null &&
+            recordState.action == null && !sharingState.active && form == null)
+    }
+
+    fun restrictShortcuts() {
+        if (!aliases.enabled || aliases.memory == null) return
+        shortcuts.restrict()
+        if (statements.query?.metric == "customers.statement") closeStatement()
+    }
+
+    fun findShortcut(name: String, deleting: Boolean = false) {
+        requireAliasAccess()
+        check(statements.query == null && statements.search == null)
+        shortcuts.find(name, deleting)
+    }
+
+    fun requestForget(text: String) {
+        val previous = aliases.choice
+        val name = ForgetShortcut.resolve(text, previous?.name)
+        if (previous != null && previous.name == name) {
+            shortcuts.reviewForget(previous)
+        } else findShortcut(name, true)
+    }
+
+    fun forgetShortcut(previous: AliasChoice) {
+        requireAliasAccess()
+        shortcuts.forget(previous)
+    }
+
+    fun saveShortcut(input: String, selection: StatementState) {
+        requireAliasAccess()
+        check(!paused && selection === statements)
+        shortcuts.save(input, checkNotNull(selection.result))
+    }
+
+    fun selectShortcut(previous: AliasChoice, query: StatementQuery) {
+        requireAliasAccess()
+        check(!paused && query.metric == "customers.statement" && query.metric in statements.metrics)
+        val match = shortcuts.confirmChoice(previous)
+        require(query.code == match.str("party_code"))
+        statements = statements.reset().copy(query = query, partyId = match.obj("party").str("id"))
+        try {
+            check(aliasAccess())
+            showStatement(query)
+            check(aliasAccess())
+            require(statements.result?.obj("party") == match.obj("party"))
+        } catch (e: Exception) {
+            closeStatement()
+            throw e
+        }
     }
 
     private val offerFollowUps = followUpsEnabled && recordPermissions.containsAll(listOf("ai.assistant.use", "reports.sales.view"))
@@ -145,6 +204,7 @@ internal class AssistantSession(
         discardSalesTurn()
         recordSession?.clear()
         statements = StatementState(currency = currency)
+        shortcuts.clear()
         profiles = null
         workflows = emptyList()
         actions = emptyList()
@@ -224,6 +284,7 @@ internal class AssistantSession(
                 if (paused) require(grants.all { it == "consent" || it == "forget" })
                 paused = paused || (statements.metrics.isEmpty() && "ask" !in grants && work.isEmpty() && recordState.actions.isEmpty())
             }
+            shortcuts.discover(aliasMode, result, !paused && "customers.statement" in statements.metrics)
             profiles = result
         }
         if (!paused) workflows = work
@@ -396,14 +457,17 @@ internal class AssistantSession(
     }
 
     fun closeStatement() {
+        shortcuts.cancel()
         sharing?.cancel()
         statements = statements.reset()
     }
 
     private fun readProfiles(): Json? {
+        aliasMode = null
         negotiatedFollowUps = false
         val result = try {
-            api.profile(Profile.Capabilities, cataloguePrices = cataloguePrices, followUp = offerFollowUps).also {
+            api.profile(Profile.Capabilities, cataloguePrices = cataloguePrices, followUp = offerFollowUps, aliases = aliasesEnabled).also {
+                if (aliasesEnabled) aliasMode = it.aliases
                 negotiatedFollowUps = offerFollowUps && it.followUps
             }.card
         } catch (e: AssistantFailure) {
@@ -480,6 +544,7 @@ internal class AssistantSession(
         }
         recordSession?.clear()
         statements = StatementState(currency = currency)
+        shortcuts.clear()
         profiles = null
         workflows = emptyList()
         actions = emptyList()
@@ -498,6 +563,7 @@ internal class AssistantSession(
         check(card == null)
         recordSession?.clear()
         statements = StatementState(currency = currency)
+        shortcuts.clear()
         profiles = null
         workflows = emptyList()
         actions = emptyList()
@@ -522,6 +588,7 @@ internal class AssistantSession(
 
     fun ask(text: String) {
         discardSalesTurn()
+        require(!ForgetShortcut.matches(text))
         SalesTurn.requireIndependent(text)
         require(!privatePayrollText(text))
         val grants = requireProfile(Profile.Ask)
@@ -573,6 +640,7 @@ internal class AssistantSession(
 
     fun turn(input: Body, expectedRecord: String? = null) {
         check(pending == null && card == null && actions.isNotEmpty() && input["kind"] == "text")
+        require(!ForgetShortcut.matches(input["text"] as String))
         SalesTurn.requireIndependent(input["text"] as String)
         require(!privatePayrollText(input["text"] as String))
         val reply = api.post(Endpoint.Turn, mapOf("request_key" to uuid(), "input" to input))
@@ -767,6 +835,7 @@ internal class AssistantSession(
         card = null
         recordSession?.clear()
         statements = StatementState(currency = currency)
+        shortcuts.clear()
         profiles = null
         workflows = emptyList()
         actions = emptyList()

@@ -69,7 +69,7 @@ internal fun AssistantScreen(
         Column(Modifier.widthIn(max = 760.dp).fillMaxSize()) {
             if (!compact) header()
             if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-            key(card, state.records.card, state.statements.result, state.sharing.active, state.sharing.pending) {
+            key(card, state.aliases.choice, state.records.card, state.statements.result, state.sharing.active, state.sharing.pending) {
                 Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     if (compact) header()
@@ -82,6 +82,7 @@ internal fun AssistantScreen(
                             "DENIED" -> tr("ما عندك صلاحية. ارجع لحسابك.", "Access denied. Return to your account.")
                             "CONFLICT" -> tr("تغيّر الطلب. تحقّق من حالته قبل المتابعة.", "Request changed. Check its status before continuing.")
                             "STOPPED" -> tr("المساعد متوقف حاليًا.", "The assistant is paused.")
+                            "NAME_REQUIRED" -> tr("اكتب اسم الاختصار كاملًا.", "Enter the full shortcut name.")
                             "FOLLOW_UP_UNAVAILABLE" -> tr("اكتب السؤال كاملًا مع الفترة والعملة.", "Ask the full question with the period and currency.")
                             "STALE_REVIEW" -> tr("تغيّرت التفاصيل. راجعها من جديد.", "Details changed. Review them again.")
                             "DRAFT_EDIT_DENIED" -> tr("لا تملك صلاحية تعديل هذه المسودة. قد تتطلب أسعارها إذنًا إضافيًا.",
@@ -99,9 +100,11 @@ internal fun AssistantScreen(
                         }
                     }
                     when {
+                        state.aliases.choice != null -> AliasPanel(lang, state, run)
                         state.sharing.active -> SharingPanel(lang, state.sharing, enabled, run)
                         state.statements.query != null || state.statements.search != null -> {
                             StatementPanel(lang, state.statements, enabled, run, review)
+                            ShortcutStart(lang, state, run, save = true)
                             if (state.sharing.available && review != null) SharingStart(lang, state.statements, enabled, run)
                         }
                         state.records.action != null -> RecordPanel(lang, state.records, enabled, run)
@@ -148,10 +151,12 @@ internal fun AssistantScreen(
                         card == null && state.paused && profiles != null -> {
                             Text(tr("المساعد متوقف. يمكنك سحب موافقتك أو مسح السياق.",
                                 "Assistant paused. You can withdraw consent or clear your context."))
+                            ShortcutStart(lang, state, run)
                             ProfileControls(lang, profiles, enabled, run, paused = true)
                         }
                         card == null && (state.records.actions.isNotEmpty() || state.actions.isNotEmpty() || profiles != null || state.workflows.isNotEmpty()) -> {
                             Text(tr("شو بدك تعمل؟", "What would you like to do?"), style = MaterialTheme.typography.headlineSmall)
+                            ShortcutStart(lang, state, run)
                             if (state.statements.metrics.isNotEmpty()) StatementPanel(lang, state.statements, enabled, run, review)
                             MoneyStart(lang, state, run) { openAdvance ->
                                 hint?.let {
@@ -189,10 +194,18 @@ internal fun AssistantScreen(
                                     state.pendingWork == null && state.form == null && state.retryReview == null &&
                                     !state.revisionLost && !state.stale && state.prompt == null && hint == null &&
                                     state.statements.query == null && state.statements.search == null
-                                val allowed = if (local != null) canStart else if (statement != null) statement.action in state.workflows
+                                val forgetting = ForgetShortcut.matches(message)
+                                val allowed = if (forgetting) state.aliases.enabled else if (local != null) canStart else if (statement != null) statement.action in state.workflows
                                     else canAsk || state.actions.isNotEmpty()
                                 fun send() {
                                     if (message.isBlank() || !enabled || !allowed) return
+                                    if (forgetting) {
+                                        val command = message
+                                        hint = null
+                                        message = ""
+                                        run { requestForget(command) }
+                                        return
+                                    }
                                     if (local != null) {
                                         if (canStart) {
                                             message = ""

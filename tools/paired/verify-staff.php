@@ -124,6 +124,13 @@ if ($sharing) {
     }
     $before['sharing_recovered'] = $outcomes;
 }
+$aliases = isset($data['aliases']);
+if ($aliases) {
+    if (DB::table('assistant_customer_aliases')->count() !== 0) {
+        throw new RuntimeException('Unexpected retained shortcut.');
+    }
+    $before['shortcut_removed'] = true;
+}
 $standard = ['capabilities 200', 'prepare 200', 'confirm 200', 'status 403', 'status 200'];
 $revision = [$standard[0], $standard[1], 'revise 200', ...array_slice($standard, 2)];
 foreach ([
@@ -131,7 +138,9 @@ foreach ([
     'payroll' => [...$standard, ...$standard, ...$standard],
     'payroll_reversal' => [...$revision, ...$revision, ...$revision],
     'staff_report' => ['capabilities 200', 'search 200', 'read 200', 'read 200', 'read 200'],
-    'statement' => ['capabilities 200', 'read 200', 'read 200', ...($sharing ? ['read 200', 'read 200'] : [])],
+    'statement' => ['capabilities 200', 'read 200', 'read 200', ...($sharing ? ['read 200', 'read 200'] : []),
+        ...($aliases ? ['capabilities 200', 'read 200', 'read 200'] : [])],
+    ...($aliases ? ['alias' => ['remember 200', 'lookup 200', 'lookup 200', 'lookup 200', 'forget 200', 'lookup 200']] : []),
     ...($sharing ? ['sharing' => ['capabilities 200', 'review 200', 'status 200', 'approve 200',
         'capabilities 200', 'review 200', 'approve 200', 'status 200']] : []),
 ] as $profile => $expected) {
