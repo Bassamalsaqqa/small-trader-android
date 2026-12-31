@@ -305,6 +305,34 @@ class AssistantClarificationTest {
         }
     }
 
+    @Test fun explicitSkusReleaseOnlyTheirOwnDuplicateNameGroup() {
+        val terms = examples.obj("draft").obj("terms")
+        val form = terms.obj("form")
+        val products = terms.rows("lines")
+        val inputs = form.rows("lines")
+        fun invoice(names: List<String>, ids: List<String>): Json {
+            val lines = names.indices.map { i ->
+                val item = products[i % 2]
+                val product = recordJson(item.obj("product").properties + ("id" to ids[i]))
+                recordJson(item.properties + ("product" to product))
+            }
+            val selectors = names.mapIndexed { i, name -> recordJson(inputs[i % 2].properties + ("product" to name)) }
+            return recordJson(terms.properties + mapOf("lines" to lines,
+                "form" to recordJson(form.properties + ("lines" to selectors))))
+        }
+        val names = List(4) { inputs[it % 2].str("product") }
+        val ids = List(5) { "01JSZX6QRP3T8X14AA0000002$it" }
+        val old = invoice(names, ids)
+        val changed = listOf("ST-301", names[1], "ST-399", names[3])
+        val replacement = listOf(ids[0], ids[1], ids[4], ids[3])
+        fun checkReview(next: Json) = verifyDraftBindings(listOf(old, next), RecordAction.Sale, pinnedSale = true)
+        checkReview(invoice(changed, replacement))
+        assertThrows(IllegalArgumentException::class.java) { checkReview(invoice(changed.dropLast(1), replacement)) }
+        assertThrows(IllegalArgumentException::class.java) {
+            checkReview(invoice(changed, listOf(ids[0], ids[3], ids[4], ids[1])))
+        }
+    }
+
     @Test fun sameNameProductsStayInTheirOwnPositionsThroughHandoffEditAndPosting() {
         fun sameNames(card: Json): Json {
             val terms = card.obj("terms")
