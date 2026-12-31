@@ -76,7 +76,7 @@ android {
     buildConfigField("boolean", "ASSISTANT_RECEIVING", (project.findProperty("smalltrader.assistantReceiving")?.toString()?.toBooleanStrictOrNull() ?: false).toString())
     buildConfigField("boolean", "ASSISTANT_AMENDMENTS", (project.findProperty("smalltrader.assistantAmendments")?.toString()?.toBooleanStrictOrNull() ?: false).toString())
     buildConfigField("boolean", "ASSISTANT_MEDIA", (project.findProperty("smalltrader.assistantMedia")?.toString()?.toBooleanStrictOrNull() ?: false).toString())
-    // No admitted document review profile in protocol v1.
+    // Only synthetic tests opt in directly through AssistantSession. Keep camera and gallery off.
     buildConfigField("boolean", "ASSISTANT_DOCUMENTS", "false")
     val staffReadWorkspace = project.findProperty("smalltrader.staffReadWorkspace")?.toString()?.toBoolean() ?: false
     val configuredPropertyOrigin = project.findProperty("smalltrader.staffWorkspaceOrigin")?.toString()?.trim()

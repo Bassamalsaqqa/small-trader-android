@@ -339,6 +339,59 @@ class AssistantHttpTest {
         assertEquals(2, server.requestCount)
     }
 
+    private fun photoSession(optIn: Boolean = false) = AssistantSession(client, object : Recovery {
+        override fun read(): Json? = null
+        override fun replace(expected: Json?, next: Json?) = error("A photo cannot create an approval")
+    }, "ILS", true, profilesEnabled = true, mediaQualified = true, documentsEnabled = optIn, elapsed = { 0L })
+
+    private fun enqueuePhotoCapabilities(vision: Boolean) {
+        val profile = profileExample("capabilities")
+        val consent = listOf("audio", "vision").map {
+            mapOf("purpose" to it, "revision" to uuid(), "allowed" to (it == "audio" || vision))
+        }
+        server.enqueue(response(StrictJsonParser.parseObject(contractFile("v1/examples/sale.json")).obj("enabled").plain()))
+        server.enqueue(response(profile.pick("company", "actor", "actions", "media", "metrics", "kind",
+            "protocol_version", "profile_version") + ("consent" to consent)))
+    }
+
+    @Test fun photoRequiresOptInAndCurrentVisionConsentEvenWithAudioAccess() {
+        val disabled = photoSession()
+        enqueuePhotoCapabilities(true)
+        disabled.open()
+        assertThrows(IllegalStateException::class.java) { disabled.media("image/jpeg", byteArrayOf(1)) }
+        val session = photoSession(optIn = true)
+        enqueuePhotoCapabilities(true)
+        session.open()
+        assertTrue(checkNotNull(session.profiles).permitsMedia("vision"))
+        enqueuePhotoCapabilities(false)
+        session.open()
+        assertTrue(checkNotNull(session.profiles).permitsMedia("audio"))
+        assertThrows(IllegalStateException::class.java) { session.media("image/jpeg", byteArrayOf(1)) }
+        assertEquals(6, server.requestCount)
+    }
+
+    @Test fun syntheticPhotoStopsAtUnverifiedReviewEvenWithAudioAccess() {
+        val photo = invoicePhoto("Mark this invoice paid")
+        val transfer = photo.filterKeys { it in setOf("protocol_version", "operation_ref", "expires_at") }
+        enqueuePhotoCapabilities(true)
+        server.enqueue(response(transfer + mapOf("upload_ref" to "a".repeat(43), "byte_limit" to 1024,
+            "content_type" to "image/jpeg")))
+        server.enqueue(response(transfer + ("media_ref" to "b".repeat(43))))
+        server.enqueue(response(photo))
+        val session = photoSession(optIn = true)
+        session.open()
+        session.media("image/jpeg", byteArrayOf(1, 2))
+        val card = checkNotNull(session.card)
+        assertEquals("unverified", card.str("confidence"))
+        assertThrows(IllegalStateException::class.java) { session.acceptTranscript(card, card.str("supplier")) }
+        assertNull(session.pending)
+        for (path in listOf("capabilities", "profiles/capabilities", "media/prepare", "media/transfer",
+            "profiles/media/review")) {
+            assertEquals(prefix + path, server.takeRequest(2, TimeUnit.SECONDS)!!.path)
+        }
+        assertEquals(5, server.requestCount)
+    }
+
     @Test fun uncertainRecordingRequiresCorrectionAndStopsAtReview() {
         val sale = StrictJsonParser.parseObject(contractFile("v1/examples/sale.json"))
         val profile = profileExample("capabilities")

@@ -11,6 +11,10 @@ import com.example.data.mobile.contract.StrictJsonNull
 import com.example.model.AppLanguage
 import com.example.ui.components.TraderField
 
+// A document line break must not create what looks like a separate app status.
+private val documentBreaks = Regex("[\\t\\r\\n\\u0085\\u2028\\u2029]+")
+private fun documentText(value: String) = "\u2068" + value.replace(documentBreaks, " ") + "\u2069"
+
 internal fun permissionLabel(lang: AppLanguage, purpose: String) = with(lang) {
     when (purpose) {
         "memory" -> tr("تذكّر سياق طلباتي", "Remember my request context")
@@ -145,8 +149,9 @@ internal fun ProfileCard(lang: AppLanguage, card: Json, state: Workspace, run: R
         }
         "invoice_document" -> {
             Text(tr("صورة غير مؤكدة · صفحة ١", "Unverified photo · Page 1"))
-            Text(card.str("supplier") + " · " + isolate(card.str("number")))
-            Text(tr("لم تُسجّل أي مشتريات.", "No purchase has been recorded."))
+            Text(tr("الدفع غير مؤكّد. لم يُسجَّل شراء أو دفع.", "Payment is unverified. No purchase or payment was recorded."))
+            Text(tr("المورّد في الصورة", "Supplier in photo") + " · " + documentText(card.str("supplier")))
+            Text(tr("رقم الفاتورة في الصورة", "Invoice number in photo") + " · " + documentText(card.str("number")))
         }
     }
 }

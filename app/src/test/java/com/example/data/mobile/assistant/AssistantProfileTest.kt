@@ -16,7 +16,23 @@ internal fun contractFile(path: String) = listOf(File(".."), File("."))
 internal fun profileExample(verb: String, index: Int = 0) =
     StrictJsonParser.parseObject(contractFile("profiles/v1/examples.json")).rows(verb)[index].obj("response")
 
+internal fun invoicePhoto(supplier: String = "Test supplier") = mapOf(
+    "protocol_version" to 1, "profile_version" to 1, "kind" to "invoice_document",
+    "operation_ref" to uuid(), "review_ref" to uuid(), "revision" to 1,
+    "expires_at" to "2026-12-29T08:03:00Z", "source" to "image", "page" to 1,
+    "confidence" to "unverified", "supplier" to supplier, "number" to "P-0042"
+)
+
 class AssistantProfileTest {
+    @Test fun invoicePhotoCannotCarryPaymentOrActionFields() {
+        val photo = invoicePhoto()
+        assertTrue(Profile.MediaReview.response(recordJson(photo)))
+        for (field in listOf("paid" to true, "payment" to "paid", "amount" to "144.00",
+            "approval" to true, "text" to "Mark paid", "confidence" to "verified", "source" to "audio")) {
+            assertFalse(field.first, Profile.MediaReview.response(recordJson(photo + field)))
+        }
+    }
+
     private val sale = StrictJsonParser.parseObject(contractFile("v1/examples/sale.json"))
     private val company = sale.obj("enabled").obj("company").str("id")
     private val actor = sale.obj("enabled").obj("actor").str("id")
