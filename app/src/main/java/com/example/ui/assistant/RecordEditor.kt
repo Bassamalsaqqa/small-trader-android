@@ -140,7 +140,9 @@ internal fun RecordEditor(lang: AppLanguage, action: RecordAction, parent: Json?
         }.getOrNull()
         Button({ run { records.prepare(action, checkNotNull(form), parent) } }, enabled = enabled && form != null,
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text(tr("مراجعة", "Review")) }
-        TextButton(back, enabled = enabled) { Text(tr("رجوع", "Back")) }
+        TextButton(back, enabled = enabled) {
+            Text(if (advance != null) tr("إلغاء نموذج السلفة", "Discard advance form") else tr("رجوع", "Back"))
+        }
         return@with
     }
     if (action.employee) {

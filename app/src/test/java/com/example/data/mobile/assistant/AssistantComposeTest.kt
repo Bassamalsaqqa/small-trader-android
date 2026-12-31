@@ -36,7 +36,7 @@ class AssistantComposeTest {
         compose.onNodeWithText("عمر", substring = true).performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("12.50").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("مراجعة").assertIsNotEnabled()
-        compose.onNodeWithText("رجوع").performScrollTo().performClick()
+        compose.onNodeWithText("إلغاء نموذج السلفة").performScrollTo().performClick()
         compose.onNodeWithText("12.50").assertDoesNotExist()
     }
 
