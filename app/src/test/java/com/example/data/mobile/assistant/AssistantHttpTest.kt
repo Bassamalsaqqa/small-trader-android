@@ -2,6 +2,9 @@ package com.example.data.mobile.assistant
 
 import com.example.data.mobile.contract.CanonicalJsonSerializer
 import com.example.data.mobile.contract.StrictJsonParser
+import com.example.data.mobile.contract.StrictJsonString
+import com.example.data.mobile.contract.StrictJsonArray
+import com.example.data.mobile.contract.StrictJsonNull
 import com.example.data.mobile.readclient.EndpointSecurity
 import com.example.data.mobile.readclient.HttpMethod
 import com.example.data.mobile.readclient.http.OkHttpTransport
@@ -31,6 +34,55 @@ class AssistantHttpTest {
         .setHeader("X-Assistant-Started-At", "2026-12-29T08:00:00Z")
         .setHeader("X-Assistant-Time", "2026-12-29T08:00:01Z")
         .setBody(CanonicalJsonSerializer.serialize(body))
+
+    @Test fun suggestedPricesRequireLocalAccessAndNegotiationOnTheWire() {
+        val store = object : Recovery {
+            override fun read(): Json? = null
+            override fun replace(expected: Json?, next: Json?) = error("No write needed")
+        }
+        val header = "X-Assistant-Catalogue-Price"
+        val permissions = setOf("ai.assistant.use", "inventory.stock.view")
+        val base = StrictJsonParser.parseObject(contractFile("v1/examples/sale.json")).obj("enabled")
+        val profiles = profileExample("capabilities")
+        val advertised = Json(profiles.properties + ("metrics" to StrictJsonArray(
+            listOf(StrictJsonString("catalogue.sale-price")))))
+        val sample = profileExample("ask", 1)
+        fun readHeader() = checkNotNull(server.takeRequest(2, TimeUnit.SECONDS)).getHeader(header)
+        for (mode in listOf("off", "no-access", "legacy", "supported")) {
+            val enabled = mode == "supported"
+            val machine = AssistantSession(client, store, "ILS", true, profilesEnabled = true,
+                cataloguePricesEnabled = mode != "off",
+                recordPermissions = if (mode == "no-access") setOf("ai.assistant.use") else permissions)
+            server.enqueue(response(base))
+            server.enqueue(response(if (enabled) advertised else profiles))
+            machine.open()
+            assertNull(readHeader())
+            assertEquals(if (mode == "legacy" || enabled) "1" else null, readHeader())
+            val insight = if (enabled) sample else profileExample("ask")
+            server.enqueue(response(Json(insight.properties + ("as_of" to StrictJsonString("2026-12-29T08:00:00Z")))))
+            machine.ask(if (enabled) "سعر الورق" else "Sales today")
+            assertEquals(if (enabled) "1" else null, readHeader())
+            assertEquals(insight.str("metric"), machine.card!!.str("metric"))
+        }
+        assertThrows(IllegalArgumentException::class.java) { client.profile(Profile.Workspace, cataloguePrices = true) }
+        assertEquals(12, server.requestCount)
+    }
+
+    @Test fun cataloguePricePreservesZeroAndDistinguishesMissingAndForeignMoney() {
+        val sample = profileExample("ask", 1)
+        val rows = sample.rows("rows")
+        fun checkPrice(value: String, currency: String?) {
+            val price = Json(rows.last().properties + mapOf("value" to StrictJsonString(value),
+                "currency" to (currency?.let(::StrictJsonString) ?: StrictJsonNull)))
+            Json(sample.properties + ("rows" to StrictJsonArray(rows.take(2) + price))).validateCataloguePrice("ILS")
+        }
+        checkPrice("0.00", "ILS")
+        checkPrice("No sale price set", null)
+        checkPrice("سعر البيع غير محدد", null)
+        assertThrows(IllegalArgumentException::class.java) { checkPrice("0.00", null) }
+        assertThrows(IllegalArgumentException::class.java) { checkPrice("25.00", "USD") }
+        assertThrows(IllegalArgumentException::class.java) { checkPrice("2e2", "ILS") }
+    }
 
     @Test fun catalogCanBeGrantedWithoutPartyEditsAndNeverUsesTheirRoute() {
         val examples = catalogExamples()

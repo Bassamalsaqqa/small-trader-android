@@ -66,7 +66,7 @@ TLS termination only inside the owned loopback harness. This does not qualify pr
 keystore behavior or a process kill. Keep the private handoff and logs out of source and public artifacts.
 
 To test the optional profile path instead of the plain-text entry, also set
-`PAIRED_ASSISTANT_PROFILES=601d83ac8e2b6a393644e454748682b1d9fd2528a49f1f0dc4bf01eed29d02e8`.
+`PAIRED_ASSISTANT_PROFILES=9c8ec2712748f4ad8c53d2cc4622fa32fca835b8d9c4c7cc170f0d2ee6920b0f`.
 This requires identical Account profile files, its testing-only `pairedAudio` helper and a local
 FFmpeg with AAC encoding. The fixture creates a short synthetic tone in the private run directory.
 The Android test explicitly enables memory and audio, rejects an unchanged uncertain transcript,

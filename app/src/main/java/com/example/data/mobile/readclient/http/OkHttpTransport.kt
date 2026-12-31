@@ -159,6 +159,7 @@ class OkHttpTransport(
         var contentTypeCount = 0
         var authCount = 0
         var idempotencyCount = 0
+        var cataloguePrices = false
         var productRecovery = false
         var shiftReview = false
         var validatedAuthHeader: String? = null
@@ -223,6 +224,15 @@ class OkHttpTransport(
                     }
                     validatedAuthHeader = value
                 }
+                name.equals("X-Assistant-Catalogue-Price", ignoreCase = true) -> {
+                    if (cataloguePrices || value != "1" || request.method != HttpMethod.POST ||
+                        !request.path.startsWith("/api/mobile/assistant/v1/companies/") ||
+                        !(request.path.endsWith("/profiles/capabilities") || request.path.endsWith("/profiles/ask")) ||
+                        request.queryParams.isNotEmpty() || request.body.isNullOrBlank()
+                    ) throw HttpTransportException(HttpTransportException.CATEGORY_SECURITY_VIOLATION,
+                        "Invalid catalogue price header")
+                    cataloguePrices = true
+                }
                 name.equals("X-Shift-Review", ignoreCase = true) -> {
                     if (shiftReview || value != "v1" || request.method != HttpMethod.GET ||
                         !request.path.endsWith("/reports/shift-summary") || '?' in request.path ||
@@ -264,6 +274,9 @@ class OkHttpTransport(
             }
         }
 
+        if (cataloguePrices && (validatedAuthHeader == null || validatedIdempotencyHeader != null)) {
+            throw HttpTransportException(HttpTransportException.CATEGORY_SECURITY_VIOLATION, "Invalid catalogue price request")
+        }
         if (shiftReview && (validatedAuthHeader == null || validatedIdempotencyHeader != null)) {
             throw HttpTransportException(HttpTransportException.CATEGORY_SECURITY_VIOLATION, "Invalid shift review request")
         }
@@ -417,6 +430,7 @@ class OkHttpTransport(
             requestBuilder.header("Idempotency-Key", validatedIdempotencyHeader)
         }
 
+        if (cataloguePrices) requestBuilder.header("X-Assistant-Catalogue-Price", "1")
         if (shiftReview) requestBuilder.header("X-Shift-Review", "v1")
         if (productRecovery) requestBuilder.header("X-Product-Create-Recovery", "v1")
 

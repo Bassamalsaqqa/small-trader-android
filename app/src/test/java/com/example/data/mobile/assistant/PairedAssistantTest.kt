@@ -97,7 +97,7 @@ class PairedAssistantTest {
         }
         fun api(shop: String) = AssistantClient(wire, origin, shop, actor, { bearer }, { error("Authentication failed") })
         val profiles = handoff["profiles"]?.asString()?.let {
-            require(it == "601d83ac8e2b6a393644e454748682b1d9fd2528a49f1f0dc4bf01eed29d02e8")
+            require(it == "9c8ec2712748f4ad8c53d2cc4622fa32fca835b8d9c4c7cc170f0d2ee6920b0f")
             true
         } ?: false
         fun session(clientApi: AssistantClient = api(company)) = AssistantSession(clientApi,
@@ -107,6 +107,21 @@ class PairedAssistantTest {
             { error("Authentication failed") })) else session()
         first.open()
         if (profiles) {
+            assertFalse("catalogue.sale-price" in first.profiles!!.strings("metrics"))
+            val reader = AssistantSession(api(company),
+                AssistantRecovery(file.parentFile!!, origin, device.value, actor, company, keys), "ILS", false,
+                profilesEnabled = true, cataloguePricesEnabled = true, recordPermissions = grants)
+            reader.open()
+            assertTrue("catalogue.sale-price" in reader.profiles!!.strings("metrics"))
+            reader.ask("Price of ST-301")
+            val insight = checkNotNull(reader.card)
+            assertEquals("catalogue.sale-price", insight.str("metric"))
+            val rows = insight.rows("rows")
+            assertTrue(rows[0].str("value") in setOf("A4 paper", "ورق A4"))
+            assertTrue(rows[1].str("value") in setOf("ream", "رزمة"))
+            assertEquals("25.00", rows[2].str("value"))
+            assertEquals("ILS", rows[2].str("currency"))
+            assertEquals(0, approvals)
             for (purpose in listOf("memory", "audio")) {
                 val pref = first.profiles!!.rows("consent").single { it.str("purpose") == purpose }
                 assertFalse(pref.require("allowed").asBoolean())

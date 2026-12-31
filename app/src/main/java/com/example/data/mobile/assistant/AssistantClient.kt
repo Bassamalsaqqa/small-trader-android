@@ -148,18 +148,20 @@ internal class AssistantClient(
     fun statement(endpoint: Statement, payload: Body = emptyMap()) =
         send("statements/" + endpoint.path, endpoint.request, endpoint.response, payload + ("statement_version" to 1))
 
-    fun profile(endpoint: Profile, payload: Body = emptyMap()): Reply {
+    fun profile(endpoint: Profile, payload: Body = emptyMap(), cataloguePrices: Boolean = false): Reply {
+        require(!cataloguePrices || endpoint == Profile.Capabilities || endpoint == Profile.Ask)
         val request = payload + ("profile_version" to 1)
         return send("profiles/" + endpoint.path, endpoint.request, endpoint.response,
-            if (endpoint.mutation) request + ("request_key" to uuid()) else request)
+            if (endpoint.mutation) request + ("request_key" to uuid()) else request, cataloguePrices)
     }
 
-    private fun send(path: String, requestRule: Rule, responseRule: Rule, payload: Body): Reply {
+    private fun send(path: String, requestRule: Rule, responseRule: Rule, payload: Body, cataloguePrices: Boolean = false): Reply {
         val body = Canonical.serialize(payload + ("protocol_version" to 1))
         require(body.toByteArray().size <= 1048576 && requestRule(StrictJsonParser.parse(body)))
         val request = TransportRequest(HttpMethod.POST, "/api/mobile/assistant/v1/companies/$company/" + path,
             origin, headers = mapOf("Accept" to "application/json", "Content-Type" to "application/json",
-                "Authorization" to "Bearer " + token()), body = body)
+                "Authorization" to "Bearer " + token()) +
+                (if (cataloguePrices) mapOf("X-Assistant-Catalogue-Price" to "1") else emptyMap()), body = body)
         val response = try {
             transport.execute(request)
         } catch (e: HttpTransportException) {

@@ -141,7 +141,7 @@ try {
         $env['AI_ASSISTANT_ENABLED'] = $env['AI_QUESTIONS_ENABLED'] = 'true';
     }
     $profilePin = getenv('PAIRED_ASSISTANT_PROFILES');
-    if ($profilePin !== false && (!$assistant || $profilePin !== '601d83ac8e2b6a393644e454748682b1d9fd2528a49f1f0dc4bf01eed29d02e8')) {
+    if ($profilePin !== false && (!$assistant || $profilePin !== '9c8ec2712748f4ad8c53d2cc4622fa32fca835b8d9c4c7cc170f0d2ee6920b0f')) {
         throw new RuntimeException('Unsupported Assistant pairing profile.');
     }
     if ($assistant) {
@@ -363,7 +363,13 @@ try {
         if ($posting && ($result['verified_approvals'] ?? null) !== ($staffPair ? 48 : 40)) {
             throw new RuntimeException('Missing posting outcomes.');
         }
-        $writeArtifact('assistant-proof.json', $verify->getOutput());
+        if ($profilePin !== false) {
+            if (file_get_contents($dir.'/price-effects') !== json_encode(['unchanged' => true], JSON_THROW_ON_ERROR).PHP_EOL) {
+                throw new RuntimeException('Missing or unsafe suggested price read.');
+            }
+            $result['verified_catalogue_reads'] = 1;
+        }
+        $writeArtifact('assistant-proof.json', json_encode($result, JSON_THROW_ON_ERROR));
         $pins['assistant_manifest'] = $manifest;
         if ($extended) {
             foreach ($optional as $name => $hash) {
@@ -409,7 +415,6 @@ try {
     }
     $writeArtifact('source-pins.json', json_encode($pins, JSON_PRETTY_PRINT | JSON_THROW_ON_ERROR));
     $succeeded = true;
-    fwrite(STDOUT, "Paired repository smoke and six reconciliations passed.\n");
 } finally {
     if (isset($test) && $test->isRunning()) { $test->stop(2); }
     if ($server !== null) { $server->stop(2); }
@@ -417,12 +422,17 @@ try {
     $cleanup = getenv('PAIRED_CLEANUP_PRIVATE');
     if ($cleanup === 'always' || ($succeeded && $cleanup === '1')) {
         foreach (glob($dir.'/*') ?: [] as $artifact) {
-            if (is_file($artifact) && !is_link($artifact)) { @unlink($artifact); }
+            if (is_file($artifact) && !is_link($artifact) && !unlink($artifact)) {
+                throw new RuntimeException('Private artifact cleanup failed.');
+            }
         }
-        @rmdir($dir);
+        if (!rmdir($dir)) {
+            throw new RuntimeException('Private directory cleanup failed.');
+        }
         fwrite(STDOUT, "Private owned artifacts cleaned.\n");
     } else {
         // Credentials and private logs retained for the owner; no secret contents printed.
         fwrite(STDOUT, 'Private owned artifacts: '.$dir.PHP_EOL);
     }
 }
+fwrite(STDOUT, "Paired repository smoke and six reconciliations passed.\n");

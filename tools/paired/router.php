@@ -134,9 +134,20 @@ if (getenv("PAIRED_ASSISTANT") === "synthetic-only" && str_starts_with($path, "/
     if (getenv('PAIRED_ASSISTANT_PROFILES') !== false) {
         $verifiedAt = (int) file_get_contents(getenv('PAIRED_PRIVATE_DIR').'/audio-at');
         Tests\Support\AssistantPlatformFixture::pairedAudio($verifiedAt);
+        config(['assistant_platform.catalogue_prices_enabled' => true]);
+        if (str_ends_with($path, '/profiles/ask') && ($_SERVER['HTTP_X_ASSISTANT_CATALOGUE_PRICE'] ?? null) === '1') {
+            $priceTables = [...$economic, 'products', 'product_units', 'sales_invoices', 'sales_invoice_lines',
+                'quotations', 'quotation_lines', 'assistant_operations', 'customer_payments', 'money_accounts'];
+            $priceBefore = $fingerprint($priceTables);
+        }
     }
 }
 $app->handleRequest(Illuminate\Http\Request::capture());
+if (isset($priceBefore)) {
+    $unchanged = http_response_code() === 200 && hash_equals($priceBefore, $fingerprint($priceTables));
+    file_put_contents(getenv('PAIRED_PRIVATE_DIR').'/price-effects',
+        json_encode(['unchanged' => $unchanged], JSON_THROW_ON_ERROR).PHP_EOL, FILE_APPEND | LOCK_EX);
+}
 if (isset($recordBefore)) {
     file_put_contents(getenv('PAIRED_PRIVATE_DIR').'/'.($extension === 'directories' ? 'directory' : rtrim($extension, 's')).'-effects',
         json_encode([

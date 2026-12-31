@@ -44,8 +44,11 @@ internal class AssistantSession(
     private val correctionsEnabled: Boolean = false,
     recordPermissions: Set<String> = emptySet(),
     recordPricePermission: Boolean = false,
+    cataloguePricesEnabled: Boolean = false,
     private val elapsed: () -> Long = { SystemClock.elapsedRealtime() }
 ) {
+    private val cataloguePrices = cataloguePricesEnabled && "ai.assistant.use" in recordPermissions &&
+        ("inventory.stock.view" in recordPermissions || "inventory.product.manage" in recordPermissions)
     private val recordSession = recordStore?.let { RecordSession(api, it, recordPricePermission,
         draftStore, draftsEnabled && recordsEnabled && canDiscoverWork, amendmentStore,
         amendmentsEnabled && purchasesEnabled && recordsEnabled && canDiscoverWork, recordPermissions, postingEnabled, receivingEnabled, postingScope, purchaseReturnsEnabled, elapsed) }
@@ -350,11 +353,12 @@ internal class AssistantSession(
 
     private fun readProfiles(): Json? {
         val result = try {
-            api.profile(Profile.Capabilities).card
+            api.profile(Profile.Capabilities, cataloguePrices = cataloguePrices).card
         } catch (e: AssistantFailure) {
             if (e.code != "NO_PROFILES" && !e.scopedDenial) throw e
             return null
         }
+        require(cataloguePrices || "catalogue.sale-price" !in result.strings("metrics"))
         val choices = result.rows("consent")
         require(choices.distinctBy { it.str("purpose") }.size == choices.size)
         for ((purpose, expected) in acknowledged) {
@@ -448,9 +452,11 @@ internal class AssistantSession(
     }
 
     fun ask(text: String) {
+        require(!privatePayrollText(text))
         val grants = requireProfile(Profile.Ask)
         check(card == null)
-        val reply = api.profile(Profile.Ask, mapOf("text" to text))
+        val prices = cataloguePrices && "catalogue.sale-price" in grants.strings("metrics")
+        val reply = api.profile(Profile.Ask, mapOf("text" to text), cataloguePrices = prices)
         if (reply.card.str("kind") != "insight") {
             require(actions.isNotEmpty())
             accept(reply, null)
@@ -458,6 +464,10 @@ internal class AssistantSession(
             return
         }
         require(reply.card.str("metric") in grants.strings("metrics") && instant(reply.card.str("as_of")) <= reply.observed)
+        if (reply.card.str("metric") == "catalogue.sale-price") {
+            require(prices)
+            reply.card.validateCataloguePrice(currency)
+        }
         card = reply.card
         prompt = text
     }
@@ -491,6 +501,7 @@ internal class AssistantSession(
 
     fun turn(input: Body, expectedRecord: String? = null) {
         check(pending == null && card == null && actions.isNotEmpty() && input["kind"] == "text")
+        require(!privatePayrollText(input["text"] as String))
         val reply = api.post(Endpoint.Turn, mapOf("request_key" to uuid(), "input" to input))
         if (expectedRecord != null) {
             require(reply.card.str("kind") == "answer" && reply.card.obj("record").str("id") == expectedRecord)

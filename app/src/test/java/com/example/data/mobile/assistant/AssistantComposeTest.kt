@@ -23,6 +23,23 @@ import org.robolectric.annotation.Config
 class AssistantComposeTest {
     @get:TestRule val compose = createComposeRule()
 
+    @Test fun arabicAdvanceStartsOnlyAnIncompleteLocalForm() {
+        val records = RecordState(listOf(RecordAction.Advance))
+        compose.setContent {
+            SmallTraderTheme(darkTheme = false, isRtl = true) {
+                AssistantScreen(AppLanguage.AR, "دكان", "ندى", Workspace(records = records),
+                    { error("Payroll text must stay local") }, close = {})
+            }
+        }
+        compose.onNode(hasSetTextAction()).performTextInput("سلفة لعمر ١٢٫٥")
+        compose.onNodeWithText("فتح نموذج السلفة").performScrollTo().performClick()
+        compose.onNodeWithText("عمر", substring = true).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("12.50").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("مراجعة").assertIsNotEnabled()
+        compose.onNodeWithText("رجوع").performScrollTo().performClick()
+        compose.onNodeWithText("12.50").assertDoesNotExist()
+    }
+
     @Test fun arabicProductReviewDistinguishesMissingPriceFromZero() {
         val review = catalogExamples().rows("prepare")[1].obj("response")
         val state = RecordState(listOf(RecordAction.EditProduct), RecordAction.EditProduct, review)

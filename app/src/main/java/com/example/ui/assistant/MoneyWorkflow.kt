@@ -36,8 +36,13 @@ private fun MoneyAction.accountLabel(lang: AppLanguage) = if (this == MoneyActio
     lang.tr("إلى صندوق", "Into cash account") else lang.tr("من حساب", "From account")
 
 @Composable
-internal fun MoneyStart(lang: AppLanguage, state: Workspace, run: RunTask, normal: @Composable () -> Unit) {
+internal fun MoneyStart(lang: AppLanguage, state: Workspace, run: RunTask, normal: @Composable ((AdvanceHint) -> Unit) -> Unit) {
     var record by remember(state.records.actions) { mutableStateOf<RecordAction?>(null) }
+    var advance by remember(state.records.actions) { mutableStateOf<AdvanceHint?>(null) }
+    advance?.let {
+        RecordEditor(lang, RecordAction.Advance, null, !state.busy, state.records.manualPrice, run, advance = it) { advance = null }
+        return
+    }
     record?.let {
         RecordEditor(lang, it, null, !state.busy, state.records.manualPrice, run) { record = null }
         return
@@ -48,7 +53,8 @@ internal fun MoneyStart(lang: AppLanguage, state: Workspace, run: RunTask, norma
         MoneyEditor(lang, MoneyForm(action, account = state.cashAccount), null, !state.busy, run) { mode = null }
         return
     }
-    if (state.actions.isNotEmpty() || state.profiles?.allows(Profile.Ask) == true || state.workflows.any { !it.allocates }) normal()
+    if (state.actions.isNotEmpty() || state.profiles?.allows(Profile.Ask) == true || state.workflows.any { !it.allocates } ||
+        RecordAction.Advance in state.records.actions) normal { advance = it }
     if (state.workflows.isNotEmpty()) {
         Text(lang.tr("حركات مالية", "Money transactions"), style = MaterialTheme.typography.titleMedium)
         for (option in state.workflows) {

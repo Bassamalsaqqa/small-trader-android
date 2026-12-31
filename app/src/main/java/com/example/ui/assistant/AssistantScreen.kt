@@ -148,7 +148,7 @@ internal fun AssistantScreen(
                         card == null && (state.records.actions.isNotEmpty() || state.actions.isNotEmpty() || profiles != null || state.workflows.isNotEmpty()) -> {
                             Text(tr("شو بدك تعمل؟", "What would you like to do?"), style = MaterialTheme.typography.headlineSmall)
                             if (state.statements.metrics.isNotEmpty()) StatementPanel(lang, state.statements, enabled, run)
-                            MoneyStart(lang, state, run) {
+                            MoneyStart(lang, state, run) { openAdvance ->
                                 hint?.let {
                                     InputChip(selected = true, onClick = { hint = null; message = "" },
                                         label = { Text(it.label + tr(" · إزالة", " · Clear")) })
@@ -166,11 +166,35 @@ internal fun AssistantScreen(
                                     hint = null
                                     message = tr("اعرض تقرير ", "Show a report for ")
                                 }) { Text(tr("اسأل عن تقرير", "Ask about a report")) }
+                                if (canAsk && profiles != null && "catalogue.sale-price" in profiles.strings("metrics")) {
+                                    TextButton(enabled = enabled, onClick = {
+                                        hint = null
+                                        message = tr("سعر ", "Price of ")
+                                    }) { Text(tr("استعلام عن سعر البيع", "Check a sale price")) }
+                                }
                                 val statement = remember(message) { ShortCashStatement.parse(message) }
-                                val allowed = if (statement != null) statement.action in state.workflows
+                                val local = remember(message, profiles) {
+                                    localPrompt(message, canAsk && profiles != null && "inventory.expiry" in profiles.strings("metrics"))
+                                }
+                                val advance = remember(message, local) {
+                                    if (local == LocalPrompt.Payroll) advanceHint(message) else null
+                                }
+                                val canStart = advance != null && RecordAction.Advance in state.records.actions &&
+                                    state.enabled && !state.paused && !state.pending && state.error == null &&
+                                    state.pendingWork == null && state.form == null && state.retryReview == null &&
+                                    !state.revisionLost && !state.stale && state.prompt == null && hint == null &&
+                                    state.statements.query == null && state.statements.search == null
+                                val allowed = if (local != null) canStart else if (statement != null) statement.action in state.workflows
                                     else canAsk || state.actions.isNotEmpty()
                                 fun send() {
                                     if (message.isBlank() || !enabled || !allowed) return
+                                    if (local != null) {
+                                        if (canStart) {
+                                            message = ""
+                                            openAdvance(checkNotNull(advance))
+                                        }
+                                        return
+                                    }
                                     val input = message.trim()
                                     val expected = hint?.id
                                     run {
@@ -183,11 +207,21 @@ internal fun AssistantScreen(
                                     enabled = enabled, label = { Text(tr("اكتب طلبك", "Your request")) },
                                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                                     keyboardActions = KeyboardActions(onSend = { send() }))
-                                if (!allowed && message.isNotBlank()) {
+                                if (local == LocalPrompt.Cheque) {
+                                    Text(tr("هل الشيك وارد أم صادر؟ تأكّد من اسم الساحب والمبلغ والعملة وتاريخ الاستحقاق. لم يُسجّل شيء.",
+                                        "Is the cheque incoming or outgoing? Check the drawer, amount, currency and due date. Nothing has been recorded."))
+                                } else if (local == LocalPrompt.Expiry) {
+                                    Text(tr("للفترة من اليوم حتى ٣٠ يومًا، اكتب «تقرير الصلاحية» أو «تقرير الصلاحية للمستودع الشرق» مع اسم مستودعك.",
+                                        "For today through the next 30 days, type “Expiry report” or “Expiry report in warehouse East” with your warehouse name."))
+                                } else if (local == LocalPrompt.Payroll && !canStart) {
+                                    Text(tr("لم يُرسل شيء. ابدأ من خيارات الرواتب والسلف المتاحة.",
+                                        "Nothing was sent. Start from the available payroll options."))
+                                } else if (!allowed && message.isNotBlank()) {
                                     Text(tr("استخدم إحدى الحركات المتاحة أدناه.", "Use an available transaction below."))
                                 }
                                 Button(onClick = { send() }, enabled = enabled && allowed && message.isNotBlank()) {
-                                    Text(if (statement != null) tr("تحضير للمراجعة", "Prepare for review") else tr("إرسال", "Send"))
+                                    Text(if (canStart) tr("فتح نموذج السلفة", "Open advance form")
+                                        else if (statement != null) tr("تحضير للمراجعة", "Prepare for review") else tr("إرسال", "Send"))
                                 }
                             }
                         }

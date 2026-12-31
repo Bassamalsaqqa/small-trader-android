@@ -81,7 +81,7 @@ private class Entry(source: Json?) {
 
 @Composable
 internal fun RecordEditor(lang: AppLanguage, action: RecordAction, parent: Json?, enabled: Boolean,
-                          manualPrice: Boolean, run: RunTask, origin: DraftOrigin? = null, back: () -> Unit) = with(lang) {
+                          manualPrice: Boolean, run: RunTask, origin: DraftOrigin? = null, advance: AdvanceHint? = null, back: () -> Unit) = with(lang) {
     if (action.payrollReversal) {
         val prior = parent?.obj("terms")?.obj("form")
         val entry = remember(action, parent) { Entry(prior) }
@@ -96,7 +96,15 @@ internal fun RecordEditor(lang: AppLanguage, action: RecordAction, parent: Json?
     }
     if (action.payroll) {
         val prior = parent?.obj("terms")?.obj("form")
-        val entry = remember(action, parent) { Entry(prior) }
+        if (advance != null) {
+            check(action == RecordAction.Advance && parent == null)
+            Text(tr("سلفة إلى ", "Advance for ") + isolate(advance.name))
+            Text(tr("أدخل رمز الموظف وحساب الدفع وتحقق من الاسم والمبلغ قبل الاعتماد.",
+                "Enter the employee code and cash account. Check the name and amount before approval."))
+        }
+        val entry = remember(action, parent, advance) {
+            Entry(prior ?: advance?.let { recordJson(mapOf("amount" to it.amount)) })
+        }
         val salary = action == RecordAction.SalaryEntry
         val fields = linkedMapOf("employee_code" to tr("رمز الموظف", "Employee code"))
         if (salary) {

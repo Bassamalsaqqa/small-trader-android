@@ -1,0 +1,37 @@
+package com.example.ui.assistant
+
+import com.example.data.mobile.assistant.privatePayrollText
+
+/** Only a hint for a new form. Never use a typed name as an employee identifier. */
+internal class AdvanceHint(val name: String, val amount: String)
+
+internal enum class LocalPrompt { Payroll, Cheque, Expiry }
+
+private val cheque = Regex("""^(?:شيك +(?:آجل|اجل|مؤجل)|post[ -]?dated +(?:cheque|check))(?:\s|[?؟]|$)""", RegexOption.IGNORE_CASE)
+private val expiry = Regex("""(?:قديش قرب ينتهي|what expires soon|how much is expiring soon)[?؟]?""", RegexOption.IGNORE_CASE)
+
+internal fun localPrompt(text: String, canCheckExpiry: Boolean): LocalPrompt? = when {
+    privatePayrollText(text) -> LocalPrompt.Payroll
+    cheque.containsMatchIn(text.trim()) -> LocalPrompt.Cheque
+    canCheckExpiry && expiry.matches(text.trim()) -> LocalPrompt.Expiry
+    else -> null
+}
+
+private val advanceAr = Regex("سلفة +ل([ء-غف-ي]{2,32}) +([٠-٩۰-۹0-9.٫]+)")
+private val advanceEn = Regex("advance +([0-9٠-٩۰-۹.٫]+) +to +([a-z]{2,32})", RegexOption.IGNORE_CASE)
+private val reservedNames = setOf("today", "tomorrow", "yesterday", "cash", "ils", "usd", "eur", "jod",
+    "all", "staff", "employee", "employees", "اليوم", "غدا", "امس", "أمس", "الجميع", "لموظفين", "لدولار")
+
+internal fun advanceHint(raw: String): AdvanceHint? {
+    if (raw.length > 128) return null
+    val text = raw.trim(' ')
+    val arabic = advanceAr.matchEntire(text)
+    val result = arabic ?: advanceEn.matchEntire(text) ?: return null
+    val name = result.groupValues[if (arabic != null) 1 else 2]
+    if (name.lowercase() in reservedNames) return null
+    val digits = result.groupValues[if (arabic != null) 2 else 1]
+    val whole = digits.takeWhile { it != '.' && it != '٫' }
+    if (whole.length > 12 || (whole.length > 1 && whole.first().digitToInt() == 0)) return null
+    val amount = normalizeAmount(digits, false) ?: return null
+    return if (amount.toBigDecimal().signum() > 0) AdvanceHint(name, amount) else null
+}

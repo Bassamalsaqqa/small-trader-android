@@ -5,6 +5,9 @@ import com.example.data.mobile.contract.StrictJsonArray
 import com.example.data.mobile.contract.StrictJsonString
 import com.example.data.mobile.readclient.*
 import java.io.File
+import com.example.ui.assistant.advanceHint
+import com.example.ui.assistant.localPrompt
+import com.example.ui.assistant.LocalPrompt
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -53,6 +56,27 @@ class AssistantProfileTest {
             override fun replace(expected: Json?, next: Json?) = error("No financial dispatch allowed")
         }, "ILS", true, mediaQualified = true, profilesEnabled = true, elapsed = { 0L }
     )
+
+    @Test fun privateInstructionsNeverReachTextEndpoints() {
+        machine.open()
+        val previous = calls.toList()
+        for (text in listOf("Advance 10 to Ali", "pay-roll for Ali 500", "pay roll for Ali 500", "pay‑rolls", "pay   slip", "سُـلفة لرامي ١٠", "pay\u200Droll")) {
+            assertTrue(privatePayrollText(text))
+            assertThrows(IllegalArgumentException::class.java) { machine.ask(text) }
+            assertThrows(IllegalArgumentException::class.java) { machine.turn(mapOf("kind" to "text", "text" to text)) }
+        }
+        assertEquals(previous, calls)
+        assertEquals("10.50", advanceHint("Advance ۱۰٫۵ to Ali")?.amount)
+        assertEquals("رامي", advanceHint("سلفة لرامي ١٠")?.name)
+        for (bad in listOf("Advance 0 to Ali", "Advance 0010 to Ali", "Advance 1000000000000 to Ali", "Advance 10.123 to Ali", "Advance 10 to all", "سلفة لرامي -١٠")) {
+            assertNull(advanceHint(bad))
+        }
+        assertEquals(LocalPrompt.Expiry, localPrompt("قديش قرب ينتهي؟", true))
+        assertNull(localPrompt("What expires soon?", false))
+        assertEquals(LocalPrompt.Cheque, localPrompt("Post-dated cheque for 30", false))
+        assertEquals(LocalPrompt.Cheque, localPrompt("شيك آجل", false))
+        assertNull(localPrompt("Price of Paper", true))
+    }
 
     @Test fun independentProfileAccessRequiresVerifiedDenialAndNeverFollows401() {
         val denied = TransportResponse(403, mapOf("Content-Type" to "application/json", "Cache-Control" to "no-store"),

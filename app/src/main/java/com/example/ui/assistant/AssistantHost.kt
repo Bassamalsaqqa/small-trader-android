@@ -72,6 +72,8 @@ internal fun AssistantHost(model: StaffWorkspaceViewModel, merchant: Boolean, co
                 directoriesEnabled = BuildConfig.ASSISTANT_DIRECTORIES,
                 quotesEnabled = BuildConfig.ASSISTANT_QUOTES,
                 purchasesEnabled = BuildConfig.ASSISTANT_PURCHASES && "purchasing.cost.view" in ready.bootstrap.staff.permissions,
+                cataloguePricesEnabled = BuildConfig.ASSISTANT_CATALOGUE_PRICES &&
+                    ready.bootstrap.staff.id == session.actorUlid,
                 catalogEnabled = BuildConfig.ASSISTANT_CATALOG,
                 recordPricePermission = "sales.invoice.change_price" in ready.bootstrap.staff.permissions,
                 draftsEnabled = BuildConfig.ASSISTANT_DRAFTS,

@@ -14,6 +14,10 @@ On rollback, stop new work and confirmations on Account first. Leave authorized 
 
 ## Optional profiles
 
+Catalogue prices additionally require the default-off `smalltrader.assistantCataloguePrices` property and server support. Only the active staff member with assistant access and stock viewing or product management can opt in. The app advertises support at profile discovery and sends the header on a fresh typed question only after discovery grants the price metric. The server supplies the product, default sale unit, and two-decimal suggested sale price in the shop currency. Missing and zero prices remain distinct. This read creates no draft and grants no right to change prices.
+
+Recognized payroll instructions stay local. An eligible new advance can prefill the amount and show the typed name as a hint. The operator still enters the employee code and account, reviews the resolved details and explicitly approves. Unsupported payroll wording and post-dated cheque prompts offer guidance without submitting. Ambiguous expiry questions prompt for a report and warehouse when the expiry metric is available.
+
 The [Account profile schema](../../contracts/assistant/profiles/v1/profiles.json) is additive. It leaves the original protocol manifest unchanged. On an enabled build, the additional capability request limits the authenticated operator to server-listed actions and metrics. Workspace continuation exchanges a one-use ticket inside the authenticated transport. No ticket goes to clipboard, a link or persistent storage. The operator must review the new version before approving. Consent uses the visible server revision. Forgetting context requires a separate explicit action and cannot remove pending financial evidence.
 
 Audio requires the media switch, both review and acceptance capabilities, and audio consent. Uncertain text requires correction or a new recording. No transcription approves a command. The invoice evidence renderer has no mutation path and remains disabled. Report results show the authorized metric’s server timestamp and rows. There is no notification delivery adapter or external messaging connection.
