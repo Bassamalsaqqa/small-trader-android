@@ -87,6 +87,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import com.example.data.PartySearch
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -95,6 +96,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.RectangleShape
@@ -1437,7 +1440,17 @@ private fun EditLineQuantityDialog(
             )
         },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            val form = rememberScrollState()
+            var focused by remember { mutableStateOf(false) }
+            var fieldHeight by remember { mutableIntStateOf(0) }
+            // The field includes a label above the number. After the keyboard resizes the
+            // dialog, reveal the editable row, leaving the rest of the form scrollable.
+            LaunchedEffect(focused, form.viewportSize, fieldHeight, editingQuantityError) {
+                if (focused && form.viewportSize > 0 && editingQuantityError == null) {
+                    form.scrollTo((fieldHeight - form.viewportSize).coerceAtLeast(0))
+                }
+            }
+            Column(Modifier.verticalScroll(form), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 SelectAllNumericField(
                     value = editingQuantityText,
                     onValueChange = onTextChange,
@@ -1460,6 +1473,8 @@ private fun EditLineQuantityDialog(
                     ),
                     modifier = Modifier
                         .fillMaxWidth()
+                        .onFocusChanged { focused = it.isFocused }
+                        .onSizeChanged { fieldHeight = it.height }
                         .testTag("edit_line_quantity_input")
                 )
                 if (isStockTracked) {

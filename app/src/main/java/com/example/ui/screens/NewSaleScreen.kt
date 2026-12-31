@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.runtime.saveable.rememberSaveable
 import com.example.ui.components.StitchPrimaryButton
 import com.example.ui.components.StitchTonalButton
 import com.example.ui.components.TraderField
@@ -15,6 +16,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -33,6 +35,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -73,6 +76,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -92,6 +96,7 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -100,10 +105,13 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.model.AppLanguage
 import com.example.model.BasketItem
 import com.example.model.Product
@@ -166,7 +174,8 @@ fun NewSaleScreen(
     showTitle: Boolean = true
 ) {
     val lang = state.language
-    var isBasketExpanded by remember(state.basket.isNotEmpty()) { mutableStateOf(false) }
+    var showBasket by rememberSaveable(state.basket.isNotEmpty()) { mutableStateOf(false) }
+    val isBasketExpanded = showBasket && state.basket.isNotEmpty()
     val catalogState = rememberSaveableStateHolder()
     val showBarcodeInRows = state.searchQuery.any { it.isDigit() }
     val isDebouncingOrSearching = state.isDebouncingOrSearchingProducts
@@ -237,47 +246,25 @@ fun NewSaleScreen(
             }
         }
 
-        val minimalDock = maxHeight < 210.dp && state.basket.isNotEmpty() && !isBasketExpanded
+        // Leave space for the editor and one product row above the two-row summary.
+        val compactDock = state.basket.isNotEmpty() && maxHeight < 360.dp
+        val showBasketHeader = maxHeight >= 160.dp
         val dock: @Composable () -> Unit = {
-            val detailsScroll = rememberScrollState()
-            val scrollWhole = isBasketExpanded || state.basket.isEmpty()
-            if (minimalDock) {
-                // The keyboard can leave less than 150dp for search, products and checkout combined.
-                Row(Modifier.fillMaxWidth().background(TraderTheme.palette.nav), verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(onClick = { isBasketExpanded = true },
-                        modifier = Modifier.size(48.dp).testTag("toggle_basket_drawer_button")) {
-                        Icon(Icons.Default.KeyboardArrowUp, lang.tr("عرض السلة", "Show basket"),
-                            tint = TraderTheme.palette.navText)
-                    }
-                    Button(onClick = onProceedToInvoiceReview,
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("review_invoice_button"),
-                        colors = ButtonDefaults.buttonColors(containerColor = TraderTheme.palette.phoneAction,
-                            contentColor = TraderTheme.palette.onPhoneAction),
-                        contentPadding = PaddingValues(4.dp), shape = RoundedCornerShape(10.dp)) {
-                        val caption = lang.tr("مراجعة السلة", "Review Basket")
-                        Text(
-                            if (LocalDensity.current.fontScale > 1.5f) lang.tr("مراجعة", "Review") else caption,
-                            Modifier.semantics { contentDescription = caption },
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                    IconButton(onClick = onOpenSaleOptions,
-                        modifier = Modifier.size(48.dp).testTag("open_sale_options_button")) {
-                        Icon(Icons.AutoMirrored.Filled.ReceiptLong, lang.tr("خيارات", "Options"),
-                            tint = TraderTheme.palette.navText)
-                    }
-                }
-            } else Box(if (scrollWhole) Modifier.verticalScroll(detailsScroll) else Modifier) {
+            val emptyScroll = rememberScrollState()
+            if (compactDock && !isBasketExpanded) {
+                CompactBasketBar(state, false, { showBasket = true }, onProceedToInvoiceReview, onOpenSaleOptions)
+            } else Box(if (state.basket.isEmpty()) Modifier.verticalScroll(emptyScroll) else Modifier) {
                 BasketStickyBottomSheet(
                     state = state,
                     isExpanded = isBasketExpanded,
-                    onToggleExpand = { isBasketExpanded = !isBasketExpanded },
+                    compactDock = compactDock,
+                    onToggleExpand = { showBasket = !isBasketExpanded },
                     onIncrement = onAddProduct,
                     onDecrement = onDecrementProduct,
                     onRemove = onRemoveProduct,
                     onClearBasket = {
                         onClearBasket()
-                        isBasketExpanded = false
+                        showBasket = false
                     },
                     onProceedToPayment = onProceedToInvoiceReview,
                     onOpenSaleOptions = onOpenSaleOptions,
@@ -288,7 +275,7 @@ fun NewSaleScreen(
             }
         }
 
-        BackHandler(enabled = isBasketExpanded && !isWidePos) { isBasketExpanded = false }
+        BackHandler(enabled = isBasketExpanded && !isWidePos) { showBasket = false }
         if (isWidePos) {
             Row(modifier = Modifier.fillMaxSize()) {
                 catalog(Modifier.weight(1.2f).fillMaxHeight())
@@ -322,7 +309,7 @@ fun NewSaleScreen(
         } else if (isBasketExpanded) {
             // One quantity editor per line. Keep the way back visible even for a long basket.
             Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface)) {
-                TextButton(onClick = { isBasketExpanded = false },
+                if (showBasketHeader) TextButton(onClick = { showBasket = false },
                     modifier = Modifier.heightIn(min = 48.dp).testTag("basket_return_to_products")) {
                     Icon(Icons.Default.KeyboardArrowDown, null)
                     Text(lang.tr("العودة للأصناف", "Back to products"))
@@ -942,7 +929,7 @@ private fun ProductSaleCatalogRow(
         val selectedUnit: @Composable () -> Unit = {
             if (unitPrice != null) Text(
                 StitchBidiUtils.displayTokens(lang.tr("سعر الوحدة $unitPrice", "Unit price $unitPrice")),
-                Modifier.testTag("product_unit_price_${product.id}"),
+                Modifier.fillMaxWidth().testTag("product_unit_price_${product.id}"),
                 style = MaterialTheme.typography.bodySmall, color = TraderTheme.palette.onSelection
             )
         }
@@ -951,7 +938,7 @@ private fun ProductSaleCatalogRow(
                 text = product.name(lang),
                 style = if (nameBelowStepper) MaterialTheme.typography.bodySmall else MaterialTheme.typography.titleMedium,
                 fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
-                modifier = Modifier.testTag("catalog_name_${product.id}"),
+                modifier = Modifier.fillMaxWidth().testTag("catalog_name_${product.id}"),
                 color = if (isOutOfStock) {
                     MaterialTheme.colorScheme.onSurfaceVariant
                 } else {
@@ -1205,7 +1192,7 @@ private fun ProductSaleCatalogRow(
                 val total = StitchBidiUtils.formatHumanMoney2dp(basketTotalExact, currencyCode, lang)
                 Text(
                     text = StitchBidiUtils.displayTokens(lang.tr("مجموع السطر $total", "Line total $total")),
-                    modifier = Modifier.testTag("product_basket_total_${product.id}"),
+                    modifier = Modifier.fillMaxWidth().testTag("product_basket_total_${product.id}"),
                     style = MaterialTheme.typography.bodySmall,
                     fontWeight = FontWeight.Bold,
                     color = TraderTheme.palette.onSelection
@@ -1249,11 +1236,100 @@ private fun TraderUiState.linePreview(item: BasketItem, unitSuffix: String): Str
     return StitchBidiUtils.displayTokens("${saleMoney(item.unitPriceExact)} × $quantity $operator ${saleMoney(item.lineTotalExact)}")
 }
 
+/** Preserve the localized prefix and the isolated amount. Unusually long values can scroll at 12sp. */
+@Composable
+private fun CompactBasketAmount(amount: String, color: Color, modifier: Modifier = Modifier) {
+    val style = MaterialTheme.typography.labelLarge.copy(textDirection = TextDirection.Content)
+    val measurer = rememberTextMeasurer()
+    BoxWithConstraints(modifier) {
+        val width = constraints.maxWidth
+        val density = LocalDensity.current
+        val (size, naturalWidth) = remember(amount, style, width, measurer, density) {
+            (14 downTo 12).asSequence().map { sp ->
+                val result = measurer.measure(amount, style.copy(fontSize = sp.sp), softWrap = false)
+                sp to result.size.width
+            }.first { (sp, px) -> px <= width || sp == 12 }
+        }
+        val scrolls = naturalWidth > width
+        // For a standalone LTR money token always start on the most significant digits.
+        // Keep the surrounding language for estimates and pending-price messages.
+        val direction = if (scrolls && amount.startsWith('\u2066')) LayoutDirection.Ltr else LocalLayoutDirection.current
+        CompositionLocalProvider(LocalLayoutDirection provides direction) {
+            key(amount) {
+                val overflow = if (scrolls) {
+                    val scroll = rememberScrollState()
+                    Modifier.filterScrollHints(scroll, tint = color, gutter = 14.dp).horizontalScroll(scroll)
+                } else Modifier
+                Box(Modifier.fillMaxWidth().then(overflow)) {
+                    // Bound the paragraph even inside the scroller so RTL text has a real start edge.
+                    val line = if (scrolls) Modifier.width(with(density) { naturalWidth.toDp() }) else Modifier.fillMaxWidth()
+                    Text(
+                        amount, line.testTag("basket_subtotal_text"),
+                        color = color, style = style.copy(fontSize = size.sp), maxLines = 1
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** One-row checkout for keyboard-constrained views. Tapping the amount toggles the item list. */
+@Composable
+private fun CompactBasketBar(
+    state: TraderUiState,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    onReview: () -> Unit,
+    onOptions: () -> Unit
+) {
+    val lang = state.language
+    val palette = TraderTheme.palette
+    val amount = state.basketPreview(state.basketNetTotalExact, state.basket.pendingAmount())
+    val largeType = LocalDensity.current.fontScale > 1.5f
+    val toggle = if (expanded) lang.tr("إخفاء السلة", "Hide basket") else lang.tr("عرض السلة", "Show basket")
+    Row(Modifier.fillMaxWidth().background(palette.nav), verticalAlignment = Alignment.CenterVertically) {
+        Box(
+            Modifier.weight(1f).heightIn(min = 48.dp).clickable(role = Role.Button, onClickLabel = toggle, onClick = onToggle)
+                .testTag("toggle_basket_drawer_button").padding(horizontal = 3.dp)
+        ) {
+            // At large text the disclosure moves above the amount, leaving its full width for money.
+            Icon(
+                if (expanded) Icons.Default.KeyboardArrowDown else Icons.Default.KeyboardArrowUp,
+                null,
+                if (largeType) Modifier.size(16.dp).align(Alignment.TopCenter).offset(y = (-4).dp)
+                else Modifier.size(20.dp).align(Alignment.CenterStart),
+                tint = palette.navText
+            )
+            CompactBasketAmount(
+                amount, palette.navText,
+                Modifier.fillMaxWidth().align(Alignment.Center).padding(start = if (largeType) 0.dp else 20.dp)
+            )
+        }
+        Button(
+            onClick = onReview,
+            modifier = Modifier.heightIn(min = 48.dp).testTag("review_invoice_button"),
+            colors = ButtonDefaults.buttonColors(containerColor = palette.phoneAction, contentColor = palette.onPhoneAction),
+            contentPadding = PaddingValues(horizontal = 3.dp, vertical = 4.dp), shape = RoundedCornerShape(10.dp)
+        ) {
+            Text(
+                lang.tr("مراجعة", "Review"),
+                Modifier.semantics { contentDescription = lang.tr("مراجعة السلة", "Review Basket") },
+                style = if (largeType) MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp)
+                    else MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold
+            )
+        }
+        IconButton(onClick = onOptions, modifier = Modifier.size(48.dp).testTag("open_sale_options_button")) {
+            Icon(Icons.AutoMirrored.Filled.ReceiptLong, lang.tr("خيارات", "Options"), tint = palette.navText)
+        }
+    }
+}
+
 /**
  * Sticky Bottom Basket Dock & Bounded Expandable Drawer (ST-07):
  * - Quiet 48dp bar when empty with draft access.
  * - Elevated floating dock when active with item count and subtotal.
- * - The enclosing drawer owns vertical scrolling for all lines and checkout actions.
+ * - The lines scroll independently of the persistent checkout controls.
  * - Primary button 'مراجعة السلة' invokes onProceedToPayment (navigates to Invoice Review).
  */
 @Composable
@@ -1261,6 +1337,7 @@ private fun TraderUiState.linePreview(item: BasketItem, unitSuffix: String): Str
 private fun BasketStickyBottomSheet(
     state: TraderUiState,
     isExpanded: Boolean,
+    compactDock: Boolean,
     onToggleExpand: () -> Unit,
     onIncrement: (Product) -> Unit,
     onDecrement: (String) -> Unit,
@@ -1396,17 +1473,19 @@ private fun BasketStickyBottomSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 6.dp),
+                .then(if (compactDock) Modifier else Modifier.padding(horizontal = 16.dp, vertical = 6.dp)),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            // Expandable Basket Item Drawer (Bounded to 240dp max)
+            // Only the item list scrolls. Review, total and Collapse stay in the viewport.
             AnimatedVisibility(
+                modifier = if (isExpanded) Modifier.weight(1f) else Modifier,
                 visible = isExpanded,
                 enter = fadeIn() + expandVertically(),
                 exit = fadeOut() + shrinkVertically()
             ) {
                 Column(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
+                        .padding(horizontal = if (compactDock) 16.dp else 0.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Row(
@@ -1415,11 +1494,11 @@ private fun BasketStickyBottomSheet(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = lang.tr(
+                            text = if (compactDock) summary else lang.tr(
                                 "محتويات السلة ($summary)",
                                 "Basket Items ($summary)"
                             ),
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier.weight(1f).testTag("basket_drawer_summary"),
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onSurface
@@ -1456,7 +1535,6 @@ private fun BasketStickyBottomSheet(
                     val baseDemandByProduct = state.basketBaseDemandByProduct
                     val insufficientIds = state.insufficientStockProductIds
 
-                    // One scroll owner keeps the line controls and Review reachable together.
                     state.basket.forEach { item ->
                         key(item.lineId) {
                             val itemConv = item.product.conversionToBaseExact.takeIf { it > BigDecimal.ZERO } ?: BigDecimal.ONE
@@ -1602,15 +1680,16 @@ private fun BasketStickyBottomSheet(
                 }
             }
 
-            // Primary Checkout Dock Container (ST-07)
-            BoxWithConstraints(modifier = Modifier.fillMaxWidth()
+            if (compactDock) {
+                CompactBasketBar(state, isExpanded, onToggleExpand, onProceedToPayment, onOpenSaleOptions)
+            } else BoxWithConstraints(modifier = Modifier.fillMaxWidth()
                 .background(TraderTheme.palette.nav, RoundedCornerShape(16.dp))
                 .padding(horizontal = 12.dp, vertical = if (LocalConfiguration.current.screenHeightDp < 600) 6.dp else 12.dp)) {
                 val fontScale = LocalDensity.current.fontScale
                 val isCompactOrLargeFont = maxWidth < 380.dp || fontScale > 1.15f || maxHeight < 160.dp
                 val bounded = constraints.hasBoundedHeight
                 val largeType = fontScale > 1.5f
-                val amountOnly = bounded && maxHeight < 140.dp
+                val amountOnly = bounded && maxHeight < (if (largeType) 180.dp else 140.dp)
 
                 if (isCompactOrLargeFont) {
                     // Stacked 2-tier layout: Summary + Quiet Options on top, Full-width Review below
@@ -1634,6 +1713,8 @@ private fun BasketStickyBottomSheet(
                                     .clip(RoundedCornerShape(10.dp))
                                     .clickable(
                                         role = Role.Button,
+                                        onClickLabel = if (isExpanded) lang.tr("إخفاء السلة", "Hide basket")
+                                            else lang.tr("عرض السلة", "Show basket"),
                                         onClick = onToggleExpand
                                     )
                                     .padding(end = 4.dp)
@@ -1661,8 +1742,8 @@ private fun BasketStickyBottomSheet(
 
                                 if (!largeType && !amountOnly) Spacer(modifier = Modifier.width(8.dp))
                                 if (amountOnly) Icon(
-                                    Icons.Default.KeyboardArrowUp, lang.tr("عرض السلة", "Show basket"),
-                                    tint = TraderTheme.palette.totalCaption
+                                    if (isExpanded) Icons.Default.KeyboardArrowDown else Icons.Default.KeyboardArrowUp,
+                                    null, modifier = Modifier.size(16.dp), tint = TraderTheme.palette.totalCaption
                                 )
 
                                 Column(
@@ -1689,11 +1770,14 @@ private fun BasketStickyBottomSheet(
                                         )
                                     }
 
-                                    Text(
-                                        text = state.basketPreview(state.basketNetTotalExact, pending),
+                                    val total = state.basketPreview(state.basketNetTotalExact, pending)
+                                    if (amountOnly) {
+                                        CompactBasketAmount(total, TraderTheme.palette.onTotal)
+                                    } else Text(
+                                        text = total,
                                         style = MaterialTheme.typography.titleMedium.copy(
                                             fontWeight = FontWeight.Bold,
-                                            textDirection = TextDirection.Ltr
+                                            textDirection = TextDirection.Content
                                         ),
                                         color = TraderTheme.palette.onTotal,
                                         modifier = Modifier
@@ -1831,7 +1915,7 @@ private fun BasketStickyBottomSheet(
                                     text = state.basketPreview(state.basketNetTotalExact, pending),
                                     style = MaterialTheme.typography.titleLarge.copy(
                                         fontWeight = FontWeight.Bold,
-                                        textDirection = TextDirection.Ltr
+                                        textDirection = TextDirection.Content
                                     ),
                                     color = TraderTheme.palette.onTotal,
                                     modifier = Modifier.testTag("basket_subtotal_text")
