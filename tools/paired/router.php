@@ -24,7 +24,11 @@ $economic = [...$financial, 'stock_movements', 'inventory_balances', 'inventory_
 $fingerprint = static function (array $tables): string {
     $rows = [];
     foreach ($tables as $table) {
-        $primary = $table === 'assistant_operations' ? 'operation_ref' : 'id';
+        $primary = match ($table) {
+            'assistant_operations' => 'operation_ref',
+            'assistant_customer_aliases' => 'revision',
+            default => 'id',
+        };
         $rows[$table] = Illuminate\Support\Facades\DB::table($table)->orderBy($primary)->get()->all();
     }
     return hash('sha256', serialize($rows));
