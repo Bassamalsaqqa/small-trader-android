@@ -69,6 +69,9 @@ To test the optional profile path instead of the plain-text entry, also set
 `PAIRED_ASSISTANT_PROFILES=9c8ec2712748f4ad8c53d2cc4622fa32fca835b8d9c4c7cc170f0d2ee6920b0f`.
 This requires identical Account profile files, its testing-only `pairedAudio` helper and a local
 FFmpeg with AAC encoding. The fixture creates a short synthetic tone in the private run directory.
+Before audio review, the Android test checks that legacy discovery omits the catalogue price.
+The opted-in reader then requests ST-301 and verifies the product, default sale unit and 25.00 ILS
+price. The test router compares protected rows before and after this read.
 The Android test explicitly enables memory and audio, rejects an unchanged uncertain transcript,
 corrects it to the fixture’s Arabic sale, revises the price, resumes through a one-use native ticket
 and confirms only the replacement review. After losing the reply it withdraws audio permission
@@ -126,3 +129,14 @@ The final verifier checks the original document identities, quantities, five jou
 debits and credits, and the two opening items. It compares the complete sets of new movement,
 inventory operation, opening item, journal and journal line IDs across the isolated database
 and checks that pre-existing rows in those tables stayed unchanged. Keep the raw checkpoints private.
+
+### Optional staff and statement checkpoint
+
+After the 40-approval checkpoint, set all five manifest hashes together using the same naming
+rule for `staff`, `payroll`, `payroll_reversals`, `statements` and `staff_reports`. The verifier
+requires 48 approvals in total. It checks two staff changes, three payroll documents, their
+three reversing entries, three staff report pages and two trade statement pages. Returns
+and opening stock are outside this scenario.
+
+Require the final success line after teardown and a zero process exit. Keep the pinned evidence
+from any failed cleanup separate from a successful rerun.

@@ -17,6 +17,13 @@ python3 -OB tools/validate-assistant-openings.py
 python3 -OB tools/validate-assistant-posting.py
 python3 -OB tools/validate-assistant-receiving.py
 python3 -OB tools/validate-assistant-amendments.py
+python3 -OB tools/validate-assistant-payroll-reversals.py
+python3 -OB tools/validate-assistant-payroll.py
+python3 -OB tools/validate-assistant-returns.py
+python3 -OB tools/validate-assistant-staff-reports.py
+python3 -OB tools/validate-assistant-staff.py
+python3 -OB tools/validate-assistant-statements.py
+python3 -OB tools/validate-assistant-stock-openings.py
 python3 -B tools/assistant-schema.py --check
 python3 tools/validate-mobile-contract.py
 python3 -O tools/validate-mobile-contract.py
