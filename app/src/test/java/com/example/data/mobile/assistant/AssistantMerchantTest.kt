@@ -40,9 +40,10 @@ class AssistantMerchantTest {
                 path == "capabilities" -> enabled
                 else -> responses.removeFirst()
             }
+            val start = if (request.path.endsWith("/records/revise")) "08:02:01" else "08:02:00"
             return TransportResponse(200, mapOf("Content-Type" to "application/json", "Cache-Control" to "no-store",
                 "X-Assistant-Balance-Choices" to "1", "X-Assistant-Sale-Handoff" to "1",
-                "X-Assistant-Shop-Date" to "2026-12-29", "X-Assistant-Started-At" to "2026-12-29T08:02:00Z", "X-Assistant-Time" to "2026-12-29T08:02:01Z"),
+                "X-Assistant-Shop-Date" to "2026-12-29", "X-Assistant-Started-At" to "2026-12-29T${start}Z", "X-Assistant-Time" to "2026-12-29T08:02:01Z"),
                 Canonical.serialize(response))
         }
     }
