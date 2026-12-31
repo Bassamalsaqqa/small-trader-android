@@ -2,6 +2,7 @@ package com.example.data.mobile.assistant
 
 import com.example.data.mobile.contract.CanonicalJsonSerializer as Canonical
 import com.example.data.mobile.contract.StrictJsonString
+import com.example.data.mobile.contract.StrictJsonNumber
 import com.example.data.mobile.contract.StrictJsonNull
 
 internal data class RecordState(
@@ -386,7 +387,7 @@ internal class RecordSession(
         val reply = api.record(Record.Cancel, review.parent() + ("request_key" to uuid()), action.profile)
         val result = reply.card
         require(review.parent() == result.parent())
-        require(reply.started >= (proof?.require("dispatched")?.asLong() ?: anchor))
+        require(reply.started >= (proof?.latestObservation() ?: anchor))
         if (result.str("state") == "saved") {
             if (proof != null) return resolve(reply, proof)
             val expected = recordCommand(review, result.str("request_key"), result.str("client_event_id"))
@@ -446,7 +447,7 @@ internal class RecordSession(
     private fun resolve(reply: Reply, proof: Json, lookup: String? = null, initialConfirmation: Boolean = false) {
         val card = reply.card
         val sent = proof.require("dispatched").asLong()
-        require(sent <= reply.started && proof.event() == card.event() && proof["company_id"] == card["company_id"])
+        require(proof.latestObservation() <= reply.started && proof.event() == card.event() && proof["company_id"] == card["company_id"])
         check(store.read() == proof)
         val outcome = card.str("state")
         if (outcome == "saved") {
@@ -469,14 +470,20 @@ internal class RecordSession(
             return resumeDraft(proof)
         }
         val terminal = proof.optional("terminal")
+        val fields = proof.properties.toMutableMap()
         if (terminal != null) {
             require(terminal == outcome)
             if (terminal == "saved") require(proof.str("result_digest") == Canonical.computeDigest(card).value)
         } else if (outcome == "saved" || outcome == "cancelled" ||
             (outcome == "rejected" && state.action == RecordAction.OpeningStock)) {
-            val fields = proof.properties.toMutableMap()
             fields["terminal"] = StrictJsonString(outcome)
             if (outcome == "saved") fields["result_digest"] = StrictJsonString(Canonical.computeDigest(card).value)
+        }
+        // Receipt time still uses dispatch. Only a fresh observation may change recovery state.
+        if (state.action?.payroll == true || state.action?.employee == true) {
+            fields["observed_at"] = StrictJsonNumber(reply.observed.toString(), true)
+        }
+        if (fields != proof.properties) {
             val updated = Json(fields)
             store.replace(proof, updated)
             pending = updated
@@ -523,4 +530,10 @@ internal class RecordSession(
         pending?.let { store.replace(it, null) }
         clear()
     }
+}
+
+
+private fun Json.latestObservation(): Long {
+    val sent = require("dispatched").asLong()
+    return this["observed_at"]?.asLong()?.also { require(it >= sent) } ?: sent
 }

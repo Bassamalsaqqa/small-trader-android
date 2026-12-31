@@ -150,6 +150,10 @@ class AssistantUpdatesTest {
     @Test fun payrollApprovalsBindSourcesAndRecoverOriginalReceipts() =
         verifyRecovery(StrictJsonParser.parseObject(contractFile("payroll/v1/examples.json")), RecordProfile.Payroll, "payroll")
 
+    @Test fun staleCancellationCannotDisplaceNewerPayrollEvidence() =
+        verifyRecovery(StrictJsonParser.parseObject(contractFile("payroll_reversals/v1/examples.json")),
+            RecordProfile.PayrollReversal, "payroll_reversals", reject = true)
+
     @Test fun payrollRejectionStillRequiresLookup() =
         verifyRecovery(StrictJsonParser.parseObject(contractFile("payroll/v1/examples.json")), RecordProfile.Payroll, "payroll", reject = true)
 
@@ -246,8 +250,10 @@ class AssistantUpdatesTest {
                             val result = example("confirm", i)
                             if (reject) {
                                 val rejected = examples.rows("status").first { it.obj("response").str("state") == "rejected" }.obj("response")
-                                val bound = Json(rejected.properties + input.properties.filterKeys { it in rejected.properties })
-                                val now = rejected.str("checked_at")
+                                val stale = action.payroll && calls.count { it == "status" } > 1
+                                val now = if (stale) example("confirm", i).str("saved_at") else rejected.str("checked_at")
+                                val bound = Json(rejected.properties + input.properties.filterKeys { it in rejected.properties } +
+                                    mapOf("checked_at" to StrictJsonString(now), "state" to StrictJsonString(if (stale) "cancelled" else "rejected")))
                                 return TransportResponse(200, mapOf("Content-Type" to "application/json", "Cache-Control" to "no-store",
                                     "X-Assistant-Started-At" to now, "X-Assistant-Time" to now), CanonicalJsonSerializer.serialize(bound))
                             }
@@ -351,6 +357,15 @@ class AssistantUpdatesTest {
             if (reject) {
                 restored.lookup()
                 assertEquals("rejected", restored.state.card!!.str("state"))
+                if (action.payroll) {
+                    val latest = checkNotNull(evidence)
+                    assertTrue(latest.require("observed_at").asLong() > instant(example("confirm", i).str("saved_at")))
+                    val restarted = RecordSession(api, store, recordPermissions = recoveryGrants) { 0L }
+                    assertTrue(restarted.restore())
+                    assertThrows(IllegalArgumentException::class.java) { restarted.lookup() }
+                    assertEquals(latest, evidence)
+                    assertFalse(restarted.state.canFinish)
+                }
                 if (action == RecordAction.OpeningStock) {
                     assertEquals("rejected", checkNotNull(evidence).str("terminal"))
                     assertTrue(restored.state.canFinish)
