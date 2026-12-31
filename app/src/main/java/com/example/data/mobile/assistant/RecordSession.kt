@@ -150,7 +150,7 @@ internal class RecordSession(
         reply.card.verifyHandoff(source)
         val invoice = reply.card.obj("terms")
         checkNotNull(postingScope).verify(invoice, false)
-        accept(reply, RecordAction.Sale, invoice.obj("form"), null)
+        accept(reply, RecordAction.Sale, invoice.obj("form"), null, verifiedHandoff = true)
     }
 
     fun checkPosting(card: Json) {
@@ -301,12 +301,12 @@ internal class RecordSession(
         attempt = null
     }
 
-    private fun accept(reply: Reply, action: RecordAction, form: Json, parent: Json?) {
+    private fun accept(reply: Reply, action: RecordAction, form: Json, parent: Json?, verifiedHandoff: Boolean = false) {
         val card = reply.card
         if (action.editingDraft) checkNotNull(state.origin).verifyReview(card, form, parent)
         else {
             card.verifyRecord(action, form)
-            card.verifyRecordIdentities(parent, action)
+            card.verifyRecordIdentities(parent, action, verifiedHandoff)
         }
         var expired = instant(card.str("expires_at")) <= reply.observed
         if (action.posting || action.draft || action.quoteStatus || action.excludesEntities) {

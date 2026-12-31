@@ -91,6 +91,27 @@ class AssistantSessionTest {
         assertThrows(IllegalStateException::class.java) { machine.confirm(prior) }
         assertEquals(listOf("capabilities", "turn", "capabilities", "revise"), calls)
         assertNull(saved)
+
+        val renewed = checkNotNull(machine.card)
+        assertNotEquals(prior.parent(), renewed.parent())
+        reply = { path, command ->
+            assertEquals("confirm", path)
+            assertEquals(renewed.parent(), command.parent())
+            assertEquals(renewed["action_ref"], command["action_ref"])
+            assertEquals(renewed["review_digest"], command["review_digest"])
+            Json(sale.obj("receipt").properties + command.properties.filterKeys {
+                it in setOf("request_key", "client_event_id", "payload_digest", "review_digest")
+            } + renewed.obj("terms").properties.filterKeys {
+                it in setOf("total", "cash_received", "due")
+            } + ("posted_at" to StrictJsonString("2026-12-29T08:05:00Z")))
+        }
+        machine.confirm(renewed)
+        val receipt = checkNotNull(machine.card)
+        assertEquals("committed", receipt.str("state"))
+        assertEquals(renewed.obj("terms").amounts(), receipt.amounts())
+        assertEquals("committed", checkNotNull(saved).str("terminal"))
+        assertThrows(IllegalStateException::class.java) { machine.confirm(renewed) }
+        assertEquals(1, calls.count { it == "confirm" })
     }
 
     @Test fun ordinarySearchIsIndependentOfAssistantState() {

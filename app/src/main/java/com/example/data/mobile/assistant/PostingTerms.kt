@@ -25,7 +25,7 @@ internal fun Json.verifyPosting(action: RecordAction, input: Json) {
     require(invoice.rows("lines").none { it.obj("product").str("id") == id || it.obj("unit").str("id") == id })
     val type = if (receiving) RecordAction.PurchaseDraft else RecordAction.Sale
     invoice.verifyDraftValues(type, invoice.obj("form"))
-    verifyDraftBindings(listOf(invoice), type)
+    verifyDraftBindings(listOf(invoice), type, pinnedSale = true)
     require(str("paid") == "0.00" && str("amount_due") == invoice.str("total"))
     if (receiving) {
         require(str("settlement") == "unpaid" && input.require("received_in_full").asBoolean() &&

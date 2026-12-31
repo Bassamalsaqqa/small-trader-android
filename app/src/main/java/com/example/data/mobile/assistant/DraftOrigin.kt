@@ -37,7 +37,7 @@ internal class DraftOrigin private constructor(
             return DraftOrigin(action, source, before, manualPrice).also {
                 it.checkForm(before.obj("form"))
                 before.verifyDraftValues(it.type, before.obj("form"))
-                verifyDraftBindings(listOf(before), it.type)
+                verifyDraftBindings(listOf(before), it.type, pinnedSale = true)
             }
         }
     }
@@ -73,7 +73,7 @@ internal class DraftOrigin private constructor(
         }
         after.verifyDraftValues(type, proposed)
         val snapshots = listOfNotNull(before, prior, after)
-        verifyDraftBindings(snapshots, type)
+        verifyDraftBindings(snapshots, type, pinnedSale = true)
         val taxes = mutableMapOf<String, Json>()
         for (document in snapshots) for (line in document.rows("lines")) {
             val tax = line["tax"] as? Json ?: continue

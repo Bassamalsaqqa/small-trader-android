@@ -228,12 +228,12 @@ class AssistantClarificationTest {
         }
     }
 
-    private fun partial(echo: String = "1"): AssistantSession {
+    private fun partial(echo: String = "1", review: Json = sale.obj("revised")): AssistantSession {
         server.enqueue(response(enabled).setHeader("X-Assistant-Sale-Handoff", echo))
         server.enqueue(response(StrictJsonParser.parseObject(contractFile("workflows/v1/examples.json"))
             .rows("capabilities").first().obj("response")))
         server.enqueue(response(recordExamples().rows("capabilities").first().obj("response")))
-        server.enqueue(response(sale.obj("revised")))
+        server.enqueue(response(review))
         val machine = AssistantSession(api, cash, "ILS", true, workflowsEnabled = true, recordsEnabled = true,
             draftsEnabled = true, recordStore = records, draftStore = draft, postingEnabled = true,
             postingScope = PostingScope("walk-in", "warehouse", "MAIN"), recordPermissions = grants,
@@ -303,5 +303,92 @@ class AssistantClarificationTest {
                 recordJson(review.properties + ("terms" to changed)).verifyHandoff(source)
             }
         }
+    }
+
+    @Test fun sameNameProductsStayInTheirOwnPositionsThroughHandoffEditAndPosting() {
+        fun sameNames(card: Json): Json {
+            val terms = card.obj("terms")
+            val lines = terms.rows("lines")
+            return StrictJsonParser.parseObject(Canonical.serialize(terms)
+                .replace(lines.last().obj("product").str("label"), lines.first().obj("product").str("label")))
+        }
+        fun sealed(card: Json, terms: Json): Json {
+            val digest = Canonical.computeDigest(mapOf("action" to card.require("action"), "terms" to terms))
+            return recordJson(card.properties + mapOf("terms" to terms, "review_digest" to digest.value))
+        }
+        val source = sale.obj("revised")
+        val cashTerms = sameNames(source)
+        val cashReview = recordJson(source.properties + mapOf("terms" to cashTerms,
+            "review_digest" to Canonical.computeDigest(cashTerms).value))
+        val machine = partial(review = cashReview)
+        val before = sameNames(examples.obj("draft"))
+        val draftReview = sealed(examples.obj("draft"), before)
+        server.enqueue(response(draftReview).setHeader("X-Assistant-Shop-Date", "2026-12-29"))
+        val old = checkNotNull(machine.card)
+        machine.switchToCredit(old)
+        assertEquals(draftReview, machine.recordState.card)
+        assertThrows(IllegalStateException::class.java) { machine.confirm(old) }
+        assertThrows(IllegalArgumentException::class.java) { draftReview.verifyRecordIdentities(null, RecordAction.Sale) }
+        assertThrows(IllegalArgumentException::class.java) { verifyDraftBindings(listOf(before), RecordAction.Quote) }
+
+        val lines = before.rows("lines")
+        val form = before.obj("form")
+        val inputs = form.rows("lines")
+        fun revised(items: List<Json>, selectors: List<Json> = inputs) = recordJson(before.properties + mapOf(
+            "lines" to items, "form" to recordJson(form.properties + ("lines" to selectors))))
+        val purchase = recordJson(before.properties + mapOf("vendor" to before.obj("customer"),
+            "form" to recordJson(form.properties + ("vendor" to form.str("customer")))))
+        assertThrows(IllegalArgumentException::class.java) {
+            verifyDraftBindings(listOf(purchase), RecordAction.PurchaseDraft, pinnedSale = true)
+        }
+        val increased = recordJson(lines.first().properties + mapOf("quantity" to "5", "total" to "120.00"))
+        val changes = listOf(recordJson(inputs.first().properties + ("quantity" to "5"))) + inputs.drop(1)
+        val quantity = recordJson(revised(listOf(increased) + lines.drop(1), changes).properties +
+            mapOf("subtotal" to "192.00", "total" to "192.00"))
+        val next = recordExamples().rows("revise").first { it.obj("response").str("action") == "sale.draft" }.obj("response")
+        val quantityReview = sealed(recordJson(draftReview.properties +
+            next.pick("action_ref", "review_ref", "revision")), quantity)
+        val firstReview = checkNotNull(machine.recordState.card)
+        server.enqueue(response(quantityReview).setHeader("X-Assistant-Shop-Date", "2026-12-29"))
+        machine.records.prepare(RecordAction.Sale, quantity.obj("form"), firstReview)
+        assertEquals(quantityReview, machine.recordState.card)
+        assertThrows(IllegalStateException::class.java) { machine.records.save(firstReview) }
+        val bySku = inputs.dropLast(1) + recordJson(inputs.last().properties + ("product" to "ST-302"))
+        val after = revised(lines, bySku)
+        val revisedReview = sealed(draftReview, after)
+        revisedReview.verifyRecordIdentities(draftReview, RecordAction.Sale)
+        fun reject(changed: Json) {
+            assertThrows(IllegalArgumentException::class.java) {
+                sealed(draftReview, changed).verifyRecordIdentities(draftReview, RecordAction.Sale)
+            }
+        }
+        reject(revised(lines.reversed()))
+        reject(revised(lines.dropLast(1), inputs.dropLast(1)))
+        reject(revised(lines.dropLast(1) + lines.first(), bySku))
+        reject(revised(lines.dropLast(1) + recordJson(lines.last().properties + ("unit" to lines.first().obj("unit")))))
+        val alternate = recordJson(lines.last().properties + ("unit" to lines.first().obj("unit")))
+        val alternateInput = recordJson(inputs.last().properties + ("unit_code" to inputs.first().str("unit_code")))
+        val changedUnit = revised(lines.dropLast(1) + alternate, inputs.dropLast(1) + alternateInput)
+        sealed(draftReview, changedUnit).verifyRecordIdentities(draftReview, RecordAction.Sale)
+        val drafts = StrictJsonParser.parseObject(contractFile("drafts/v1/examples.json"))
+        val opened = recordJson(drafts.rows("open").first().obj("response").properties + ("terms" to before))
+        val ref = opened.obj("source")
+        val receipt = recordJson(mapOf("state" to "saved", "action" to "sale.draft",
+            "company_id" to opened.str("company_id"), "operation_ref" to ref.str("operation_ref"),
+            "record" to Json(ref.properties - "operation_ref")))
+        val at = instant("2026-12-29T08:02:00Z")
+        val origin = DraftOrigin.verified(receipt, "draft", Reply(opened, at, at, shopDate = "2026-12-29"), true)
+        val edited = sealed(drafts.rows("prepare").first().obj("response"),
+            recordJson(mapOf("source" to ref, "before" to before, "after" to after)))
+        origin.verifyReview(edited, after.obj("form"), null)
+        val posting = StrictJsonParser.parseObject(contractFile("posting/v1/examples.json")).rows("prepare").first()
+        val terms = recordJson(posting.obj("response").obj("terms").properties + mapOf(
+            "invoice" to after, "amount_due" to after.str("total"), "warnings" to listOf("no_due_date")))
+        val postingForm = posting.obj("request").obj("form")
+        recordJson(terms.properties + ("invoice" to before)).verifyPosting(RecordAction.CreditSale, postingForm)
+        terms.verifyPosting(RecordAction.CreditSale, postingForm)
+        assertEquals(edited.draftFingerprint(RecordAction.EditSale)["invoice_digest"], Canonical.computeDigest(terms.obj("invoice")).value)
+        assertNull(records.saved)
+        assertEquals(6, server.requestCount)
     }
 }

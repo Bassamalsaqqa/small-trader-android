@@ -167,7 +167,7 @@ private fun Json.verifyTotals(requested: List<Json>? = null, purchase: Boolean =
 }
 
 /** Bind exact selectors across revisions, including moved and repeated lines. */
-internal fun Json.verifyRecordIdentities(previous: Json?, action: RecordAction) {
+internal fun Json.verifyRecordIdentities(previous: Json?, action: RecordAction, verifiedHandoff: Boolean = false) {
     if (action.posting) {
         require(previous == null)
         return
@@ -231,10 +231,38 @@ internal fun Json.verifyRecordIdentities(previous: Json?, action: RecordAction) 
         if (action == RecordAction.Convert && old["form"] == next["form"]) require(old["warehouse"] == next["warehouse"])
         return
     }
-    verifyDraftBindings(listOfNotNull(previous, this).map { it.obj("terms") }, action)
+    verifyDraftBindings(listOfNotNull(previous, this).map { it.obj("terms") }, action,
+        pinnedSale = verifiedHandoff || previous != null)
 }
 
-internal fun verifyDraftBindings(snapshots: List<Json>, action: RecordAction) {
+// A verified handoff or saved invoice can resolve one display name to several products.
+// Bind every such position, even if one selector is later replaced by an explicit SKU.
+private fun pinnedSaleProducts(snapshots: List<Json>): Map<Int, String> {
+    val original = snapshots.first().rows("lines")
+    val inputs = snapshots.first().obj("form").rows("lines")
+    val groups = inputs.indices.groupBy { inputs[it].str("product") }
+    val pins = mutableMapOf<Int, String>()
+    for ((name, indices) in groups) {
+        if (indices.map { original[it].obj("product").str("id") }.distinct().size < 2) continue
+        for (i in indices) {
+            require(original[i].obj("product").str("label") == name)
+            pins[i] = name
+        }
+    }
+    if (pins.isEmpty()) return pins
+    for (snapshot in snapshots.drop(1)) {
+        val lines = snapshot.rows("lines")
+        for (i in pins.keys) {
+            val line = requireNotNull(lines.getOrNull(i))
+            // Unit selection is independent. The bindings below validate unchanged codes and defaults.
+            require(line["product"] == original[i]["product"])
+        }
+    }
+    return pins
+}
+
+internal fun verifyDraftBindings(snapshots: List<Json>, action: RecordAction, pinnedSale: Boolean = false) {
+    val pins = if (action == RecordAction.Sale && pinnedSale) pinnedSaleProducts(snapshots) else emptyMap()
     val bindings = mutableMapOf<Pair<String, String?>, String>()
     fun bind(kind: String, query: String?, resolved: Json) {
         val id = resolved.str("id")
@@ -247,8 +275,12 @@ internal fun verifyDraftBindings(snapshots: List<Json>, action: RecordAction) {
         val party = if (action.purchase) "vendor" else "customer"
         bind(party, form.str(party), terms.obj(party))
         if (action == RecordAction.Sale || action.purchase) bind("warehouse", form.optional("warehouse"), terms.obj("warehouse"))
-        for ((source, line) in form.rows("lines").zip(terms.rows("lines"))) {
-            bind("product", source.str("product"), line.obj("product"))
+        val lines = terms.rows("lines")
+        for ((i, source) in form.rows("lines").withIndex()) {
+            val line = lines[i]
+            val selector = source.str("product")
+            if (selector in pins.values) require(pins[i] == selector)
+            else bind("product", selector, line.obj("product"))
             val code = source.optional("unit_code")
             if (code == null) bind("default_unit", line.obj("product").str("id"), line.obj("unit"))
             else bind("unit", code, line.obj("unit"))
