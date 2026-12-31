@@ -140,7 +140,7 @@ foreach ([
     'staff_report' => ['capabilities 200', 'search 200', 'read 200', 'read 200', 'read 200'],
     'statement' => ['capabilities 200', 'read 200', 'read 200', ...($sharing ? ['read 200', 'read 200'] : []),
         ...($aliases ? ['capabilities 200', 'read 200', 'read 200'] : [])],
-    ...($aliases ? ['alias' => ['remember 200', 'lookup 200', 'lookup 200', 'lookup 200', 'forget 200', 'lookup 200']] : []),
+    ...($aliases ? ['alias' => ['remember 409', 'remember 200', 'lookup 200', 'lookup 200', 'lookup 200', 'forget 200', 'lookup 200']] : []),
     ...($sharing ? ['sharing' => ['capabilities 200', 'review 200', 'status 200', 'approve 200',
         'capabilities 200', 'review 200', 'approve 200', 'status 200']] : []),
 ] as $profile => $expected) {

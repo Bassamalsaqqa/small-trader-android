@@ -178,5 +178,5 @@ follow-up checkpoint. The synthetic user grants memory access and saves a shortc
 for a customer shown on a statement. The first lookup must leave the customer
 unselected. A second lookup must resolve to the same customer before the statement
 can open. The test confirms deletion for the displayed revision and checks absence
-through a new lookup and a database count. The verifier checks all six shortcut
-requests and the three additional statement requests against protected records.
+through a new lookup and a database count. The verifier checks all seven shortcut
+requests, including rejection of a nickname that identifies another customer, and the three additional statement requests against protected records.
