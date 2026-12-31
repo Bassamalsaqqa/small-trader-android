@@ -246,8 +246,12 @@ fun NewSaleScreen(
             }
         }
 
-        // Leave space for the editor and one product row above the two-row summary.
-        val compactDock = state.basket.isNotEmpty() && maxHeight < 360.dp
+        // A split cart shares no vertical space with search. Only reserve the sheet padding
+        // and, when expanded, one complete item action plus the gap above checkout.
+        val insets = (6.dp + checkoutPadding()) * 2
+        val itemSpace = if (isBasketExpanded) 48.dp + 6.dp else 0.dp
+        val splitMinimum = insets + itemSpace + summaryHeight(LocalDensity.current.fontScale)
+        val compactDock = state.basket.isNotEmpty() && maxHeight < (if (isWidePos) splitMinimum else 360.dp)
         val showBasketHeader = maxHeight >= 160.dp
         val dock: @Composable () -> Unit = {
             val emptyScroll = rememberScrollState()
@@ -1236,6 +1240,11 @@ private fun TraderUiState.linePreview(item: BasketItem, unitSuffix: String): Str
     return StitchBidiUtils.displayTokens("${saleMoney(item.unitPriceExact)} × $quantity $operator ${saleMoney(item.lineTotalExact)}")
 }
 
+@Composable
+private fun checkoutPadding() = if (LocalConfiguration.current.screenHeightDp < 600) 6.dp else 12.dp
+
+private fun summaryHeight(fontScale: Float) = if (fontScale > 1.5f) 180.dp else 140.dp
+
 /** Preserve the localized prefix and the isolated amount. Unusually long values can scroll at 12sp. */
 @Composable
 private fun CompactBasketAmount(amount: String, color: Color, modifier: Modifier = Modifier) {
@@ -1684,12 +1693,12 @@ private fun BasketStickyBottomSheet(
                 CompactBasketBar(state, isExpanded, onToggleExpand, onProceedToPayment, onOpenSaleOptions)
             } else BoxWithConstraints(modifier = Modifier.fillMaxWidth()
                 .background(TraderTheme.palette.nav, RoundedCornerShape(16.dp))
-                .padding(horizontal = 12.dp, vertical = if (LocalConfiguration.current.screenHeightDp < 600) 6.dp else 12.dp)) {
+                .padding(horizontal = 12.dp, vertical = checkoutPadding())) {
                 val fontScale = LocalDensity.current.fontScale
                 val isCompactOrLargeFont = maxWidth < 380.dp || fontScale > 1.15f || maxHeight < 160.dp
                 val bounded = constraints.hasBoundedHeight
                 val largeType = fontScale > 1.5f
-                val amountOnly = bounded && maxHeight < (if (largeType) 180.dp else 140.dp)
+                val amountOnly = bounded && maxHeight < summaryHeight(fontScale)
 
                 if (isCompactOrLargeFont) {
                     // Stacked 2-tier layout: Summary + Quiet Options on top, Full-width Review below

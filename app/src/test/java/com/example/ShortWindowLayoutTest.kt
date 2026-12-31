@@ -33,6 +33,7 @@ import com.example.data.OfflineDemoTraderRepository
 import com.example.data.SampleCatalog
 import com.example.model.AppLanguage
 import com.example.model.BasketItem
+import com.example.model.Product
 import com.example.model.TraderScreen
 import com.example.ui.components.StitchPrimaryButton
 import com.example.ui.components.TraderDialog
@@ -86,12 +87,12 @@ class ShortWindowLayoutTest {
         return whole(tag)
     }
 
-    private fun SemanticsNodeInteraction.readable(): TextLayoutResult {
+    private fun SemanticsNodeInteraction.readable(scale: Float = 2f): TextLayoutResult {
         val layouts = mutableListOf<TextLayoutResult>()
         performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
         val text = layouts.single()
         assertTrue("Minimum readable size", text.layoutInput.style.fontSize >= 12.sp)
-        assertEquals(2f, text.layoutInput.density.fontScale, 0f)
+        assertEquals(scale, text.layoutInput.density.fontScale, 0f)
         assertFalse("Overflow at " + text.layoutInput.style.fontSize + " / " + text.size +
             " (" + text.multiParagraph.width + " x " + text.multiParagraph.height + "): " + text.layoutInput.text.text,
             text.hasVisualOverflow)
@@ -125,18 +126,20 @@ class ShortWindowLayoutTest {
         action("review_invoice_button").assertIsFocused().performKeyInput { keyDown(Key.Enter); keyUp(Key.Enter) }
     }
 
+    private fun longBasket(oil: Product) = List(12) { index ->
+        val price = when (index) {
+            0 -> "1234.56"
+            1 -> "1010.11"
+            else -> "1010.10"
+        }
+        val barcode = if (index == 0) oil.barcode else "demo-$index"
+        BasketItem(oil.copy(id = "oil$index", priceExact = BigDecimal(price), barcode = barcode), 1)
+    }
+
     @Test fun focusedCatalogAndExpandedBasketKeepExactTotalAndReviewAtDoubleText() {
         val initial = TraderViewModel(OfflineDemoTraderRepository()).uiState.value
         val oil = initial.products.first { it.id == "p_olive_oil" }
-        val lines = List(12) { index ->
-            val price = when (index) {
-                0 -> "1234.56"
-                1 -> "1010.11"
-                else -> "1010.10"
-            }
-            val barcode = if (index == 0) oil.barcode else "demo-$index"
-            BasketItem(oil.copy(id = "oil$index", priceExact = BigDecimal(price), barcode = barcode), 1)
-        }
+        val lines = longBasket(oil)
         var state by mutableStateOf(initial.copy(products = lines.map { it.product }, basket = lines,
             searchQuery = oil.barcode, businessInfo = initial.businessInfo.copy(defaultCurrency = "USD")))
         assertEquals("oil0", state.filteredProducts.single().id)
@@ -237,6 +240,92 @@ class ShortWindowLayoutTest {
         }
         assertEquals(30, reviews)
     }
+
+    @Test
+    @Config(qualifiers = "w960dp-h720dp-land-mdpi")
+    fun independentCartUsesItsOwnHeightAndKeepsFocusedSearchAcrossResizes() {
+        val base = TraderViewModel(OfflineDemoTraderRepository()).uiState.value
+        val oil = base.products.first { it.id == "p_olive_oil" }
+        val lines = longBasket(oil)
+        var state by mutableStateOf(base.copy(products = lines.map { it.product }, basket = lines,
+            businessInfo = base.businessInfo.copy(defaultCurrency = "USD")))
+        var width by mutableStateOf(839.dp)
+        var height by mutableStateOf(540.dp)
+        var scale by mutableStateOf(1f)
+        var reviews = 0
+        var lastEdit = ""
+        rule.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(1f, scale)) {
+                SmallTraderTheme(isRtl = state.language.isRtl) {
+                    Box(Modifier.width(width).height(height)) {
+                        NewSaleScreen(state, { state = state.copy(searchQuery = it) }, {}, {}, {}, {}, {}, {}, {},
+                            { reviews++ }, onIncrementLine = { lastEdit = it })
+                    }
+                }
+            }
+        }
+        val search = rule.onNodeWithTag("product_search_input")
+        for (lang in AppLanguage.entries) for (factor in listOf(1f, 2f)) for (dp in listOf(839, 840, 960)) {
+            rule.runOnIdle {
+                width = dp.dp
+                height = 540.dp
+                scale = factor
+                state = state.copy(language = lang, searchQuery = "")
+            }
+            search.performClick().performTextReplacement(oil.barcode)
+            fun focused() = search.assertIsDisplayed().assertIsFocused().assertTextContains(oil.barcode)
+            fun dock(full: Boolean) {
+                action("toggle_basket_drawer_button")
+                action("open_sale_options_button")
+                val title = if (full) lang.tr("مراجعة السلة", "Review Basket") else lang.tr("مراجعة", "Review")
+                action("review_invoice_button")
+                rule.onNodeWithTag("review_invoice_button").assertTextContains(title)
+                whole("basket_subtotal_text").assertTextEquals("\u206612,345.67 USD\u2069").readable(scale)
+                val summary = rule.onNode(hasText(lang.tr("في السلة", "in basket"), substring = true) and
+                    hasAnyAncestor(hasTestTag("toggle_basket_drawer_button")), useUnmergedTree = true)
+                if (full) {
+                    summary.assertIsDisplayed().assertTextContains("12", substring = true)
+                    assertEquals(summary.getUnclippedBoundsInRoot(), summary.getBoundsInRoot())
+                } else summary.assertDoesNotExist()
+            }
+            focused()
+            // The full-height split view swaps its cart while the catalog stays mounted.
+            if (dp >= 840) {
+                rule.runOnIdle { state = state.copy(basket = emptyList()) }
+                focused()
+                rule.runOnIdle { state = state.copy(basket = lines) }
+                focused()
+            }
+            val frame = "split-" + dp + "-" + (scale * 100).toInt() + "-"
+            for ((step, remaining) in listOf(312, 137, 312).withIndex()) {
+                rule.runOnIdle { height = remaining.dp }
+                focused()
+                dock(dp >= 840 && remaining == 312)
+                if (step < 2) capture(frame + remaining + "-" + lang.code)
+            }
+            if (dp < 840) continue
+            action("toggle_basket_drawer_button").performTouchInput { click() }
+            for (remaining in listOf(312, 137)) {
+                rule.runOnIdle { height = remaining.dp }
+                focused()
+                dock(remaining == 312)
+                reveal("basket_inc_oil11")
+                action("basket_inc_oil11").performTouchInput { click() }
+                rule.runOnIdle {
+                    assertEquals(lines.last().lineId, lastEdit)
+                    lastEdit = ""
+                }
+                dock(remaining == 312)
+                capture(frame + "last-" + remaining + "-" + lang.code)
+                action("review_invoice_button").performTouchInput { click() }
+            }
+            action("toggle_basket_drawer_button").performTouchInput { click() }
+            rule.runOnIdle { height = 540.dp }
+            focused()
+        }
+        assertEquals(16, reviews)
+    }
+
 
     // Intersect actual character bounds with the visible scrolled viewport.
     private fun visibleAmountGlyphs(node: SemanticsNodeInteraction, layout: TextLayoutResult): Set<Int> {
