@@ -31,6 +31,7 @@ import com.example.model.*
 import com.example.viewmodel.PaymentFormError
 import com.example.viewmodel.paymentProblem
 import com.example.ui.components.SelectAllNumericField
+import com.example.ui.components.DocumentPreviewText
 import com.example.ui.components.StitchBidiUtils
 import java.math.BigDecimal
 import java.util.UUID
@@ -192,7 +193,7 @@ private fun PaymentDialog(
                                     collecting -> lang.tr("عليه الآن ${money(balance)}", "They owe ${money(balance)}")
                                     else -> lang.tr("علينا الآن ${money(balance)}", "We owe ${money(balance)}")
                                 }
-                                Text(due, style = MaterialTheme.typography.bodyMedium)
+                                DocumentPreviewText(due, MaterialTheme.typography.bodyMedium)
                             }
                         }
                         when {
@@ -232,10 +233,10 @@ private fun PaymentDialog(
                                     collecting -> lang.tr("يبقى عليه بالحساب $value", "They’ll still owe $value")
                                     else -> lang.tr("يبقى علينا بالحساب $value", "We’ll still owe $value")
                                 }
-                                Text(summary, Modifier.fillMaxWidth().background(TraderTheme.palette.balance, MaterialTheme.shapes.small)
+                                DocumentPreviewText(summary, MaterialTheme.typography.bodyMedium.copy(color = TraderTheme.palette.onBalance),
+                                    Modifier.fillMaxWidth().background(TraderTheme.palette.balance, MaterialTheme.shapes.small)
                                     .padding(horizontal = 12.dp, vertical = 6.dp).testTag(if (collecting) "payment_projected_balance_banner" else "supplier_payment_projected_balance_banner"),
-                                    color = TraderTheme.palette.onBalance,
-                                    style = MaterialTheme.typography.bodyMedium)
+                                )
                             }
                             if (entry.links.isEmpty()) {
                                 Text(
@@ -272,7 +273,7 @@ private fun PaymentDialog(
                                 for (line in review.requested) {
                                     val key = "${line.targetType}:${line.targetId}"
                                     val number = byId[key]?.targetNumber ?: line.targetId
-                                    Text("#$number · ${money(line.amountExact)}", style = MaterialTheme.typography.bodySmall)
+                                    DocumentPreviewText("#$number · ${money(line.amountExact)}", MaterialTheme.typography.bodySmall)
                                 }
                             }
                             TraderField(
@@ -311,16 +312,17 @@ private fun PaymentActions(
         }
         StitchPrimaryButton(onClick = submit, enabled = valid,
             modifier = Modifier.heightIn(min = 48.dp).testTag("confirm_${tag}_payment_button")) {
-            Text(label)
+            DocumentPreviewText(label, LocalTextStyle.current)
         }
     }
 }
 
 @Composable
 private fun PaymentNotice(text: String, tag: String, error: Boolean = false) {
-    Text(
-        text, style = MaterialTheme.typography.bodyMedium,
-        color = if (error) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+    DocumentPreviewText(
+        text, style = MaterialTheme.typography.bodyMedium.copy(
+            color = if (error) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
+        ),
         modifier = Modifier.fillMaxWidth().testTag(tag).semantics { liveRegion = LiveRegionMode.Polite }
     )
 }
@@ -369,7 +371,7 @@ private fun PaymentPresets(
     if (full == null && balance != null && balance > BigDecimal.ZERO) {
         val due = StitchBidiUtils.formatHumanMoney2dp(balance, currency, lang)
         TextButton(enabled = false, onClick = {}, modifier = Modifier.testTag("${shortcut}_preset_full")) {
-            Text(lang.tr("كامل الرصيد $due", "Full balance $due"))
+            DocumentPreviewText(lang.tr("كامل الرصيد $due", "Full balance $due"), LocalTextStyle.current)
         }
         Text(lang.tr("أدخل مبلغًا دون تقريب رصيد الحساب.", "Enter a payment without rounding the account balance."),
             Modifier.testTag("${tag}_full_debt_unrepresentable_note"), style = MaterialTheme.typography.bodySmall)
@@ -479,7 +481,7 @@ private fun SettlementBills(
                     else -> null
                 }
                 PaymentField(
-                    text, lang.tr("المخصص $unit", "Alloc $unit"), "target_allocation_input_$suffix",
+                    text, lang.tr("المبلغ المخصّص\u00A0$unit", "Amount to apply\u00A0$unit"), "target_allocation_input_$suffix",
                     editable, correction, if (precisionHint) "target_2dp_hint_$suffix" else "target_error_$suffix"
                 ) { next ->
                     val links = entry.links + (link to next)

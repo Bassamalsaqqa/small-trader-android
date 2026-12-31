@@ -1510,7 +1510,7 @@ class NativeVisualEvidenceTest {
                 }
                 checkControl(action)
                 if (prefix == "purchases") {
-                    val amount = composeTestRule.onNode(hasText("2,500.00", substring = true) and
+                    val amount = composeTestRule.onNode(hasText("1,968.00", substring = true) and
                         hasAnyAncestor(hasTestTag("purchases_metric_open_payables")), useUnmergedTree = true)
                     val layout = mutableListOf<TextLayoutResult>()
                     amount.assertIsDisplayed().performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layout) }

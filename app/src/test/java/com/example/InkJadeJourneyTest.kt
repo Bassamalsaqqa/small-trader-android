@@ -12,6 +12,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -24,6 +26,10 @@ import com.example.data.mobile.contract.StrictJsonBoolean
 import com.example.data.mobile.contract.StrictJsonNumber
 import com.example.data.mobile.contract.StrictJsonObject
 import com.example.data.mobile.contract.StrictJsonString
+import com.example.data.mobile.merchantread.CustomerStatementAging
+import com.example.data.mobile.merchantread.CustomerStatementCurrencySummary
+import com.example.data.mobile.merchantread.CustomerStatementEntry
+import com.example.data.mobile.merchantread.LiveCustomerStatement
 import com.example.data.mobile.merchantread.LiveShiftSummary
 import com.example.model.*
 import com.example.ui.components.TraderDialog
@@ -61,6 +67,18 @@ class InkJadeJourneyTest {
         assertEquals(getUnclippedBoundsInRoot(), getBoundsInRoot())
     }
     private fun SemanticsNodeInteraction.tap() = whole().performTouchInput { click() }
+
+    // Scroll the ledger vertically. Bound the steps to avoid repeated edge alignment in RTL.
+    private fun SemanticsNodeInteraction.revealBelow(matcher: SemanticsMatcher) {
+        val step = fetchSemanticsNode().boundsInRoot.height / 4
+        repeat(8) {
+            val target = rule.onAllNodes(matcher).fetchSemanticsNodes().singleOrNull()
+            if (target != null && target.boundsInRoot.height >= target.size.height && target.size.height > 0) return
+            performSemanticsAction(SemanticsActions.ScrollBy) { it(0f, step) }
+        }
+        rule.onNode(matcher).whole()
+    }
+
     private fun capture(name: String, lang: AppLanguage, dialog: Boolean = false) {
         rule.mainClock.advanceTimeBy(400)
         val output = System.getenv("TRADER_VISUAL_OUTPUT_DIR") ?: return
@@ -224,6 +242,62 @@ class InkJadeJourneyTest {
     @Test fun peopleAndCatalogEnglish() = directories(AppLanguage.EN)
     @Test fun peopleAndCatalogArabic() = directories(AppLanguage.AR)
 
+    @Test @Config(fontScale = 2f)
+    fun paymentPortionKeepsDocumentCurrencyAndValueAtDoubleText() {
+        val due = BigDecimal("80.00")
+        val cases = mapOf("invoice" to "USD", "purchase" to "EUR", "opening_trade_item" to "ILS")
+        var type by mutableStateOf("invoice")
+        var lang by mutableStateOf(AppLanguage.EN)
+        rule.setContent {
+            SmallTraderTheme(isRtl = lang.isRtl) {
+                key(type) {
+                    val currency = cases.getValue(type)
+                    val bill = SettlementTarget(type, "b", "01", "2026-01-02", currency = currency,
+                        originalAmountExact = due, allocatedAmountExact = BigDecimal.ZERO, remainingAmountExact = due)
+                    if (type == "purchase") {
+                        PaySupplierDialog(Supplier("s", "مورد", "Supplier", balanceOwedExact = due), lang, {},
+                            onPaySupplier = { _, _, _ -> error("Unexpected payment") },
+                            onPaySupplierExactWithResult = { _, _, _, _, _, _ -> error("Unexpected payment") },
+                            settlementTargets = listOf(bill), currency = currency)
+                    } else {
+                        CustomerPaymentCollectionDialog(Customer("a", "علي", "Ali", balanceExact = due), lang, {},
+                            onConfirmPaymentExact = { _, _, _, _, _ -> error("Unexpected receipt") },
+                            settlementTargets = listOf(bill), currency = currency)
+                    }
+                }
+            }
+        }
+        for ((kind, currency) in cases) {
+            rule.runOnIdle { type = kind; lang = AppLanguage.EN }
+            val suffix = "${kind}_b"
+            field("target_checkbox_$suffix").performScrollTo().tap()
+            val editor = field("target_allocation_input_$suffix")
+            editor.performScrollTo().performTextReplacement("25.25")
+            val unit = if (currency == "ILS") "₪" else currency
+            for (language in AppLanguage.entries) {
+                rule.runOnIdle { lang = language }
+                editor.performScrollTo().whole().assertIsEnabled().assertTextContains("25.25")
+                val caption = language.tr("المبلغ المخصّص", "Amount to apply") + "\u00A0$unit"
+                val layout = rule.onNodeWithText(caption, useUnmergedTree = true).readable()
+                assertEquals(2f, layout.layoutInput.density.fontScale, 0f)
+                assertEquals(layout.getLineForOffset(caption.lastIndexOf(' ') + 1), layout.getLineForOffset(caption.lastIndex))
+                if (unit.length > 1) {
+                    assertTrue(layout.getBoundingBox(caption.indexOf(unit)).left < layout.getBoundingBox(caption.lastIndex).left)
+                }
+                field("target_remainder_$suffix").performScrollTo()
+                    .assertTextContains("54.75\u00A0$unit", substring = true).readable().ordered("54.75", unit)
+                editor.whole()
+                rule.onNodeWithText(caption, useUnmergedTree = true).whole()
+                capture("apply-$kind-200", language, dialog = true)
+                val party = if (kind == "purchase") "supplier" else "customer"
+                val summary = field("${party}_allocation_summary_card").performScrollTo().readable()
+                summary.ordered("25.25", unit)
+                summary.ordered("0.00", unit)
+                capture("applied-$kind-200", language, dialog = true)
+            }
+        }
+    }
+
     @Test fun missingServerUsesDeviceLocaleAndThemedLayoutWithoutAWorkspace() {
         var requestedLocale by mutableStateOf(Locale.ENGLISH)
         rule.setContent {
@@ -311,6 +385,73 @@ class InkJadeJourneyTest {
             capture("tablet-mixed-prices", lang)
             control("basket_remove_${current.lineId}").tap()
             checkLines(2)
+        }
+    }
+
+    @Test fun emptyBasketShowsTheUnitPriceAndStockUsedByTapAndScan() {
+        val bottle = SampleCatalog.initialProducts.single { it.id == "p_olive_oil" }.copy(
+            productUnitId = "bottle", conversionToBaseExact = BigDecimal.ONE,
+            priceExact = BigDecimal("40.00"), isStockTracked = true, stockCountExact = BigDecimal.ONE
+        )
+        val carton = bottle.copy(
+            productUnitId = "carton", unitEn = "Carton", unitAr = "كرتونة",
+            conversionToBaseExact = BigDecimal("12"), priceExact = BigDecimal("45.00"),
+            stockCountExact = BigDecimal.ZERO
+        )
+        val models = AppLanguage.entries.associateWith { TraderViewModel(OfflineDemoTraderRepository(listOf(bottle)), it) }
+        var model by mutableStateOf(models.values.first())
+        val id = bottle.id
+        rule.setContent {
+            val state by model.uiState.collectAsState()
+            val search = state.copy(searchQuery = bottle.barcode, productSearchQuery = bottle.barcode,
+                productSearchResults = listOf(carton))
+            SmallTraderTheme(isRtl = state.language.isRtl) {
+                NewSaleScreen(search, {}, {}, {
+                    assertEquals(bottle, it)
+                    model.addProductToBasket(it)
+                }, model::decrementProductInBasket, {}, {}, {}, {}, {})
+            }
+        }
+        fun checkBottle() {
+            val line = rule.runOnIdle { model.uiState.value.basket.single() }
+            assertEquals(bottle.productUnitId, line.product.productUnitId)
+            assertEquals(bottle.conversionToBaseExact, line.product.conversionToBaseExact)
+            assertEquals(BigDecimal.ONE, line.quantity)
+            assertEquals(BigDecimal("40.00"), line.unitPriceExact)
+            assertEquals(BigDecimal.ONE, line.product.stockCountExact)
+            field("inc_product_$id").whole().assertIsNotEnabled()
+        }
+        for (lang in AppLanguage.entries) {
+            rule.runOnIdle { model = models.getValue(lang) }
+            assertTrue(model.uiState.value.basket.isEmpty())
+            rule.onNodeWithText(lang.tr("صنف واحد", "1 item"), useUnmergedTree = true).readable()
+            val editor = field("product_search_input")
+            val bounds = editor.fetchSemanticsNode().boundsInRoot
+            val clear = field("clear_search_button").whole().fetchSemanticsNode().boundsInRoot
+            val room = if (lang.isRtl) bounds.right - clear.right else clear.left - bounds.left
+            val results = mutableListOf<TextLayoutResult>()
+            editor.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(results) }
+            val digits = results.single()
+            assertEquals(bottle.barcode, digits.layoutInput.text.text)
+            assertEquals(13, digits.getLineEnd(0))
+            digits.ordered("625", "014")
+            assertTrue(digits.getCursorRect(13).right - digits.getBoundingBox(0).left <= room - 16f)
+            rule.onNodeWithTag("catalog_price_$id", useUnmergedTree = true)
+                .assertTextEquals("\u206640.00 ₪\u2069").readable().ordered("40.00", "₪")
+            textIn("product_card_$id", bottle.unit(lang)).readable()
+            textIn("product_card_$id", lang.tr("متبقي 1", "Only 1 left")).readable()
+            val add = field("add_product_$id").assertIsEnabled().assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp)
+            capture("first-bottle", lang)
+            add.tap()
+            checkBottle()
+            capture("last-bottle", lang)
+            field("dec_product_$id").tap()
+            rule.runOnIdle {
+                assertTrue(model.uiState.value.basket.isEmpty())
+                model.simulateBarcodeScan(carton)
+                assertFalse(model.uiState.value.isBannerError)
+            }
+            checkBottle()
         }
     }
 
@@ -675,6 +816,277 @@ class InkJadeJourneyTest {
         }
     }
 
+    // Keep lazy prefetch on Robolectric's frame clock when scrolling a long ledger.
+    @Test @Config(fontScale = 2f, instrumentedPackages = ["androidx.compose.foundation.lazy.layout"])
+    fun purchaseSearchAndSupplierIdentityWrapAtDoubleText() {
+        val initial = TraderViewModel(OfflineDemoTraderRepository()).uiState.value
+        val unpaid = initial.purchaseBills.single { it.id == "pb_03" }
+        val vendor = initial.suppliers.single { it.id == unpaid.supplierId }
+        val posted = initial.purchaseBills.single { it.id == "pb_01" }
+        val payee = initial.suppliers.single { it.id == posted.supplierId }
+        var lang by mutableStateOf(AppLanguage.EN)
+        var detail by mutableStateOf(false)
+        rule.setContent {
+            SmallTraderTheme(isRtl = lang.isRtl) {
+                if (detail) {
+                    SupplierDetailScreen(initial.copy(language = lang, selectedSupplierForDetail = payee),
+                        onBack = null, onOpenReceivePurchaseDialog = {})
+                } else {
+                    PurchasesScreen(initial.copy(language = lang), {}, {})
+                }
+            }
+        }
+        for (language in AppLanguage.entries) {
+            rule.runOnIdle { lang = language; detail = false }
+            field("purchases_search_input").performScrollTo().whole()
+            val hint = lang.tr("رقم الفاتورة أو المورد أو الصنف", "Bill number, supplier or item")
+            val layout = rule.onNodeWithText(hint, useUnmergedTree = true).readable()
+            assertEquals(2f, layout.layoutInput.density.fontScale, 0f)
+            capture("purchase-search-200", lang)
+            val list = field("purchases_screen")
+            for ((query, bill) in listOf("303" to unpaid, "Olive Oil" to posted, "أرز" to unpaid, "rice" to unpaid)) {
+                list.performScrollToIndex(0)
+                field("purchases_search_input").performScrollTo().performTextReplacement(query)
+                list.performScrollToKey(bill.id)
+                field("purchase_bill_${bill.id}").assertIsDisplayed()
+                field("purchase_bill_${if (bill == posted) unpaid.id else posted.id}").assertDoesNotExist()
+            }
+            val card = "purchase_bill_${unpaid.id}"
+            textIn(card, vendor.name(lang)).performScrollTo().readable()
+            textIn(card, vendor.company(lang)).performScrollTo().readable()
+            capture("purchase-identity-200", lang)
+            textIn(card, unpaid.itemsSummary).performScrollTo().readable()
+
+            rule.runOnIdle { detail = true }
+            textIn("supplier_ledger", payee.name(lang)).readable()
+            textIn("supplier_ledger", payee.company(lang)).readable()
+            field("party_phone").assertTextEquals(requireNotNull(payee.phone)).readable().ordered("0599", "445566")
+            capture("supplier-identity-200", lang)
+            field("supplier_ledger").performScrollToKey(posted.id)
+            field("supplier_ledger").revealBelow(hasTestTag("open_bill_${posted.id}"))
+            val row = "purchase_bill_${posted.billNumber}"
+            textIn(row, "\u206620\u2069").readable()
+            for (amount in listOf("87.50", "1,750.00", "550.00", "1,200.00")) {
+                textIn(row, amount).readable().ordered(amount, "₪")
+            }
+            field("party_reference").assertTextEquals("\u2066#sup_01\u2069").readable()
+            field("party_phone").readable().ordered("0599", "445566")
+            capture("supplier-amounts-200", lang)
+            field("open_bill_${posted.id}").whole().assertHeightIsAtLeast(48.dp)
+        }
+    }
+
+    @Test @Config(fontScale = 2f, instrumentedPackages = ["androidx.compose.foundation.lazy.layout"])
+    fun accountActionsKeepWholeWordsAndTouchTargetsAtDoubleText() {
+        val initial = TraderViewModel(OfflineDemoTraderRepository()).uiState.value
+        val customer = initial.customers.single { it.id == "cust_01" }
+        val supplier = initial.suppliers.single { it.id == "sup_01" }
+        var lang by mutableStateOf(AppLanguage.EN)
+        var selling by mutableStateOf(true)
+        rule.setContent {
+            SmallTraderTheme(isRtl = lang.isRtl) {
+                if (selling) {
+                    CustomerDetailScreen(initial.copy(language = lang, selectedCustomerForDetail = customer), null,
+                        {}, {}, onUpdateCustomer = { _, _, _, _, _ -> error("Unexpected customer edit") })
+                } else {
+                    SupplierDetailScreen(initial.copy(language = lang, selectedSupplierForDetail = supplier), null,
+                        onOpenReceivePurchaseDialog = {}, onSaveSupplier = { _, _, _, _ -> error("Unexpected supplier edit") })
+                }
+            }
+        }
+        for (language in AppLanguage.entries) for (isCustomer in listOf(true, false)) {
+            rule.runOnIdle { lang = language; selling = isCustomer }
+            val party = if (isCustomer) "customer" else "supplier"
+            val ledger = field("${party}_ledger")
+            if (isCustomer) {
+                textIn("customer_ledger", customer.name(lang)).readable()
+                textIn("customer_ledger", customer.address(lang)).readable()
+                field("party_phone").assertTextEquals(requireNotNull(customer.phone)).readable().ordered("0599", "123456")
+                capture("customer-identity-200", lang)
+            }
+            val actions = if (isCustomer) listOf(
+                "collect_payment_button" to lang.tr("قبض دفعة", "Collect Payment"),
+                "customer_new_sale_button" to lang.tr("بيع آجل جديد", "New Credit Sale"),
+                "edit_customer_button" to lang.tr("تعديل البيانات والسقف", "Edit Info & Limit"),
+                "share_customer_statement_button" to lang.tr("معاينة الكشف", "Preview statement")
+            ) else listOf(
+                "open_pay_supplier_dialog_button" to lang.tr("دفع للمورّد", "Pay supplier"),
+                "supplier_new_bill_button" to lang.tr("فاتورة شراء جديدة", "New Bill"),
+                "edit_supplier_button" to lang.tr("تعديل بيانات المورد", "Edit Info"),
+                "open_purchase_return_preview_button" to lang.tr("معاينة إرجاع بضاعة", "Return Preview")
+            )
+            for ((tag, label) in actions) {
+                ledger.revealBelow(hasTestTag(tag))
+                field(tag).whole().assertHeightIsAtLeast(48.dp).assertWidthIsAtLeast(48.dp)
+                val text = textIn(tag, label).readable()
+                assertEquals(2f, text.layoutInput.density.fontScale, 0f)
+                for (word in Regex("\\S+").findAll(text.layoutInput.text.text)) {
+                    assertEquals(word.value, text.getLineForOffset(word.range.first), text.getLineForOffset(word.range.last))
+                }
+            }
+            val reference = if (isCustomer) "#cust_01" else "#sup_01"
+            if (isCustomer) {
+                val count = lang.tr("حركتان", "2 entries")
+                ledger.revealBelow(hasText(count))
+                assertEquals(1, rule.onNodeWithText(count, useUnmergedTree = true).readable().lineCount)
+                textIn("customer_ledger", "1,315.00").readable().ordered("1,315.00", "₪")
+            }
+            field("party_reference").assertTextEquals("\u2066$reference\u2069").readable()
+            field("party_phone").readable().ordered("0599", if (isCustomer) "123456" else "445566")
+            capture("$party-actions-200", lang)
+        }
+    }
+
+    @Test @Config(fontScale = 2f)
+    fun customerHistoryCountRequiresAConfirmedStatementAfterRetry() {
+        val customer = Customer(id = "customer", nameAr = "أمل", nameEn = "Amal", code = "C-123")
+        val amount = BigDecimal("12.75")
+        val zero = BigDecimal.ZERO
+        val line = CustomerStatementEntry("2026-12-29", "Invoice", "INV-45", null, "", amount, zero, amount)
+        val summary = CustomerStatementCurrencySummary("USD", zero, amount, amount, zero, listOf(line),
+            CustomerStatementAging(amount, zero, zero, zero, zero, amount))
+        val statement = LiveCustomerStatement(customer.id, customer.nameEn, null, null, mapOf("USD" to summary))
+        val ready = TraderUiState(
+            currentSession = SampleCatalog.demoStaff.first().copy(isDemoSession = false,
+                permissions = setOf("customers.view", "sales.statement.view")),
+            selectedCustomerForDetail = customer, selectedCustomerStatement = statement
+        )
+        var current by mutableStateOf(ready)
+        val retries = mutableListOf<String>()
+        rule.setContent {
+            SmallTraderTheme(isRtl = current.language.isRtl) {
+                CustomerDetailScreen(current, null, {}, {}, onRetryStatement = { id ->
+                    retries.add(id)
+                    current = current.copy(selectedCustomerStatement = null, isLoadingCustomerStatement = true,
+                        customerStatementError = null)
+                })
+            }
+        }
+        for (lang in AppLanguage.entries) {
+            val live = ready.copy(language = lang)
+            val empty = lang.tr("0 حركة", "0 entries")
+            val one = lang.tr("حركة واحدة", "1 entry")
+            val two = lang.tr("حركتان", "2 entries")
+            fun checkHeading(expected: String?) {
+                field("customer_ledger").performScrollToKey("transaction_history_heading")
+                rule.onNodeWithText(lang.tr("سجل الفواتير والحركات", "Transaction History")).readable()
+                for (label in listOf(empty, one, two)) {
+                    if (expected == label) {
+                        rule.onNodeWithText(label, useUnmergedTree = true).readable()
+                    } else {
+                        rule.onAllNodesWithText(label, substring = true, useUnmergedTree = true).assertCountEquals(0)
+                        rule.onAllNodesWithContentDescription(label, substring = true, useUnmergedTree = true).assertCountEquals(0)
+                    }
+                }
+            }
+            rule.runOnIdle { current = live.copy(isLoadingCustomerStatement = true) }
+            checkHeading(null)
+            capture("statement-loading-200", lang)
+            rule.runOnIdle { current = live.copy(customerStatementError = "offline") }
+            checkHeading(null)
+            rule.onNodeWithText(lang.tr("تعذر تحميل سجل الحركات من الخادم", "Could not load transaction history")).readable()
+            capture("statement-failed-200", lang)
+            val prior = retries.size
+            field("customer_statement_history_retry_button").assertHeightIsAtLeast(48.dp).tap()
+            rule.runOnIdle {
+                assertEquals(prior + 1, retries.size)
+                assertEquals(customer.id, retries.last())
+                assertTrue(current.isLoadingCustomerStatement)
+            }
+            checkHeading(null)
+            rule.runOnIdle { current = live }
+            field("customer_ledger").performScrollToIndex(0)
+            field("customer_detail_balance_value").assertTextEquals("\u206612.75 USD\u2069").readable().ordered("12.75", "D")
+            val currencyCard = "customer_currency_statement_USD"
+            textIn(currencyCard, lang.tr("إجمالي المدين:", "Total Debits:")).readable().ordered("12.75", "D")
+            textIn(currencyCard, lang.tr("إجمالي الدائن:", "Total Credits:")).readable().ordered("0.00", "D")
+            capture("statement-totals-200", lang)
+            checkHeading(one)
+            textIn("customer_ledger", line.number).readable()
+            textIn("customer_ledger", "+\u206612.75 USD\u2069").readable().ordered("+", "D")
+            capture("statement-recovered-200", lang)
+            val payment = line.copy(type = "Payment", number = "PAY-46", debit = zero, credit = amount, balance = zero)
+            val paid = CustomerStatementCurrencySummary("USD", zero, zero, amount, amount, listOf(line, payment),
+                CustomerStatementAging(zero, zero, zero, zero, zero, zero))
+            rule.runOnIdle { current = live.copy(selectedCustomerStatement = statement.copy(currencies = mapOf("USD" to paid))) }
+            checkHeading(two)
+            val credit = "-\u206612.75 USD\u2069"
+            field("customer_ledger").performScrollToNode(hasText(credit))
+            textIn("customer_ledger", credit).readable().ordered("-", "D")
+            rule.runOnIdle { current = live.copy(selectedCustomerStatement = statement.copy(currencies = emptyMap())) }
+            checkHeading(empty)
+            rule.onNodeWithText(line.number, substring = true).assertDoesNotExist()
+            capture("statement-empty-200", lang)
+        }
+    }
+
+    @Test @Config(fontScale = 2f)
+    fun supplierPaymentsShowOnlyWorkspaceConfirmationsWithBalanceAccess() {
+        val seed = TraderViewModel(OfflineDemoTraderRepository()).uiState.value
+        val supplier = seed.suppliers.single { it.id == "sup_01" }
+        val reader = seed.currentSession.copy(isDemoSession = false,
+            permissions = setOf("vendors.view", "purchasing.cost.view", "vendors.statement.view"))
+        val payment = SupplierPayment("PAY-55", supplier.id, "2026-12-30", BigDecimal("18.75"), note = "")
+        val initial = seed.copy(selectedSupplierForDetail = supplier, currentSession = reader,
+            purchaseBills = emptyList(), supplierPayments = emptyList())
+        var current by mutableStateOf(initial)
+        rule.setContent {
+            SmallTraderTheme(isRtl = current.language.isRtl) { SupplierDetailScreen(current, null, onOpenReceivePurchaseDialog = {}) }
+        }
+        val ledger = field("supplier_ledger")
+        val heading = "supplier_payment_heading"
+        val row = "supplier_payment_${payment.id}"
+        fun noHistory() {
+            // Uncomposed rows must also be absent from the lazy list.
+            val index = ledger.fetchSemanticsNode().config[SemanticsProperties.IndexForKey]
+            assertEquals(-1, index(heading))
+            assertEquals(-1, index(payment.id))
+            field("supplier_payment_scope").assertDoesNotExist()
+            field(row).assertDoesNotExist()
+        }
+        for (lang in AppLanguage.entries) {
+            val live = initial.copy(language = lang)
+            val populated = live.copy(supplierPayments = listOf(payment, payment.copy(id = "other", supplierId = "sup_02")))
+            for (withPayment in listOf(false, true)) {
+                rule.runOnIdle { current = if (withPayment) populated else live }
+                ledger.performScrollToIndex(0)
+                field("supplier_detail_balance_value").assertTextContains("1,200.00", substring = true)
+                ledger.performScrollToKey(heading)
+                rule.onNodeWithText(lang.tr("الدفعات المؤكّدة هنا", "Payments confirmed here")).readable()
+                val notice = if (withPayment) lang.tr(
+                    "تظهر فقط الدفعات المؤكّدة هنا منذ فتح مساحة العمل.",
+                    "Only payments confirmed here since this workspace opened are shown."
+                ) else lang.tr(
+                    "لم تُؤكّد أي دفعة هنا منذ فتح مساحة العمل.",
+                    "No payments confirmed here since this workspace opened."
+                )
+                field("supplier_payment_scope").assertTextEquals(notice).readable()
+                for (label in listOf("0 receipts", "1 receipt", "0 سند", "سند واحد")) {
+                    rule.onNodeWithText(label, useUnmergedTree = true).assertDoesNotExist()
+                    rule.onNodeWithContentDescription(label, useUnmergedTree = true).assertDoesNotExist()
+                }
+                field("supplier_payment_other").assertDoesNotExist()
+                if (withPayment) {
+                    textIn(row, payment.id).readable()
+                    textIn(row, payment.date).readable()
+                    textIn(row, "18.75").readable().ordered("18.75", "₪")
+                    capture("supplier-payment-confirmed-200", lang)
+                } else {
+                    field(row).assertDoesNotExist()
+                    capture("supplier-payment-none-200", lang)
+                }
+            }
+            rule.runOnIdle { current = populated.copy(currentSession = reader.copy(permissions = setOf("vendors.view"))) }
+            ledger.performScrollToIndex(0)
+            noHistory()
+            field("supplier_detail_balance_value").assertDoesNotExist()
+            rule.onNodeWithText(lang.tr("الدفعات المؤكّدة هنا", "Payments confirmed here")).assertDoesNotExist()
+            capture("supplier-restricted-200", lang)
+            rule.runOnIdle { current = populated.copy(isScopeInvalidated = true) }
+            noHistory()
+        }
+    }
+
     @Test fun openSupplierBillsUsePayableColorForBothMetricAndRow() {
         val initial = TraderViewModel(OfflineDemoTraderRepository()).uiState.value
         val bill = initial.purchaseBills.single { it.id == "pb_03" }
@@ -691,7 +1103,9 @@ class InkJadeJourneyTest {
             rule.runOnIdle { lang = language; night = dark }
             val list = field("purchases_screen")
             list.performScrollToIndex(0)
-            val metric = textIn("purchases_metric_open_payables", "850.00").performScrollTo().readable()
+            val hint = lang.tr("رقم الفاتورة أو المورد أو الصنف", "Bill number, supplier or item")
+            rule.onNodeWithText(hint, useUnmergedTree = true).performScrollTo().readable()
+            val metric = textIn("purchases_metric_open_payables", "318.00").performScrollTo().readable()
             assertNotEquals(colors.debit, colors.warning)
             assertEquals(colors.warning, metric.layoutInput.style.color)
             list.performScrollToKey(bill.id)

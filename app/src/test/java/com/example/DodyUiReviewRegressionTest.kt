@@ -447,28 +447,28 @@ class DodyUiReviewRegressionTest {
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("target_checkbox_invoice_inv_usd_1").performClick()
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText("Alloc USD").assertExists()
-        assertEquals(0, composeTestRule.onAllNodesWithText("Alloc JOD").fetchSemanticsNodes().size)
+        composeTestRule.onNodeWithText("Amount to apply\u00A0USD").assertExists()
+        assertEquals(0, composeTestRule.onAllNodesWithText("Amount to apply\u00A0JOD").fetchSemanticsNodes().size)
 
         // Customer AR
         dialogMode = "custAr"
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText("المخصص USD").assertExists()
-        assertEquals(0, composeTestRule.onAllNodesWithText("المخصص JOD").fetchSemanticsNodes().size)
+        composeTestRule.onNodeWithText("المبلغ المخصّص\u00A0USD").assertExists()
+        assertEquals(0, composeTestRule.onAllNodesWithText("المبلغ المخصّص\u00A0JOD").fetchSemanticsNodes().size)
 
         // Supplier EN
         dialogMode = "supEn"
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("target_checkbox_purchase_pur_eur_1").performClick()
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText("Alloc EUR").assertExists()
-        assertEquals(0, composeTestRule.onAllNodesWithText("Alloc JOD").fetchSemanticsNodes().size)
+        composeTestRule.onNodeWithText("Amount to apply\u00A0EUR").assertExists()
+        assertEquals(0, composeTestRule.onAllNodesWithText("Amount to apply\u00A0JOD").fetchSemanticsNodes().size)
 
         // Supplier AR
         dialogMode = "supAr"
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText("المخصص EUR").assertExists()
-        assertEquals(0, composeTestRule.onAllNodesWithText("المخصص JOD").fetchSemanticsNodes().size)
+        composeTestRule.onNodeWithText("المبلغ المخصّص\u00A0EUR").assertExists()
+        assertEquals(0, composeTestRule.onAllNodesWithText("المبلغ المخصّص\u00A0JOD").fetchSemanticsNodes().size)
     }
 
     @Test

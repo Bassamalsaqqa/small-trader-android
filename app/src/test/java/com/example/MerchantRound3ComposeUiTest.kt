@@ -8,6 +8,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performClick
@@ -153,6 +154,7 @@ class MerchantRound3ComposeUiTest {
             }
         }
         if (supplierRoute) {
+            composeTestRule.onNodeWithTag("supplier_ledger").performScrollToKey(bill.id)
             composeTestRule.onNodeWithTag("open_bill_${bill.id}").performScrollTo().performClick()
             composeTestRule.onNodeWithTag("receive_goods_button").performClick()
         } else {

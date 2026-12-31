@@ -406,17 +406,17 @@ private fun PosCatalogResultsBody(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = if (compact) 1.dp else 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            items(filteredProducts, key = { it.id }) { product ->
+            items(filteredProducts, key = { it.id }) { result ->
+                // Search can return a different selling unit for a product already in the catalog.
+                val product = if (state.productSearchResults == null) result else {
+                    remember(result, state.products, state.productSearchResults) { state.catalogProductForAddition(result) }
+                }
                 val selectedLines = basketByProduct[product.id].orEmpty()
-                val addition = if (selectedLines.isNotEmpty() && state.productSearchResults != null) {
-                    remember(product, state.products, state.productSearchResults) { state.catalogProductForAddition(product) }
-                } else product
                 val availability = state.scopedAvailabilityFor(product)
                 ProductSaleCatalogRow(
                     compact = compact,
                     besideCart = besideCart,
                     product = product,
-                    addition = addition,
                     isStockTracked = availability.isStockTracked,
                     availableStockExact = availability.availableQuantityExact,
                     lang = lang,
@@ -465,13 +465,14 @@ private fun PosSearchAndCategoryHeader(
     var pendingEnter by remember { mutableStateOf<Key?>(null) }
     fun submitSearch() {
         pendingEnter = null
-        state.filteredProducts.singleOrNull()?.let(onAddSingleFilteredProduct)
+        state.filteredProducts.singleOrNull()?.let { onAddSingleFilteredProduct(state.catalogProductForAddition(it)) }
         focusManager.clearFocus()
     }
 
     // Keep the first result and its 48dp stepper within reach while searching.
     val shortWindow = LocalConfiguration.current.screenHeightDp < 600
     val hasActiveQuery = state.searchQuery.isNotEmpty()
+    val numericQuery = hasActiveQuery && state.searchQuery.all { it.isDigit() }
     val visibleCategories = state.visibleProductCategories
     val effectiveSelectedCategory = state.effectiveSelectedCategory
 
@@ -539,6 +540,8 @@ private fun PosSearchAndCategoryHeader(
                         "عرض ${WesternFormatters.formatInt(filteredCount)} من أصل ${WesternFormatters.formatInt(categoryTotal)}",
                         "Showing ${WesternFormatters.formatInt(filteredCount)} of ${WesternFormatters.formatInt(categoryTotal)}"
                     )
+                } else if (filteredCount == 1) {
+                    lang.tr("صنف واحد", "1 item")
                 } else {
                     lang.tr(
                         "${WesternFormatters.formatInt(filteredCount)} صنفاً",
@@ -565,9 +568,9 @@ private fun PosSearchAndCategoryHeader(
                         style = MaterialTheme.typography.bodySmall, maxLines = 1)
                 },
                 textStyle = (if (shortWindow || compact) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyLarge)
-                    .copy(textDirection = if (hasActiveQuery && state.searchQuery.all { it.isDigit() }) TextDirection.Ltr else TextDirection.Content),
-                // A compact 13-digit barcode needs the leading gutter at double text size.
-                leadingIcon = if (compact && hasActiveQuery) null else ({
+                    .copy(textDirection = if (numericQuery) TextDirection.Ltr else TextDirection.Content),
+                // Leave room for the full barcode on narrow phones, including at standard text size.
+                leadingIcon = if (numericQuery || (compact && hasActiveQuery)) null else ({
                     Icon(Icons.Default.Search, null, Modifier.size(20.dp).testTag("sale_search_icon"))
                 }),
                 trailingIcon = {
@@ -884,7 +887,6 @@ private fun ProductSaleCatalogRow(
     compact: Boolean,
     besideCart: Boolean,
     product: Product,
-    addition: Product,
     isStockTracked: Boolean = product.isStockTracked,
     availableStockExact: BigDecimal = product.stockCountExact,
     lang: AppLanguage,
@@ -1210,11 +1212,11 @@ private fun ProductSaleCatalogRow(
                 )
             }
             // A catalog addition can have a different unit or price from the line already in the cart.
-            val catalogPrice = addition.priceExact
+            val catalogPrice = product.priceExact
             if (isSelected && canAddCatalogUnit && catalogPrice != null &&
                 (selectedLine == null || catalogPrice.compareTo(selectedLine.unitPriceExact) != 0)) {
                 val next = StitchBidiUtils.reviewMoney(catalogPrice, currencyCode, lang)
-                val unit = addition.unit(lang).trim().takeIf { it.isNotEmpty() }?.let { " · $it" }.orEmpty()
+                val unit = product.unit(lang).trim().takeIf { it.isNotEmpty() }?.let { " · $it" }.orEmpty()
                 Text(
                     text = StitchBidiUtils.displayTokens(lang.tr("سعر الإضافة $next", "Add at $next") + unit),
                     modifier = Modifier.testTag("catalog_add_price_${product.id}"),
