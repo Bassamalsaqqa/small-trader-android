@@ -33,6 +33,26 @@ internal object ReviewFixture {
         return CustomerStatementResponse(ServerUlid.parse(customer), name, from, to, mapOf(currency to ledger))
     }
 
+    fun jodState() = state.copy(currency = "JOD", query = query.copy(currency = "JOD"),
+        result = recordJson(page.properties + ("currency" to "JOD")))
+
+    fun jodWire(rows: List<CustomerStatementEntry> = jodEntries()): CustomerStatementResponse {
+        val totals = page.obj("summary")
+        fun amount(field: String) = totals.dec(field).setScale(3).toPlainString()
+        val amounts = listOf("current", "days_1_30", "days_31_60", "days_61_90", "days_90_plus", "total")
+        val ledger = mapOf("currency" to "JOD", "opening_balance" to amount("opening"), "closing_balance" to amount("closing"),
+            "total_debits" to amount("debits"), "total_credits" to amount("credits"), "aging" to amounts.associateWith { "0.000" },
+            "entries" to rows.map { row ->
+                mapOf("number" to row.number, "date" to row.date, "type" to row.type, "description" to row.description,
+                    "reference" to row.reference, "debit" to row.debit.toPlainString(), "credit" to row.credit.toPlainString(),
+                    "balance" to row.balance.toPlainString())
+            })
+        return CustomerStatementResponse.fromStrictJson(recordJson(mapOf("customer_id" to id, "customer_name" to page.obj("party").str("label"),
+            "from_date" to query.from, "to_date" to query.to, "currencies" to mapOf("JOD" to ledger))))
+    }
+
+    fun jodEntries() = entries.map { it.copy(debit = it.debit.setScale(3), credit = it.credit.setScale(3), balance = it.balance.setScale(3)) }
+
     fun multipleCurrencies(): CustomerStatementResponse {
         val ils = response()
         val usd = response(currency = "USD", rows = listOf(entries.first().copy(number = "USD-ONLY")))
@@ -41,6 +61,19 @@ internal object ReviewFixture {
 }
 
 class AssistantCustomerReviewTest {
+    @Test fun jodRequiresAnExactAmountEvenWhenLedgerBalances() {
+        val rows = ReviewFixture.jodEntries()
+        val state = ReviewFixture.jodState()
+        val value = runBlocking { state.readCustomerReview { _, _, _ -> Result.success(ReviewFixture.jodWire(rows)) } }
+        assertEquals(rows, value.ledger.entries)
+        val fraction = "0.001".toBigDecimal()
+        val bad = rows.dropLast(2) + rows[4].copy(credit = rows[4].credit - fraction, balance = rows[4].balance + fraction) +
+            rows.last().copy(credit = rows.last().credit + fraction)
+        assertThrows(ArithmeticException::class.java) {
+            runBlocking { state.readCustomerReview { _, _, _ -> Result.success(ReviewFixture.jodWire(bad)) } }
+        }
+    }
+
     @Test fun needsBothSetsOfGrantsAndAnActiveCustomerPage() {
         assertTrue(state.canReviewCustomer(grants))
         grants.forEach { assertFalse(state.canReviewCustomer(grants - it)) }

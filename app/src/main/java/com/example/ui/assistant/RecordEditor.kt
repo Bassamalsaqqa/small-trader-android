@@ -66,9 +66,16 @@ private class Entry(source: Json?) {
     fun value(key: String) = values[key]?.trim()?.ifEmpty { null }
     fun number(key: String) = value(key)?.let { normalizeAmount(it, false) ?: "" }
 
+    fun clearPrice() = values.remove("unit_price")?.isNotBlank() == true
+
     @Composable
-    fun field(key: String, title: String, enabled: Boolean, decimal: Boolean = false) {
-        TraderField(values[key].orEmpty(), { if (it.length <= 512) values[key] = it },
+    fun field(key: String, title: String, enabled: Boolean, decimal: Boolean = false, onChange: () -> Unit = {}) {
+        TraderField(values[key].orEmpty(), {
+            if (it.length <= 512 && it != values[key].orEmpty()) {
+                values[key] = it
+                onChange()
+            }
+        },
             Modifier.fillMaxWidth(), label = { Text(title) }, enabled = enabled, singleLine = true,
             keyboardOptions = KeyboardOptions(keyboardType = if (decimal) KeyboardType.Decimal else KeyboardType.Text))
     }
@@ -272,7 +279,14 @@ internal fun RecordEditor(lang: AppLanguage, action: RecordAction, parent: Json?
             val source = checkNotNull(origin).source
             Text(tr("المرجع", "Reference") + " · " + isolate(source.optional("number") ?: source.str("id")))
             Text(tr("الزبون", "Customer") + " · " + checkNotNull(terms).obj("customer").str("label"))
-        } else entry.field("customer", tr("اسم الزبون أو رمزه", "Customer name or code"), enabled)
+        } else {
+            var pricesCleared by remember(entry) { mutableStateOf(false) }
+            entry.field("customer", tr("اسم الزبون أو رمزه", "Customer name or code"), enabled) {
+                lines.forEach { if (it.clearPrice()) pricesCleared = true }
+            }
+            if (pricesCleared) Text(tr("تغيّر الزبون. أزلنا الأسعار اليدوية. راجع سعر الدليل أو أدخل سعرًا جديدًا.",
+                "Customer changed. Manual prices were removed. Review catalogue prices or enter new prices."))
+        }
         if (action.purchase || action.documentType == RecordAction.Sale) {
             entry.field("warehouse", tr("المخزن (اختياري)", "Warehouse (optional)"), enabled)
             entry.field("due_date", tr("الاستحقاق (اختياري) YYYY-MM-DD", "Due date (optional) YYYY-MM-DD"), enabled)

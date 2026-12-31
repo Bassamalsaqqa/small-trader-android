@@ -28,6 +28,34 @@ class AssistantComposeTest {
     @Config(qualifiers = "w320dp-h640dp")
     @Test fun aliasArabic() = checkAlias(AppLanguage.AR)
 
+    @Test fun aliasCorrectionEnglish() = checkAliasCorrection(AppLanguage.EN)
+    @Test fun aliasCorrectionArabic() = checkAliasCorrection(AppLanguage.AR)
+
+    private fun checkAliasCorrection(lang: AppLanguage) = with(lang) {
+        val state = androidx.compose.runtime.mutableStateOf(Workspace(statements = ReviewFixture.state, aliases = AliasState(true, uuid())))
+        var requests = 0
+        compose.setContent {
+            SmallTraderTheme(darkTheme = false, isRtl = lang.isRtl) {
+                AssistantScreen(lang, "Shop", "Actor", state.value, {
+                    requests++
+                    state.value = if (requests == 1) state.value.copy(error = "NAME_UNAVAILABLE")
+                        else state.value.copy(error = null, aliases = state.value.aliases.copy(notice = "saved"))
+                }, close = {})
+            }
+        }
+        compose.onNodeWithText(tr("احفظ اختصارًا لهذا الزبون", "Save a shortcut for this customer")).performScrollTo().performClick()
+        val field = compose.onNode(hasSetTextAction())
+        field.performScrollTo().performTextReplacement("One")
+        val save = compose.onNodeWithText(tr("تأكيد الحفظ", "Confirm save"))
+        save.performScrollTo().performClick()
+        field.assertTextContains("One")
+        compose.onNodeWithText(tr("اختر اسمًا آخر", "Try another name"), substring = true).performScrollTo().assertIsDisplayed()
+        field.performScrollTo().performTextReplacement("Two")
+        save.performScrollTo().performClick()
+        compose.onNodeWithText(tr("حُفظ الاختصار.", "Shortcut saved.")).performScrollTo().assertIsDisplayed()
+        assertEquals(2, requests)
+    }
+
     private fun checkAlias(lang: AppLanguage) {
         val match = StrictJsonParser.parseObject(contractFile("aliases/v1/examples.json")).rows("lookup").first().obj("response")
         val choice = AliasChoice("الندى", match.str("revision"), match.obj("match"), instant("2026-12-31T12:03:00Z"))
@@ -133,6 +161,22 @@ class AssistantComposeTest {
         compose.runOnIdle { assertEquals(1, requests) }
     }
 
+    @Test fun simulationUnavailableEnglish() = checkUnavailable(AppLanguage.EN)
+    @Test fun simulationUnavailableArabic() = checkUnavailable(AppLanguage.AR)
+
+    private fun checkUnavailable(lang: AppLanguage): Unit = with(lang) {
+        val state = androidx.compose.runtime.mutableStateOf(Workspace(statements = ReviewFixture.state, sharing = SharingState(available = true)))
+        compose.setContent {
+            SmallTraderTheme(darkTheme = false, isRtl = lang.isRtl) {
+                AssistantScreen(lang, "Shop", "Actor", state.value, { state.value = state.value.copy(error = "NO_SIMULATION") },
+                    review = { error("No ordinary read requested") }, close = {})
+            }
+        }
+        compose.onNodeWithText(tr("مراجعة كل العملات والمستلم", "Review all currencies and recipient")).performScrollTo().performClick()
+        compose.onNodeWithText(tr("المحاكاة غير متاحة", "Simulation unavailable"), substring = true).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText(tr("مراجعة الكشف الكامل", "Review full statement")).performScrollTo().assertIsEnabled()
+    }
+
     @Test fun sharingEnglish() = checkSharing(AppLanguage.EN, 0)
     @Test fun sharingArabic() = checkSharing(AppLanguage.AR, 1)
 
@@ -160,11 +204,17 @@ class AssistantComposeTest {
     @Test fun statementReviewEnglish() = checkStatementReview(AppLanguage.EN)
     @Test fun statementReviewArabic() = checkStatementReview(AppLanguage.AR)
 
-    private fun checkStatementReview(lang: AppLanguage) {
+    @Test fun statementJodEnglish() = checkStatementReview(AppLanguage.EN, true)
+    @Test fun statementJodArabic() = checkStatementReview(AppLanguage.AR, true)
+
+    private fun checkStatementReview(lang: AppLanguage, jod: Boolean = false) {
         val grants = androidx.compose.runtime.mutableStateOf(ReviewFixture.grants)
-        val state = ReviewFixture.state
+        val state = if (jod) ReviewFixture.jodState() else ReviewFixture.state
         val reader: com.example.ui.assistant.StatementReview = {
-            state.readCustomerReview { _, _, _ -> Result.success(ReviewFixture.multipleCurrencies()) }
+            state.readCustomerReview { _, _, _ ->
+                Result.success(if (jod) ReviewFixture.jodWire()
+                    else ReviewFixture.multipleCurrencies())
+            }
         }
         compose.setContent {
             SmallTraderTheme(darkTheme = false, isRtl = lang.isRtl) {
@@ -177,6 +227,11 @@ class AssistantComposeTest {
         val button = lang.tr("مراجعة الكشف الكامل", "Review full statement")
         compose.onNodeWithText(button).performClick()
         compose.onNodeWithText(lang.tr("للمراجعة فقط.", "Review only."), substring = true).assertIsDisplayed()
+        if (jod) {
+            compose.onNode(hasAnyAncestor(isDialog()) and hasText("JOD", substring = true)).assertIsDisplayed()
+            compose.onNode(hasText(lang.tr("آخر المدة", "Closing"), substring = true) and
+                hasText("-9.750", substring = true)).assertIsDisplayed()
+        }
         compose.onNodeWithText("USD-ONLY", substring = true).assertDoesNotExist()
         compose.onNode(hasScrollToIndexAction()).performScrollToIndex(7)
         compose.onNodeWithText("DOC-006", substring = true).assertIsDisplayed()
@@ -408,6 +463,31 @@ class AssistantComposeTest {
         compose.onNodeWithText("Unit price in ILS (optional)").assertDoesNotExist()
         compose.runOnIdle { state.value = RecordState(actions, manualPrice = true) }
         compose.onNodeWithText("Unit price in ILS (optional)").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test fun buyerChangeEnglishSale() = buyerChange(AppLanguage.EN, RecordAction.Sale, 4)
+    @Test fun buyerChangeArabicQuote() = buyerChange(AppLanguage.AR, RecordAction.Quote, 8)
+
+    private fun buyerChange(lang: AppLanguage, action: RecordAction, index: Int) = with(lang) {
+        val review = recordExamples().rows("prepare")[index].obj("response")
+        val records = RecordState(listOf(action), action, review, manualPrice = true)
+        compose.setContent {
+            SmallTraderTheme(darkTheme = false, isRtl = lang.isRtl) {
+                AssistantScreen(lang, "Shop", "Actor", Workspace(records = records), { error("Unexpected request") }, close = {})
+            }
+        }
+        compose.onNodeWithText(tr("تعديل", "Edit")).performScrollTo().performClick()
+        val price = compose.onNodeWithText(tr("سعر الوحدة بالشيكل (اختياري)", "Unit price in ILS (optional)"))
+        price.performScrollTo().performTextReplacement("12.75")
+        price.assertTextContains("12.75")
+        compose.onNodeWithText(tr("اسم الزبون أو رمزه", "Customer name or code")).performScrollTo().performTextReplacement("C-002")
+        compose.onNodeWithText(tr("تغيّر الزبون.", "Customer changed."), substring = true).performScrollTo().assertIsDisplayed()
+        price.assertTextContains("")
+        compose.onNodeWithText(tr("الكمية", "Quantity")).assertTextContains("2")
+        compose.onNodeWithText(tr("حفظ المسودة فقط", "Save draft only")).assertDoesNotExist()
+        price.performScrollTo().performTextReplacement("11.50")
+        price.assertTextContains("11.50")
+        Unit
     }
 
     @Test fun arabicDraftRequiresReviewAndHidesSaveDuringEditing() {

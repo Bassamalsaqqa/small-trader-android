@@ -26,7 +26,8 @@ internal data class AliasState(
     val memory: String? = null,
     val choice: AliasChoice? = null,
     val deleting: Boolean = false,
-    val notice: String? = null
+    val notice: String? = null,
+    val saveRefused: Boolean = false
 ) {
     fun reset() = AliasState(enabled, memory)
 }
@@ -100,7 +101,16 @@ internal class CustomerAliases(private val api: AssistantClient, private val can
             "memory_revision" to checkNotNull(state.memory))
         val request = pendingSave?.takeIf { it - "request_key" == fields } ?: fields + ("request_key" to uuid())
         pendingSave = request
-        api.alias(Alias.Remember, request)
+        try {
+            api.alias(Alias.Remember, request)
+        } catch (failure: AssistantFailure) {
+            if (failure.code in setOf("CONFLICT", "CANNOT_PREPARE", "STALE_REVIEW")) {
+                pendingSave = null
+                if (canRead()) state = state.copy(saveRefused = true)
+                if (failure.code == "CONFLICT" && canRead()) throw AssistantFailure("NAME_UNAVAILABLE")
+            }
+            throw failure
+        }
         pendingSave = null
         if (canRead()) state = state.copy(notice = "saved") else restrict()
     }

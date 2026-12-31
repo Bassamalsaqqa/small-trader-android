@@ -36,7 +36,7 @@ class AssistantHttpTest {
         .setBody(CanonicalJsonSerializer.serialize(body))
 
     private fun salesMachine(echo: String?, grant: Boolean = true, enabled: Boolean = true,
-        text: String = "Sales this month in ils?", clock: () -> Long = { 100L }): AssistantSession {
+        text: String = "Sales this month in ils?", report: MockResponse = salesResponse(), clock: () -> Long = { 100L }): AssistantSession {
         val store = object : Recovery {
             override fun read(): Json? = null
             override fun replace(expected: Json?, next: Json?) = error("A report cannot create an approval")
@@ -50,7 +50,7 @@ class AssistantHttpTest {
         machine.open()
         assertNull(server.takeRequest().getHeader(key))
         assertEquals(if (grant && enabled) "1" else null, server.takeRequest().getHeader(key))
-        server.enqueue(salesResponse())
+        server.enqueue(report)
         machine.ask(text)
         assertNull(server.takeRequest().getHeader(key))
         return machine
@@ -84,6 +84,28 @@ class AssistantHttpTest {
             assertThrows(AssistantFailure::class.java) { machine.followUp(turn, "Same as last month but after returns") }
         }
         assertEquals(23, server.requestCount)
+    }
+
+    @Test fun foreignFilterKeepsLabelledShopTotalsSeparateInBothLanguages() {
+        for (ar in listOf(false, true)) {
+            val input = if (ar) "كم بعنا هالشهر USD؟" else "Sales this month in USD"
+            fun report(filter: String = "USD", basis: String = "ILS", label: String = if (ar) "الضريبة" else "Tax") =
+                recordJson(profileExample("ask").properties + mapOf("as_of" to "2026-12-29T08:00:00Z", "rows" to listOf(
+                    mapOf("label" to if (ar) "تصفية عملة المعاملة" else "Transaction currency filter", "value" to filter, "currency" to null),
+                    mapOf("label" to label, "value" to "14.00", "currency" to basis),
+                    mapOf("label" to if (ar) "الإيراد دون الضريبة بعملة الفاتورة" else "Revenue excluding tax in invoice currency",
+                        "value" to "25.00", "currency" to "USD"))))
+            val machine = salesMachine("1", text = input, report = response(report()))
+            val turn = checkNotNull(machine.salesTurn)
+            assertFalse(turn.matchesCurrency(report(filter = "EUR")))
+            assertFalse(turn.matchesCurrency(report(basis = "JOD")))
+            assertFalse(turn.matchesCurrency(report(label = "Unlabelled")))
+            server.enqueue(response(report()))
+            machine.followUp(turn, if (ar) "نفس الشي الشهر الماضي بعد المرتجعات؟" else "Same as last month but after returns?")
+            val request = StrictJsonParser.parseObject(server.takeRequest().body.readUtf8())
+            assertTrue(request.str("text").contains("USD"))
+            assertEquals(report(), machine.card)
+        }
     }
 
     @Test fun salesFollowUpRefusesStaleAmbiguousCancelledOrForeignTurns() {

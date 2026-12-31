@@ -60,7 +60,27 @@ internal class AssistantSession(
 
     fun reviewSharing(selection: StatementState) {
         check(enabled && !paused && statements === selection && pending == null && card == null && recordState.action == null)
-        checkNotNull(sharing).review(selection)
+        val flow = checkNotNull(sharing)
+        try {
+            flow.review(selection)
+        } catch (failure: AssistantFailure) {
+            if (!failure.scopedDenial) throw failure
+            // A closed refusal can mean missing consent or revoked access. Reauthorize both reads.
+            val page = checkNotNull(selection.result)
+            try {
+                flow.discover()
+                check(flow.state.available)
+                val request = checkNotNull(selection.query).request(page.require("page").asInt(), checkNotNull(selection.partyId), uuid())
+                val reply = api.statement(Statement.Read, request)
+                reply.card.verifyStatement(recordJson(request + ("protocol_version" to 1)), reply.started, reply.observed)
+                check(reply.card.obj("party") == page.obj("party"))
+                statements = selection.copy(result = reply.card)
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                throw failure
+            }
+            throw AssistantFailure("NO_SIMULATION")
+        }
     }
 
     fun approveSharing(review: Json) {
@@ -663,7 +683,7 @@ internal class AssistantSession(
         }
         card = reply.card
         prompt = text
-        if (negotiatedFollowUps && !paused) salesTurn = SalesTurn.from(text, reply.card, elapsed(), wallClock())
+        if (negotiatedFollowUps && !paused) salesTurn = SalesTurn.from(text, reply.card, elapsed(), wallClock(), currency)
     }
 
     fun media(type: String, bytes: ByteArray) {

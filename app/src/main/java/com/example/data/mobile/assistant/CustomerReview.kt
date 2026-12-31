@@ -6,7 +6,8 @@ import java.math.BigDecimal
 
 private val customerEntries = setOf("invoice", "return", "payment", "opening_balance", "reversal", "payment_reversal", "currency_allocation")
 
-private fun BigDecimal.statementAmount() = scale() == 2 && precision() <= 16
+private fun BigDecimal.statementAmount() = scale() in 0..3 &&
+    setScale(2, java.math.RoundingMode.UNNECESSARY).precision() <= 16
 
 internal class ReviewedStatement(val name: String, val ledger: CustomerStatementCurrencySummary)
 
@@ -30,6 +31,7 @@ internal suspend fun StatementState.readCustomerReview(
     check(response.customerId.value == id && response.fromDate == selection.from && response.toDate == selection.to)
     check(response.customerName.reportText(200))
     val ledger = response.currencies.getValue(selection.currency)
+    check(listOf(ledger.openingBalance, ledger.closingBalance, ledger.totalDebits, ledger.totalCredits).all { it.statementAmount() })
     check(ledger.currency == selection.currency && ledger.entries.size == page.require("total").asInt())
     check(ledger.openingBalance.compareTo(totals.dec("opening")) == 0 && ledger.closingBalance.compareTo(totals.dec("closing")) == 0)
     check(ledger.totalDebits.compareTo(totals.dec("debits")) == 0 && ledger.totalCredits.compareTo(totals.dec("credits")) == 0)

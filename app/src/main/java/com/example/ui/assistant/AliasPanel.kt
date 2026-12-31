@@ -14,9 +14,12 @@ internal fun ShortcutStart(lang: AppLanguage, state: Workspace, run: RunTask, sa
     val aliases = state.aliases
     if (!aliases.enabled || save && (aliases.memory == null || state.statements.result?.optional("metric") != "customers.statement")) return@with
     val enabled = !state.busy
-    var expanded by remember(aliases, state.statements.result) { mutableStateOf(false) }
+    var expanded by remember(aliases.memory, state.statements.result) { mutableStateOf(false) }
     val erase = aliases.memory == null
-    if (aliases.notice != null) Text(if (aliases.notice == "saved") tr("حُفظ الاختصار.", "Shortcut saved.")
+    LaunchedEffect(aliases.notice, state.busy) {
+        if (!state.busy && aliases.notice == "saved") expanded = false
+    }
+    if (!expanded && aliases.notice != null) Text(if (aliases.notice == "saved") tr("حُفظ الاختصار.", "Shortcut saved.")
         else tr("حُذف الاختصار.", "Shortcut deleted."))
     if (!expanded) {
         OutlinedButton({ expanded = true }, Modifier.fillMaxWidth().heightIn(min = 48.dp), enabled = enabled) {
@@ -38,7 +41,7 @@ internal fun ShortcutStart(lang: AppLanguage, state: Workspace, run: RunTask, sa
             "Start with a letter. Use up to 48 letters or digits, with a space or hyphen between words."))
         Button({
             val name = nickname(input)
-            expanded = false
+            if (!save) expanded = false
             run { if (save) saveShortcut(name, state.statements) else findShortcut(name, erase) }
         }, enabled = enabled && valid, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
             Text(if (save) tr("تأكيد الحفظ", "Confirm save") else tr("بحث", "Find"))

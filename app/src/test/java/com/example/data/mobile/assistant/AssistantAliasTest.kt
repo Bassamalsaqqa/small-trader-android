@@ -23,10 +23,12 @@ class AssistantAliasTest {
     private var denied = false
     private var access = true
     private var drop = false
+    private var conflict = false
+    private var sharingRevoked = false
 
     @After fun close() = server.shutdown()
 
-    private fun start(mode: String = "1", grant: Boolean = true): AssistantSession {
+    private fun start(mode: String = "1", grant: Boolean = true, sharing: Boolean = false): AssistantSession {
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 val path = request.path!!.substringAfter(caps.obj("company").str("id") + "/")
@@ -43,9 +45,16 @@ class AssistantAliasTest {
                     .setHeader("X-Assistant-Time", "2026-12-31T12:00:01Z")
                 if (path == "profiles/capabilities" && request.getHeader(header) == "1") response.setHeader(header, mode)
                 else if (request.getHeader(header) != null) return MockResponse().setResponseCode(400)
+                if (path == "sharing/review" || (path == "sharing/capabilities" && sharingRevoked)) {
+                    return response.setResponseCode(403).setBody("""{"protocol_version":1,"kind":"exception","code":"DENIED_WITHOUT_DATA"}""")
+                }
+                if (conflict && path == "aliases/remember") {
+                    return response.setResponseCode(409).setBody("""{"protocol_version":1,"kind":"exception","code":"CONFLICT"}""")
+                }
                 val data = when (path) {
                     "capabilities" -> StrictJsonParser.parseObject(contractFile("v1/examples/sale.json")).obj("enabled")
                     "profiles/capabilities" -> caps
+                    "sharing/capabilities" -> sharingExamples().rows("capabilities").first().obj("response")
                     "statements/capabilities" -> statements.rows("capabilities").first().obj("response")
                     "statements/read" -> Json(page.properties + body.properties.filterKeys { it == "party_code" } +
                         ("party" to examples.rows("lookup").first().obj("response").obj("match").obj("party")) +
@@ -71,7 +80,24 @@ class AssistantAliasTest {
         }
         val grants = if (grant) setOf("ai.assistant.use", "reports.sales.view", "customers.view", "customers.statement.view") else emptySet()
         return AssistantSession(api, store, "ILS", true, profilesEnabled = true, aliasesEnabled = true, aliasAccess = { access },
-            statementsEnabled = true, recordPermissions = grants, elapsed = { 0L }).also { it.open() }
+            statementsEnabled = true, sharingStore = store.takeIf { sharing }, sharingAccess = { access },
+            recordPermissions = if (sharing) grants + setOf("sales.statement.view", "sales.document.share") else grants, elapsed = { 0L }).also { it.open() }
+    }
+
+    @Test fun unavailabilityRequiresFreshGrantsAndTheSameCustomerPage() {
+        val session = start(sharing = true)
+        session.findShortcut("الندى")
+        session.selectShortcut(checkNotNull(session.aliases.choice), query)
+        val pinned = session.statements
+        assertEquals("NO_SIMULATION", assertThrows(AssistantFailure::class.java) { session.reviewSharing(pinned) }.code)
+        assertEquals(listOf("sharing/review", "sharing/capabilities", "statements/read"), requests.takeLast(3).map { it.first })
+        assertEquals(pinned.partyId, requests.last().second.str("party_id"))
+        assertEquals(pinned.partyId, session.statements.partyId)
+        assertFalse(session.sharingState.active)
+        sharingRevoked = true
+        assertEquals("DENIED", assertThrows(AssistantFailure::class.java) { session.reviewSharing(session.statements) }.code)
+        assertEquals("sharing/capabilities", requests.last().first)
+        assertFalse(requests.any { it.first == "sharing/approve" })
     }
 
     @Test fun schemaAndBilingualNames() {
@@ -89,6 +115,23 @@ class AssistantAliasTest {
         assertEquals("الندى", ForgetShortcut.resolve("انسَ هالاختصار", "الندى"))
         assertThrows(AssistantFailure::class.java) { ForgetShortcut.resolve("Forget this shortcut", null) }
         for (name in listOf("A\u3164B", "A\uFE0FB", "1abc", "A  B", "A--B", "A\u202eB", "A".repeat(49))) assertFalse(validNickname(name))
+    }
+
+    @Test fun refusedNameKeepsStatementAndDiscardsOnlyTheRefusedKey() {
+        val session = start()
+        session.findShortcut("الندى")
+        session.selectShortcut(checkNotNull(session.aliases.choice), query)
+        val pinned = session.statements
+        conflict = true
+        assertEquals("NAME_UNAVAILABLE", assertThrows(AssistantFailure::class.java) {
+            session.saveShortcut("One", pinned)
+        }.code)
+        assertSame(pinned, session.statements)
+        val refused = requests.last().second
+        conflict = false
+        session.saveShortcut("One", pinned)
+        assertNotEquals(refused.str("request_key"), requests.last().second.str("request_key"))
+        assertEquals(refused.str("party_id"), requests.last().second.str("party_id"))
     }
 
     @Test fun verifiedChoicePinsIdentityAndSaveUsesCurrentConsent() {

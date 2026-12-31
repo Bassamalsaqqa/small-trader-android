@@ -82,7 +82,8 @@ internal fun AssistantScreen(
                             Modifier.semantics { liveRegion = LiveRegionMode.Polite })
                     }
                     if (state.error != null) {
-                        Text(when (state.error) {
+                        val problem = if (state.aliases.saveRefused && state.error in setOf("STALE_REVIEW", "CANNOT_PREPARE")) "NAME_UNAVAILABLE" else state.error
+                        Text(when (problem) {
                             "DENIED" -> tr("ما عندك صلاحية. ارجع لحسابك.", "Access denied. Return to your account.")
                             "CONFLICT" -> tr("تغيّر الطلب. تحقّق من حالته قبل المتابعة.", "Request changed. Check its status before continuing.")
                             "STOPPED" -> tr("المساعد متوقف حاليًا.", "The assistant is paused.")
@@ -93,6 +94,10 @@ internal fun AssistantScreen(
                                 "You can’t edit this draft. Manual prices may require extra permission.")
                             "PRICE_PERMISSION_REQUIRED" -> tr("تحتاج لصلاحية تعديل السعر اليدوي. بقيت المسودة كما هي.",
                                 "Manual prices require price editing permission. Your draft is unchanged.")
+                            "NO_SIMULATION" -> tr("المحاكاة غير متاحة. تحتاج نسخة صادرة وموافقة سارية لهذا الزبون والفترة. لم تُرسل رسالة.",
+                                "Simulation unavailable. It needs an issued copy and current consent for this customer and period. Nothing was sent.")
+                            "NAME_UNAVAILABLE" -> tr("تعذّر حفظ الاختصار. اختر اسمًا آخر أو ابحث عن اختصار محفوظ واحذفه إذا أردت.",
+                                "Couldn’t save that shortcut. Try another name, or find and delete an existing shortcut if you choose.")
                             "RESELECT_BALANCE" -> tr("تغيّرت الخيارات. حدّث الصلاحيات واسأل من جديد.",
                                 "Choices changed. Refresh access and ask again.")
                             "CANNOT_PREPARE" -> tr("راجع الأسماء والكميات والمبلغ.", "Check names, quantities and amount.")
