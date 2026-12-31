@@ -57,6 +57,7 @@ import com.example.data.mobile.merchantread.TreasuryAccountItem
 import com.example.data.mobile.contract.ServerUlid
 import com.example.data.mobile.merchantread.LiveHomeMetrics
 import com.example.data.mobile.merchantread.HomeBusinessInfo
+import com.example.data.mobile.merchantread.HomeRecentInvoice
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.NewSaleScreen
 import com.example.ui.screens.PeopleHubScreen
@@ -89,6 +90,25 @@ import org.robolectric.annotation.GraphicsMode
 import java.io.File
 import java.io.FileOutputStream
 import java.math.BigDecimal
+
+internal fun postedHomeSample(lang: AppLanguage): LiveHomeMetrics {
+    val today = "2026-01-02"
+    fun invoice(number: Int, name: String, total: String, paid: String): HomeRecentInvoice {
+        val due = BigDecimal(total) - BigDecimal(paid)
+        return HomeRecentInvoice(
+            ServerUlid("01JMB00000000000000000$number"), "INV-$number", name, today,
+            BigDecimal(total), BigDecimal(paid), due, "USD", if (due.signum() == 0) "PAID" else "PARTIAL"
+        )
+    }
+    val rows = listOf(
+        invoice(1048, lang.tr("أمل", "Amal"), "85.00", "50.00"),
+        invoice(1047, lang.tr("فارس", "Faris"), "45.00", "8.00"),
+        invoice(1046, lang.tr("سمر", "Samar"), "42.00", "42.00")
+    )
+    return LiveHomeMetrics(today, rows.size, rows.sumOf { it.total }, rows.sumOf { it.paid }, null,
+        rows.sumOf { it.remaining }, BigDecimal("43.10"), rows,
+        HomeBusinessInfo("محل", "Shop", "", "", "", "", "USD", 2))
+}
 
 /**
  * Genuine Native Compose-Rendered Visual Evidence Test Suite.
@@ -1145,9 +1165,6 @@ class NativeVisualEvidenceTest {
             "reports.financial.view", "customers.view", "money.cash.view", "vendors.view",
             "purchasing.cost.view", "vendors.statement.view", "sales.invoice.view"
         ))
-        val home = LiveHomeMetrics("2026-12-20", 3, BigDecimal("172.00"), BigDecimal("100.00"), null,
-            BigDecimal("72.00"), BigDecimal("43.10"), emptyList(),
-            HomeBusinessInfo("محل", "Shop", "", "", "", "", "USD", 2))
         val settings = androidx.compose.runtime.mutableStateOf(AppLanguage.AR to false)
         composeTestRule.setContent {
             val (lang, dark) = settings.value
@@ -1156,7 +1173,7 @@ class NativeVisualEvidenceTest {
                     androidx.compose.ui.Modifier.fillMaxSize(),
                     color = androidx.compose.material3.MaterialTheme.colorScheme.background
                 ) {
-                    HomeScreen(TraderUiState(language = lang, currentSession = session, liveHomeMetrics = home),
+                    HomeScreen(TraderUiState(language = lang, currentSession = session, liveHomeMetrics = postedHomeSample(lang)),
                         {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {})
                 }
             }
@@ -1165,6 +1182,7 @@ class NativeVisualEvidenceTest {
         for (lang in AppLanguage.entries) for (dark in listOf(false, true)) {
             composeTestRule.runOnIdle { settings.value = lang to dark }
             composeTestRule.onNode(hasText(lang.tr("الأرصدة الحالية", "Current balances"))).assertIsDisplayed()
+            composeTestRule.onNodeWithTag("recent_invoice_1048").assertIsDisplayed()
             for (amount in listOf("72.00", "43.10", "100.00")) {
                 composeTestRule.onNode(hasText("\u2066$amount USD\u2069")).assertIsDisplayed()
             }
