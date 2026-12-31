@@ -7,6 +7,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onAllNodesWithText
@@ -258,6 +259,74 @@ class WarehouseAvailabilityIntegrityTest {
             org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
             vm.uiState.value.lastScannedBannerEn != null
         }
+    }
+
+    @Test
+    fun searchRowUsesCatalogStockAndUnitAndScansStillRequireVerifiedUnits() {
+        val code = "6251110001014"
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest) = when {
+                request.path.orEmpty().contains("/products/$productId") -> MockResponse().setBody(
+                    """{"id":"$productId","sale_unit_id":"$pieceUnitId","sale_barcode":"$code"}"""
+                )
+                request.path.orEmpty().contains("/products") -> MockResponse().setBody(catalogJson("2.000000"))
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+        val repo = createProdRepo()
+        val piece = runBlocking {
+            repo.refreshProducts().getOrThrow()
+            requireNotNull(repo.resolveSaleBarcode(code))
+        }
+        val vm = TraderViewModel(repo, AppLanguage.EN).also { viewModels.add(it) }
+        val state = stateFlow(vm)
+        val box = piece.copy(productUnitId = boxUnitId, conversionToBaseExact = BigDecimal("12"),
+            unitEn = "Box", unitAr = "صندوق", priceExact = BigDecimal("45.00"), stockCountExact = BigDecimal.ZERO)
+        state.update { it.copy(searchQuery = code, productSearchQuery = code, productSearchResults = listOf(box)) }
+        compose.setContent {
+            val current by vm.uiState.collectAsState()
+            SmallTraderTheme(darkTheme = false, isRtl = false) {
+                NewSaleScreen(current, {}, {}, { vm.addProductToBasket(it) }, vm::decrementProductInBasket,
+                    {}, {}, {}, {}, {})
+            }
+        }
+        assertEquals(box, state.value.filteredProducts.single())
+        assertTrue(state.value.basket.isEmpty())
+        compose.onNodeWithTag("catalog_price_$productId", useUnmergedTree = true).assertTextContains("10.00", substring = true)
+        compose.onNodeWithText("Only 2 left", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithTag("add_product_$productId").assertIsEnabled().performClick()
+        val tapped = state.value.basket.single()
+        assertEquals(pieceUnitId, tapped.product.productUnitId)
+        assertEquals(BigDecimal.ONE, tapped.quantity)
+        assertEquals(piece.priceExact, tapped.unitPriceExact)
+        compose.onNodeWithTag("dec_product_$productId").assertIsEnabled().performClick()
+        assertTrue(state.value.basket.isEmpty())
+
+        // The verified code cannot override a conflicting selling unit in the active search.
+        vm.simulateBarcodeScan(piece)
+        awaitScan(vm)
+        assertTrue(state.value.isBannerError)
+        assertTrue(state.value.lastScannedBannerEn.orEmpty().contains("Could not verify barcode and unit"))
+        assertTrue(state.value.basket.isEmpty())
+        val sameUnit = piece.copy(priceExact = box.priceExact, stockCountExact = BigDecimal.ZERO)
+        state.update { it.copy(productSearchResults = listOf(sameUnit), lastScannedBannerEn = null) }
+        vm.simulateBarcodeScan(sameUnit)
+        awaitScan(vm)
+        assertFalse(state.value.isBannerError)
+        val scanned = state.value.basket.single()
+        assertEquals(tapped.product, scanned.product)
+        assertEquals(tapped.unitPriceExact, scanned.unitPriceExact)
+        assertEquals(tapped.quantity, scanned.quantity)
+
+        // Search reports stock, but there is none available for the actual addition.
+        state.update { it.copy(basket = emptyList(), products = listOf(piece.copy(stockCountExact = BigDecimal.ZERO)),
+            productSearchResults = listOf(piece), lastScannedBannerEn = null) }
+        compose.onNodeWithTag("product_card_$productId").assertIsNotEnabled()
+        vm.simulateBarcodeScan(piece)
+        awaitScan(vm)
+        assertTrue(state.value.isBannerError)
+        assertTrue(state.value.lastScannedBannerEn.orEmpty().startsWith("Out of stock"))
+        assertTrue(state.value.basket.isEmpty())
     }
 
     @Test

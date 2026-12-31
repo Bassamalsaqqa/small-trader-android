@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import com.example.ui.components.DetailLine
+import com.example.ui.components.DocumentPreviewText
 import com.example.ui.components.filterScrollHints
 import androidx.compose.foundation.lazy.rememberLazyListState
 import com.example.viewmodel.quantityWithUnitLabel
@@ -33,7 +34,6 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.Search
 import com.example.data.ProductSearch
 import com.example.model.ProductCategory
@@ -1859,66 +1859,31 @@ fun SupplierPaymentRow(
             .fillMaxWidth()
             .testTag("supplier_payment_${payment.id}")
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(8.dp),
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    modifier = Modifier.size(36.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            Icons.Default.Payments,
-                            contentDescription = null,
-                            tint = TraderTheme.financial.income,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                }
-
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        text = payment.id,
-                        style = MaterialTheme.typography.labelLarge.copy(
-                            fontFamily = MonoFontFamily,
-                            fontWeight = FontWeight.Bold
-                        ),
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                        text = payment.note.ifBlank { lang.tr("سداد نقدي للمورد", "Cash Payment to Supplier") },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-
-            Column(
-                horizontalAlignment = Alignment.End,
-                verticalArrangement = Arrangement.spacedBy(2.dp)
-            ) {
-                Text(
-                    text = StitchBidiUtils.formatHumanMoney2dp(payment.amountExact, payment.currency, lang),
-                    style = MaterialTheme.typography.titleMedium.copy(
-                        fontWeight = FontWeight.Bold
-                    ),
-                    color = TraderTheme.financial.income
+            DetailLine {
+                DocumentPreviewText(
+                    StitchBidiUtils.formatHumanMoney2dp(payment.amountExact, payment.currency, lang),
+                    MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold, color = TraderTheme.financial.income)
                 )
                 Text(
-                    text = payment.date,
-                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily, textDirection = androidx.compose.ui.text.style.TextDirection.Ltr),
+                    payment.date,
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily, textDirection = TextDirection.Ltr),
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+            Text(
+                payment.id,
+                style = MaterialTheme.typography.labelLarge.copy(fontFamily = MonoFontFamily, textDirection = TextDirection.Ltr),
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                payment.note.ifBlank { lang.tr("سداد نقدي للمورد", "Cash Payment to Supplier") },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
         }
     }
 }

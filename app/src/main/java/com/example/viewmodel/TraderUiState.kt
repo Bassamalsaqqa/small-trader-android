@@ -482,9 +482,15 @@ data class TraderUiState(
             selectedCategory
         }
 
+    // Resolve the selling unit, price and stock together for the row, tap and verified scan.
+    internal fun catalogProductForAddition(product: Product): Product =
+        products.firstOrNull { it.id == product.id }
+            ?: productSearchResults?.firstOrNull { it.id == product.id }
+            ?: product
+
     internal fun catalogDecrementTarget(productId: String): BasketItem? {
         val product = effectiveProductSearchSource(searchQuery).singleOrNull { it.id == productId } ?: return null
-        return basket.singleCatalogLine(product)
+        return basket.singleCatalogLine(catalogProductForAddition(product))
     }
 
     private fun effectiveProductSearchSource(currentQuery: String): List<Product> {

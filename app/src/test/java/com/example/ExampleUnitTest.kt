@@ -403,8 +403,9 @@ class ExampleUnitTest {
         assertEquals(-200.00, updatedSup2.balanceOwedIls, 0.001)
 
         // Assert: Supplier Payables must NOT conflate the 200.00 advance
-        val expectedPayables = 1200.00 + 850.00 // sup_01 (1200) + sup_03 (850)
-        assertEquals(expectedPayables, viewModel.uiState.value.totalSupplierPayablesIls, 0.001)
+        val expectedPayables = BigDecimal("1518.00") // 1,200 + 318
+        assertEquals(expectedPayables, viewModel.uiState.value.totalSupplierPayablesExact)
+        assertEquals(expectedPayables.toDouble(), viewModel.uiState.value.totalSupplierPayablesIls, 0.001)
         assertEquals(200.00, viewModel.uiState.value.totalSupplierAdvancesIls, 0.001)
     }
 
@@ -2002,6 +2003,24 @@ class ExampleUnitTest {
     // =========================================================================
     // 38. Regression: Sample Catalog Financial Consistency (#INV-1036, #INV-1038 & Statements)
     // =========================================================================
+
+    @Test
+    fun samplePurchaseLinesMatchBillsReceiptsAndSupplierPayables() {
+        val bills = SampleCatalog.initialPurchaseBills
+        assertEquals(listOf("301", "302", "303"), bills.map { it.billNumber })
+        for (bill in bills) {
+            val line = bill.lines.single()
+            assertEquals(bill.expectedProductId, line.productId)
+            assertEquals(bill.expectedQuantityExact, line.quantityExact)
+            assertEquals(bill.receivedQuantityExact, line.receivedQuantityExact)
+            assertEquals(bill.isReceived, line.isReceived)
+            assertEquals(bill.billNumber, bill.totalExact, line.quantityExact * requireNotNull(line.unitCostExact))
+            val supplier = SampleCatalog.initialSuppliers.single { it.id == bill.supplierId }
+            assertEquals(bill.totalExact - bill.paidExact, supplier.balanceOwedExact)
+            assertEquals(supplier.balanceOwedExact, bill.remainingPayableExact)
+        }
+        assertEquals(BigDecimal("1968.00"), bills.sumOf { it.remainingPayableExact })
+    }
 
     @Test
     fun sampleCatalogFinancialConsistency_invoicesLineItemsReceiptsCustomerBalancesAndStatements_reconcile100Percent() {

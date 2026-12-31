@@ -76,7 +76,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.example.model.AppLanguage
@@ -239,6 +238,10 @@ private fun PurchasesListView(
 
             val supplier = suppliersById[bill.supplierId]
             bill.itemsSummary.contains(query, ignoreCase = true) ||
+                (bill.isPosted && !bill.summaryOnly && bill.lines.any { line ->
+                    line.productNameAr.contains(query, ignoreCase = true) ||
+                        line.productNameEn.contains(query, ignoreCase = true)
+                }) ||
                 bill.billNumber.toString().contains(query) ||
                 bill.date.contains(query) ||
                 (supplier?.nameAr?.contains(query, ignoreCase = true) == true) ||
@@ -386,10 +389,8 @@ private fun PurchasesListView(
                 label = { Text(lang.tr("بحث المشتريات", "Find a purchase")) },
                 placeholder = {
                     Text(
-                        text = lang.tr("ابحث برقم الفاتورة، اسم المورد أو بيان البضاعة...", "Search by bill code, supplier or items..."),
-                        style = MaterialTheme.typography.bodyMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        text = lang.tr("رقم الفاتورة أو المورد أو الصنف", "Bill number, supplier or item"),
+                        style = MaterialTheme.typography.bodyMedium
                     )
                 },
                 leadingIcon = {
@@ -565,9 +566,7 @@ private fun PurchaseBillLedgerCard(
                             Text(
                                 text = supplierCompany,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
@@ -620,8 +619,6 @@ private fun PurchaseBillLedgerCard(
                         text = bill.itemsSummary,
                         style = MaterialTheme.typography.bodySmall.copy(textDirection = androidx.compose.ui.text.style.TextDirection.Content),
                         color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                     )
                 }

@@ -219,6 +219,7 @@ fun NewSaleScreen(
 
                     PosCatalogResultsBody(
                         compact = compact,
+                        besideCart = isWidePos && !shortPane,
                         state = state,
                         showBarcodeInRows = showBarcodeInRows,
                         lang = lang,
@@ -346,6 +347,7 @@ fun NewSaleScreen(
 @Composable
 private fun PosCatalogResultsBody(
     compact: Boolean,
+    besideCart: Boolean,
     state: TraderUiState,
     showBarcodeInRows: Boolean,
     lang: AppLanguage,
@@ -404,11 +406,16 @@ private fun PosCatalogResultsBody(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = if (compact) 1.dp else 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            items(filteredProducts, key = { it.id }) { product ->
+            items(filteredProducts, key = { it.id }) { result ->
+                // Search can return a different selling unit for a product already in the catalog.
+                val product = if (state.productSearchResults == null) result else {
+                    remember(result, state.products, state.productSearchResults) { state.catalogProductForAddition(result) }
+                }
                 val selectedLines = basketByProduct[product.id].orEmpty()
                 val availability = state.scopedAvailabilityFor(product)
                 ProductSaleCatalogRow(
                     compact = compact,
+                    besideCart = besideCart,
                     product = product,
                     isStockTracked = availability.isStockTracked,
                     availableStockExact = availability.availableQuantityExact,
@@ -458,13 +465,14 @@ private fun PosSearchAndCategoryHeader(
     var pendingEnter by remember { mutableStateOf<Key?>(null) }
     fun submitSearch() {
         pendingEnter = null
-        state.filteredProducts.singleOrNull()?.let(onAddSingleFilteredProduct)
+        state.filteredProducts.singleOrNull()?.let { onAddSingleFilteredProduct(state.catalogProductForAddition(it)) }
         focusManager.clearFocus()
     }
 
     // Keep the first result and its 48dp stepper within reach while searching.
     val shortWindow = LocalConfiguration.current.screenHeightDp < 600
     val hasActiveQuery = state.searchQuery.isNotEmpty()
+    val numericQuery = hasActiveQuery && state.searchQuery.all { it.isDigit() }
     val visibleCategories = state.visibleProductCategories
     val effectiveSelectedCategory = state.effectiveSelectedCategory
 
@@ -532,6 +540,8 @@ private fun PosSearchAndCategoryHeader(
                         "عرض ${WesternFormatters.formatInt(filteredCount)} من أصل ${WesternFormatters.formatInt(categoryTotal)}",
                         "Showing ${WesternFormatters.formatInt(filteredCount)} of ${WesternFormatters.formatInt(categoryTotal)}"
                     )
+                } else if (filteredCount == 1) {
+                    lang.tr("صنف واحد", "1 item")
                 } else {
                     lang.tr(
                         "${WesternFormatters.formatInt(filteredCount)} صنفاً",
@@ -548,16 +558,19 @@ private fun PosSearchAndCategoryHeader(
                 value = state.searchQuery,
                 compactPadding = compact,
                 onValueChange = onSearchQueryChange,
-                label = { Text(lang.tr("اسم الصنف أو الباركود", "Product or barcode"), Modifier.testTag("sale_search_label")) },
+                label = {
+                    Text(lang.tr("اسم الصنف أو الباركود", "Product or barcode"),
+                        Modifier.padding(horizontal = if (compact) 12.dp else 0.dp).testTag("sale_search_label"))
+                },
                 placeholder = {
                     Text(if (compact) lang.tr("اسم أو باركود", "Name or barcode") else lang.tr("بحث", "Search"),
                         Modifier.testTag("sale_search_hint"),
                         style = MaterialTheme.typography.bodySmall, maxLines = 1)
                 },
                 textStyle = (if (shortWindow || compact) MaterialTheme.typography.bodySmall else MaterialTheme.typography.bodyLarge)
-                    .copy(textDirection = if (hasActiveQuery && state.searchQuery.all { it.isDigit() }) TextDirection.Ltr else TextDirection.Content),
-                // A compact 13-digit barcode needs the leading gutter at double text size.
-                leadingIcon = if (compact && hasActiveQuery) null else ({
+                    .copy(textDirection = if (numericQuery) TextDirection.Ltr else TextDirection.Content),
+                // Leave room for the full barcode on narrow phones, including at standard text size.
+                leadingIcon = if (numericQuery || (compact && hasActiveQuery)) null else ({
                     Icon(Icons.Default.Search, null, Modifier.size(20.dp).testTag("sale_search_icon"))
                 }),
                 trailingIcon = {
@@ -872,6 +885,7 @@ private fun ZeroResultCatalogState(
 @Composable
 private fun ProductSaleCatalogRow(
     compact: Boolean,
+    besideCart: Boolean,
     product: Product,
     isStockTracked: Boolean = product.isStockTracked,
     availableStockExact: BigDecimal = product.stockCountExact,
@@ -1108,66 +1122,78 @@ private fun ProductSaleCatalogRow(
                         shape = RoundedCornerShape(10.dp),
                         color = TraderTheme.palette.paper,
                     ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            IconButton(
-                                onClick = onDecrement,
-                                enabled = singleLineQuantity != null,
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .testTag("dec_product_${product.id}")
-                            ) {
-                                Icon(
-                                    imageVector = if (removesLine) {
-                                        Icons.Default.DeleteOutline
-                                    } else {
-                                        Icons.Default.Remove
-                                    },
-                                    contentDescription = if (singleLineQuantity == null) {
-                                        lang.tr("عدّل الكمية في السلة", "Edit quantity in basket")
-                                    } else lang.tr("إنقاص", "Decrease"),
-                                    tint = when {
-                                        singleLineQuantity == null -> LocalContentColor.current
-                                        removesLine -> MaterialTheme.colorScheme.error
-                                        else -> MaterialTheme.colorScheme.onSurface
-                                    },
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-
-                            Text(
-                                text = singleLineQuantity?.let { WesternFormatters.formatQuantity(it) }
-                                    ?: lang.basketLineCount(selectedLineCount),
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier
-                                    .widthIn(min = 26.dp)
-                                    .padding(horizontal = 2.dp)
-                                    .testTag("qty_product_${product.id}"),
-                                maxLines = 1,
-                                softWrap = false
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            if (besideCart) Text(
+                                lang.tr("في السلة", "In basket"),
+                                modifier = Modifier.padding(top = 4.dp),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TraderTheme.palette.secondary
                             )
-
-                            IconButton(
-                                onClick = onAdd,
-                                enabled = canAddCatalogUnit,
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .testTag("inc_product_${product.id}")
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(
-                                    imageVector = Icons.Default.Add,
-                                    contentDescription = lang.tr("زيادة", "Increase"),
-                                    tint = if (isMaxStockReached) {
-                                        MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
-                                    } else {
-                                        MaterialTheme.colorScheme.primary
-                                    },
-                                    modifier = Modifier.size(18.dp)
+                                IconButton(
+                                    onClick = onDecrement,
+                                    enabled = singleLineQuantity != null,
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .testTag("dec_product_${product.id}")
+                                ) {
+                                    Icon(
+                                        imageVector = if (removesLine) {
+                                            Icons.Default.DeleteOutline
+                                        } else {
+                                            Icons.Default.Remove
+                                        },
+                                        contentDescription = when {
+                                            singleLineQuantity == null -> lang.tr("عدّل الكمية في السلة", "Edit quantity in basket")
+                                            removesLine -> lang.tr("إزالة الصنف من السلة", "Remove product from basket")
+                                            besideCart -> lang.tr("إنقاص كمية الصنف", "Decrease product quantity")
+                                            else -> lang.tr("إنقاص", "Decrease")
+                                        },
+                                        tint = when {
+                                            singleLineQuantity == null -> LocalContentColor.current
+                                            removesLine -> MaterialTheme.colorScheme.error
+                                            else -> MaterialTheme.colorScheme.onSurface
+                                        },
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+
+                                Text(
+                                    text = singleLineQuantity?.let { WesternFormatters.formatQuantity(it) }
+                                        ?: lang.basketLineCount(selectedLineCount),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier
+                                        .widthIn(min = 26.dp)
+                                        .padding(horizontal = 2.dp)
+                                        .testTag("qty_product_${product.id}"),
+                                    maxLines = 1,
+                                    softWrap = false
                                 )
+
+                                IconButton(
+                                    onClick = onAdd,
+                                    enabled = canAddCatalogUnit,
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .testTag("inc_product_${product.id}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Add,
+                                        contentDescription = if (besideCart) lang.tr("إضافة وحدة من الصنف", "Add one product unit")
+                                            else lang.tr("زيادة", "Increase"),
+                                        tint = if (isMaxStockReached) {
+                                            MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f)
+                                        } else {
+                                            MaterialTheme.colorScheme.primary
+                                        },
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -1182,6 +1208,19 @@ private fun ProductSaleCatalogRow(
                     modifier = Modifier.testTag("product_basket_total_${product.id}"),
                     style = MaterialTheme.typography.bodySmall,
                     fontWeight = FontWeight.Bold,
+                    color = TraderTheme.palette.onSelection
+                )
+            }
+            // A catalog addition can have a different unit or price from the line already in the cart.
+            val catalogPrice = product.priceExact
+            if (isSelected && canAddCatalogUnit && catalogPrice != null &&
+                (selectedLine == null || catalogPrice.compareTo(selectedLine.unitPriceExact) != 0)) {
+                val next = StitchBidiUtils.reviewMoney(catalogPrice, currencyCode, lang)
+                val unit = product.unit(lang).trim().takeIf { it.isNotEmpty() }?.let { " · $it" }.orEmpty()
+                Text(
+                    text = StitchBidiUtils.displayTokens(lang.tr("سعر الإضافة $next", "Add at $next") + unit),
+                    modifier = Modifier.testTag("catalog_add_price_${product.id}"),
+                    style = MaterialTheme.typography.bodySmall,
                     color = TraderTheme.palette.onSelection
                 )
             }
@@ -1999,8 +2038,7 @@ private fun WidePersistentCartPane(
                                     text = item.product.name(lang),
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.SemiBold,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
+                                    modifier = Modifier.testTag("basket_name_$tagKey")
                                 )
                                 if (showPack) BasketPackLabel(unitLabel, lang)
                                 Text(
@@ -2023,10 +2061,14 @@ private fun WidePersistentCartPane(
                             }
 
                             Row(
-                                modifier = Modifier.align(Alignment.End),
+                                modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
+                                Text(lang.tr("كمية السطر", "Line quantity"),
+                                    modifier = Modifier.weight(1f),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 IconButton(
                                     onClick = { onRemoveLine?.invoke(item.lineId) ?: onRemove(item.product.id) },
                                     modifier = Modifier
@@ -2035,7 +2077,7 @@ private fun WidePersistentCartPane(
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.DeleteOutline,
-                                        contentDescription = lang.tr("حذف", "Remove"),
+                                        contentDescription = lang.tr("حذف السطر", "Remove line"),
                                         tint = MaterialTheme.colorScheme.error,
                                         modifier = Modifier.size(16.dp)
                                     )
@@ -2048,7 +2090,7 @@ private fun WidePersistentCartPane(
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.Remove,
-                                        contentDescription = lang.tr("تقليل", "Decrease"),
+                                        contentDescription = lang.tr("إنقاص كمية السطر", "Decrease line quantity"),
                                         modifier = Modifier.size(16.dp)
                                     )
                                 }
@@ -2056,7 +2098,7 @@ private fun WidePersistentCartPane(
                                     text = WesternFormatters.formatInt(item.quantity),
                                     style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 4.dp)
+                                    modifier = Modifier.padding(horizontal = 4.dp).testTag("basket_qty_$tagKey")
                                 )
                                 IconButton(
                                     onClick = { onIncrementLine?.invoke(item.lineId) ?: onIncrement(item.product) },
@@ -2067,7 +2109,7 @@ private fun WidePersistentCartPane(
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.Add,
-                                        contentDescription = lang.tr("زيادة", "Increase"),
+                                        contentDescription = lang.tr("زيادة كمية السطر", "Increase line quantity"),
                                         modifier = Modifier.size(16.dp)
                                     )
                                 }

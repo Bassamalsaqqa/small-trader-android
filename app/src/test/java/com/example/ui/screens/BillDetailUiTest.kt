@@ -387,8 +387,10 @@ class BillDetailUiTest {
                 }
             }
         }
-        if (fromSupplier) ui.onNodeWithTag("open_bill_bill").performScrollTo().performClick()
-        else ui.onNodeWithTag("purchase_bill_bill").performClick()
+        if (fromSupplier) {
+            ui.onNodeWithTag("supplier_ledger").performScrollToKey(bill.id)
+            ui.onNodeWithTag("open_bill_bill").performScrollTo().performClick()
+        } else ui.onNodeWithTag("purchase_bill_bill").performClick()
         ui.runOnIdle { assertTrue(reads.isEmpty()) }
         ui.onNodeWithTag("receive_goods_button").performClick()
         if (!recovery) {

@@ -8,9 +8,11 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
@@ -23,6 +25,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -33,6 +36,8 @@ import com.example.data.PartySearch
 import com.example.model.AppLanguage
 import com.example.model.WesternFormatters
 import com.example.ui.components.StitchBidiUtils
+import com.example.ui.components.StitchBadge
+import com.example.ui.theme.MonoFontFamily
 import com.example.ui.theme.TraderTheme
 import com.example.viewmodel.ReadStatus
 import com.example.viewmodel.TraderUiState
@@ -48,6 +53,76 @@ internal data class DirectoryContact<T>(
     val balance: BigDecimal?,
     val aliases: List<String?>
 )
+
+/** Keep the account reference visible while long names and addresses scroll with the ledger. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun PartyReferenceBar(
+    reference: String, phone: String?, lang: AppLanguage, onBack: (() -> Unit)?
+) {
+    Surface(color = MaterialTheme.colorScheme.surface) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            if (onBack != null) {
+                IconButton(onClick = onBack, modifier = Modifier.size(48.dp)) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowBack, lang.tr("رجوع", "Back"), tint = MaterialTheme.colorScheme.primary)
+                }
+            }
+            FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                val style = MaterialTheme.typography.labelSmall.copy(
+                    fontFamily = MonoFontFamily, fontWeight = FontWeight.SemiBold, textDirection = TextDirection.Ltr
+                )
+                Text(reference, Modifier.testTag("party_reference"), style = style)
+                if (!phone.isNullOrBlank()) {
+                    Text(phone, Modifier.testTag("party_phone"), style = style, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun PartyIdentity(name: String, detail: String) {
+    Surface(color = MaterialTheme.colorScheme.surface, shape = RoundedCornerShape(12.dp)) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp)) {
+            Text(name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            if (detail.isNotBlank() && detail != name) {
+                Text(detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun PartyLedgerHeading(title: String, count: String?) {
+    FlowRow(
+        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Text(
+            text = title,
+            modifier = Modifier.semantics { heading() },
+            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+            color = MaterialTheme.colorScheme.onSurface
+        )
+        if (count != null) StitchBadge(count, shape = RoundedCornerShape(6.dp))
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun PartyActions(content: @Composable RowScope.() -> Unit) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        FlowRow(
+            Modifier.fillMaxWidth(),
+            maxItemsInEachRow = if (maxWidth < 272.dp * LocalDensity.current.fontScale) 1 else 2,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) { content() }
+    }
+}
 
 internal fun partyReference(id: String, code: String?, phone: String? = null, demo: Boolean = false): String = listOfNotNull(
     "\u2066${code?.takeIf { it.isNotBlank() } ?: "#${if (demo) id else id.takeLast(6)}"}\u2069",

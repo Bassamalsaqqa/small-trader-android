@@ -2170,9 +2170,7 @@ class TraderViewModel(
         if (_uiState.value.isPaymentUnverifiedHold || _uiState.value.isSubmittingSale) return
         if (count <= BigDecimal.ZERO) return
         _uiState.update { state ->
-            val productInCatalog = state.products.firstOrNull { it.id == product.id }
-                ?: state.productSearchResults?.firstOrNull { it.id == product.id }
-                ?: product
+            val productInCatalog = state.catalogProductForAddition(product)
             if (!state.currentSession.isDemoSession && productInCatalog.priceExact == null) {
                 return@update state.copy(
                     lastScannedBannerAr = "حدد سعر البيع للصنف قبل إضافته: ${productInCatalog.nameAr}",
@@ -2521,9 +2519,7 @@ class TraderViewModel(
 
     private fun applyScan(product: Product) {
         val currentState = _uiState.value
-        val productInCatalog = currentState.products.firstOrNull { it.id == product.id }
-            ?: currentState.productSearchResults?.firstOrNull { it.id == product.id }
-            ?: product
+        val productInCatalog = currentState.catalogProductForAddition(product)
         val demandBefore = currentState.basketBaseDemandExact(productInCatalog.id)
         addProductToBasket(productInCatalog, 1)
         val afterState = _uiState.value

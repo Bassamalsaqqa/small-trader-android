@@ -227,11 +227,17 @@ class InkJadeCheckoutVisualTest {
             }
             button.performClick()
             val confirm = rule.onNodeWithTag("confirm_partial_payment").assertIsDisplayed().assertIsEnabled()
-            for (amount in listOf("100.00", "72.00")) {
+            confirm.assertHeightIsAtLeast(48.dp).assertWidthIsAtLeast(48.dp)
+            assertEquals(confirm.getUnclippedBoundsInRoot(), confirm.getBoundsInRoot())
+            // The three amounts and the confirmation must be visible together on opening.
+            capture("$name-partial", dialog = true)
+            for (caption in listOf(review.customer.name(lang), "\u2066C-200\u2069", lang.tr("إجمالي الفاتورة:", "Invoice total:"),
+                lang.tr("المقبوض نقداً:", "Cash received:"), lang.tr("المتبقي على حساب الزبون:", "Balance due on account:"))) {
+                rule.onNode(hasAnyAncestor(isDialog()) and hasText(caption), useUnmergedTree = true).readable()
+            }
+            for (amount in listOf("172.00", "100.00", "72.00")) {
                 val label = rule.onNode(hasAnyAncestor(isDialog()) and
                     hasText("\u2066$amount ₪\u2069", substring = true), useUnmergedTree = true)
-                label.performScrollTo()
-                if (amount == "72.00") capture("$name-partial", dialog = true)
                 inspect(label, amount)
             }
             assertTrue(submitted.isEmpty())

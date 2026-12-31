@@ -42,7 +42,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.draw.clip
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
@@ -63,7 +62,6 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -72,19 +70,15 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
-import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextDirection
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.model.AppLanguage
@@ -226,72 +220,21 @@ fun CustomerDetailScreen(
             .background(MaterialTheme.colorScheme.background)
             .testTag("customer_detail_screen")
     ) {
-        // Sticky Header with Back Button & Customer Context
-        Surface(
-            color = MaterialTheme.colorScheme.surface,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                if (onBack != null) IconButton(
-                    onClick = onBack,
-                    modifier = Modifier.size(48.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                        contentDescription = lang.tr("رجوع", "Back"),
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                }
-                Spacer(modifier = Modifier.width(4.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = customer.name(lang),
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                            Text(
-                                text = customer.phone ?: "",
-                                style = MaterialTheme.typography.bodySmall.copy(
-                                    fontFamily = MonoFontFamily,
-                                    fontWeight = FontWeight.SemiBold
-                                ),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        if (customer.address(lang).isNotBlank()) {
-                            Text("•", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outlineVariant)
-                            Text(
-                                text = customer.address(lang),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
+        PartyReferenceBar(
+            partyReference(customer.id, customer.code, demo = state.currentSession.isDemoSession),
+            customer.phone, lang, onBack
+        )
         LazyColumn(
             modifier = Modifier
                 .weight(1f)
-                .fillMaxWidth(),
+                .fillMaxWidth()
+                .testTag("customer_ledger"),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
+            item {
+                PartyIdentity(customer.name(lang), customer.address(lang))
+            }
             if (feedbackMessage != null) {
                 item {
                     Surface(
@@ -466,33 +409,28 @@ fun CustomerDetailScreen(
                                         )
                                     }
 
-                                    Text(
-                                        text = formattedBalance,
+                                    DocumentPreviewText(
+                                        document = formattedBalance,
                                         style = MaterialTheme.typography.displayMedium.copy(
                                             fontWeight = FontWeight.Bold,
-                                            fontFamily = MonoFontFamily
+                                            fontFamily = MonoFontFamily,
+                                            color = when {
+                                                isDebtorLive -> financial.debit
+                                                isAdvanceLive -> financial.income
+                                                else -> MaterialTheme.colorScheme.onSurface
+                                            }
                                         ),
-                                        color = when {
-                                            isDebtorLive -> financial.debit
-                                            isAdvanceLive -> financial.income
-                                            else -> MaterialTheme.colorScheme.onSurface
-                                        },
                                         modifier = Modifier.testTag("customer_detail_balance_value")
                                     )
 
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween
-                                    ) {
-                                        Text(
-                                            text = "${lang.tr("إجمالي المدين:", "Total Debits:")} ${StitchBidiUtils.formatHumanMoney2dp(currSummary.totalDebits, currCode, lang)}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    DetailLine {
+                                        DocumentPreviewText(
+                                            document = "${lang.tr("إجمالي المدين:", "Total Debits:")} ${StitchBidiUtils.formatHumanMoney2dp(currSummary.totalDebits, currCode, lang)}",
+                                            style = MaterialTheme.typography.labelSmall.copy(color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         )
-                                        Text(
-                                            text = "${lang.tr("إجمالي الدائن:", "Total Credits:")} ${StitchBidiUtils.formatHumanMoney2dp(currSummary.totalCredits, currCode, lang)}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = financial.income
+                                        DocumentPreviewText(
+                                            document = "${lang.tr("إجمالي الدائن:", "Total Credits:")} ${StitchBidiUtils.formatHumanMoney2dp(currSummary.totalCredits, currCode, lang)}",
+                                            style = MaterialTheme.typography.labelSmall.copy(color = financial.income)
                                         )
                                     }
                                 }
@@ -599,21 +537,22 @@ fun CustomerDetailScreen(
                                 verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 DetailLine {
-                                    Text(
-                                        text = "${lang.tr("سقف الائتمان:", "Credit Limit:")} ${if (limitExact != null) StitchBidiUtils.formatHumanMoney2dp(limitExact, currency, lang) else lang.tr("غير محدد", "Not set")}",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    DocumentPreviewText(
+                                        document = "${lang.tr("سقف الائتمان:", "Credit Limit:")} ${if (limitExact != null) StitchBidiUtils.formatHumanMoney2dp(limitExact, currency, lang) else lang.tr("غير محدد", "Not set")}",
+                                        style = MaterialTheme.typography.bodySmall.copy(color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     )
-                                    Text(
-                                        text = "${lang.tr("المتبقي المسموح:", "Available:")} ${
+                                    DocumentPreviewText(
+                                        document = "${lang.tr("المتبقي المسموح:", "Available:")} ${
                                             when {
                                                 limitExact == null -> lang.tr("غير محدد", "Not set")
                                                 availableCreditExact == null -> lang.tr("غير متاح", "Unavailable")
                                                 else -> StitchBidiUtils.formatHumanMoney2dp(availableCreditExact, currency, lang)
                                             }
                                         }",
-                                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-                                        color = if (availableCreditExact != null) financial.income else MaterialTheme.colorScheme.onSurfaceVariant
+                                        style = MaterialTheme.typography.bodySmall.copy(
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = if (availableCreditExact != null) financial.income else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
                                     )
                                 }
                                 // Tactile Progress Bar (plain Box track avoids Surface propagateMinConstraints forcing 100% fill width)
@@ -644,10 +583,7 @@ fun CustomerDetailScreen(
 
             // 2. Primary Fast Actions Grid (>= 48dp Touch Targets)
             item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
+                PartyActions {
                     if (MerchantAction.COLLECT.allowed(state.currentSession)) {
                         Button(
                             onClick = onOpenPaymentDialog,
@@ -692,10 +628,7 @@ fun CustomerDetailScreen(
 
             // 3. Secondary Utility Actions (Edit & Share Statement)
             item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
+                PartyActions {
                     if (canEdit) {
                         StitchTonalButton(
                             onClick = { isEditCustomerOpen = true },
@@ -748,37 +681,20 @@ fun CustomerDetailScreen(
                 return@LazyColumn
             }
             item(key = "transaction_history_heading") {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 4.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(
-                            text = lang.tr("سجل الفواتير والحركات", "Transaction History"),
-                            modifier = Modifier.semantics { heading() },
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        val entryCount = if (!isDemo && liveStatement != null) {
-                            liveStatement.currencies.values.sumOf { it.entries.size }
-                        } else if (isDemo) {
-                            transactions.size
-                        } else {
-                            0
+                val entryCount = if (isDemo) transactions.size
+                    else liveStatement?.currencies?.values?.sumOf { it.entries.size }
+                PartyLedgerHeading(
+                    lang.tr("سجل الفواتير والحركات", "Transaction History"),
+                    when (entryCount) {
+                        null -> null
+                        1 -> lang.tr("حركة واحدة", "1 entry")
+                        2 -> lang.tr("حركتان", "2 entries")
+                        else -> {
+                            val count = WesternFormatters.formatInt(entryCount)
+                            lang.tr(if (entryCount % 100 in 3..10) "$count حركات" else "$count حركة", "$count entries")
                         }
-                        StitchBadge(
-                            text = "${WesternFormatters.formatInt(entryCount)} ${lang.tr("حركة", "entries")}",
-                            tone = StitchBadgeTone.NEUTRAL,
-                            shape = RoundedCornerShape(6.dp)
-                        )
                     }
-                }
+                )
             }
 
             if (!isDemo && isStatementLoading) {
@@ -795,12 +711,12 @@ fun CustomerDetailScreen(
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.35f)),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Row(
+                        FlowRow(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(14.dp),
                             horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             Text(
                                 text = lang.tr(
@@ -809,7 +725,7 @@ fun CustomerDetailScreen(
                                 ),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.error,
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier.align(Alignment.CenterVertically)
                             )
                             if (onRetryStatement != null) {
                                 TextButton(
@@ -878,29 +794,30 @@ fun CustomerDetailScreen(
                                 }
                                 Column(horizontalAlignment = Alignment.End) {
                                     if (entry.debit.compareTo(BigDecimal.ZERO) > 0) {
-                                        Text(
-                                            text = "+${StitchBidiUtils.formatHumanMoney2dp(entry.debit, entryCurrency, lang)}",
+                                        DocumentPreviewText(
+                                            document = "+${StitchBidiUtils.formatHumanMoney2dp(entry.debit, entryCurrency, lang)}",
                                             style = MaterialTheme.typography.bodyMedium.copy(
                                                 fontWeight = FontWeight.Bold,
-                                                fontFamily = MonoFontFamily
-                                            ),
-                                            color = financial.debit
+                                                fontFamily = MonoFontFamily,
+                                                color = financial.debit
+                                            )
                                         )
                                     }
                                     if (entry.credit.compareTo(BigDecimal.ZERO) > 0) {
-                                        Text(
-                                            text = "-${StitchBidiUtils.formatHumanMoney2dp(entry.credit, entryCurrency, lang)}",
+                                        DocumentPreviewText(
+                                            document = "-${StitchBidiUtils.formatHumanMoney2dp(entry.credit, entryCurrency, lang)}",
                                             style = MaterialTheme.typography.bodyMedium.copy(
                                                 fontWeight = FontWeight.Bold,
-                                                fontFamily = MonoFontFamily
-                                            ),
-                                            color = financial.income
+                                                fontFamily = MonoFontFamily,
+                                                color = financial.income
+                                            )
                                         )
                                     }
-                                    Text(
-                                        text = "${lang.tr("الرصيد:", "Bal:")} ${StitchBidiUtils.formatHumanMoney2dp(entry.balance, entryCurrency, lang)}",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = MonoFontFamily),
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    DocumentPreviewText(
+                                        document = "${lang.tr("الرصيد:", "Bal:")} ${StitchBidiUtils.formatHumanMoney2dp(entry.balance, entryCurrency, lang)}",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontFamily = MonoFontFamily, color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
                                     )
                                 }
                             }
