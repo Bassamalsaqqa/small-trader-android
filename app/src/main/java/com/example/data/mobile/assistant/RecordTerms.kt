@@ -8,6 +8,7 @@ internal enum class RecordProfile(val version: String) {
     Create("record_version"), Change("update_version"), Catalog("catalog_version"), Drafts("draft_version"),
     Directories("directory_version"), Quotes("quote_version"), Purchases("purchase_version"),
     Posting("posting_version"), Receiving("receiving_version"), Openings("opening_version"), Inventory("inventory_version"), Corrections("correction_version"),
+    PayrollReversal("payroll_reversal_version"),
     Payroll("payroll_version"), Staff("staff_version"), Returns("return_version"), StockOpenings("stock_opening_version"), Amendments("amendment_version")
 }
 
@@ -27,6 +28,9 @@ internal enum class RecordAction(val key: String, val profile: RecordProfile = R
     ReceivePurchase("purchase.receive_unpaid", RecordProfile.Receiving),
     CustomerOpening("customer.opening", RecordProfile.Openings),
     VendorOpening("vendor.opening", RecordProfile.Openings),
+    ReverseAdvance("employee.advance.reverse", RecordProfile.PayrollReversal),
+    ReverseEntry("salary.entry.reverse", RecordProfile.PayrollReversal),
+    ReversePayment("salary.payment.reverse", RecordProfile.PayrollReversal),
     Advance("employee.advance", RecordProfile.Payroll), SalaryEntry("salary.entry", RecordProfile.Payroll),
     SalaryPayment("salary.payment", RecordProfile.Payroll),
     EmployeeCreate("employee.create", RecordProfile.Staff), EmployeeEdit("employee.edit", RecordProfile.Staff),
@@ -41,7 +45,8 @@ internal enum class RecordAction(val key: String, val profile: RecordProfile = R
 
     val posting get() = this == CreditSale || this == ReceivePurchase
     val opening get() = profile == RecordProfile.Openings
-    val payroll get() = profile == RecordProfile.Payroll
+    val payrollReversal get() = profile == RecordProfile.PayrollReversal
+    val payroll get() = payrollReversal || profile == RecordProfile.Payroll
     val employee get() = profile == RecordProfile.Staff
     val returning get() = profile == RecordProfile.Returns
     val excludesEntities get() = movement || opening || returning || payroll

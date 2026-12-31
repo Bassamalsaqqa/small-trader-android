@@ -73,10 +73,10 @@ internal class RecordSession(
     private fun requireRecoveryGrant(action: RecordAction) {
         if (!action.employee && !action.payroll) return
         val allowed = "employees.view" in recordPermissions && when (action) {
-            RecordAction.Advance -> "money.cash.view" in recordPermissions &&
+            RecordAction.Advance, RecordAction.ReverseAdvance -> "money.cash.view" in recordPermissions &&
                 ("payroll.advance.manage" in recordPermissions || "payroll.salary.view" in recordPermissions)
-            RecordAction.SalaryEntry -> "payroll.salary.view" in recordPermissions
-            RecordAction.SalaryPayment -> "money.cash.view" in recordPermissions && "payroll.salary.view" in recordPermissions
+            RecordAction.SalaryEntry, RecordAction.ReverseEntry -> "payroll.salary.view" in recordPermissions
+            RecordAction.SalaryPayment, RecordAction.ReversePayment -> "money.cash.view" in recordPermissions && "payroll.salary.view" in recordPermissions
             else -> action.employee
         }
         if (!allowed) throw AssistantFailure("DENIED")
@@ -90,7 +90,8 @@ internal class RecordSession(
         val saved = amendment ?: edit ?: records.read() ?: return false
         val action = RecordAction.from(saved.str("action"))
         requireRecoveryGrant(action)
-        if (action.payroll) require(saved.payrollProof() == saved.pick("action_digest", "target_digest"))
+        if (action.payrollReversal) require(AssistantSchema.Digest(saved.require("target_digest")) && saved.actionDigest() == saved.str("action_digest"))
+        else if (action.payroll) require(saved.payrollProof() == saved.pick("action_digest", "target_digest"))
         if (action.posting) {
             require(edit == null || action == RecordAction.CreditSale)
             require(amendment == null || action == RecordAction.ReceivePurchase)
@@ -110,8 +111,8 @@ internal class RecordSession(
     fun discover(profile: RecordProfile = RecordProfile.Create) {
         check(profile != RecordProfile.Posting && profile != RecordProfile.Receiving)
         check(pending == null && profile != RecordProfile.Drafts && profile != RecordProfile.Amendments)
-        if (profile == RecordProfile.Payroll && RecordAction.entries.none {
-                it.payroll && recordPermissions.containsAll(it.payrollGrants()) }) return
+        if (profile in setOf(RecordProfile.Payroll, RecordProfile.PayrollReversal) && RecordAction.entries.none {
+                it.profile == profile && recordPermissions.containsAll(it.payrollGrants()) }) return
         if (profile == RecordProfile.Staff && !recordPermissions.containsAll(
                 listOf("ai.assistant.use", "employees.view", "employees.manage"))) return
         if (profile == RecordProfile.Returns && RecordAction.entries.none { it.canReturn(recordPermissions, purchaseReturnsEnabled) }) return

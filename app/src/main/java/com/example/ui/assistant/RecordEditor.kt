@@ -24,6 +24,9 @@ internal fun RecordAction.recordTitle(lang: AppLanguage) = when (this) {
     RecordAction.Reopen -> lang.tr("إعادة العرض إلى مسودة", "Reopen quotation as draft")
     RecordAction.Accept -> lang.tr("تسجيل قبول العرض", "Record quotation acceptance")
     RecordAction.Reject -> lang.tr("تسجيل رفض العرض", "Record quotation rejection")
+    RecordAction.ReverseAdvance -> lang.tr("عكس سلفة موظف", "Reverse employee advance")
+    RecordAction.ReverseEntry -> lang.tr("عكس قيد راتب", "Reverse salary entry")
+    RecordAction.ReversePayment -> lang.tr("عكس دفعة راتب", "Reverse salary payment")
     RecordAction.Advance -> lang.tr("صرف سلفة لموظف", "Pay employee advance")
     RecordAction.SalaryEntry -> lang.tr("تسجيل راتب مستحق", "Record salary owed")
     RecordAction.SalaryPayment -> lang.tr("دفع راتب", "Pay salary")
@@ -79,6 +82,18 @@ private class Entry(source: Json?) {
 @Composable
 internal fun RecordEditor(lang: AppLanguage, action: RecordAction, parent: Json?, enabled: Boolean,
                           manualPrice: Boolean, run: RunTask, origin: DraftOrigin? = null, back: () -> Unit) = with(lang) {
+    if (action.payrollReversal) {
+        val prior = parent?.obj("terms")?.obj("form")
+        val entry = remember(action, parent) { Entry(prior) }
+        entry.field("number", tr("رقم المستند الأصلي", "Original document number"), enabled && prior == null)
+        entry.field("reason", tr("سبب العكس", "Reason for reversal"), enabled)
+        val form = recordJson(mapOf("number" to entry.exact("number"), "reason" to entry.exact("reason")))
+        val valid = runCatching { form.checkPayrollForm(action, prior) }.isSuccess
+        Button({ run { records.prepare(action, form, parent) } }, enabled = enabled && valid,
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text(tr("مراجعة العكس", "Review reversal")) }
+        TextButton(back, enabled = enabled) { Text(tr("رجوع", "Back")) }
+        return@with
+    }
     if (action.payroll) {
         val prior = parent?.obj("terms")?.obj("form")
         val entry = remember(action, parent) { Entry(prior) }

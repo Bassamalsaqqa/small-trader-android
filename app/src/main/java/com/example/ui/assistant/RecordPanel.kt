@@ -16,6 +16,32 @@ private fun Json.labelOf(key: String) = obj(key).str("label")
 @Composable
 private fun RecordTerms(lang: AppLanguage, action: RecordAction, terms: Json, snapshot: Boolean = false) = with(lang) {
     val conversion = action == RecordAction.Convert
+    if (action.payrollReversal) {
+        val source = terms.obj("source")
+        val employee = terms.obj("employee")
+        Text(isolate(employee.str("label")) + " · " + isolate(employee.str("code")))
+        Text(tr("المستند الأصلي", "Original document") + " · " + isolate(source.str("number")) + " · " + isolate(source.str("date")))
+        Text(tr("تاريخ العكس", "Reversal date") + " · " + isolate(terms.str("date")))
+        Text(tr("السبب", "Reason") + " · " + isolate(terms.obj("form").str("reason")))
+        val amount = isolate(terms.str("amount") + " ILS")
+        if (action == RecordAction.ReverseEntry) {
+            val period = terms.obj("period")
+            Text(isolate(period.str("start") + " – " + period.str("end")))
+            Text(tr("إلغاء مصروف الراتب", "Remove salary expense") + " · " + isolate(period.str("earned") + " ILS"))
+            Text(tr("إلغاء صافي المستحق دون حركة نقدية", "Remove net payable without cash movement") + " · " + amount)
+            (terms["allocation"] as? Json)?.let {
+                Text(tr("إعادة المبلغ إلى رصيد السلفة", "Restore advance outstanding") + " · " +
+                    isolate(it.str("number")) + " · " + isolate(it.str("amount") + " ILS"))
+            }
+        } else {
+            Text(tr("زيادة رصيد الحساب في الدفاتر", "Increase cash in books") + " · " + isolate(terms.labelOf("account")) + " · " + amount)
+            if (action == RecordAction.ReversePayment) Text(tr("إعادة المبلغ المستحق للراتب", "Reopen salary payable") +
+                " · " + isolate(terms.obj("allocation").str("number")) + " · " + amount)
+            else Text(tr("إلغاء السلفة المستحقة على الموظف", "Remove advance receivable") + " · " + amount)
+        }
+        Text(tr("تصحيح دفتري فقط. لن تُحوّل أموال ولن يُتواصل مع أحد.", "Ledger correction only. No money is transferred and nobody is contacted."))
+        return@with
+    }
     if (action.payroll) {
         val form = terms.obj("form")
         Text(isolate(terms.labelOf("employee")) + " · " + isolate(form.str("employee_code")))
@@ -369,6 +395,7 @@ internal fun RecordPanel(lang: AppLanguage, state: RecordState, enabled: Boolean
             val result = checkNotNull(card)
             val record = result.obj("record")
             Text(when (action) {
+                RecordAction.ReverseAdvance, RecordAction.ReverseEntry, RecordAction.ReversePayment,
                 RecordAction.Advance, RecordAction.SalaryEntry, RecordAction.SalaryPayment ->
                     action.recordTitle(lang) + " · " + lifecycleLabel(state.lifecycle)
                 RecordAction.EmployeeCreate -> tr("تمت إضافة الموظف", "Employee added")

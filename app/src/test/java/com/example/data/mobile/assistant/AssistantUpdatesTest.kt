@@ -143,6 +143,10 @@ class AssistantUpdatesTest {
         }
     }
 
+    @Test fun inverseDocumentsPreserveOriginalNumberWithDistinctIdentity() =
+        verifyRecovery(StrictJsonParser.parseObject(contractFile("payroll_reversals/v1/examples.json")),
+            RecordProfile.PayrollReversal, "payroll_reversals")
+
     @Test fun payrollApprovalsBindSourcesAndRecoverOriginalReceipts() =
         verifyRecovery(StrictJsonParser.parseObject(contractFile("payroll/v1/examples.json")), RecordProfile.Payroll, "payroll")
 
@@ -266,7 +270,7 @@ class AssistantUpdatesTest {
                     val thirdLookup = calls.count { it == "status" } == 3
                     val lifecycle = when {
                         initialVoid || (thirdLookup && action.returning) -> "void"
-                        thirdLookup && (action.opening || action.payroll) -> "reversed"
+                        thirdLookup && (action.opening || (action.payroll && !action.payrollReversal)) -> "reversed"
                         action.opening || action.payroll || (thirdLookup && action.excludesEntities) -> "posted"
                         else -> "accepted"
                     }
@@ -296,7 +300,11 @@ class AssistantUpdatesTest {
             if (action.excludesEntities || action.employee) for (missing in required) {
                 val denied = RecordSession(api, store, recordPermissions = (required + "inventory.cost.view") - missing, purchaseReturnsEnabled = true) { 0L }
                 denied.discover(profile)
-                assertTrue(denied.state.actions.isEmpty())
+                if (action == RecordAction.ReversePayment && missing == "money.cash.view") {
+                    assertEquals(listOf(RecordAction.ReverseEntry), denied.state.actions)
+                    assertEquals(listOf("capabilities"), calls)
+                    calls.clear()
+                } else assertTrue(denied.state.actions.isEmpty())
                 assertThrows(IllegalStateException::class.java) {
                     denied.prepare(action, examples.rows("prepare")[i].obj("request").obj("form"))
                 }
@@ -329,7 +337,7 @@ class AssistantUpdatesTest {
                 continue
             }
             assertThrows(IOException::class.java) { session.save(checkNotNull(session.state.card)) }
-            val recoveryGrants = required - setOf("ai.assistant.use", "employees.manage", "payroll.salary.post", "payroll.salary.pay")
+            val recoveryGrants = required - setOf("ai.assistant.use", "employees.manage", "payroll.salary.post", "payroll.salary.pay", "payroll.salary.reverse")
             if (action.employee || action.payroll) {
                 val proof = checkNotNull(evidence)
                 for (grant in recoveryGrants) {
@@ -370,7 +378,7 @@ class AssistantUpdatesTest {
             else assertNull(restored.state.lifecycle)
             if (action.excludesEntities) {
                 restored.lookup()
-                assertEquals(if (action.returning) "void" else if (action.opening || action.payroll) "reversed" else "posted", restored.state.lifecycle)
+                assertEquals(if (action.returning) "void" else if (action.opening || (action.payroll && !action.payrollReversal)) "reversed" else "posted", restored.state.lifecycle)
                 assertEquals(example("confirm", i).obj("record"), restored.state.card!!.obj("record"))
             }
             restored.finish()

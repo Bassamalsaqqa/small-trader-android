@@ -63,6 +63,7 @@ android {
     buildConfigField("boolean", "ASSISTANT_STATEMENTS", (project.findProperty("smalltrader.assistantStatements")?.toString()?.toBooleanStrictOrNull() ?: false).toString())
     buildConfigField("boolean", "ASSISTANT_STAFF_REPORTS", (project.findProperty("smalltrader.assistantStaffReports")?.toString()?.toBooleanStrictOrNull() ?: false).toString())
     buildConfigField("boolean", "ASSISTANT_STAFF", (project.findProperty("smalltrader.assistantStaff")?.toString()?.toBooleanStrictOrNull() ?: false).toString())
+    buildConfigField("boolean", "ASSISTANT_PAYROLL_REVERSALS", (project.findProperty("smalltrader.assistantPayrollReversals")?.toString()?.toBooleanStrictOrNull() ?: false).toString())
     buildConfigField("boolean", "ASSISTANT_PAYROLL", (project.findProperty("smalltrader.assistantPayroll")?.toString()?.toBooleanStrictOrNull() ?: false).toString())
     buildConfigField("boolean", "ASSISTANT_RETURNS", (project.findProperty("smalltrader.assistantReturns")?.toString()?.toBooleanStrictOrNull() ?: false).toString())
     buildConfigField("boolean", "ASSISTANT_PURCHASE_RETURNS", (project.findProperty("smalltrader.assistantPurchaseReturns")?.toString()?.toBooleanStrictOrNull() ?: false).toString())
