@@ -85,6 +85,7 @@ internal fun AssistantHost(model: StaffWorkspaceViewModel, merchant: Boolean, co
                 returnsEnabled = BuildConfig.ASSISTANT_RETURNS,
                 purchaseReturnsEnabled = BuildConfig.ASSISTANT_PURCHASE_RETURNS,
                 statementsEnabled = BuildConfig.ASSISTANT_STATEMENTS,
+                staffReportsEnabled = BuildConfig.ASSISTANT_STAFF_REPORTS,
                 stockOpeningsEnabled = BuildConfig.ASSISTANT_STOCK_OPENINGS,
                 correctionsEnabled = BuildConfig.ASSISTANT_CORRECTIONS,
                 recordPermissions = ready.bootstrap.staff.permissions.toSet(),

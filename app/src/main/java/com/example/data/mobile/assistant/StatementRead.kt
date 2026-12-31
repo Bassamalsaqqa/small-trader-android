@@ -16,7 +16,9 @@ internal data class StatementQuery(val metric: String, val code: String, val cur
         require(code == code.trim() && (page == 1 || party != null))
         Currency.getInstance(currency)
         require(businessDay(to) - businessDay(from) in 0L until 366L * DAY)
-        return mapOf("statement_version" to 1, "request_key" to key, "metric" to metric, "party_code" to code,
+        val staff = metric == PAYROLL_STATEMENT
+        if (staff) require(code.reportText(32))
+        return mapOf((if (staff) "staff_report_version" else "statement_version") to 1, "request_key" to key, "metric" to metric, "party_code" to code,
             "party_id" to (party ?: StrictJsonNull), "currency" to currency, "from" to from, "to" to to, "page" to page)
     }
 }
@@ -82,13 +84,17 @@ internal data class StatementState(
     val metrics: List<String> = emptyList(),
     val query: StatementQuery? = null,
     val result: Json? = null,
-    val partyId: String? = null
+    val partyId: String? = null,
+    val employeeLabel: String? = null,
+    val search: Json? = null
 ) {
     fun begin(next: StatementQuery, page: Int): StatementState {
         val prior = result?.takeIf { query == next }
         if (page != 1) check(prior != null && kotlin.math.abs(prior.require("page").asInt() - page) == 1)
-        return copy(query = next, result = null, partyId = partyId.takeIf { query == next })
+        val keep = query == next || (next.metric == PAYROLL_STATEMENT && query?.metric == next.metric && query.code == next.code)
+        return copy(query = next, result = null, partyId = partyId.takeIf { keep },
+            employeeLabel = employeeLabel.takeIf { keep }, search = null)
     }
 
-    fun reset() = copy(query = null, result = null, partyId = null)
+    fun reset() = StatementState(currency, metrics)
 }

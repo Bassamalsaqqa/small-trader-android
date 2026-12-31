@@ -115,7 +115,7 @@ write(target, code)
 
 
 def extension(name):
-    folder = {"Payroll": "payroll", "Staff": "staff", "StockOpening": "stock_openings", "Posting": "posting", "Receiving": "receiving", "Inventory": "inventory", "Catalog": "catalog", "Directory": "directories"}.get(name, name.lower() + "s")
+    folder = {"StaffReport": "staff_reports", "Payroll": "payroll", "Staff": "staff", "StockOpening": "stock_openings", "Posting": "posting", "Receiving": "receiving", "Inventory": "inventory", "Catalog": "catalog", "Directory": "directories"}.get(name, name.lower() + "s")
     schema_path = root / "contracts/assistant" / folder / "v1" / f"{folder}.json"
     contract = json.loads(schema_path.read_text())
     definitions = contract["$defs"]
@@ -170,6 +170,7 @@ extension("Opening")
 extension("Posting")
 extension("Receiving")
 extension("Statement")
+extension("StaffReport")
 extension("Return")
 extension("Staff")
 extension("Payroll")

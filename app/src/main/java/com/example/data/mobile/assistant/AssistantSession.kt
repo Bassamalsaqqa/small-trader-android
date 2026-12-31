@@ -38,6 +38,7 @@ internal class AssistantSession(
     private val returnsEnabled: Boolean = false,
     purchaseReturnsEnabled: Boolean = false,
     private val statementsEnabled: Boolean = false,
+    private val staffReportsEnabled: Boolean = false,
     private val stockOpeningsEnabled: Boolean = false,
     private val correctionsEnabled: Boolean = false,
     recordPermissions: Set<String> = emptySet(),
@@ -158,24 +159,14 @@ internal class AssistantSession(
             throw e
         }
         profileReply?.let { result ->
-            if (!paused && statementsEnabled && permittedStatements.isNotEmpty()) {
-                val metrics = try {
-                    val scope = api.statement(Statement.Capabilities).card
-                    require(scope.obj("company")["id"] != scope.obj("actor")["id"])
-                    scope.strings("metrics").filter { it in permittedStatements }
-                } catch (e: AssistantFailure) {
-                    if (!e.scopedDenial && e.code !in setOf("UNAVAILABLE", "RATE_LIMITED")) throw e
-                    emptyList()
-                } catch (e: HttpTransportException) {
-                    if (e.category !in setOf(HttpTransportException.CATEGORY_NETWORK_IO, HttpTransportException.CATEGORY_TIMEOUT,
-                            HttpTransportException.CATEGORY_READ_TIMEOUT, HttpTransportException.CATEGORY_CONNECT_TIMEOUT)) throw e
-                    emptyList()
-                } catch (_: IOException) {
-                    emptyList()
-                } catch (_: IllegalArgumentException) {
-                    emptyList()
+            if (!paused && statementsEnabled) {
+                val trade = if (permittedStatements.isEmpty()) emptyList() else discoverMetrics(permittedStatements) {
+                    api.statement(Statement.Capabilities).card
                 }
-                statements = statements.copy(metrics = metrics)
+                val staff = if (!payrollReports) emptyList() else discoverMetrics(listOf(PAYROLL_STATEMENT)) {
+                    api.staffReport(StaffReport.Capabilities).card
+                }
+                statements = statements.copy(metrics = trade + staff)
             }
 
             if (reply == null) {
@@ -291,15 +282,58 @@ internal class AssistantSession(
         received = elapsed()
     }
 
+    private fun discoverMetrics(allowed: List<String>, fetch: () -> Json): List<String> =
+        try {
+            val scope = fetch()
+            require(scope.obj("company")["id"] != scope.obj("actor")["id"])
+            scope.strings("metrics").filter { it in allowed }
+        } catch (e: AssistantFailure) {
+            if (!e.scopedDenial && e.code !in setOf("UNAVAILABLE", "RATE_LIMITED")) throw e
+            emptyList()
+        } catch (e: HttpTransportException) {
+            if (e.category !in setOf(HttpTransportException.CATEGORY_NETWORK_IO, HttpTransportException.CATEGORY_TIMEOUT,
+                    HttpTransportException.CATEGORY_READ_TIMEOUT, HttpTransportException.CATEGORY_CONNECT_TIMEOUT)) throw e
+            emptyList()
+        } catch (_: IOException) {
+            emptyList()
+        } catch (_: IllegalArgumentException) {
+            emptyList()
+        }
+
+    private val payrollReports = staffReportsEnabled && canReadPayroll(recordPermissions)
     private val permittedStatements = statementMetrics(recordPermissions)
     var statements = StatementState(currency = currency)
         private set
 
+    fun findEmployee(prefix: String) {
+        check(PAYROLL_STATEMENT in statements.metrics && !paused && pending == null && card == null && recordState.action == null)
+        statements = statements.reset()
+        require(prefix.reportText(64, 2))
+        val key = uuid()
+        val result = api.staffReport(StaffReport.Search, mapOf("query" to prefix, "request_key" to key)).card
+        result.verifyStaffSearch(prefix, key)
+        statements = statements.copy(search = result)
+    }
+
+    fun selectEmployee(match: Json, input: StatementQuery) {
+        check(input.metric == PAYROLL_STATEMENT && checkNotNull(statements.search).rows("matches").contains(match))
+        statements = statements.reset().copy(query = input.copy(code = match.str("code")),
+            partyId = match.str("id"), employeeLabel = match.str("label"))
+    }
+
     fun showStatement(query: StatementQuery, page: Int = 1) {
         val current = statements
         check(query.metric in current.metrics && !paused && pending == null && card == null && recordState.action == null)
+        check(current.search == null)
         statements = current.begin(query, page)
         val request = query.request(page, statements.partyId, uuid())
+        if (query.metric == PAYROLL_STATEMENT) {
+            val reply = api.staffReport(StaffReport.Read, request)
+            reply.verifyPayrollPage(recordJson(request + ("protocol_version" to 1)), statements.employeeLabel)
+            val party = reply.card.obj("party")
+            statements = statements.copy(result = reply.card, partyId = party.str("id"), employeeLabel = party.str("label"))
+            return
+        }
         val reply = api.statement(Statement.Read, request)
         reply.card.verifyStatement(recordJson(request + ("protocol_version" to 1)), reply.started, reply.observed)
         statements = statements.copy(result = reply.card, partyId = reply.card.obj("party").str("id"))

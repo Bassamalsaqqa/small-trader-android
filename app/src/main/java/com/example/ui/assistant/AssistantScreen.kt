@@ -98,7 +98,7 @@ internal fun AssistantScreen(
                         }
                     }
                     when {
-                        state.statements.query != null -> StatementPanel(lang, state.statements, enabled, run)
+                        state.statements.query != null || state.statements.search != null -> StatementPanel(lang, state.statements, enabled, run)
                         state.records.action != null -> RecordPanel(lang, state.records, enabled, run)
                         state.revisionLost -> {
                             Text(tr("تعذّر تأكيد التعديل. استرجع المراجعة المحدّثة قبل المتابعة.",

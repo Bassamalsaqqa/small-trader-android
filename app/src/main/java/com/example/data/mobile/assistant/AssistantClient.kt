@@ -138,6 +138,9 @@ internal class AssistantClient(
     fun work(endpoint: Workflow, payload: Body = emptyMap()): Reply =
         send("workflows/" + endpoint.path, endpoint.request, endpoint.response, payload + ("workflow_version" to 1))
 
+    fun staffReport(endpoint: StaffReport, payload: Body = emptyMap()) =
+        send("staff_reports/" + endpoint.path, endpoint.request, endpoint.response, payload + ("staff_report_version" to 1))
+
     fun statement(endpoint: Statement, payload: Body = emptyMap()) =
         send("statements/" + endpoint.path, endpoint.request, endpoint.response, payload + ("statement_version" to 1))
 
@@ -256,6 +259,7 @@ internal class AssistantClient(
             return Reply(card, start, end, shopDate = optionalHeader("X-Assistant-Shop-Date"),
                 lifecycle = optionalHeader("X-Assistant-Record-Status"))
         }
+        if (card["staff_report_version"] != null) return Reply(card, start, end, shopDate = header("X-Assistant-Shop-Date"))
         return Reply(card, start, end, status, today)
     }
 }
