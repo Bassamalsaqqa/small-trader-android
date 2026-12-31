@@ -682,7 +682,15 @@ class PairedAssistantTest {
                                 assertEquals(51, approvals)
                                 File(dir, "returns-result.json").writeText(CanonicalJsonSerializer.serialize(evidence.drop(prior)))
                                 if (handoff["clarifications"] != null) {
-                                    verifyClarifications(dir, handoff, api(company), grants, checkNotNull(postingScope), terms)
+                                    // Simulate a second client whose confirmation was delayed until after retirement.
+                                    val retiredOnly = object : ReadClientTransport {
+                                        override fun execute(request: TransportRequest): TransportResponse {
+                                            check(request.path == "/api/mobile/assistant/v1/companies/$company/confirm")
+                                            return upstream.execute(request).also { assertEquals(409, it.statusCode) }
+                                        }
+                                    }
+                                    val lateClient = AssistantClient(retiredOnly, origin, company, actor, { bearer }, { error("Authentication failed") })
+                                    verifyClarifications(dir, handoff, api(company), grants, checkNotNull(postingScope), terms, lateClient)
                                     assertEquals(51, approvals)
                                 }
                             }
@@ -693,7 +701,7 @@ class PairedAssistantTest {
         }
     }
 
-    private fun verifyClarifications(dir: File, handoff: Json, api: AssistantClient, grants: Set<String>, scope: PostingScope, pinned: Json) {
+    private fun verifyClarifications(dir: File, handoff: Json, api: AssistantClient, grants: Set<String>, scope: PostingScope, pinned: Json, lateClient: AssistantClient) {
         require(handoff.str("clarifications") == "24736cb06dd9b32e9ccee86ee547d497b3e945e09289f55d83afc77af0b65232")
         check(File(dir, "clarifications.request").createNewFile())
         val deadline = System.nanoTime() + 150_000_000_000L
@@ -715,8 +723,9 @@ class PairedAssistantTest {
             val choices = checkNotNull(session.balanceList)
             assertEquals(role, choices.role)
             assertEquals(2, choices.options.size)
-            val code = if (role == "customer") "Customer2" else "VENDOR2"
-            session.chooseBalance(choices, choices.options.single { it.code == code })
+            val prefix = if (role == "customer") "Customer" else "VENDOR"
+            assertEquals(setOf(prefix + "1", prefix + "2"), choices.options.map { it.code }.toSet())
+            session.chooseBalance(choices, choices.options.single { it.code == prefix + "2" })
             assertEquals("0.00", checkNotNull(session.card).str("balance"))
             assertNull(session.balanceList)
         }
@@ -741,13 +750,17 @@ class PairedAssistantTest {
         }
         assertEquals(3, fresh.rows("lines").size)
         assertTrue(session.canSwitch)
+        val delayed = confirmation(original)
         session.switchToCredit(original)
         assertNull(session.card)
         val draft = checkNotNull(session.recordState.card)
         draft.verifyHandoff(original)
         assertThrows(IllegalStateException::class.java) { session.confirm(original) }
+        val refusal = assertThrows(AssistantFailure::class.java) { lateClient.post(Endpoint.Confirm, delayed) }
+        assertTrue(refusal.code in setOf("CONFLICT", "STALE_REVIEW"))
         File(dir, "clarifications-result.json").writeText(CanonicalJsonSerializer.serialize(
-            mapOf("sale.cash.partial" to original.str("operation_ref"), "sale.draft" to draft.str("operation_ref"))))
+            mapOf("sale.cash.partial" to original.str("operation_ref"), "sale.draft" to draft.str("operation_ref"),
+                "retired_confirmation_status" to 409)))
     }
 
     private fun syntheticForm(action: RecordAction, revised: Boolean): Json {

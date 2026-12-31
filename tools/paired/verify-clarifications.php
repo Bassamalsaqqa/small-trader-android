@@ -26,7 +26,7 @@ if ($argv[1] === 'homonyms') {
     foreach ([Customer::class, Vendor::class] as $model) {
         foreach ([1, 2] as $number) {
             $model::create($scope + ['name_en' => 'Ahmad', 'name_ar' => 'أحمد',
-                'code' => class_basename($model).$number, 'phone' => '555123456']);
+                'code' => class_basename($model).$number, 'phone' => '555123456', 'status' => 'active']);
         }
     }
     file_put_contents($dir.'/clarification-snapshot', $snapshot());
@@ -42,6 +42,9 @@ foreach ($effects as $index => $effect) {
     }
 }
 $result = json_decode(file_get_contents($dir.'/clarifications-result.json'), true, flags: JSON_THROW_ON_ERROR);
+if (($result['retired_confirmation_status'] ?? null) !== 409) {
+    throw new RuntimeException('Missing conflict on retired cash confirmation.');
+}
 $ops = DB::table('assistant_operations')->where($scope);
 $refs = (clone $ops)->pluck('operation_ref');
 if ($refs->count() !== 53 || DB::table('assistant_delivery_intents')->whereIn('operation_ref', $refs)->count() !== 51) {
@@ -55,4 +58,5 @@ foreach (['sale.cash.partial' => 'cancelled', 'sale.draft' => 'awaiting_confirma
     }
 }
 checkAssistantReconciliations($company);
-echo json_encode($before + ['balance_selections' => 4, 'cash_retired' => true, 'unsaved_draft' => true], JSON_THROW_ON_ERROR);
+echo json_encode($before + ['balance_selections' => 4, 'cash_retired' => true,
+    'retired_confirmation_status' => $result['retired_confirmation_status'], 'unsaved_draft' => true], JSON_THROW_ON_ERROR);
