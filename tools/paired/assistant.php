@@ -54,7 +54,7 @@ if ($argv[1] === 'seed') {
                 $settings = $policy->settings ?? [];
                 $settings['questions'] = ['enabled' => true, 'allowed_reports' => ['sales.summary'],
                     'statement_reports' => \App\Application\AI\Insights\StatementPolicy::KEYS];
-                $policy->update(['settings' => $settings]);
+                $policy->update(['settings' => $settings, 'follow_up_enabled' => getenv('PAIRED_ASSISTANT_FOLLOW_UP') === '1']);
             }
             $sharing = [];
             if (getenv('PAIRED_ASSISTANT_SHARING') !== false) {
@@ -131,6 +131,9 @@ if ($argv[1] === 'seed') {
     }
     if (getenv('PAIRED_ASSISTANT_STAFF') !== false) {
         $profiles['staff'] = getenv('PAIRED_ASSISTANT_STAFF');
+    }
+    if (getenv('PAIRED_ASSISTANT_FOLLOW_UP') === '1') {
+        $profiles['follow_up'] = '1';
     }
     $ordinary = json_decode(file_get_contents($dir.'/handoff.json'), true, flags: JSON_THROW_ON_ERROR);
     $data = $fixture->seed() + $profiles + ['foreign' => $ordinary['foreign_company'], 'expires' => time()+900,

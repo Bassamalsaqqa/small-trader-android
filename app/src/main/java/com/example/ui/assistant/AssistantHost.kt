@@ -67,6 +67,7 @@ internal fun AssistantHost(model: StaffWorkspaceViewModel, merchant: Boolean, re
             AssistantSession(client, recovery, ready.bootstrap.baseCurrency,
                 merchant && ready.bootstrap.currencyMinorUnits == 2,
                 enabled = BuildConfig.ASSISTANT_V2, mediaQualified = BuildConfig.ASSISTANT_MEDIA,
+                followUpsEnabled = BuildConfig.ASSISTANT_FOLLOW_UPS,
                 profilesEnabled = BuildConfig.ASSISTANT_PROFILES, documentsEnabled = BuildConfig.ASSISTANT_DOCUMENTS,
                 workflowsEnabled = BuildConfig.ASSISTANT_WORKFLOWS,
                 recordsEnabled = BuildConfig.ASSISTANT_RECORDS, updatesEnabled = BuildConfig.ASSISTANT_UPDATES,
@@ -123,6 +124,13 @@ internal fun AssistantHost(model: StaffWorkspaceViewModel, merchant: Boolean, re
             language = null
             state = Workspace()
         }
+        var visibility by remember { mutableStateOf(0L) }
+        fun endTurn() {
+            visibility++
+            if (!state.busy) machine.discardSalesTurn()
+            state = state.copy(salesTurn = null)
+        }
+        LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { endTurn() }
         LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
             if (!active() || System.currentTimeMillis() >= session.expiresAtEpochMs) expire()
         }
@@ -133,6 +141,7 @@ internal fun AssistantHost(model: StaffWorkspaceViewModel, merchant: Boolean, re
         fun run(task: AssistantSession.() -> Unit) {
             if (expired || state.busy || !active()) return
             val generation = dialogGeneration
+            val visible = visibility
             state = state.copy(busy = true, error = null, withdrawn = null)
             scope.launch {
                 val error = withContext(Dispatchers.IO) {
@@ -149,12 +158,15 @@ internal fun AssistantHost(model: StaffWorkspaceViewModel, merchant: Boolean, re
                     }
                 }
                 if (!expired && active()) {
-                    if (language == null || generation != dialogGeneration) machine.closeStatement()
+                    if (language == null || generation != dialogGeneration) {
+                        machine.closeStatement()
+                    }
+                    if (visible != visibility || language == null) machine.abandonSalesRead()
                     state = Workspace(machine.actions, machine.card, machine.pending != null, machine.stale, false, error,
                         machine.retryReview, BuildConfig.ASSISTANT_V2, machine.profiles, machine.prompt, machine.paused,
                         machine.workflows, machine.form, machine.pending?.takeIf { it.workflow }?.moneyAction(), machine.canDiscoverWork,
                         ready.bootstrap.approvedCashAccount.takeIf { it.currency == "ILS" }?.name.orEmpty(), machine.revisionLost, machine.documentStatus,
-                        machine.canWithdrawWhilePending, machine.withdrawals, machine.takeWithdrawalNotice(), machine.recordState, machine.statements, machine.sharingState)
+                        machine.canWithdrawWhilePending, machine.withdrawals, machine.takeWithdrawalNotice(), machine.recordState, machine.statements, machine.sharingState, machine.salesTurn)
                 } else {
                     language = null
                     state = Workspace()
@@ -180,6 +192,7 @@ internal fun AssistantHost(model: StaffWorkspaceViewModel, merchant: Boolean, re
         CompositionLocalProvider(LocalAssistant provides launcher, content = content)
         fun dismiss() {
             dialogGeneration++
+            endTurn()
             language = null
             if (!state.busy) machine.closeStatement()
             state = state.copy(withdrawn = null, statements = state.statements.reset(), sharing = if (state.busy) SharingState() else machine.sharingState)
@@ -237,7 +250,8 @@ internal data class Workspace(
     val canWithdrawWhilePending: Boolean = false, val withdrawals: List<Json>? = null,
     val withdrawn: String? = null, val records: RecordState = RecordState(),
     val statements: StatementState = StatementState(),
-    val sharing: SharingState = SharingState()
+    val sharing: SharingState = SharingState(),
+    val salesTurn: SalesTurn? = null
 ) {
     val canReload get() = error != null && error != "DENIED" && error != "STOPPED"
 }

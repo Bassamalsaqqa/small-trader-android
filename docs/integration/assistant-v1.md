@@ -14,6 +14,8 @@ On rollback, stop new work and confirmations on Account first. Leave authorized 
 
 ## Optional profiles
 
+The default-off `smalltrader.assistantFollowUps` switch requires profiles and local Assistant and sales report grants. Android offers `X-Assistant-Follow-Up: 1` on profile discovery and requires the server to echo it. Only an immediately visible typed monthly sales report can supply the optional ILS, USD, JOD or EUR scope for a previous-month question after returns. The shortcut sends a complete English or Arabic question with a fresh request key and the same header to `profiles/ask`. Only a sales report can be displayed. An attempt consumes the shortcut, including on failure. Leaving the screen, changing accounts or reaching 20 minutes ends eligibility. No transcript or authority to post is carried forward.
+
 Catalogue prices additionally require the default-off `smalltrader.assistantCataloguePrices` property and server support. Only the active staff member with assistant access and stock viewing or product management can opt in. The app advertises support at profile discovery and sends the header on a fresh typed question only after discovery grants the price metric. The server supplies the product, default sale unit, and two-decimal suggested sale price in the shop currency. Missing and zero prices remain distinct. This read creates no draft and grants no right to change prices.
 
 Recognized payroll instructions stay local. An eligible new advance can prefill the amount and show the typed name as a hint. The operator still enters the employee code and account, reviews the resolved details and explicitly approves. Unsupported payroll wording and post-dated cheque prompts offer guidance without submitting. Ambiguous expiry questions prompt for a report and warehouse when the expiry metric is available.
@@ -78,11 +80,13 @@ The native graphics suite `AssistantVisualTest` exercises 22 states in both lang
 
 Android `c84f350` and Account `3e0a0f00` passed both guarded scenarios with 48 explicit approvals, 259 requests checked for protected data changes and six reconciliations. The test recovered the original receipt for the edited three-line sale with 100.00 ILS received. The catalogue lookup returned 25.00 ILS without creating a draft. The database inventory matched before and after teardown. This evidence applies only to those revisions.
 
+Android `89e3574d` and Account `4e71de0c` passed the expanded synthetic run with 51 approvals, 284 protected requests and six healthy reconciliations. Both return receipts and an opening stock receipt survived response loss. The sale left ILS 25.00 receivable and the purchase left ILS 3.06 payable with no refunds. The opening lot added two units worth ILS 6.50. One statement simulation survived a lost reply and an earlier closed review stayed closed. No message entered the outbox.
+
 | Native coverage | Current boundary |
 | --- | --- |
 | Balance, choice, review, edits, cancel, confirmation, status and receipt | Protocol v1. Customer and supplier entry uses a named question with returned ID verification. No native server-issued context handle yet. |
 | Media and consent | Synthetic audio correction, native ticket resume, withdrawal and original receipt lookup passed together. Device audio capture, image processing and a complete document workflow remain unqualified. |
 | Cash, records and posting | The paired run covered four cash documents, five record saves, three updates, catalogue and draft edits, directories, quotations, a purchase draft, credit sale, full receipt, stock movements and trade opening balances. |
 | Staff and statements | The same run verified two staff changes, three payroll documents and their three reversals, three staff report pages and two trade statement pages. |
-| Remaining proof | Customer and supplier returns and stock openings have contract and client tests. The guarded pair does not exercise these workflows. External banking, cheque processing, settings, export, sharing, forget, messaging binding and notification delivery remain open. |
+| Remaining proof | External banking, cheque processing, settings, export, real delivery, forget, messaging binding and notification delivery remain open. |
 | Device acceptance | Physical process death, upgrade with pending outbox, hardware keystore, TalkBack, IME, scaled screen matrix, user trials and performance require separate evidence. |

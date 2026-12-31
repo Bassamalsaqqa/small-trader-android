@@ -108,6 +108,27 @@ class PairedAssistantTest {
         first.open()
         if (profiles) {
             assertFalse("catalogue.sale-price" in first.profiles!!.strings("metrics"))
+            if (handoff["follow_up"] != null) {
+                require(handoff.str("follow_up") == "1")
+                val month = java.time.YearMonth.from(java.time.LocalDate.parse(handoff.str("shop_date"))).minusMonths(1)
+                val period = month.atDay(1).toString() + " - " + month.atEndOfMonth()
+                for (arabic in listOf(false, true)) {
+                    val sales = AssistantSession(api(company),
+                        AssistantRecovery(file.parentFile!!, origin, device.value, actor, company, keys), "ILS", false,
+                        profilesEnabled = true, followUpsEnabled = true, recordPermissions = grants)
+                    sales.open()
+                    sales.ask(if (arabic) "كم بعنا هالشهر ILS؟" else "Sales this month in ils")
+                    sales.followUp(checkNotNull(sales.salesTurn),
+                        if (arabic) "نفس الشي الشهر الماضي بعد المرتجعات؟" else "Same as last month but after returns?")
+                    val result = checkNotNull(sales.card)
+                    assertEquals("sales.summary", result.str("metric"))
+                    val values = result.rows("rows").map { it.str("value") }
+                    assertTrue(period in values && "ILS" in values)
+                    assertNull(sales.salesTurn)
+                    assertNull(sales.pending)
+                    assertEquals(0, approvals)
+                }
+            }
             val reader = AssistantSession(api(company),
                 AssistantRecovery(file.parentFile!!, origin, device.value, actor, company, keys), "ILS", false,
                 profilesEnabled = true, cataloguePricesEnabled = true, recordPermissions = grants)

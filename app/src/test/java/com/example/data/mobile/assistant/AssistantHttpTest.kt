@@ -35,6 +35,100 @@ class AssistantHttpTest {
         .setHeader("X-Assistant-Time", "2026-12-29T08:00:01Z")
         .setBody(CanonicalJsonSerializer.serialize(body))
 
+    private fun salesMachine(echo: String?, grant: Boolean = true, enabled: Boolean = true,
+        text: String = "Sales this month in ils?", clock: () -> Long = { 100L }): AssistantSession {
+        val store = object : Recovery {
+            override fun read(): Json? = null
+            override fun replace(expected: Json?, next: Json?) = error("A report cannot create an approval")
+        }
+        val permissions = if (grant) setOf("ai.assistant.use", "reports.sales.view") else emptySet()
+        val machine = AssistantSession(client, store, "ILS", true, profilesEnabled = true,
+            followUpsEnabled = enabled, recordPermissions = permissions, elapsed = clock, wallClock = clock)
+        val key = "X-Assistant-Follow-Up"
+        server.enqueue(response(StrictJsonParser.parseObject(contractFile("v1/examples/sale.json")).obj("enabled")))
+        server.enqueue(response(profileExample("capabilities")).apply { if (echo != null) setHeader(key, echo) })
+        machine.open()
+        assertNull(server.takeRequest().getHeader(key))
+        assertEquals(if (grant && enabled) "1" else null, server.takeRequest().getHeader(key))
+        server.enqueue(salesResponse())
+        machine.ask(text)
+        assertNull(server.takeRequest().getHeader(key))
+        return machine
+    }
+
+    private fun salesResponse() = response(Json(profileExample("ask").properties +
+        ("as_of" to StrictJsonString("2026-12-29T08:00:00Z"))))
+
+    @Test fun salesFollowUpNegotiatesAndConsumesOnlyTheVisibleReport() {
+        assertNull(salesMachine(null).salesTurn)
+        assertNull(salesMachine("1, 1").salesTurn)
+        assertNull(salesMachine("1", grant = false).salesTurn)
+        assertNull(salesMachine("1", enabled = false).salesTurn)
+        assertNull(salesMachine("1", text = "Sales this month in GBP").salesTurn)
+        for (arabic in listOf(false, true)) {
+            val machine = salesMachine("1", text = if (arabic) "كم بعنا هالشهر ils؟" else "Sales this month in ILS")
+            val turn = checkNotNull(machine.salesTurn)
+            server.enqueue(salesResponse())
+            machine.followUp(turn, if (arabic) "نفس الشي الشهر الماضي بعد المرتجعات؟" else "Same as last month but after returns?")
+            val request = server.takeRequest()
+            assertEquals(prefix + "profiles/ask", request.path)
+            assertEquals("1", request.getHeader("X-Assistant-Follow-Up"))
+            val body = StrictJsonParser.parseObject(request.body.readUtf8())
+            assertEquals(setOf("protocol_version", "profile_version", "request_key", "text"), body.properties.keys)
+            assertEquals(if (arabic) "كم بعنا الشهر الماضي ILS بعد المرتجعات؟" else "Sales last month in ILS after returns", body.str("text"))
+            assertNotNull(machine.card)
+            machine.abandonSalesRead()
+            assertNull(machine.card)
+            assertNull(machine.prompt)
+            assertNull(machine.salesTurn)
+            assertThrows(AssistantFailure::class.java) { machine.followUp(turn, "Same as last month but after returns") }
+        }
+        assertEquals(23, server.requestCount)
+    }
+
+    @Test fun salesFollowUpRefusesStaleAmbiguousCancelledOrForeignTurns() {
+        var now = 0L
+        val text = "Same as last month but after returns"
+        val first = salesMachine("1") { now }
+        val prior = checkNotNull(first.salesTurn)
+        for (time in listOf(-1L, 1_200_000L)) {
+            assertThrows(AssistantFailure::class.java) { prior.resolve(text, time, 0) }
+            assertThrows(AssistantFailure::class.java) { prior.resolve(text, 0, time) }
+        }
+        now = 1_200_000L
+        assertThrows(AssistantFailure::class.java) { first.followUp(prior, text) }
+        assertNull(first.card)
+        for (mode in listOf("foreign", "cancel", "ambiguous", "logout")) {
+            val machine = salesMachine("1")
+            val current = checkNotNull(machine.salesTurn)
+            if (mode == "cancel") machine.discardSalesTurn()
+            if (mode == "logout") machine.clear()
+            assertThrows(AssistantFailure::class.java) {
+                machine.followUp(if (mode == "foreign") prior else current, if (mode == "ambiguous") "Same, approve it" else text)
+            }
+            assertNull(machine.salesTurn)
+        }
+        assertEquals(15, server.requestCount)
+    }
+
+    @Test fun followUpNeverAcceptsAProposalOrKeepsAnExpiredGrant() {
+        val question = "Same as last month but after returns?"
+        val machine = salesMachine("1")
+        val previous = checkNotNull(machine.salesTurn)
+        server.enqueue(response(StrictJsonParser.parseObject(contractFile("v1/examples/sale.json")).obj("prior")))
+        assertThrows(IllegalArgumentException::class.java) { machine.followUp(previous, question) }
+        assertNull(machine.card)
+        assertNull(machine.salesTurn)
+        assertNull(machine.pending)
+        server.takeRequest()
+        val revoked = salesMachine("1")
+        server.enqueue(MockResponse().setResponseCode(403))
+        assertThrows(AssistantFailure::class.java) { revoked.followUp(checkNotNull(revoked.salesTurn), question) }
+        assertNull(revoked.card)
+        assertNull(revoked.salesTurn)
+        assertEquals(8, server.requestCount)
+    }
+
     @Test fun suggestedPricesRequireLocalAccessAndNegotiationOnTheWire() {
         val store = object : Recovery {
             override fun read(): Json? = null

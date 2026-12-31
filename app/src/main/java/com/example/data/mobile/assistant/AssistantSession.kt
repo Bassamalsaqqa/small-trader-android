@@ -47,6 +47,8 @@ internal class AssistantSession(
     cataloguePricesEnabled: Boolean = false,
     sharingStore: Recovery? = null,
     sharingAccess: () -> Boolean = { false },
+    followUpsEnabled: Boolean = false,
+    private val wallClock: () -> Long = System::currentTimeMillis,
     private val elapsed: () -> Long = { SystemClock.elapsedRealtime() }
 ) {
     private val sharing = sharingStore?.let { StatementSharing(api, it, recordPermissions, elapsed, sharingAccess) }
@@ -68,6 +70,22 @@ internal class AssistantSession(
     fun finishSharing() {
         checkNotNull(sharing).finish()
         open()
+    }
+
+    private val offerFollowUps = followUpsEnabled && recordPermissions.containsAll(listOf("ai.assistant.use", "reports.sales.view"))
+    private var negotiatedFollowUps = false
+    var salesTurn: SalesTurn? = null
+        private set
+
+    fun discardSalesTurn() { salesTurn = null }
+
+    // Called after serialized work completes if its dialog lost visibility while reading.
+    fun abandonSalesRead() {
+        discardSalesTurn()
+        if (card?.optional("metric") == "sales.summary" && card?.optional("kind") == "insight") {
+            card = null
+            prompt = null
+        }
     }
 
     private val cataloguePrices = cataloguePricesEnabled && "ai.assistant.use" in recordPermissions &&
@@ -124,6 +142,7 @@ internal class AssistantSession(
     }
 
     private fun capabilities() {
+        discardSalesTurn()
         recordSession?.clear()
         statements = StatementState(currency = currency)
         profiles = null
@@ -382,8 +401,11 @@ internal class AssistantSession(
     }
 
     private fun readProfiles(): Json? {
+        negotiatedFollowUps = false
         val result = try {
-            api.profile(Profile.Capabilities, cataloguePrices = cataloguePrices).card
+            api.profile(Profile.Capabilities, cataloguePrices = cataloguePrices, followUp = offerFollowUps).also {
+                negotiatedFollowUps = offerFollowUps && it.followUps
+            }.card
         } catch (e: AssistantFailure) {
             if (e.code != "NO_PROFILES" && !e.scopedDenial) throw e
             return null
@@ -471,6 +493,7 @@ internal class AssistantSession(
     }
 
     fun forget() {
+        discardSalesTurn()
         requireProfile(Profile.Forget)
         check(card == null)
         recordSession?.clear()
@@ -481,7 +504,25 @@ internal class AssistantSession(
         card = api.profile(Profile.Forget).card
     }
 
+    fun followUp(previous: SalesTurn, text: String) {
+        val active = salesTurn
+        discardSalesTurn()
+        if (active !== previous || previous.source !== card || paused || !negotiatedFollowUps) SalesTurn.unavailable()
+        card = null
+        prompt = null
+        val question = previous.resolve(text.trim(), elapsed(), wallClock())
+        val grants = requireProfile(Profile.Ask)
+        if ("sales.summary" !in grants.strings("metrics")) SalesTurn.unavailable()
+        val reply = api.profile(Profile.Ask, mapOf("text" to question), followUp = true)
+        require(reply.card.str("kind") == "insight" && reply.card.str("metric") == "sales.summary" &&
+            instant(reply.card.str("as_of")) <= reply.observed && previous.matchesCurrency(reply.card))
+        card = reply.card
+        prompt = question
+    }
+
     fun ask(text: String) {
+        discardSalesTurn()
+        SalesTurn.requireIndependent(text)
         require(!privatePayrollText(text))
         val grants = requireProfile(Profile.Ask)
         check(card == null)
@@ -500,6 +541,7 @@ internal class AssistantSession(
         }
         card = reply.card
         prompt = text
+        if (negotiatedFollowUps && !paused) salesTurn = SalesTurn.from(text, reply.card, elapsed(), wallClock())
     }
 
     fun media(type: String, bytes: ByteArray) {
@@ -531,6 +573,7 @@ internal class AssistantSession(
 
     fun turn(input: Body, expectedRecord: String? = null) {
         check(pending == null && card == null && actions.isNotEmpty() && input["kind"] == "text")
+        SalesTurn.requireIndependent(input["text"] as String)
         require(!privatePayrollText(input["text"] as String))
         val reply = api.post(Endpoint.Turn, mapOf("request_key" to uuid(), "input" to input))
         if (expectedRecord != null) {
@@ -692,6 +735,7 @@ internal class AssistantSession(
     }
 
     fun done() {
+        discardSalesTurn()
         val current = checkNotNull(card)
         check(current.str("kind") in setOf("answer", "receipt", "work_receipt", "status", "workspace", "forgotten",
             "transcript", "invoice_document", "insight"))
@@ -710,6 +754,7 @@ internal class AssistantSession(
     }
 
     fun clear() {
+        discardSalesTurn()
         sharing?.clear()
         documentStatus = null
         revision = null

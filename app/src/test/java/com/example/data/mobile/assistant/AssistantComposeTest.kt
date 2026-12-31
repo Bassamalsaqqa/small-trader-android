@@ -23,6 +23,28 @@ import org.robolectric.annotation.Config
 class AssistantComposeTest {
     @get:TestRule val compose = createComposeRule()
 
+    @Test fun followUpEnglish() = checkFollowUp(AppLanguage.EN)
+    @Test fun followUpArabic() = checkFollowUp(AppLanguage.AR)
+
+    private fun checkFollowUp(lang: AppLanguage) {
+        val card = profileExample("ask")
+        val turn = checkNotNull(SalesTurn.from("Sales this month in ILS", card, 0, 0))
+        var requests = 0
+        compose.setContent {
+            SmallTraderTheme(darkTheme = false, isRtl = lang.isRtl) {
+                AssistantScreen(lang, "Shop", "Actor", Workspace(card = card, salesTurn = turn), { requests++ }, close = {})
+            }
+        }
+        val button = lang.tr("نفس الشي الشهر الماضي بعد المرتجعات؟", "Same as last month but after returns?")
+        val field = compose.onNode(hasSetTextAction())
+        field.performScrollTo().performTextReplacement("x".repeat(257))
+        compose.onNodeWithText(lang.tr("اسأل", "Ask")).assertIsNotEnabled()
+        compose.runOnIdle { assertEquals(0, requests) }
+        field.performTextClearance()
+        compose.onNodeWithText(button).performScrollTo().assertIsDisplayed().performClick()
+        compose.runOnIdle { assertEquals(1, requests) }
+    }
+
     @Test fun sharingEnglish() = checkSharing(AppLanguage.EN, 0)
     @Test fun sharingArabic() = checkSharing(AppLanguage.AR, 1)
 

@@ -162,6 +162,13 @@ try {
         $env['ASSISTANT_'.strtoupper($name).'_ENABLED'] = $returnsPair ? 'true' : 'false';
     }
     $env['ASSISTANT_PURCHASE_RETURNS_ENABLED'] = $returnsPair ? 'true' : 'false';
+    $followUp = getenv('PAIRED_ASSISTANT_FOLLOW_UP');
+    if ($followUp !== false) {
+        if (!$returnsPair || $followUp !== '1') {
+            throw new RuntimeException('Expected complete synthetic pairing for sales follow-ups.');
+        }
+        $env['PAIRED_ASSISTANT_FOLLOW_UP'] = '1';
+    }
     $profilePin = getenv('PAIRED_ASSISTANT_PROFILES');
     if ($profilePin !== false && (!$assistant || $profilePin !== '9c8ec2712748f4ad8c53d2cc4622fa32fca835b8d9c4c7cc170f0d2ee6920b0f')) {
         throw new RuntimeException('Unsupported Assistant pairing profile.');
@@ -410,6 +417,15 @@ try {
         }
         if ($sharingPin !== false && ($result['sharing_recovered'] ?? null) !== ['not_simulated', 'simulated']) {
             throw new RuntimeException('Missing sharing outcomes.');
+        }
+        if ($followUp !== false) {
+            $effects = file($dir.'/follow-up-effects', FILE_IGNORE_NEW_LINES);
+            $expected = array_map(static fn ($follow) => json_encode(['unchanged' => true, 'follow' => $follow],
+                JSON_THROW_ON_ERROR), [false, true, false, true]);
+            if ($effects !== $expected) {
+                throw new RuntimeException('Missing read-only sales follow-up evidence.');
+            }
+            $result['sales_follow_ups'] = 2;
         }
         $writeArtifact('assistant-proof.json', json_encode($result, JSON_THROW_ON_ERROR));
         $pins['assistant_manifest'] = $manifest;

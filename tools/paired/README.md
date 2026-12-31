@@ -162,3 +162,11 @@ of ten base units from the posted purchase, and opens an expiry-tracked lot for 
 Each confirmation loses its reply. The original actor must recover the same receipt with
 new work stopped, and a foreign company must be denied. Require 51 approvals, nine verified
 movements and six healthy reconciliations. Nothing in this scenario enables a live provider.
+
+### Optional sales follow-up checkpoint
+
+Set `PAIRED_ASSISTANT_FOLLOW_UP=1` with the complete returns checkpoint on an Account
+revision that supports native follow-up negotiation. Two synthetic English and Arabic
+questions must resolve to the prior calendar month in the shop timezone and preserve ILS.
+The verifier expects a fresh ordinary read before each follow-up, four unchanged financial
+fingerprints, no new approvals and the same final reconciliations.

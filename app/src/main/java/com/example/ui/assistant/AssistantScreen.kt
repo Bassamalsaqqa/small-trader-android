@@ -82,6 +82,7 @@ internal fun AssistantScreen(
                             "DENIED" -> tr("ما عندك صلاحية. ارجع لحسابك.", "Access denied. Return to your account.")
                             "CONFLICT" -> tr("تغيّر الطلب. تحقّق من حالته قبل المتابعة.", "Request changed. Check its status before continuing.")
                             "STOPPED" -> tr("المساعد متوقف حاليًا.", "The assistant is paused.")
+                            "FOLLOW_UP_UNAVAILABLE" -> tr("اكتب السؤال كاملًا مع الفترة والعملة.", "Ask the full question with the period and currency.")
                             "STALE_REVIEW" -> tr("تغيّرت التفاصيل. راجعها من جديد.", "Details changed. Review them again.")
                             "DRAFT_EDIT_DENIED" -> tr("لا تملك صلاحية تعديل هذه المسودة. قد تتطلب أسعارها إذنًا إضافيًا.",
                                 "You can’t edit this draft. Manual prices may require extra permission.")
@@ -143,7 +144,7 @@ internal fun AssistantScreen(
                                 }
                             }
                         }
-                        profileCard && card != null -> ProfileCard(lang, card, state, run)
+                        profileCard && card != null -> ProfileCard(lang, card, state, run) { message = it; hint = null }
                         card == null && state.paused && profiles != null -> {
                             Text(tr("المساعد متوقف. يمكنك سحب موافقتك أو مسح السياق.",
                                 "Assistant paused. You can withdraw consent or clear your context."))

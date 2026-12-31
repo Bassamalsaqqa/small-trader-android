@@ -75,7 +75,7 @@ internal fun ProfileControls(lang: AppLanguage, profiles: Json, enabled: Boolean
 }
 
 @Composable
-internal fun ProfileCard(lang: AppLanguage, card: Json, state: Workspace, run: RunTask) = with(lang) {
+internal fun ProfileCard(lang: AppLanguage, card: Json, state: Workspace, run: RunTask, retain: (String) -> Unit) = with(lang) {
     val enabled = !state.busy
     when (card.str("kind")) {
         "workspace" -> {
@@ -105,6 +105,24 @@ internal fun ProfileCard(lang: AppLanguage, card: Json, state: Workspace, run: R
             for (row in card.rows("rows")) {
                 val currency = if (row["currency"] === StrictJsonNull) "" else " " + row.str("currency")
                 Text(row.str("label") + " · " + isolate(row.str("value") + currency))
+            }
+            state.salesTurn?.takeIf { it.source === card && !state.stale && !state.paused }?.let { turn ->
+                val suggested = tr("نفس الشي الشهر الماضي بعد المرتجعات؟", "Same as last month but after returns?")
+                var question by remember(turn) { mutableStateOf("") }
+                val currency = turn.currency?.let { " · " + isolate(it) }.orEmpty()
+                val tooLong = question.length > 256
+                TraderField(question, { question = it }, Modifier.fillMaxWidth(), isError = tooLong,
+                    label = { Text(tr("سؤال عن المبيعات", "Sales follow-up") + currency) }, enabled = enabled)
+                if (tooLong) Text(tr("اختصر السؤال إلى ٢٥٦ حرفًا.", "Keep the question to 256 characters."),
+                    color = MaterialTheme.colorScheme.error)
+                FilledTonalButton(enabled = enabled && !tooLong, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    onClick = {
+                        val input = question.ifBlank { suggested }
+                        retain(input)
+                        run { followUp(turn, input) }
+                    }) {
+                    Text(if (question.isBlank()) suggested else tr("اسأل", "Ask"))
+                }
             }
         }
         "transcript" -> {
