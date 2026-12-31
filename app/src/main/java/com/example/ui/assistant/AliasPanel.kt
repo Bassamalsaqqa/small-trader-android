@@ -83,6 +83,10 @@ internal fun AliasPanel(lang: AppLanguage, state: Workspace, run: RunTask) = wit
                 Modifier.fillMaxWidth().heightIn(min = 48.dp), enabled = enabled && valid) {
                 Text(tr("عرض كشف ", "Show statement for ") + isolate(party) + " · " + isolate(code))
             }
+        } else if (state.aliases.memory != null) {
+            Text(tr("الاختصار غير متاح أو انتهت صلاحيته.", "This shortcut is unavailable or expired."))
+            Text(tr("لاستخدام الاسم من جديد، احذف الاختصار ثم اختر الزبون مجددًا واحفظ الاختصار من كشفه بموافقتك الحالية.",
+                "To reuse the name, delete the shortcut. Select the customer again and save it from their statement with your current consent."))
         } else Text(tr("متاح للحذف فقط.", "Available for deletion only."))
         val forget = tr("انسَ هالاختصار", "Forget this shortcut")
         OutlinedButton({ run { requestForget(forget) } }, enabled = enabled) { Text(forget) }

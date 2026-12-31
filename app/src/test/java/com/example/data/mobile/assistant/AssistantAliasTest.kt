@@ -187,6 +187,38 @@ class AssistantAliasTest {
         }
     }
 
+    @Test fun expiryDuringSelectionRequiresExplicitForgetAndFreshCustomerBeforeSavingAgain() {
+        val session = start()
+        session.findShortcut("الندى")
+        val old = checkNotNull(session.aliases.choice)
+        responseIndex = 1
+        assertEquals("STALE_REVIEW", assertThrows(AssistantFailure::class.java) {
+            session.selectShortcut(old, query)
+        }.code)
+        val expired = checkNotNull(session.aliases.choice)
+        assertNull(expired.match)
+        assertFalse(session.aliases.deleting)
+        assertThrows(IllegalStateException::class.java) { session.forgetShortcut(expired) }
+        assertThrows(IllegalStateException::class.java) { session.selectShortcut(old, query) }
+        assertFalse(requests.any { it.first in setOf("statements/read", "aliases/forget", "aliases/remember") })
+        session.requestForget("Forget this shortcut")
+        assertTrue(session.aliases.deleting)
+        assertEquals("aliases/lookup", requests.last().first)
+        session.forgetShortcut(expired)
+        assertEquals(expired.revision, requests.last().second.str("revision"))
+        assertNull(session.aliases.choice)
+        assertNull(session.statements.result)
+        assertThrows(IllegalStateException::class.java) { session.saveShortcut("الندى", session.statements) }
+        assertFalse(requests.any { it.first == "aliases/remember" })
+        session.showStatement(query)
+        assertEquals("statements/read", requests.last().first)
+        assertNull(requests.last().second.optional("party_id"))
+        session.saveShortcut("الندى", session.statements)
+        assertEquals("aliases/remember", requests.last().first)
+        assertEquals(session.statements.result!!.obj("party")["id"], requests.last().second["party_id"])
+        assertEquals(caps.rows("consent").first()["revision"], requests.last().second["memory_revision"])
+    }
+
     @Test fun eraseOnlyUsesExplicitConfirmationAndNoCustomer() {
         val session = start("erase", false)
         responseIndex = 1

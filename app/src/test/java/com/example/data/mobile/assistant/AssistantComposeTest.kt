@@ -64,6 +64,28 @@ class AssistantComposeTest {
         assertEquals(3, requests)
     }
 
+    @Test fun aliasExpiredEnglish() = expiredAlias(AppLanguage.EN)
+    @Test fun aliasExpiredArabic() = expiredAlias(AppLanguage.AR)
+
+    private fun expiredAlias(lang: AppLanguage) = with(lang) {
+        val unavailable = AliasChoice("الندى", uuid(), null, 0)
+        var requests = 0
+        compose.setContent {
+            SmallTraderTheme(darkTheme = false, isRtl = isRtl) {
+                AssistantScreen(lang, "Shop", "Actor", Workspace(aliases = AliasState(true, uuid(), unavailable)),
+                    { requests++ }, close = {})
+            }
+        }
+        compose.onNodeWithText(tr("الاختصار غير متاح أو انتهت صلاحيته.", "This shortcut is unavailable or expired."))
+            .performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText(tr("اختر الزبون مجددًا", "Select the customer again"), substring = true)
+            .performScrollTo().assertIsDisplayed()
+        compose.onNode(hasSetTextAction()).assertDoesNotExist()
+        compose.onNodeWithText(tr("تأكيد الحذف", "Confirm deletion")).assertDoesNotExist()
+        compose.onNodeWithText(tr("انسَ هالاختصار", "Forget this shortcut")).performScrollTo().assertIsEnabled()
+        compose.runOnIdle { assertEquals(0, requests) }
+    }
+
     private fun checkAlias(lang: AppLanguage) {
         val match = StrictJsonParser.parseObject(contractFile("aliases/v1/examples.json")).rows("lookup").first().obj("response")
         val choice = AliasChoice("الندى", match.str("revision"), match.obj("match"), instant("2026-12-31T12:03:00Z"))

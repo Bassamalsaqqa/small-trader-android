@@ -87,7 +87,13 @@ internal class CustomerAliases(private val api: AssistantClient, private val can
         check(canRead() && state.choice === previous && !state.deleting && previous.match != null)
         cancel()
         val current = lookup(previous.name)
-        if (current.revision != previous.revision || current.match != previous.match) throw AssistantFailure("STALE_REVIEW")
+        if (current.revision != previous.revision || current.match != previous.match) {
+            // Keep only a newly verified erase option, never the old customer or dates.
+            if (current.revision != null && current.match == null && state.memory != null) {
+                state = state.copy(choice = current)
+            }
+            throw AssistantFailure("STALE_REVIEW")
+        }
         return previous.match
     }
 
