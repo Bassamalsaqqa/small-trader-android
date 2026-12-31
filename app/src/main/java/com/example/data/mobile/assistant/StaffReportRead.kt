@@ -23,6 +23,11 @@ private fun compareCodes(left: String, right: String): Int {
     return left.length.compareTo(right.length)
 }
 
+internal fun Json.verifyStaffScope(discovery: Json) {
+    require(discovery.strings("metrics") == listOf(PAYROLL_STATEMENT))
+    require(this["company"] == discovery["company"] && this["actor"] == discovery["actor"])
+}
+
 internal fun Json.verifyStaffSearch(query: String, key: String) {
     require(StaffReport.Search.response(this) && query.reportText(64, 2))
     require(str("request_key") == key && str("query") == query)
@@ -36,8 +41,7 @@ internal fun Json.verifyStaffSearch(query: String, key: String) {
         require(code.startsWith(query) || name.startsWith(query))
     }
     for ((a, b) in matches.zipWithNext()) {
-        val order = compareCodes(a.str("code"), b.str("code"))
-        require(order < 0 || (order == 0 && a.str("id") < b.str("id")))
+        require(compareCodes(a.str("code"), b.str("code")) < 0)
     }
 }
 

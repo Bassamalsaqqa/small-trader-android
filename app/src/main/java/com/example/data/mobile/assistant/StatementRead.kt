@@ -86,6 +86,7 @@ internal data class StatementState(
     val result: Json? = null,
     val partyId: String? = null,
     val employeeLabel: String? = null,
+    val staffScope: Json? = null,
     val search: Json? = null
 ) {
     fun begin(next: StatementQuery, page: Int): StatementState {
@@ -96,5 +97,5 @@ internal data class StatementState(
             employeeLabel = employeeLabel.takeIf { keep }, search = null)
     }
 
-    fun reset() = StatementState(currency, metrics)
+    fun reset() = StatementState(currency, metrics, staffScope = staffScope)
 }

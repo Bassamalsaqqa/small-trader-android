@@ -259,7 +259,7 @@ internal class AssistantClient(
             return Reply(card, start, end, shopDate = optionalHeader("X-Assistant-Shop-Date"),
                 lifecycle = optionalHeader("X-Assistant-Record-Status"))
         }
-        if (card["staff_report_version"] != null) return Reply(card, start, end, shopDate = header("X-Assistant-Shop-Date"))
+        if (card["staff_report_version"] != null) return Reply(card, start, end, shopDate = requireNotNull(optionalHeader("X-Assistant-Shop-Date")).also { businessDay(it) })
         return Reply(card, start, end, status, today)
     }
 }

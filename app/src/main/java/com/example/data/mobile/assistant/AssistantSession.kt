@@ -163,10 +163,11 @@ internal class AssistantSession(
                 val trade = if (permittedStatements.isEmpty()) emptyList() else discoverMetrics(permittedStatements) {
                     api.statement(Statement.Capabilities).card
                 }
+                var discovery: Json? = null
                 val staff = if (!payrollReports) emptyList() else discoverMetrics(listOf(PAYROLL_STATEMENT)) {
-                    api.staffReport(StaffReport.Capabilities).card
+                    api.staffReport(StaffReport.Capabilities).card.also { discovery = it }
                 }
-                statements = statements.copy(metrics = trade + staff)
+                statements = statements.copy(metrics = trade + staff, staffScope = discovery.takeIf { staff.isNotEmpty() })
             }
 
             if (reply == null) {
@@ -311,6 +312,7 @@ internal class AssistantSession(
         require(prefix.reportText(64, 2))
         val key = uuid()
         val result = api.staffReport(StaffReport.Search, mapOf("query" to prefix, "request_key" to key)).card
+        result.verifyStaffScope(checkNotNull(statements.staffScope))
         result.verifyStaffSearch(prefix, key)
         statements = statements.copy(search = result)
     }
@@ -329,6 +331,7 @@ internal class AssistantSession(
         val request = query.request(page, statements.partyId, uuid())
         if (query.metric == PAYROLL_STATEMENT) {
             val reply = api.staffReport(StaffReport.Read, request)
+            reply.card.verifyStaffScope(checkNotNull(statements.staffScope))
             reply.verifyPayrollPage(recordJson(request + ("protocol_version" to 1)), statements.employeeLabel)
             val party = reply.card.obj("party")
             statements = statements.copy(result = reply.card, partyId = party.str("id"), employeeLabel = party.str("label"))

@@ -100,6 +100,7 @@ internal fun AssistantHost(model: StaffWorkspaceViewModel, merchant: Boolean, co
         }
         var state by remember { mutableStateOf(Workspace()) }
         var language by remember { mutableStateOf<AppLanguage?>(null) }
+        var dialogGeneration by remember { mutableStateOf(0L) }
         var dark by remember { mutableStateOf(false) }
         var party by remember { mutableStateOf<PartyHint?>(null) }
         var expired by remember { mutableStateOf(false) }
@@ -117,6 +118,7 @@ internal fun AssistantHost(model: StaffWorkspaceViewModel, merchant: Boolean, co
         }
         fun run(task: AssistantSession.() -> Unit) {
             if (expired || state.busy || !active()) return
+            val generation = dialogGeneration
             state = state.copy(busy = true, error = null, withdrawn = null)
             scope.launch {
                 val error = withContext(Dispatchers.IO) {
@@ -133,7 +135,7 @@ internal fun AssistantHost(model: StaffWorkspaceViewModel, merchant: Boolean, co
                     }
                 }
                 if (!expired && active()) {
-                    if (language == null) machine.closeStatement()
+                    if (language == null || generation != dialogGeneration) machine.closeStatement()
                     state = Workspace(machine.actions, machine.card, machine.pending != null, machine.stale, false, error,
                         machine.retryReview, BuildConfig.ASSISTANT_V2, machine.profiles, machine.prompt, machine.paused,
                         machine.workflows, machine.form, machine.pending?.takeIf { it.workflow }?.moneyAction(), machine.canDiscoverWork,
@@ -163,6 +165,7 @@ internal fun AssistantHost(model: StaffWorkspaceViewModel, merchant: Boolean, co
         } else null
         CompositionLocalProvider(LocalAssistant provides launcher, content = content)
         fun dismiss() {
+            dialogGeneration++
             language = null
             if (!state.busy) machine.closeStatement()
             state = state.copy(withdrawn = null, statements = state.statements.reset())

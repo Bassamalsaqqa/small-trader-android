@@ -20,6 +20,24 @@ class AssistantStaffReportTest {
         }
     }
 
+    @Test fun namedScopeAndUniqueEmployeeCodesAreRequired() {
+        val scope = data.rows("capabilities").first().obj("response")
+        val card = data.rows("search").first().obj("response")
+        card.verifyStaffScope(scope)
+        for (key in listOf("company", "actor")) {
+            val renamed = Json(card.obj(key).properties + ("label" to StrictJsonString("Changed")))
+            assertThrows(IllegalArgumentException::class.java) {
+                Json(card.properties + (key to renamed)).verifyStaffScope(scope)
+            }
+        }
+        val rows = card.rows("matches").toMutableList()
+        rows[1] = Json(rows[1].properties + ("code" to rows[0].require("code")))
+        val ambiguous = Json(card.properties + ("matches" to StrictJsonArray(rows)))
+        assertThrows(IllegalArgumentException::class.java) {
+            ambiguous.verifyStaffSearch(card.str("query"), card.str("request_key"))
+        }
+    }
+
     @Test fun pagesBindEmployeeEvenWhenDatesChangeAfterAFailedLookup() {
         for (pair in data.rows("read")) {
             val request = pair.obj("request")
