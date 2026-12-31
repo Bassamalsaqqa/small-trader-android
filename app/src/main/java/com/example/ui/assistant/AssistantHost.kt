@@ -124,8 +124,8 @@ internal fun AssistantHost(model: StaffWorkspaceViewModel, merchant: Boolean, re
                     session.actorUlid.value, company.value, records = true))
         }
         var state by remember { mutableStateOf(Workspace()) }
-        var displayedAccess by remember { mutableStateOf<Pair<Long?, Long?>?>(null) }
-        fun directoryRevisions() = balanceAccess("customer") to balanceAccess("vendor")
+        var displayedAccess by remember { mutableStateOf<BalanceAccess?>(null) }
+        fun directoryRevisions() = BalanceAccess(balanceAccess("customer"), balanceAccess("vendor"))
         var language by remember { mutableStateOf<AppLanguage?>(null) }
         var dialogGeneration by remember { mutableStateOf(0L) }
         var dark by remember { mutableStateOf(false) }
@@ -185,7 +185,7 @@ internal fun AssistantHost(model: StaffWorkspaceViewModel, merchant: Boolean, re
                     }
                     if (machine.balanceList != null || machine.card?.optional("metric") == "record.balance") {
                         displayedAccess = startedAccess
-                        if (startedAccess != directoryRevisions()) {
+                        if (!startedAccess.permits(machine.balanceList?.role ?: machine.balanceRole, directoryRevisions())) {
                             machine.discardBalanceList()
                             machine.abandonSalesRead()
                         }
@@ -195,7 +195,7 @@ internal fun AssistantHost(model: StaffWorkspaceViewModel, merchant: Boolean, re
                         machine.retryReview, BuildConfig.ASSISTANT_V2, machine.profiles, machine.prompt, machine.paused,
                         machine.workflows, machine.form, machine.pending?.takeIf { it.workflow }?.moneyAction(), machine.canDiscoverWork,
                         ready.bootstrap.approvedCashAccount.takeIf { it.currency == "ILS" }?.name.orEmpty(), machine.revisionLost, machine.documentStatus,
-                        machine.canWithdrawWhilePending, machine.withdrawals, machine.takeWithdrawalNotice(), machine.recordState, machine.statements, machine.sharingState, machine.salesTurn, machine.aliases, machine.balanceList, machine.canSwitch, machine.uncertainSwitch, machine.balanceCode)
+                        machine.canWithdrawWhilePending, machine.withdrawals, machine.takeWithdrawalNotice(), machine.recordState, machine.statements, machine.sharingState, machine.salesTurn, machine.aliases, machine.balanceList, machine.canSwitch, machine.uncertainSwitch, machine.balanceCode, machine.balanceRole)
                 } else {
                     language = null
                     state = Workspace()
@@ -235,19 +235,20 @@ internal fun AssistantHost(model: StaffWorkspaceViewModel, merchant: Boolean, re
                         val access = repository?.customerDirectoryAccess?.collectAsState()?.value
                         val supplier = repository?.supplierDirectoryAccess?.collectAsState()?.value
                         val balanceVisible = state.balances != null || state.card?.optional("metric") == "record.balance"
-                        val revokedBalance = balanceVisible && (displayedAccess != directoryRevisions() ||
-                            access?.denied == true && state.balances?.role != "vendor" ||
-                            supplier?.denied == true && state.balances?.role != "customer")
+                        val observed = if (repository == null) directoryRevisions() else BalanceAccess(
+                            access?.takeUnless { it.denied }?.revision, supplier?.takeUnless { it.denied }?.revision)
+                        val revokedBalance = balanceVisible &&
+                            displayedAccess?.permits(state.balances?.role ?: state.balanceRole, observed) != true
                         val revoke = state.aliases.memory != null && !canReadCustomer()
                         LaunchedEffect(access, state.sharing.active, revoke, revokedBalance) {
                             if (revokedBalance) {
                                 if (!state.busy) machine.abandonSalesRead()
                                 dismiss()
-                                state = state.copy(card = null, prompt = null, balanceCode = null)
+                                state = state.copy(card = null, prompt = null, balanceCode = null, balanceRole = null)
                             }
                             if (revoke) {
                                 if (!state.busy) machine.restrictShortcuts()
-                                dismiss()
+                                if (!balanceVisible || revokedBalance) dismiss()
                                 state = state.copy(aliases = AliasState(enabled = true))
                             }
                             if (access?.denied == true && state.sharing.active) dismiss()
@@ -299,7 +300,7 @@ internal data class Workspace(
     val salesTurn: SalesTurn? = null,
     val aliases: AliasState = AliasState(),
     val balances: BalanceList? = null,
-    val canSwitch: Boolean = false, val uncertainSwitch: Boolean = false, val balanceCode: String? = null
+    val canSwitch: Boolean = false, val uncertainSwitch: Boolean = false, val balanceCode: String? = null, val balanceRole: String? = null
 ) {
     val canReload get() = error != null && error != "DENIED" && error != "STOPPED"
 }

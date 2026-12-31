@@ -65,7 +65,9 @@ class AssistantClarificationTest {
         server.enqueue(response(answer(chosen)))
         session.chooseBalance(list, list.options.last())
         assertEquals(chosen.str("id"), session.card!!.obj("record").str("id"))
+        assertEquals(list.role, session.balanceRole)
         session.abandonSalesRead()
+        assertNull(session.balanceRole)
         assertNull(session.card)
         assertNull(session.prompt)
         assertNull(session.balanceList)
@@ -106,6 +108,15 @@ class AssistantClarificationTest {
             assertNull(session.balanceList)
             assertEquals(count + if (mode in listOf("expired", "cancelled")) 0 else 1, server.requestCount)
         }
+    }
+
+    @Test fun selectedRoleSurvivesUnrelatedRevocationOnly() {
+        val initial = BalanceAccess(1, 2)
+        assertTrue(initial.permits("customer", BalanceAccess(1, null)))
+        assertTrue(initial.permits("vendor", BalanceAccess(null, 2)))
+        assertFalse(initial.permits("customer", BalanceAccess(null, 2)))
+        assertFalse(initial.permits("vendor", BalanceAccess(1, 3)))
+        assertFalse(initial.permits(null, BalanceAccess(null, 2)))
     }
 
     @Test fun changedDirectoryBlocksPendingSelectionAndDiscardsInFlightAnswer() {

@@ -168,6 +168,8 @@ internal class AssistantSession(
     private var negotiatedChoices = false
     private var selection: BalanceSelection? = null
     private var choiceRevision: Long? = null
+    var balanceRole: String? = null
+        private set
     var balanceCode: String? = null
         private set
     val balanceList get() = selection?.visible
@@ -187,6 +189,7 @@ internal class AssistantSession(
             check(balanceAccess(list.role) == revision)
             check(elapsed() < list.deadline)
             accept(reply, null)
+            balanceRole = list.role
             balanceCode = option.code
             prompt = current.question
         } catch (e: Exception) {
@@ -206,6 +209,7 @@ internal class AssistantSession(
     // Called after serialized work completes if its dialog lost visibility while reading.
     fun abandonSalesRead() {
         discardSalesTurn()
+        balanceRole = null
         balanceCode = null
         if (card?.optional("metric") == "record.balance" ||
             (card?.optional("metric") == "sales.summary" && card?.optional("kind") == "insight")) {
@@ -269,6 +273,7 @@ internal class AssistantSession(
 
     private fun capabilities() {
         discardBalanceList()
+        balanceRole = null
         balanceCode = null
         discardSalesTurn()
         recordSession?.clear()
@@ -946,6 +951,7 @@ internal class AssistantSession(
     fun clear() {
         switching = null
         discardBalanceList()
+        balanceRole = null
         balanceCode = null
         discardSalesTurn()
         sharing?.clear()

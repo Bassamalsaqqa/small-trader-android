@@ -15,6 +15,14 @@ internal object Clarifications {
         "expires_at" to AssistantSchema.Instant)
 }
 
+internal data class BalanceAccess(val customer: Long?, val vendor: Long?) {
+    fun permits(role: String?, current: BalanceAccess): Boolean = when (role) {
+        "customer" -> customer != null && customer == current.customer
+        "vendor" -> vendor != null && vendor == current.vendor
+        else -> customer != null && vendor != null && this == current
+    }
+}
+
 // Identity, not display text, binds the tap. No choice token enters a Compose or saved-state value.
 internal class BalanceOption(val label: String, val code: String?)
 internal class BalanceList(val role: String, val options: List<BalanceOption>, val deadline: Long)
