@@ -14,6 +14,7 @@ import androidx.compose.ui.window.SecureFlagPolicy
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
 import com.example.BuildConfig
+import com.example.data.ProductionTraderRepository
 import com.example.data.mobile.assistant.*
 import com.example.data.mobile.readclient.http.OkHttpTransport
 import com.example.data.mobile.session.StaffAuthState
@@ -39,7 +40,7 @@ internal fun AssistantButton(lang: AppLanguage, dark: Boolean, party: PartyHint?
 }
 
 @Composable
-internal fun AssistantHost(model: StaffWorkspaceViewModel, merchant: Boolean, content: @Composable () -> Unit) {
+internal fun AssistantHost(model: StaffWorkspaceViewModel, merchant: Boolean, repository: ProductionTraderRepository? = null, content: @Composable () -> Unit) {
     val coordinator = model.getCoordinator() ?: return content()
     val ready = coordinator.authState as? StaffAuthState.ReadReady ?: return content()
     val transport = coordinator.transport as? OkHttpTransport ?: return content()
@@ -178,7 +179,31 @@ internal fun AssistantHost(model: StaffWorkspaceViewModel, merchant: Boolean, co
                 properties = DialogProperties(usePlatformDefaultWidth = false, securePolicy = SecureFlagPolicy.SecureOn)) {
                 SmallTraderTheme(darkTheme = dark, isRtl = lang.isRtl, navyHeader = true) {
                     Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-                        AssistantScreen(lang, ready.bootstrap.companyName, ready.bootstrap.staff.name, state, ::run, party, ::dismiss)
+                        val page = state.statements
+                        val access = repository?.customerDirectoryAccess?.collectAsState()?.value
+                        val review: StatementReview? = if (merchant && repository != null && access?.denied == false &&
+                            repository.companyId == company && repository.actorId == session.actorUlid &&
+                            repository.deviceId == session.deviceUuid && ready.bootstrap.staff.id == session.actorUlid &&
+                            repository.getCurrentSession().canReadCustomerStatement() &&
+                            page.canReviewCustomer(ready.bootstrap.staff.permissions.toSet()) && !state.paused && !state.busy
+                        ) remember(repository, access, page, dialogGeneration) {
+                            val opened = dialogGeneration
+                            suspend fun read(): ReviewedStatement {
+                                fun authorized() = active() && !expired && language != null && opened == dialogGeneration &&
+                                    state.statements === page && !state.busy && !state.paused &&
+                                    repository.customerDirectoryAccess.value == access &&
+                                    repository.getCurrentSession().canReadCustomerStatement() &&
+                                    System.currentTimeMillis() < session.expiresAtEpochMs
+                                check(authorized())
+                                val result = withContext(Dispatchers.Default) {
+                                    page.readCustomerReview(repository::getCustomerStatement)
+                                }
+                                check(authorized())
+                                return result
+                            }
+                            suspend { read() }
+                        } else null
+                        AssistantScreen(lang, ready.bootstrap.companyName, ready.bootstrap.staff.name, state, ::run, party, review, ::dismiss)
                     }
                 }
             }

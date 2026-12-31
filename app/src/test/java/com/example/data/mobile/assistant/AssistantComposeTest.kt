@@ -23,6 +23,75 @@ import org.robolectric.annotation.Config
 class AssistantComposeTest {
     @get:TestRule val compose = createComposeRule()
 
+    @Test fun statementReviewEnglish() = checkStatementReview(AppLanguage.EN)
+    @Test fun statementReviewArabic() = checkStatementReview(AppLanguage.AR)
+
+    private fun checkStatementReview(lang: AppLanguage) {
+        val grants = androidx.compose.runtime.mutableStateOf(ReviewFixture.grants)
+        val state = ReviewFixture.state
+        val reader: com.example.ui.assistant.StatementReview = {
+            state.readCustomerReview { _, _, _ -> Result.success(ReviewFixture.multipleCurrencies()) }
+        }
+        compose.setContent {
+            SmallTraderTheme(darkTheme = false, isRtl = lang.isRtl) {
+                androidx.compose.foundation.layout.Column {
+                    com.example.ui.assistant.StatementPanel(lang, state, true, { error("No mutation") },
+                        reader.takeIf { state.canReviewCustomer(grants.value) })
+                }
+            }
+        }
+        val button = lang.tr("مراجعة الكشف الكامل", "Review full statement")
+        compose.onNodeWithText(button).performClick()
+        compose.onNodeWithText(lang.tr("للمراجعة فقط.", "Review only."), substring = true).assertIsDisplayed()
+        compose.onNodeWithText("USD-ONLY", substring = true).assertDoesNotExist()
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(7)
+        compose.onNodeWithText("DOC-006", substring = true).assertIsDisplayed()
+        compose.runOnIdle { grants.value = grants.value - "sales.statement.view" }
+        compose.onNodeWithText("DOC-006", substring = true).assertDoesNotExist()
+        compose.onNodeWithText(button).assertDoesNotExist()
+    }
+
+    @Test fun statementReviewCancelsAnInFlightReadOnDismissal() {
+        val waiting = kotlinx.coroutines.CompletableDeferred<ReviewedStatement>()
+        var cancelled = false
+        compose.setContent {
+            SmallTraderTheme(darkTheme = false, isRtl = false) {
+                com.example.ui.assistant.CustomerReviewButton(AppLanguage.EN, ReviewFixture.query, "Shop") {
+                    try {
+                        waiting.await()
+                    } finally {
+                        cancelled = true
+                    }
+                }
+            }
+        }
+        compose.onNodeWithText("Review full statement").performClick()
+        compose.onNodeWithText("Back").performClick()
+        compose.runOnIdle { assertEquals(true, cancelled) }
+        compose.onNodeWithText("Review only", substring = true).assertDoesNotExist()
+    }
+
+    @Test fun statementReviewRequiresATapAndClearsErrorsOnClose() {
+        var reads = 0
+        val allowed = androidx.compose.runtime.mutableStateOf(true)
+        val query = StatementQuery("customers.statement", "C-001", "ILS", "2024-01-01", "2024-12-31")
+        compose.setContent {
+            SmallTraderTheme(darkTheme = false, isRtl = false) {
+                if (allowed.value) com.example.ui.assistant.CustomerReviewButton(AppLanguage.EN, query, "Shop") {
+                    reads++
+                    throw SecurityException()
+                }
+            }
+        }
+        compose.runOnIdle { assertEquals(0, reads) }
+        compose.onNodeWithText("Review full statement").performClick()
+        compose.onNodeWithText("Couldn’t verify", substring = true).assertExists()
+        compose.onNodeWithText("Back").performClick()
+        compose.onNodeWithText("Review full statement").performClick()
+        compose.runOnIdle { assertEquals(2, reads); allowed.value = false }
+        compose.onNodeWithText("Review only", substring = true).assertDoesNotExist()
+    }
+
     @Test fun arabicAdvanceStartsOnlyAnIncompleteLocalForm() {
         val records = RecordState(listOf(RecordAction.Advance))
         compose.setContent {

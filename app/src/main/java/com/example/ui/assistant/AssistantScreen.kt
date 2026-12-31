@@ -25,7 +25,7 @@ private fun Json.money(field: String) = isolate(str(field) + " " + str("currency
 
 @Composable
 internal fun AssistantScreen(
-    lang: AppLanguage, shop: String, actor: String, state: Workspace, run: RunTask, party: PartyHint? = null, close: () -> Unit
+    lang: AppLanguage, shop: String, actor: String, state: Workspace, run: RunTask, party: PartyHint? = null, review: StatementReview? = null, close: () -> Unit
 ) = with(lang) {
     val card = state.card
     val profiles = state.profiles
@@ -98,7 +98,7 @@ internal fun AssistantScreen(
                         }
                     }
                     when {
-                        state.statements.query != null || state.statements.search != null -> StatementPanel(lang, state.statements, enabled, run)
+                        state.statements.query != null || state.statements.search != null -> StatementPanel(lang, state.statements, enabled, run, review)
                         state.records.action != null -> RecordPanel(lang, state.records, enabled, run)
                         state.revisionLost -> {
                             Text(tr("تعذّر تأكيد التعديل. استرجع المراجعة المحدّثة قبل المتابعة.",
@@ -147,7 +147,7 @@ internal fun AssistantScreen(
                         }
                         card == null && (state.records.actions.isNotEmpty() || state.actions.isNotEmpty() || profiles != null || state.workflows.isNotEmpty()) -> {
                             Text(tr("شو بدك تعمل؟", "What would you like to do?"), style = MaterialTheme.typography.headlineSmall)
-                            if (state.statements.metrics.isNotEmpty()) StatementPanel(lang, state.statements, enabled, run)
+                            if (state.statements.metrics.isNotEmpty()) StatementPanel(lang, state.statements, enabled, run, review)
                             MoneyStart(lang, state, run) { openAdvance ->
                                 hint?.let {
                                     InputChip(selected = true, onClick = { hint = null; message = "" },

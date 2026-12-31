@@ -10,7 +10,7 @@ import com.example.model.AppLanguage
 import com.example.ui.components.TraderField
 
 @Composable
-internal fun StatementPanel(lang: AppLanguage, state: StatementState, enabled: Boolean, run: RunTask) = with(lang) {
+internal fun StatementPanel(lang: AppLanguage, state: StatementState, enabled: Boolean, run: RunTask, review: StatementReview? = null) = with(lang) {
     var selected by remember(state.metrics) { mutableStateOf(state.query?.metric) }
     fun title(metric: String) = if (metric == "customers.statement") tr("كشف حساب زبون", "Customer statement")
         else if (metric == PAYROLL_STATEMENT) tr("كشف رواتب موظف", "Employee payroll statement")
@@ -89,29 +89,15 @@ internal fun StatementPanel(lang: AppLanguage, state: StatementState, enabled: B
             Text(tr("دائن", "Credit") + " · " + isolate(summary.str("credits")))
             Text(tr("آخر المدة", "Closing") + " · " + isolate(summary.str("closing")))
         }
+        if (review != null && enabled && metric == "customers.statement") {
+            key(state, review) { CustomerReviewButton(lang, query, result.obj("company").str("label"), review) }
+        }
         val page = result.require("page").asInt()
         val total = result.require("total").asInt()
         Text(tr("الصفحة", "Page") + " " + page + " · " + tr("إجمالي الحركات", "Total entries") + " " + total)
         result.rows("rows").forEach { row ->
             HorizontalDivider()
-            val type = when (row.str("type")) {
-                "salary_entry" -> tr("صافي الراتب", "Net salary")
-                "employee_advance" -> tr("سلفة موظف", "Employee advance")
-                "salary_payment" -> tr("دفع راتب", "Salary payment")
-                "salary_entry_reversal" -> tr("عكس صافي الراتب", "Net salary reversal")
-                "employee_advance_reversal" -> tr("عكس سلفة", "Advance reversal")
-                "salary_payment_reversal" -> tr("عكس دفع راتب", "Salary payment reversal")
-                "opening_balance" -> tr("رصيد افتتاحي", "Opening balance")
-                "reversal" -> tr("عكس قيد", "Reversal")
-                "currency_allocation" -> tr("تخصيص عملة", "Currency allocation")
-                "payment_reversal" -> tr("عكس دفعة", "Payment reversal")
-                "invoice" -> tr("فاتورة بيع", "Sale invoice")
-                "return" -> tr("مرتجع بيع", "Sales return")
-                "payment" -> tr("دفعة زبون", "Customer payment")
-                "purchase" -> tr("شراء", "Purchase")
-                "purchase_return" -> tr("مرتجع شراء", "Purchase return")
-                else -> tr("دفعة مورد", "Supplier payment")
-            }
+            val type = statementType(row.str("type"))
             Text(isolate(row.str("date")) + " · " + type + " · " + isolate(row.str("number")))
             if (payroll) {
                 Text(isolate(row.str("amount") + " " + query.currency))
@@ -125,4 +111,24 @@ internal fun StatementPanel(lang: AppLanguage, state: StatementState, enabled: B
         if (page * 5 < total) OutlinedButton({ run { showStatement(query, page + 1) } }, enabled = enabled) { Text(tr("التالي", "Next")) }
     }
     TextButton({ selected = null; if (query != null) run { closeStatement() } }, enabled = enabled) { Text(tr("رجوع", "Back")) }
+}
+
+internal fun AppLanguage.statementType(type: String) = when (type) {
+    "salary_entry" -> tr("صافي الراتب", "Net salary")
+    "employee_advance" -> tr("سلفة موظف", "Employee advance")
+    "salary_payment" -> tr("دفع راتب", "Salary payment")
+    "salary_entry_reversal" -> tr("عكس صافي الراتب", "Net salary reversal")
+    "employee_advance_reversal" -> tr("عكس سلفة", "Advance reversal")
+    "salary_payment_reversal" -> tr("عكس دفع راتب", "Salary payment reversal")
+    "opening_balance" -> tr("رصيد افتتاحي", "Opening balance")
+    "reversal" -> tr("عكس قيد", "Reversal")
+    "currency_allocation" -> tr("تخصيص عملة", "Currency allocation")
+    "payment_reversal" -> tr("عكس دفعة", "Payment reversal")
+    "invoice" -> tr("فاتورة بيع", "Sale invoice")
+    "return" -> tr("مرتجع بيع", "Sales return")
+    "payment" -> tr("دفعة زبون", "Customer payment")
+    "purchase" -> tr("شراء", "Purchase")
+    "purchase_return" -> tr("مرتجع شراء", "Purchase return")
+    "vendor_payment" -> tr("دفعة مورد", "Supplier payment")
+    else -> tr("حركة", "Entry")
 }

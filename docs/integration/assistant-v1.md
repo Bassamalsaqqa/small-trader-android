@@ -56,6 +56,12 @@ Accepted quotation conversion preserves the source and quoted prices. Only the w
 
 The encrypted records slot also serializes updates. Its version selects one route family, including after rollback. Update evidence adds a digest of the target without storing contact values, source forms or approval tokens. A missing save response permits only a lookup of the original event. A lost non-posting edit can be recovered in the current session or left without saving.
 
+## Customer statement review
+
+In a merchant workspace with the statements profile enabled, **Review full statement** opens the selected currency and dates in a secure read-only dialog. It requires the Assistant customer statement permissions and the ordinary `sales.statement.view` grant. The authenticated merchant read uses the resolved customer ID. Android verifies the period, selected ledger, balances and current page again. If verification fails, close the review and request a fresh statement. The dialog keeps the selected ledger in memory only.
+
+The review cannot issue a document, create a link or send a message. Issued statements can include other currencies. Any future delivery needs separate scope, recipient, channel and approval checks.
+
 ## Verification and gaps
 
 Run `python3 -B tools/validate-assistant-contract.py --peer PATH_TO_ACCOUNT_CONTRACT_V1`, `python3 -OB tools/validate-assistant-profiles.py`, `python3 -OB tools/validate-assistant-workflows.py`, `python3 -OB tools/validate-assistant-records.py`, `python3 -OB tools/validate-assistant-updates.py` and `python3 -B tools/assistant-schema.py --check`. The hosted [verification script](../../tools/verify-android.sh) runs all 23 Assistant validators, checks generated Kotlin constraints and runs unit tests, lint and release shrinking. The separate [paired scenario](../../tools/paired/README.md#optional-assistant-v1-scenario) requires both pinned repositories and an owned disposable slot. A skipped pairing test is no evidence of settlement.

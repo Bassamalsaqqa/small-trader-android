@@ -238,7 +238,7 @@ fun AuthenticatedTraderApp(
                             if (com.example.BuildConfig.OFFLINE_OWNER_PILOT) {
                                 OfflinePilotControls(trader.repository, trader.model)
                             }
-                            com.example.ui.assistant.AssistantHost(staffViewModel, true) {
+                            com.example.ui.assistant.AssistantHost(staffViewModel, true, trader.repository) {
                                 SmallTraderApp(traderViewModel = trader.model, onSignOut = {
                                     if (workspace.entry === trader && !staffViewModel.uiState.value.isSubmitting &&
                                         staffViewModel.getCoordinator() === identity.coordinator &&
