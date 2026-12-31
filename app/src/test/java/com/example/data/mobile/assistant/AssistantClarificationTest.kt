@@ -365,6 +365,19 @@ class AssistantClarificationTest {
         reject(revised(lines.reversed()))
         reject(revised(lines.dropLast(1), inputs.dropLast(1)))
         reject(revised(lines.dropLast(1) + lines.first(), bySku))
+        // Removing a duplicate is unambiguous once the remaining line names an exact SKU.
+        val explicit = listOf(recordJson(inputs.first().properties + ("product" to "ST-301"))) + bySku.drop(1)
+        val shorter = revised(lines.dropLast(1), explicit.dropLast(1))
+        val reduced = recordJson(shorter.properties + mapOf("subtotal" to "132.00", "total" to "132.00"))
+        val replacement = recordJson(lines.last().properties + ("product" to
+            recordJson(mapOf("id" to "01JSZX6QRP3T8X14AA00000095", "label" to "Red pen"))))
+        val replaced = revised(lines.dropLast(1) + replacement,
+            explicit.dropLast(1) + recordJson(inputs.last().properties + ("product" to "ST-399")))
+        for (fresh in listOf(reduced, replaced)) {
+            val review = sealed(draftReview, fresh)
+            review.verifyRecord(RecordAction.Sale, fresh.obj("form"))
+            review.verifyRecordIdentities(draftReview, RecordAction.Sale)
+        }
         reject(revised(lines.dropLast(1) + recordJson(lines.last().properties + ("unit" to lines.first().obj("unit")))))
         val alternate = recordJson(lines.last().properties + ("unit" to lines.first().obj("unit")))
         val alternateInput = recordJson(inputs.last().properties + ("unit_code" to inputs.first().str("unit_code")))

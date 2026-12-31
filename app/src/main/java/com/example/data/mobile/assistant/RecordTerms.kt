@@ -236,7 +236,8 @@ internal fun Json.verifyRecordIdentities(previous: Json?, action: RecordAction, 
 }
 
 // A verified handoff or saved invoice can resolve one display name to several products.
-// Bind every such position, even if one selector is later replaced by an explicit SKU.
+// While a duplicate name is still used, both positions must retain their products.
+// Once every occurrence is replaced or removed, ordinary selector checks apply.
 private fun pinnedSaleProducts(snapshots: List<Json>): Map<Int, String> {
     val original = snapshots.first().rows("lines")
     val inputs = snapshots.first().obj("form").rows("lines")
@@ -252,7 +253,9 @@ private fun pinnedSaleProducts(snapshots: List<Json>): Map<Int, String> {
     if (pins.isEmpty()) return pins
     for (snapshot in snapshots.drop(1)) {
         val lines = snapshot.rows("lines")
-        for (i in pins.keys) {
+        val selectors = snapshot.obj("form").rows("lines").map { it.str("product") }.toSet()
+        for ((i, name) in pins) {
+            if (name !in selectors) continue
             val line = requireNotNull(lines.getOrNull(i))
             // Unit selection is independent. The bindings below validate unchanged codes and defaults.
             require(line["product"] == original[i]["product"])
