@@ -176,6 +176,15 @@ internal class AssistantSession(
 
     fun discardBalanceList() { selection = null }
 
+    // Check the snapshot taken before dispatch again before exposing any answer.
+    fun checkBalanceAccess(started: BalanceAccess, current: BalanceAccess): String? {
+        val role = balanceList?.role ?: balanceRole
+        if (started.permits(role, current)) return null
+        discardBalanceList()
+        abandonSalesRead()
+        return if (role == null) "SELECT_BALANCE_RECORD" else "RESELECT_BALANCE"
+    }
+
     fun chooseBalance(list: BalanceList, option: BalanceOption) {
         val current = checkNotNull(selection)
         check(current.visible === list)
@@ -188,8 +197,7 @@ internal class AssistantSession(
             val reply = current.select(api, option, elapsed())
             check(balanceAccess(list.role) == revision)
             check(elapsed() < list.deadline)
-            accept(reply, null)
-            balanceRole = list.role
+            accept(reply, null, list.role)
             balanceCode = option.code
             prompt = current.question
         } catch (e: Exception) {
@@ -729,7 +737,8 @@ internal class AssistantSession(
         prompt = text.trim()
     }
 
-    fun turn(input: Body, expectedRecord: String? = null) {
+    fun turn(input: Body, expectedRecord: String? = null, expectedRole: String? = null) {
+        require(expectedRole == null || (expectedRecord != null && expectedRole in setOf("customer", "vendor")))
         check(pending == null && card == null && actions.isNotEmpty() && input["kind"] == "text")
         require(missingFact(input["text"] as String) == null && !ForgetShortcut.matches(input["text"] as String))
         SalesTurn.requireIndependent(input["text"] as String)
@@ -738,18 +747,23 @@ internal class AssistantSession(
         if (expectedRecord != null) {
             require(reply.card.str("kind") == "answer" && reply.card.obj("record").str("id") == expectedRecord)
         }
-        accept(reply, null)
+        accept(reply, null, expectedRole)
         prompt = input["text"] as String
     }
 
-    private fun accept(reply: Reply, parent: Json?) {
+    private fun accept(reply: Reply, parent: Json?, selectedRole: String? = null) {
         val next = reply.proposal(parent, actions)
+        // Only a server role or an ID-checked selection can identify the directory.
+        // The sign of a balance and the wording of the question cannot.
+        require(selectedRole == null || reply.balanceRole == null || selectedRole == reply.balanceRole)
         next["terms"]?.let { require(it.asObject().str("currency") == currency) }
         if (pending != null) store.replace(pending, null)
         pending = null
         withdrawals = null
         retained = null
         retryReview = null
+        balanceRole = if (next.str("kind") == "answer") selectedRole ?: reply.balanceRole else null
+        balanceCode = null
         card = next
         stale = false
         anchor = reply.observed

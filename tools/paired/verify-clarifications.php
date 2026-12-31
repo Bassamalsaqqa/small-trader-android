@@ -33,11 +33,11 @@ if ($argv[1] === 'homonyms') {
     return;
 }
 $effects = file($dir.'/balance-effects', FILE_IGNORE_NEW_LINES);
-if (count($effects) !== 8 || !hash_equals(file_get_contents($dir.'/clarification-snapshot'), $snapshot())) {
+if (count($effects) !== 12 || !hash_equals(file_get_contents($dir.'/clarification-snapshot'), $snapshot())) {
     throw new RuntimeException('Missing balance reads or unexpected business changes.');
 }
 foreach ($effects as $index => $effect) {
-    if (json_decode($effect, true, flags: JSON_THROW_ON_ERROR) !== ['unchanged' => true, 'selected' => $index % 2 === 1]) {
+    if (json_decode($effect, true, flags: JSON_THROW_ON_ERROR) !== ['unchanged' => true, 'selected' => $index % 3 === 1]) {
         throw new RuntimeException('Unexpected account selection.');
     }
 }
@@ -58,5 +58,5 @@ foreach (['sale.cash.partial' => 'cancelled', 'sale.draft' => 'awaiting_confirma
     }
 }
 checkAssistantReconciliations($company);
-echo json_encode($before + ['balance_selections' => 4, 'cash_retired' => true,
+echo json_encode($before + ['balance_selections' => 4, 'direct_balances' => 4, 'cash_retired' => true,
     'retired_confirmation_status' => $result['retired_confirmation_status'], 'unsaved_draft' => true], JSON_THROW_ON_ERROR);

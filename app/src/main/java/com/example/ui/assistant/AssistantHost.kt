@@ -24,6 +24,7 @@ import com.example.ui.theme.SmallTraderTheme
 import kotlinx.coroutines.*
 
 internal data class PartyHint(val id: String, val label: String, val supplier: Boolean) {
+    val role get() = if (supplier) "vendor" else "customer"
     fun question(lang: AppLanguage) = (if (supplier) lang.tr("كم رصيد المورد ", "Balance for supplier ")
         else lang.tr("كم رصيد الزبون ", "Balance for customer ")) + label
 }
@@ -162,7 +163,7 @@ internal fun AssistantHost(model: StaffWorkspaceViewModel, merchant: Boolean, re
             val startedAccess = directoryRevisions()
             state = state.copy(busy = true, error = null, withdrawn = null)
             scope.launch {
-                val error = withContext(Dispatchers.IO) {
+                var error = withContext(Dispatchers.IO) {
                     try {
                         machine.task()
                         null
@@ -186,10 +187,7 @@ internal fun AssistantHost(model: StaffWorkspaceViewModel, merchant: Boolean, re
                     }
                     if (machine.balanceList != null || machine.card?.optional("metric") == "record.balance") {
                         displayedAccess = startedAccess
-                        if (!startedAccess.permits(machine.balanceList?.role ?: machine.balanceRole, directoryRevisions())) {
-                            machine.discardBalanceList()
-                            machine.abandonSalesRead()
-                        }
+                        error = machine.checkBalanceAccess(startedAccess, directoryRevisions()) ?: error
                     }
                     if (!canReadCustomer()) machine.restrictShortcuts()
                     state = Workspace(machine.actions, machine.card, machine.pending != null, machine.stale, false, error,

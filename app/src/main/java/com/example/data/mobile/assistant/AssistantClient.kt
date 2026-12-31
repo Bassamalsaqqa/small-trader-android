@@ -20,7 +20,7 @@ internal enum class Endpoint(val path: String, val request: Rule, val response: 
 internal class AssistantFailure(val code: String, val scopedDenial: Boolean = false) : Exception()
 internal enum class DocumentStatus { Posted, Reversed }
 
-internal class Reply(val card: Json, val started: Long, val observed: Long, val documentStatus: DocumentStatus? = null, val shopDate: String? = null, val lifecycle: String? = null, val followUps: Boolean = false, val aliases: String? = null, val balanceChoices: Boolean = false, val saleHandoff: Boolean = false)
+internal class Reply(val card: Json, val started: Long, val observed: Long, val documentStatus: DocumentStatus? = null, val shopDate: String? = null, val lifecycle: String? = null, val followUps: Boolean = false, val aliases: String? = null, val balanceChoices: Boolean = false, val saleHandoff: Boolean = false, val balanceRole: String? = null)
 internal fun uuid() = UUID.randomUUID().toString()
 internal fun Json.parent() = pick("operation_ref", "review_ref", "revision")
 internal fun Json.event() = pick("operation_ref", "request_key", "client_event_id", "payload_digest")
@@ -318,7 +318,11 @@ internal class AssistantClient(
         if (card["staff_report_version"] != null) return Reply(card, start, end, shopDate = requireNotNull(optionalHeader("X-Assistant-Shop-Date")).also { businessDay(it) })
         return Reply(card, start, end, status, today, followUps = optionalHeader("X-Assistant-Follow-Up") == "1",
             aliases = optionalHeader("X-Assistant-Aliases"), balanceChoices = optionalHeader("X-Assistant-Balance-Choices") == "1",
-            saleHandoff = optionalHeader("X-Assistant-Sale-Handoff") == "1")
+            saleHandoff = optionalHeader("X-Assistant-Sale-Handoff") == "1",
+            balanceRole = optionalHeader("X-Assistant-Balance-Role")?.also {
+                require(card.optional("kind") == "answer" && card.optional("metric") == "record.balance")
+                require(it == "customer" || it == "vendor")
+            })
     }
 }
 

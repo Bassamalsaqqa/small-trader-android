@@ -98,6 +98,8 @@ internal fun AssistantScreen(
                                 "Simulation unavailable. It needs an issued copy and current consent for this customer and period. Nothing was sent.")
                             "NAME_UNAVAILABLE" -> tr("تعذّر حفظ الاختصار. اختر اسمًا آخر أو ابحث عن اختصار محفوظ واحذفه إذا أردت.",
                                 "Couldn’t save that shortcut. Try another name, or find and delete an existing shortcut if you choose.")
+                            "SELECT_BALANCE_RECORD" -> tr("افتح سجل الزبون أو المورّد واسأل عن الرصيد من هناك.",
+                                "Open the customer or supplier record and ask for the balance there.")
                             "RESELECT_BALANCE" -> tr("تغيّرت الخيارات. حدّث الصلاحيات واسأل من جديد.",
                                 "Choices changed. Refresh access and ask again.")
                             "CANNOT_PREPARE" -> tr("راجع الأسماء والكميات والمبلغ.", "Check names, quantities and amount.")
@@ -230,11 +232,11 @@ internal fun AssistantScreen(
                                         return
                                     }
                                     val input = message.trim()
-                                    val expected = hint?.id
+                                    val expected = hint
                                     run {
                                         if (statement != null) prepareShort(statement)
                                         else if (canAsk && expected == null) ask(input)
-                                        else turn(mapOf("kind" to "text", "text" to input), expected)
+                                        else turn(mapOf("kind" to "text", "text" to input), expected?.id, expected?.role)
                                     }
                                 }
                                 val questionField = remember { FocusRequester() }

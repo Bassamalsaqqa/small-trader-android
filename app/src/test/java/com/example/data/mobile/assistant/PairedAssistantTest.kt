@@ -726,8 +726,18 @@ class PairedAssistantTest {
             val prefix = if (role == "customer") "Customer" else "VENDOR"
             assertEquals(setOf(prefix + "1", prefix + "2"), choices.options.map { it.code }.toSet())
             session.chooseBalance(choices, choices.options.single { it.code == prefix + "2" })
-            assertEquals("0.00", checkNotNull(session.card).str("balance"))
+            val chosen = checkNotNull(session.card)
+            assertEquals("0.00", chosen.str("balance"))
             assertNull(session.balanceList)
+            val direct = AssistantSession(api, noApproval, "ILS", false, profilesEnabled = true,
+                balanceChoicesEnabled = true, recordPermissions = grants, balanceAccess = { if (it == role) 1L else null })
+            direct.open()
+            direct.ask(question.replace("Ahmad", prefix + "2").replace("أحمد", prefix + "2"))
+            assertEquals(role, direct.balanceRole)
+            val access = if (role == "customer") BalanceAccess(1, null) else BalanceAccess(null, 1)
+            assertNull(direct.checkBalanceAccess(access, access))
+            assertEquals(chosen.obj("record"), direct.card!!.obj("record"))
+            assertEquals("0.00", direct.card!!.str("balance"))
         }
         val session = AssistantSession(api, noApproval, "ILS", true, workflowsEnabled = true,
             recordsEnabled = true, draftsEnabled = true, postingEnabled = true, postingScope = scope,

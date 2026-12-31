@@ -110,6 +110,54 @@ class AssistantClarificationTest {
         }
     }
 
+    @Test fun directAndSelectedBalancesKeepOnlyTheirOwnDirectoryInBothLanguages() {
+        val row = examples.obj("choices").rows("choices").first()
+        val result = answer(row)
+        for ((role, questions) in mapOf("customer" to listOf("Balance for customer Ahmad", "كم رصيد الزبون أحمد"),
+            "vendor" to listOf("Balance for supplier Ahmad", "كم رصيد المورد أحمد"))) {
+            val access = if (role == "customer") BalanceAccess(2, null) else BalanceAccess(null, 2)
+            for (text in questions) for (selected in listOf(false, true)) {
+                val session = balance { if (it == role) 2L else null }
+                val reply = response(result)
+                if (!selected) reply.setHeader("X-Assistant-Balance-Role", role)
+                server.enqueue(reply)
+                if (selected) session.turn(mapOf("kind" to "text", "text" to text), row.str("id"), role)
+                else session.ask(text)
+                assertEquals(result, session.card)
+                assertEquals(role, session.balanceRole)
+                assertNull(session.checkBalanceAccess(access, access))
+                assertEquals(result, session.card)
+                val changed = if (selected) BalanceAccess(null, null) else BalanceAccess(3, 3)
+                assertEquals("RESELECT_BALANCE", session.checkBalanceAccess(access, changed))
+                assertNull(session.card)
+                assertNull(session.balanceRole)
+            }
+        }
+    }
+
+    @Test fun unverifiedOrConflictingRoleCannotBypassDirectoryChecks() {
+        val row = examples.obj("choices").rows("choices").first()
+        val result = answer(row)
+        val input = mapOf("kind" to "text", "text" to question)
+        for (role in listOf("vendor", "customer, vendor", "unknown")) {
+            val session = balance()
+            server.enqueue(response(result).setHeader("X-Assistant-Balance-Role", role))
+            assertThrows(IllegalArgumentException::class.java) { session.turn(input, row.str("id"), "customer") }
+            assertNull(session.card)
+        }
+        val session = balance()
+        server.enqueue(response(result))
+        session.ask(question)
+        assertNull(session.balanceRole)
+        assertEquals("SELECT_BALANCE_RECORD", session.checkBalanceAccess(BalanceAccess(1, null), BalanceAccess(1, null)))
+        assertNull(session.card)
+        server.enqueue(response(result))
+        assertThrows(IllegalArgumentException::class.java) {
+            session.turn(input, examples.obj("choices").rows("choices").last().str("id"), "customer")
+        }
+        assertNull(session.card)
+    }
+
     @Test fun selectedRoleSurvivesUnrelatedRevocationOnly() {
         val initial = BalanceAccess(1, 2)
         assertTrue(initial.permits("customer", BalanceAccess(1, null)))
