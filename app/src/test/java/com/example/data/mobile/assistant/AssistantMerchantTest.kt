@@ -25,27 +25,42 @@ class AssistantMerchantTest {
     private val enabled = sale.obj("enabled")
     private val commands = mutableListOf<Pair<String, Json>>()
     private val responses = ArrayDeque<Json>()
+    private val headers = mutableListOf<Map<String, String>>()
     private val transport = object : ReadClientTransport {
         override fun execute(request: TransportRequest): TransportResponse {
             EndpointSecurity.validateMethodAndPath(request.method, request.path)
             val path = request.path.substringAfterLast('/')
             commands += path to StrictJsonParser.parseObject(checkNotNull(request.body))
-            val response = if (path == "capabilities") enabled else responses.removeFirst()
+            headers += request.headers
+            val response = when {
+                request.path.endsWith("/profiles/capabilities") -> profileExample("capabilities")
+                request.path.endsWith("/workflows/capabilities") -> StrictJsonParser.parseObject(
+                    contractFile("workflows/v1/examples.json")).rows("capabilities").first().obj("response")
+                request.path.endsWith("/records/capabilities") -> recordExamples().rows("capabilities").first().obj("response")
+                path == "capabilities" -> enabled
+                else -> responses.removeFirst()
+            }
             return TransportResponse(200, mapOf("Content-Type" to "application/json", "Cache-Control" to "no-store",
-                "X-Assistant-Started-At" to "2026-12-29T08:02:00Z", "X-Assistant-Time" to "2026-12-29T08:02:01Z"),
-                Canonical.serialize(response.plain()))
+                "X-Assistant-Balance-Choices" to "1", "X-Assistant-Sale-Handoff" to "1",
+                "X-Assistant-Shop-Date" to "2026-12-29", "X-Assistant-Started-At" to "2026-12-29T08:02:00Z", "X-Assistant-Time" to "2026-12-29T08:02:01Z"),
+                Canonical.serialize(response))
         }
     }
-    private val machine = AssistantSession(AssistantClient(transport, "https://example.invalid",
-        enabled.obj("company").str("id"), enabled.obj("actor").str("id"), { "test" }, {}),
-        object : Recovery {
+    private val api = AssistantClient(transport, "https://example.invalid",
+        enabled.obj("company").str("id"), enabled.obj("actor").str("id"), { "test" }, {})
+    private val store = object : Recovery {
             override fun read(): Json? = null
             override fun replace(expected: Json?, next: Json?) = error("No approval authorized")
-        }, "ILS", true, elapsed = { 0L })
+    }
+    private val grants = setOf("ai.assistant.use", "customers.view", "reports.sales.view", "vendors.view",
+        "vendors.statement.view", "reports.purchases.view", "purchasing.cost.view", "ai.sales.use", "sales.invoice.view",
+        "sales.invoice.create", "sales.invoice.edit_draft", "sales.invoice.post", "sales.invoice.change_price")
+    private var machine = AssistantSession(api, store, "ILS", true, elapsed = { 0L })
 
     private fun show(lang: AppLanguage) {
         machine.open()
-        fun snapshot() = Workspace(actions = machine.actions, card = machine.card, prompt = machine.prompt, stale = machine.stale)
+        fun snapshot() = Workspace(actions = machine.actions, card = machine.card, prompt = machine.prompt, stale = machine.stale,
+            profiles = machine.profiles, records = machine.recordState, balances = machine.balanceList, canSwitch = machine.canSwitch)
         val state = mutableStateOf(snapshot())
         compose.setContent {
             SmallTraderTheme(darkTheme = false, isRtl = lang.isRtl) {
@@ -194,6 +209,64 @@ class AssistantMerchantTest {
         compose.onNode(hasSetTextAction()).assertTextContains(fragments.last().first)
         compose.onNodeWithText(tr("إرسال", "Send")).assertIsNotEnabled()
         compose.onNodeWithText(tr("اعتماد البيع ", "Approve sale "), substring = true).assertDoesNotExist()
+    }
+
+    @Test fun customerHomonymsEnglish() = homonyms(AppLanguage.EN, false)
+    @Test fun customerHomonymsArabic() = homonyms(AppLanguage.AR, false)
+    @Test fun vendorHomonymsEnglish() = homonyms(AppLanguage.EN, true)
+    @Test fun vendorHomonymsArabic() = homonyms(AppLanguage.AR, true)
+
+    private fun homonyms(lang: AppLanguage, vendor: Boolean) = with(lang) {
+        machine = AssistantSession(api, store, "ILS", true, profilesEnabled = true, balanceChoicesEnabled = true,
+            recordPermissions = grants)
+        val question = if (vendor) tr("قديش علينا لأحمد؟", "What do we owe Ahmad?")
+            else tr("قديش إلنا عند أحمد؟", "How much does Ahmad owe us?")
+        val base = clarificationExamples().obj("choices")
+        val options = base.rows("choices").mapIndexed { i, row ->
+            recordJson(row.properties + mapOf("label" to tr("أحمد", "Ahmad"), "code" to (if (vendor) "V$i" else "C$i")))
+        }
+        responses.add(recordJson(base.properties + mapOf("role" to if (vendor) "vendor" else "customer", "choices" to options)))
+        val answer = StrictJsonParser.parseObject(contractFile("v1/examples/other.json")).obj("balance")
+        responses.add(recordJson(answer.properties + mapOf("as_of" to "2026-12-29T08:02:00Z",
+            "direction" to if (vendor) "owed_by_shop" else "owed_to_shop", "record" to options.last().pick("id", "label"))))
+        show(lang)
+        type(question)
+        tap(tr("إرسال", "Send"))
+        compose.onNodeWithText(if (vendor) tr("أي مورّد تقصد؟", "Which supplier do you mean?")
+            else tr("أي زبون تقصد؟", "Which customer do you mean?")).assertIsDisplayed()
+        compose.onNodeWithText("ILS", substring = true).assertDoesNotExist()
+        assertNull(headers.last()["X-Assistant-Balance-Choice"])
+        assertEquals(question, commands.last().second.str("text"))
+        compose.onNodeWithText(options.last().str("code"), substring = true).performScrollTo().performClick()
+        assertEquals(options.last().str("token"), headers.last()["X-Assistant-Balance-Choice"])
+        assertEquals(question, commands.last().second.str("text"))
+        compose.onNodeWithText("68.00 ILS", substring = true).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText(if (vendor) tr("له على المحل", "Owed by the shop") else tr("عليه للمحل", "Owes the shop"),
+            substring = true).performScrollTo().assertIsDisplayed()
+        assertEquals(listOf("capabilities", "capabilities", "ask", "ask"), commands.map { it.first })
+    }
+
+    @Test fun unpaidHandoffArabic() = unpaidHandoff(AppLanguage.AR)
+    @Test fun unpaidHandoffEnglish() = unpaidHandoff(AppLanguage.EN)
+
+    private fun unpaidHandoff(lang: AppLanguage) = with(lang) {
+        machine = AssistantSession(api, store, "ILS", true, workflowsEnabled = true, recordsEnabled = true,
+            draftsEnabled = true, recordStore = store, draftStore = store, postingEnabled = true,
+            postingScope = PostingScope("walk-in", "warehouse", "MAIN"), recordPermissions = grants,
+            recordPricePermission = true, handoffEnabled = true)
+        responses.add(sale.obj("revised"))
+        responses.add(clarificationExamples().obj("draft"))
+        show(lang)
+        type(sale.obj("turn").obj("input").str("text"))
+        tap(tr("إرسال", "Send"))
+        tap(tr("تصحيح الطلب", "Correct request"))
+        type(tr("اعملها نقدي، لا، خلّيها عالحساب", "Make it cash, no, put it on account"))
+        compose.onNode(hasText(tr("اعتماد البيع ", "Approve sale ") + "\u2066168.00 ILS\u2069") and hasClickAction()).assertIsNotEnabled()
+        assertEquals("turn", commands.last().first)
+        tap(tr("تحويل إلى مسودة بيع آجل", "Switch to unpaid draft"))
+        compose.onNodeWithText(tr("اعتماد البيع ", "Approve sale "), substring = true).assertDoesNotExist()
+        compose.onNodeWithText(tr("حفظ المسودة فقط", "Save draft only")).performScrollTo().assertIsDisplayed()
+        assertEquals(listOf("capabilities", "capabilities", "capabilities", "turn", "sale-handoff"), commands.map { it.first })
     }
 
     @Test fun correctionsRequireExactCustomerUnitAndOriginalQuantity() {

@@ -71,6 +71,8 @@ internal fun AssistantHost(model: StaffWorkspaceViewModel, merchant: Boolean, re
             AssistantSession(client, recovery, ready.bootstrap.baseCurrency,
                 merchant && ready.bootstrap.currencyMinorUnits == 2,
                 enabled = BuildConfig.ASSISTANT_V2, mediaQualified = BuildConfig.ASSISTANT_MEDIA,
+                balanceChoicesEnabled = BuildConfig.ASSISTANT_BALANCE_CHOICES,
+                handoffEnabled = BuildConfig.ASSISTANT_SALE_HANDOFF,
                 aliasesEnabled = BuildConfig.ASSISTANT_ALIASES,
                 followUpsEnabled = BuildConfig.ASSISTANT_FOLLOW_UPS,
                 profilesEnabled = BuildConfig.ASSISTANT_PROFILES, documentsEnabled = BuildConfig.ASSISTANT_DOCUMENTS,
@@ -128,9 +130,12 @@ internal fun AssistantHost(model: StaffWorkspaceViewModel, merchant: Boolean, re
         var visibility by remember { mutableStateOf(0L) }
         fun endTurn() {
             visibility++
-            if (!state.busy) machine.discardSalesTurn()
+            if (!state.busy) {
+                machine.discardSalesTurn()
+                machine.discardBalanceList()
+            }
             if (!state.busy && state.aliases.choice != null) machine.closeStatement()
-            state = state.copy(salesTurn = null, aliases = state.aliases.reset())
+            state = state.copy(salesTurn = null, balances = null, aliases = state.aliases.reset())
         }
         LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { endTurn() }
         LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
@@ -165,6 +170,7 @@ internal fun AssistantHost(model: StaffWorkspaceViewModel, merchant: Boolean, re
                     }
                     if (visible != visibility || language == null) {
                         machine.abandonSalesRead()
+                        machine.discardBalanceList()
                         if (state.aliases.enabled) machine.closeStatement()
                     }
                     if (!canReadCustomer()) machine.restrictShortcuts()
@@ -172,7 +178,7 @@ internal fun AssistantHost(model: StaffWorkspaceViewModel, merchant: Boolean, re
                         machine.retryReview, BuildConfig.ASSISTANT_V2, machine.profiles, machine.prompt, machine.paused,
                         machine.workflows, machine.form, machine.pending?.takeIf { it.workflow }?.moneyAction(), machine.canDiscoverWork,
                         ready.bootstrap.approvedCashAccount.takeIf { it.currency == "ILS" }?.name.orEmpty(), machine.revisionLost, machine.documentStatus,
-                        machine.canWithdrawWhilePending, machine.withdrawals, machine.takeWithdrawalNotice(), machine.recordState, machine.statements, machine.sharingState, machine.salesTurn, machine.aliases)
+                        machine.canWithdrawWhilePending, machine.withdrawals, machine.takeWithdrawalNotice(), machine.recordState, machine.statements, machine.sharingState, machine.salesTurn, machine.aliases, machine.balanceList, machine.canSwitch, machine.uncertainSwitch)
                 } else {
                     language = null
                     state = Workspace()
@@ -264,7 +270,9 @@ internal data class Workspace(
     val statements: StatementState = StatementState(),
     val sharing: SharingState = SharingState(),
     val salesTurn: SalesTurn? = null,
-    val aliases: AliasState = AliasState()
+    val aliases: AliasState = AliasState(),
+    val balances: BalanceList? = null,
+    val canSwitch: Boolean = false, val uncertainSwitch: Boolean = false
 ) {
     val canReload get() = error != null && error != "DENIED" && error != "STOPPED"
 }

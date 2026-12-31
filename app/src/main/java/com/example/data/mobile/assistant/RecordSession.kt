@@ -140,6 +140,19 @@ internal class RecordSession(
             }, manualPrice = manualPrice)
     }
 
+    fun canHandoff(source: Json) = postingEnabled && draftsEnabled && postingScope != null &&
+        state.action == null && RecordAction.Sale in state.actions && RecordAction.CreditSale.canPostDraft(recordPermissions) &&
+        source.canBecomeDraft(manualPrice)
+
+    fun acceptHandoff(source: Json, reply: Reply) {
+        check(canHandoff(source))
+        checkStorage()
+        reply.card.verifyHandoff(source)
+        val invoice = reply.card.obj("terms")
+        checkNotNull(postingScope).verify(invoice, false)
+        accept(reply, RecordAction.Sale, invoice.obj("form"), null)
+    }
+
     fun checkPosting(card: Json) {
         val action = checkNotNull(state.postCandidate)
         check(state.card === card && action.canPostDraft(recordPermissions))

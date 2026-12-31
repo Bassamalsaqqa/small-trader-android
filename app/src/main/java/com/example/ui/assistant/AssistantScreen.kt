@@ -70,7 +70,7 @@ internal fun AssistantScreen(
         Column(Modifier.widthIn(max = 760.dp).fillMaxSize()) {
             if (!compact) header()
             if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-            key(card, state.aliases.choice, state.records.card, state.statements.result, state.sharing.active, state.sharing.pending) {
+            key(card, state.balances, state.aliases.choice, state.records.card, state.statements.result, state.sharing.active, state.sharing.pending) {
                 Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     if (compact) header()
@@ -90,6 +90,8 @@ internal fun AssistantScreen(
                                 "You can’t edit this draft. Manual prices may require extra permission.")
                             "PRICE_PERMISSION_REQUIRED" -> tr("تحتاج لصلاحية تعديل السعر اليدوي. بقيت المسودة كما هي.",
                                 "Manual prices require price editing permission. Your draft is unchanged.")
+                            "RESELECT_BALANCE" -> tr("تغيّرت الخيارات. حدّث الصلاحيات واسأل من جديد.",
+                                "Choices changed. Refresh access and ask again.")
                             "CANNOT_PREPARE" -> tr("راجع الأسماء والكميات والمبلغ.", "Check names, quantities and amount.")
                             "RATE_LIMITED" -> tr("استنى شوي وحاول مرة ثانية.", "Wait a moment and try again.")
                             else -> tr("تعذّر التحقق. تأكد من الاتصال.", "Couldn’t verify the result. Check your connection.")
@@ -101,6 +103,7 @@ internal fun AssistantScreen(
                         }
                     }
                     when {
+                        state.balances != null -> BalancePicker(lang, state.balances, enabled, run)
                         state.aliases.choice != null -> AliasPanel(lang, state, run)
                         state.sharing.active -> SharingPanel(lang, state.sharing, enabled, run)
                         state.statements.query != null || state.statements.search != null -> {
@@ -149,6 +152,9 @@ internal fun AssistantScreen(
                             }
                         }
                         profileCard && card != null -> ProfileCard(lang, card, state, run) { message = it; hint = null }
+                        state.error == "RESELECT_BALANCE" -> {
+                            Button(onClick = { run { open() } }, enabled = enabled) { Text(tr("تحديث الصلاحيات", "Refresh access")) }
+                        }
                         card == null && state.paused && profiles != null -> {
                             Text(tr("المساعد متوقف. يمكنك سحب موافقتك أو مسح السياق.",
                                 "Assistant paused. You can withdraw consent or clear your context."))
@@ -277,13 +283,19 @@ internal fun AssistantScreen(
                                 Text(tr("حاول مرة ثانية", "Try again"))
                             }
                         }
+                        state.uncertainSwitch && card != null -> {
+                            Text(tr("لم نتأكد من تحويل البيع. لا تكرّر البيع.", "Switch unconfirmed. Do not enter another sale."))
+                            Button(onClick = { run { switchToCredit(card) } }, enabled = enabled) {
+                                Text(tr("التحقّق من نفس الطلب", "Check the same request"))
+                            }
+                        }
                         card != null -> {
                             if (state.stale) {
                                 Button(onClick = { run { revise(card, mapOf("kind" to "refresh")) } }, enabled = enabled) {
                                     Text(tr("تحديث المراجعة", "Refresh review"))
                                 }
                             } else if (terms != null) {
-                                SaleReview(lang, card, enabled, run, editing, correction) { correction = it }
+                                SaleReview(lang, card, enabled, run, editing, state.canSwitch, correction) { correction = it }
                             } else {
                                 Text(when (card.str("field")) {
                                     "customer" -> tr("أي زبون؟", "Which customer?")
@@ -332,7 +344,7 @@ internal fun AssistantScreen(
 
 @Composable
 private fun SaleReview(lang: AppLanguage, card: Json, enabled: Boolean, run: RunTask, editing: MutableState<String?>,
-    correction: String, update: (String) -> Unit) = with(lang) {
+    canSwitch: Boolean, correction: String, update: (String) -> Unit) = with(lang) {
     val terms = card.obj("terms")
     val currency = terms.str("currency")
     Text(tr("فاتورة بيع · بانتظار اعتمادك", "Sale · Awaiting approval"), style = MaterialTheme.typography.titleLarge)
@@ -388,7 +400,13 @@ private fun SaleReview(lang: AppLanguage, card: Json, enabled: Boolean, run: Run
             label = { Text(tr("ما الذي تغيّر؟", "What changed?")) }, enabled = enabled)
         val missing = remember(correction) { missingFact(correction) }
         val change = remember(card, correction) { saleCorrection(card, correction) }
-        if (change != null) {
+        if (canSwitch && missing in setOf(MissingFact.NoCollection, MissingFact.Credit)) {
+            Text(tr("سيُلغى اعتماد البيع النقدي السابق. راجع المسودة أولًا ثم اعتمد حفظها والبيع الآجل كلًا على حدة.",
+                "This retires the cash review. Saving the draft and posting on credit each need separate approval."))
+            Button(onClick = { run { switchToCredit(card) } }, enabled = enabled) {
+                Text(tr("تحويل إلى مسودة بيع آجل", "Switch to unpaid draft"))
+            }
+        } else if (change != null) {
             Button(onClick = { run { revise(card, change) } }, enabled = enabled) {
                 Text(tr("تحديث المراجعة", "Update review"))
             }

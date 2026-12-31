@@ -20,7 +20,7 @@ internal enum class Endpoint(val path: String, val request: Rule, val response: 
 internal class AssistantFailure(val code: String, val scopedDenial: Boolean = false) : Exception()
 internal enum class DocumentStatus { Posted, Reversed }
 
-internal class Reply(val card: Json, val started: Long, val observed: Long, val documentStatus: DocumentStatus? = null, val shopDate: String? = null, val lifecycle: String? = null, val followUps: Boolean = false, val aliases: String? = null)
+internal class Reply(val card: Json, val started: Long, val observed: Long, val documentStatus: DocumentStatus? = null, val shopDate: String? = null, val lifecycle: String? = null, val followUps: Boolean = false, val aliases: String? = null, val balanceChoices: Boolean = false, val saleHandoff: Boolean = false)
 internal fun uuid() = UUID.randomUUID().toString()
 internal fun Json.parent() = pick("operation_ref", "review_ref", "revision")
 internal fun Json.event() = pick("operation_ref", "request_key", "client_event_id", "payload_digest")
@@ -43,7 +43,13 @@ internal class AssistantClient(
     private val token: () -> String,
     private val denied: () -> Unit
 ) {
-    fun post(endpoint: Endpoint, payload: Body) = send(endpoint.path, endpoint.request, endpoint.response, payload)
+    fun post(endpoint: Endpoint, payload: Body, saleHandoff: Boolean = false): Reply {
+        require(!saleHandoff || endpoint == Endpoint.Capabilities)
+        return send(endpoint.path, endpoint.request, endpoint.response, payload, saleHandoff = saleHandoff)
+    }
+
+    fun handoff(payload: Body) = send("sale-handoff", Clarifications.handoff,
+        one(AssistantSchema.Receipt, RecordSchema.Review), payload, saleHandoff = true)
 
     fun openDraft(action: RecordAction, source: String): Reply {
         require(action.editingDraft)
@@ -157,20 +163,33 @@ internal class AssistantClient(
     fun statement(endpoint: Statement, payload: Body = emptyMap()) =
         send("statements/" + endpoint.path, endpoint.request, endpoint.response, payload + ("statement_version" to 1))
 
-    fun profile(endpoint: Profile, payload: Body = emptyMap(), cataloguePrices: Boolean = false, followUp: Boolean = false, aliases: Boolean = false): Reply {
+    fun profile(endpoint: Profile, payload: Body = emptyMap(), cataloguePrices: Boolean = false, followUp: Boolean = false, aliases: Boolean = false,
+        balanceChoices: Boolean = false, selection: String? = null): Reply {
+        require(!balanceChoices || endpoint == Profile.Capabilities ||
+            (endpoint == Profile.Ask && !followUp && payload.keys == setOf("text")))
+        require(selection == null || (balanceChoices && endpoint == Profile.Ask))
+        val response = when {
+            selection != null -> AssistantSchema.Answer
+            balanceChoices && endpoint == Profile.Ask -> one(endpoint.response, Clarifications.choices)
+            else -> endpoint.response
+        }
         require(!(cataloguePrices || followUp) || endpoint == Profile.Capabilities || endpoint == Profile.Ask)
         require(!aliases || endpoint == Profile.Capabilities)
         val request = payload + ("profile_version" to 1)
-        return send("profiles/" + endpoint.path, endpoint.request, endpoint.response,
-            if (endpoint.mutation) request + ("request_key" to uuid()) else request, cataloguePrices, followUp, aliases)
+        return send("profiles/" + endpoint.path, endpoint.request, response,
+            if (endpoint.mutation) request + ("request_key" to uuid()) else request, cataloguePrices, followUp, aliases, balanceChoices, selection)
     }
 
-    private fun send(path: String, requestRule: Rule, responseRule: Rule, payload: Body, cataloguePrices: Boolean = false, followUp: Boolean = false, aliases: Boolean = false): Reply {
+    private fun send(path: String, requestRule: Rule, responseRule: Rule, payload: Body, cataloguePrices: Boolean = false, followUp: Boolean = false, aliases: Boolean = false,
+        balanceChoices: Boolean = false, selection: String? = null, saleHandoff: Boolean = false): Reply {
         val body = Canonical.serialize(payload + ("protocol_version" to 1))
         require(body.toByteArray().size <= 1048576 && requestRule(StrictJsonParser.parse(body)))
         val request = TransportRequest(HttpMethod.POST, "/api/mobile/assistant/v1/companies/$company/" + path,
             origin, headers = mapOf("Accept" to "application/json", "Content-Type" to "application/json",
                 "Authorization" to "Bearer " + token()) +
+                (if (saleHandoff) mapOf("X-Assistant-Sale-Handoff" to "1") else emptyMap()) +
+                (if (balanceChoices) mapOf("X-Assistant-Balance-Choices" to "1") else emptyMap()) +
+                (if (selection != null) mapOf("X-Assistant-Balance-Choice" to selection) else emptyMap()) +
                 (if (aliases) mapOf("X-Assistant-Aliases" to "1") else emptyMap()) +
                 (if (followUp) mapOf("X-Assistant-Follow-Up" to "1") else emptyMap()) +
                 (if (cataloguePrices) mapOf("X-Assistant-Catalogue-Price" to "1") else emptyMap()), body = body)
@@ -279,7 +298,8 @@ internal class AssistantClient(
         }
         if (card["staff_report_version"] != null) return Reply(card, start, end, shopDate = requireNotNull(optionalHeader("X-Assistant-Shop-Date")).also { businessDay(it) })
         return Reply(card, start, end, status, today, followUps = optionalHeader("X-Assistant-Follow-Up") == "1",
-            aliases = optionalHeader("X-Assistant-Aliases"))
+            aliases = optionalHeader("X-Assistant-Aliases"), balanceChoices = optionalHeader("X-Assistant-Balance-Choices") == "1",
+            saleHandoff = optionalHeader("X-Assistant-Sale-Handoff") == "1")
     }
 }
 

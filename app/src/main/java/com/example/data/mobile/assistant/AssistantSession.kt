@@ -50,6 +50,8 @@ internal class AssistantSession(
     private val aliasesEnabled: Boolean = false,
     private val aliasAccess: () -> Boolean = { false },
     followUpsEnabled: Boolean = false,
+    balanceChoicesEnabled: Boolean = false,
+    private val handoffEnabled: Boolean = false,
     private val wallClock: () -> Long = System::currentTimeMillis,
     private val elapsed: () -> Long = { SystemClock.elapsedRealtime() }
 ) {
@@ -131,6 +133,41 @@ internal class AssistantSession(
         }
     }
 
+    private val offerHandoff = handoffEnabled && workflowsEnabled && recordsEnabled && postingEnabled &&
+        draftsEnabled && postingScope != null && RecordAction.CreditSale.canPostDraft(recordPermissions)
+    private var negotiatedHandoff = false
+    private var switching: Body? = null
+    val uncertainSwitch get() = switching != null
+    val canSwitch get() = negotiatedHandoff && !stale && pending == null && card?.let {
+        it.str("kind") == "review" && recordSession?.canHandoff(it) == true
+    } == true
+
+    private val grants = recordPermissions
+    private val offerChoices = balanceChoicesEnabled && "ai.assistant.use" in grants
+    private var negotiatedChoices = false
+    private var selection: BalanceSelection? = null
+    val balanceList get() = selection?.visible
+
+    fun discardBalanceList() { selection = null }
+
+    fun chooseBalance(list: BalanceList, option: BalanceOption) {
+        val current = checkNotNull(selection)
+        check(current.visible === list)
+        discardBalanceList()
+        try {
+            check(negotiatedChoices && card == null && !paused && "record.balance" in actions)
+            requireProfile(Profile.Ask)
+            val reply = current.select(api, option, elapsed())
+            check(elapsed() < list.deadline)
+            accept(reply, null)
+            prompt = current.question
+        } catch (e: Exception) {
+            negotiatedChoices = false
+            if (e is AssistantFailure && e.code == "DENIED") throw e
+            throw AssistantFailure("RESELECT_BALANCE")
+        }
+    }
+
     private val offerFollowUps = followUpsEnabled && recordPermissions.containsAll(listOf("ai.assistant.use", "reports.sales.view"))
     private var negotiatedFollowUps = false
     var salesTurn: SalesTurn? = null
@@ -141,7 +178,8 @@ internal class AssistantSession(
     // Called after serialized work completes if its dialog lost visibility while reading.
     fun abandonSalesRead() {
         discardSalesTurn()
-        if (card?.optional("metric") == "sales.summary" && card?.optional("kind") == "insight") {
+        if (card?.optional("metric") == "record.balance" ||
+            (card?.optional("metric") == "sales.summary" && card?.optional("kind") == "insight")) {
             card = null
             prompt = null
         }
@@ -201,6 +239,7 @@ internal class AssistantSession(
     }
 
     private fun capabilities() {
+        discardBalanceList()
         discardSalesTurn()
         recordSession?.clear()
         statements = StatementState(currency = currency)
@@ -210,8 +249,10 @@ internal class AssistantSession(
         actions = emptyList()
         if (!enabled) return
         paused = false
+        negotiatedHandoff = false
         var reply = try {
-            api.post(Endpoint.Capabilities, mapOf("card_versions" to listOf(1)))
+            api.post(Endpoint.Capabilities, mapOf("card_versions" to listOf(1)), saleHandoff = offerHandoff)
+                .also { negotiatedHandoff = offerHandoff && it.saleHandoff }
         } catch (e: AssistantFailure) {
             if (!(profilesEnabled && e.code == "STOPPED") &&
                 !(e.scopedDenial && (profilesEnabled || canDiscoverWork))) throw e
@@ -463,10 +504,12 @@ internal class AssistantSession(
     }
 
     private fun readProfiles(): Json? {
+        negotiatedChoices = false
         aliasMode = null
         negotiatedFollowUps = false
         val result = try {
-            api.profile(Profile.Capabilities, cataloguePrices = cataloguePrices, followUp = offerFollowUps, aliases = aliasesEnabled).also {
+            api.profile(Profile.Capabilities, cataloguePrices = cataloguePrices, followUp = offerFollowUps, aliases = aliasesEnabled, balanceChoices = offerChoices).also {
+                negotiatedChoices = offerChoices && it.balanceChoices
                 if (aliasesEnabled) aliasMode = it.aliases
                 negotiatedFollowUps = offerFollowUps && it.followUps
             }.card
@@ -594,7 +637,14 @@ internal class AssistantSession(
         val grants = requireProfile(Profile.Ask)
         check(card == null)
         val prices = cataloguePrices && "catalogue.sale-price" in grants.strings("metrics")
-        val reply = api.profile(Profile.Ask, mapOf("text" to text), cataloguePrices = prices)
+        check(selection == null)
+        val choices = negotiatedChoices && !paused && "record.balance" in actions
+        val reply = api.profile(Profile.Ask, mapOf("text" to text), cataloguePrices = prices, balanceChoices = choices)
+        if (reply.card.str("kind") == "balance_choices") {
+            check(choices)
+            selection = BalanceSelection(text, reply, elapsed(), this.grants)
+            return
+        }
         if (reply.card.str("kind") != "insight") {
             require(actions.isNotEmpty())
             accept(reply, null)
@@ -666,7 +716,7 @@ internal class AssistantSession(
     }
 
     fun revise(parent: Json, change: Body) {
-        check(!parent.workflow)
+        check(!parent.workflow && switching == null)
         val refresh = change["kind"] == "refresh"
         check(parent === card && (refresh || (!stale && pending == null)))
         check(enabled)
@@ -684,20 +734,53 @@ internal class AssistantSession(
         accept(reply, parent)
     }
 
+    fun switchToCredit(parent: Json) {
+        check(parent === card && pending == null && store.read() == null && enabled && !paused)
+        val retry = switching
+        val request = retry ?: run {
+            check(canSwitch && authorized(parent))
+            if (anchor + (elapsed() - received) >= instant(parent.str("expires_at"))) throw AssistantFailure("STALE_REVIEW")
+            parent.parent() + parent.pick("review_digest") + ("request_key" to uuid())
+        }
+        stale = true
+        switching = request
+        val reply = try {
+            api.handoff(request)
+        } catch (failure: AssistantFailure) {
+            if (failure.code in setOf("STALE_REVIEW", "CANNOT_PREPARE", "CONFLICT")) switching = null
+            throw failure
+        }
+        if (reply.card.str("kind") == "receipt") {
+            require(reply.documentStatus != null)
+            winningReceipt(parent, reply)
+        } else {
+            records.acceptHandoff(parent, reply)
+            card = null
+            prompt = null
+            stale = false
+        }
+        switching = null
+    }
+
+    private fun winningReceipt(parent: Json, reply: Reply) {
+        require(parent.str("kind") in setOf("review", "work_review") && reply.card["operation_ref"] == parent["operation_ref"])
+        val command = confirmation(parent, reply.card.str("request_key"), reply.card.str("client_event_id"))
+        val record = evidence(parent, command, anchor)
+        reply.outcome(record, null)
+        store.replace(null, record)
+        pending = record
+        resolve(reply, record, null)
+    }
+
     fun cancel(parent: Json) {
+        check(switching == null)
         check(parent === card && pending == null && revision == null)
         stale = true
         val payload = parent.parent() + ("request_key" to uuid())
         val reply = if (parent.workflow) api.work(Workflow.Cancel, payload) else api.post(Endpoint.Cancel, payload)
         if (reply.card.str("kind") in setOf("receipt", "work_receipt")) {
             // A different channel may have won. Trust only the matching authorized original.
-            require(parent.str("kind") in setOf("review", "work_review") && reply.card["operation_ref"] == parent["operation_ref"])
-            val command = confirmation(parent, reply.card.str("request_key"), reply.card.str("client_event_id"))
-            val record = evidence(parent, command, anchor)
-            reply.outcome(record, null)
-            store.replace(null, record)
-            pending = record
-            resolve(reply, record, null)
+            winningReceipt(parent, reply)
             return
         }
         require(reply.card.str("state") == "cancelled" && reply.card.parent() == parent.parent())
@@ -822,6 +905,8 @@ internal class AssistantSession(
     }
 
     fun clear() {
+        switching = null
+        discardBalanceList()
         discardSalesTurn()
         sharing?.clear()
         documentStatus = null

@@ -162,6 +162,9 @@ class OkHttpTransport(
         var cataloguePrices = false
         var aliases = false
         var followUp = false
+        var balanceChoices = false
+        var selection: String? = null
+        var saleHandoff = false
         var productRecovery = false
         var shiftReview = false
         var validatedAuthHeader: String? = null
@@ -225,6 +228,22 @@ class OkHttpTransport(
                         )
                     }
                     validatedAuthHeader = value
+                }
+                name.equals("X-Assistant-Balance-Choices", true) ||
+                    name.equals("X-Assistant-Balance-Choice", true) || name.equals("X-Assistant-Sale-Handoff", true) -> {
+                    val route = request.path.substringAfterLast("/companies/").substringAfter('/')
+                    val valid = when {
+                        name.equals("X-Assistant-Sale-Handoff", true) ->
+                            (!saleHandoff && value == "1" && route in setOf("capabilities", "sale-handoff")).also { saleHandoff = it }
+                        name.equals("X-Assistant-Balance-Choices", true) ->
+                            (!balanceChoices && value == "1" && route in setOf("profiles/capabilities", "profiles/ask")).also { balanceChoices = it }
+                        else -> (selection == null && route == "profiles/ask" && value.matches(Regex("[0-9]{10}[a-f0-9]{64}"))).also {
+                            if (it) selection = value
+                        }
+                    }
+                    if (!valid || request.method != HttpMethod.POST || request.queryParams.isNotEmpty() ||
+                        !request.path.startsWith("/api/mobile/assistant/v1/companies/") || request.body.isNullOrBlank()
+                    ) throw HttpTransportException(HttpTransportException.CATEGORY_SECURITY_VIOLATION, "Invalid assistant extension")
                 }
                 name.equals("X-Assistant-Aliases", ignoreCase = true) -> {
                     if (aliases || value != "1" || request.method != HttpMethod.POST ||
@@ -292,7 +311,11 @@ class OkHttpTransport(
             }
         }
 
-        if ((cataloguePrices || followUp || aliases) && (validatedAuthHeader == null || validatedIdempotencyHeader != null)) {
+        if ((selection != null && !balanceChoices) || (request.path.endsWith("/sale-handoff") && !saleHandoff) ||
+            (balanceChoices && followUp && request.path.endsWith("/ask"))) {
+            throw HttpTransportException(HttpTransportException.CATEGORY_SECURITY_VIOLATION, "Invalid assistant combination")
+        }
+        if ((cataloguePrices || followUp || aliases || balanceChoices || saleHandoff) && (validatedAuthHeader == null || validatedIdempotencyHeader != null)) {
             throw HttpTransportException(HttpTransportException.CATEGORY_SECURITY_VIOLATION, "Invalid Assistant profile request")
         }
         if (shiftReview && (validatedAuthHeader == null || validatedIdempotencyHeader != null)) {
@@ -448,6 +471,9 @@ class OkHttpTransport(
             requestBuilder.header("Idempotency-Key", validatedIdempotencyHeader)
         }
 
+        if (saleHandoff) requestBuilder.header("X-Assistant-Sale-Handoff", "1")
+        if (balanceChoices) requestBuilder.header("X-Assistant-Balance-Choices", "1")
+        selection?.let { requestBuilder.header("X-Assistant-Balance-Choice", it) }
         if (aliases) requestBuilder.header("X-Assistant-Aliases", "1")
         if (followUp) requestBuilder.header("X-Assistant-Follow-Up", "1")
         if (cataloguePrices) requestBuilder.header("X-Assistant-Catalogue-Price", "1")

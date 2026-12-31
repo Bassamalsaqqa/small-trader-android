@@ -25,6 +25,7 @@ python3 -OB tools/validate-assistant-staff.py
 python3 -OB tools/validate-assistant-statements.py
 python3 -OB tools/validate-assistant-sharing.py
 python3 -OB tools/validate-assistant-aliases.py
+python3 -OB tools/validate-assistant-clarifications.py
 python3 -OB tools/validate-assistant-stock-openings.py
 python3 -B tools/assistant-schema.py --check
 python3 tools/validate-mobile-contract.py
