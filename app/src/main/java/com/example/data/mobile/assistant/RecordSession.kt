@@ -17,7 +17,8 @@ internal data class RecordState(
     val postCandidate: RecordAction? = null,
     val authorizedPost: RecordAction? = null,
     val deliveryInvoice: Json? = null,
-    val canOpenDraft: Boolean = false
+    val canOpenDraft: Boolean = false,
+    val saleReselect: Boolean = false
 ) {
     val canFinish get() = when (card?.optional("state")) {
         "saved" -> action?.posting != true || lifecycle == "posted" || lifecycle == "void"
@@ -48,7 +49,7 @@ internal class RecordSession(
 ) {
     var state = RecordState()
         private set
-    private data class Revision(val action: RecordAction, val form: Json, val parent: Json, val payload: Body)
+    private data class Revision(val action: RecordAction, val form: Json, val parent: Json?, val payload: Body)
     private var attempt: Revision? = null
     private var pending: Json? = null
     // Posting atomically replaces the proof in the original draft's encrypted slot.
@@ -137,7 +138,8 @@ internal class RecordSession(
                 (!it.returning || it.canReturn(recordPermissions, purchaseReturnsEnabled)) &&
                 (!it.opening || it.canOpenBalance(recordPermissions)) &&
                     (!it.priced || "inventory.cost.view" in recordPermissions)
-            }, manualPrice = manualPrice)
+            }, manualPrice = manualPrice,
+            saleReselect = if (profile == RecordProfile.Create) reply.saleReselect else state.saleReselect)
     }
 
     fun canHandoff(source: Json) = postingEnabled && draftsEnabled && postingScope != null &&
@@ -205,8 +207,10 @@ internal class RecordSession(
     fun openDraft(card: Json) {
         check(state.canOpenDraft && state.card === card)
         val action = RecordAction.from(checkNotNull(DraftOrigin.actionFor(card, state.lifecycle)))
+        val reselect: Boolean
         val reply = try {
             val grants = api.record(Record.Capabilities, profile = action.profile)
+            reselect = grants.saleReselect
             if (action.key !in grants.card.strings("actions")) throw AssistantFailure("DRAFT_EDIT_DENIED")
             api.openDraft(action, card.str("operation_ref")).also { require(it.started >= grants.observed) }
         } catch (error: AssistantFailure) {
@@ -216,7 +220,7 @@ internal class RecordSession(
         }
         val opened = DraftOrigin.verified(card, state.lifecycle, reply, manualPrice)
         receipt = state
-        state = RecordState(listOf(action), action, manualPrice = manualPrice, origin = opened)
+        state = RecordState(listOf(action), action, manualPrice = manualPrice, origin = opened, saleReselect = reselect)
     }
 
     fun returnToReceipt() {
@@ -237,7 +241,7 @@ internal class RecordSession(
         }
     }
 
-    fun prepare(action: RecordAction, form: Json, parent: Json? = null) {
+    fun prepare(action: RecordAction, form: Json, parent: Json? = null, reselectLines: List<Int> = emptyList()) {
         check(!action.posting)
         check(action in state.actions && parent === state.card)
         check(attempt == null)
@@ -266,11 +270,16 @@ internal class RecordSession(
             recordJson(mapOf("source" to opened.source.str("operation_ref"), "proposed" to form))
         } else form
         val payload = mapOf("action" to action.key, "form" to input, "request_key" to uuid())
-        if (parent == null) {
+        if (parent == null && reselectLines.isEmpty()) {
             accept(api.record(Record.Prepare, payload, action.profile), action, form, null)
         } else {
-            check(parent.str("kind") == "record_review" && state.action == action)
-            attempt = Revision(action, form, parent, payload + parent.parent())
+            if (parent != null) check(parent.str("kind") == "record_review" && state.action == action)
+            val request = payload + (parent?.parent() ?: emptyMap())
+            val frozen = if (reselectLines.isEmpty()) request else {
+                check(state.saleReselect && (action == RecordAction.EditSale || (action == RecordAction.Sale && parent != null)))
+                request + ("reselect_lines" to reselectLines.toList())
+            }
+            attempt = Revision(action, form, parent, frozen)
             state = state.copy(stale = true, revisionLost = true)
             recoverRevision()
         }
@@ -281,7 +290,7 @@ internal class RecordSession(
         check(attempt != null && state.revisionLost)
         attempt = null
         if (receipt != null) return returnToReceipt()
-        state = RecordState(actions = state.actions, manualPrice = manualPrice)
+        state = RecordState(actions = state.actions, manualPrice = manualPrice, saleReselect = state.saleReselect)
     }
 
     fun recoverRevision() {
@@ -289,7 +298,7 @@ internal class RecordSession(
         check(state.card === revision.parent && state.revisionLost)
         checkStorage()
         val reply = try {
-            api.record(Record.Revise, revision.payload, revision.action.profile)
+            api.record(if (revision.parent == null) Record.Prepare else Record.Revise, revision.payload, revision.action.profile)
         } catch (e: AssistantFailure) {
             if (e.code in setOf("CANNOT_PREPARE", "STALE_REVIEW", "CONFLICT")) {
                 attempt = null
@@ -343,7 +352,7 @@ internal class RecordSession(
         if (expired && parent == null) throw AssistantFailure("STALE_REVIEW")
         anchor = reply.observed
         received = clock()
-        state = RecordState(state.actions, action, card, stale = expired, manualPrice = manualPrice, origin = state.origin)
+        state = RecordState(state.actions, action, card, stale = expired, manualPrice = manualPrice, origin = state.origin, saleReselect = state.saleReselect)
     }
 
     // Persist only a local fingerprint of the receipt this edit replaces. A crash

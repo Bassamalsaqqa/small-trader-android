@@ -20,7 +20,7 @@ internal enum class Endpoint(val path: String, val request: Rule, val response: 
 internal class AssistantFailure(val code: String, val scopedDenial: Boolean = false) : Exception()
 internal enum class DocumentStatus { Posted, Reversed }
 
-internal class Reply(val card: Json, val started: Long, val observed: Long, val documentStatus: DocumentStatus? = null, val shopDate: String? = null, val lifecycle: String? = null, val followUps: Boolean = false, val aliases: String? = null, val balanceChoices: Boolean = false, val saleHandoff: Boolean = false, val balanceRole: String? = null)
+internal class Reply(val card: Json, val started: Long, val observed: Long, val documentStatus: DocumentStatus? = null, val shopDate: String? = null, val lifecycle: String? = null, val followUps: Boolean = false, val aliases: String? = null, val balanceChoices: Boolean = false, val saleHandoff: Boolean = false, val balanceRole: String? = null, val saleReselect: Boolean = false)
 internal fun uuid() = UUID.randomUUID().toString()
 internal fun Json.parent() = pick("operation_ref", "review_ref", "revision")
 internal fun Json.event() = pick("operation_ref", "request_key", "client_event_id", "payload_digest")
@@ -187,10 +187,13 @@ internal class AssistantClient(
         balanceChoices: Boolean = false, selection: String? = null, saleHandoff: Boolean = false): Reply {
         val extendedReceipt = receiptLifecycle && receiptRoute.matches(path)
         val body = Canonical.serialize(payload + ("protocol_version" to 1))
-        require(body.toByteArray().size <= 1048576 && requestRule(StrictJsonParser.parse(body)))
+        require(body.toByteArray().size <= 1048576)
+        val reselect = "reselect_lines" in payload
+        require(requestRule(StrictJsonParser.parseObject(body).withoutReselection(path)))
         val request = TransportRequest(HttpMethod.POST, "/api/mobile/assistant/v1/companies/$company/" + path,
             origin, headers = mapOf("Accept" to "application/json", "Content-Type" to "application/json",
                 "Authorization" to "Bearer " + token()) +
+                (if (reselect || path in reselectDiscovery) mapOf(SALE_RESELECT to "1") else emptyMap()) +
                 (if (extendedReceipt) mapOf("X-Assistant-Receipt-Lifecycle" to "1") else emptyMap()) +
                 (if (saleHandoff) mapOf("X-Assistant-Sale-Handoff" to "1") else emptyMap()) +
                 (if (balanceChoices) mapOf("X-Assistant-Balance-Choices" to "1") else emptyMap()) +
@@ -208,7 +211,9 @@ internal class AssistantClient(
             token()
             throw AssistantFailure("NO_PROFILES")
         }
-        return decode(response, responseRule, extendedReceipt = extendedReceipt, optionalWork = path.endsWith("/capabilities") && !path.startsWith("profiles/"))
+        return decode(response, responseRule, extendedReceipt = extendedReceipt, optionalWork = path.endsWith("/capabilities") && !path.startsWith("profiles/")).also {
+            require(!reselect || it.saleReselect)
+        }
     }
 
     fun upload(type: String, bytes: ByteArray): Body {
@@ -313,7 +318,8 @@ internal class AssistantClient(
                     else -> false
                 })
             }
-            return Reply(card, start, end, shopDate = optionalHeader("X-Assistant-Shop-Date"), lifecycle = status)
+            return Reply(card, start, end, shopDate = optionalHeader("X-Assistant-Shop-Date"), lifecycle = status,
+                saleReselect = response.headers.entries.singleOrNull { it.key.equals(SALE_RESELECT, true) }?.value == "1")
         }
         if (card["staff_report_version"] != null) return Reply(card, start, end, shopDate = requireNotNull(optionalHeader("X-Assistant-Shop-Date")).also { businessDay(it) })
         return Reply(card, start, end, status, today, followUps = optionalHeader("X-Assistant-Follow-Up") == "1",

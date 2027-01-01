@@ -340,7 +340,7 @@ internal fun RecordPanel(lang: AppLanguage, state: RecordState, enabled: Boolean
         return@with
     }
     if (editing || (state.origin != null && card == null)) {
-        RecordEditor(lang, action, card, enabled, state.manualPrice, run, state.origin) {
+        RecordEditor(lang, action, card, enabled, state.manualPrice, run, state.origin, saleReselect = state.saleReselect) {
             if (card == null) run { records.returnToReceipt() } else editing = false
         }
         return@with

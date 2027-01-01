@@ -358,18 +358,28 @@ class AssistantComposeTest {
     @Test fun sameNameOriginalSavedPosition() = movedSale(AppLanguage.AR, true, RowEdit.MoveAfterReview)
     @Test fun sameNameReplaceInPlace() = movedSale(AppLanguage.EN, true, RowEdit.Replace)
 
-    private enum class RowEdit { Recreate, RemoveLast, MoveAfterReview, Replace }
+    @Test fun sameNameUniqueSkuFresh() = movedSale(AppLanguage.EN, false, RowEdit.Unique)
+    @Test fun sameNameUniqueSkuSaved() = movedSale(AppLanguage.AR, true, RowEdit.Unique)
+    @Test fun sameNameLegacyRecreate() = movedSale(AppLanguage.EN, false, RowEdit.Legacy)
+    @Test fun sameNameLegacyQuantity() = movedSale(AppLanguage.EN, true, RowEdit.Quantity)
+    @Test fun sameNameEditBackFresh() = movedSale(AppLanguage.AR, false, RowEdit.EditBack)
+    @Test fun sameNameEditBackSaved() = movedSale(AppLanguage.EN, true, RowEdit.EditBack)
+
+    private enum class RowEdit { Recreate, RemoveLast, MoveAfterReview, Replace, Unique, Legacy, Quantity, EditBack }
 
     private fun movedSale(lang: AppLanguage, saved: Boolean, edit: RowEdit = RowEdit.Recreate) = with(lang) {
         val example = clarificationExamples().obj("draft")
         val template = example.obj("terms")
         val a = template.rows("lines").first()
         val bId = template.rows("lines").last().obj("product").str("id")
-        val b = recordJson(a.properties + mapOf("product" to recordJson(a.obj("product").properties + ("id" to bId)),
+        val unique = edit in setOf(RowEdit.Unique, RowEdit.EditBack, RowEdit.Legacy)
+        val supported = edit !in setOf(RowEdit.Legacy, RowEdit.Quantity)
+        val label = if (unique) "ST-302" else a.obj("product").str("label")
+        val b = recordJson(a.properties + mapOf("product" to recordJson(mapOf("id" to bId, "label" to label)),
             "quantity" to "3", "total" to "72.00"))
         val form = template.obj("form")
         val first = form.rows("lines").first()
-        val second = recordJson(first.properties + ("quantity" to "3"))
+        val second = recordJson(first.properties + mapOf("product" to label, "quantity" to "3"))
         fun invoice(items: List<Json>, inputs: List<Json>) = recordJson(template.properties + mapOf(
             "lines" to items, "form" to recordJson(form.properties + ("lines" to inputs))))
         val before = invoice(listOf(a, b), listOf(first, second))
@@ -380,6 +390,10 @@ class AssistantComposeTest {
         fun single(item: Json, input: Json) = recordJson(invoice(listOf(item), listOf(input)).properties +
             mapOf("subtotal" to item.str("total"), "total" to item.str("total")))
         val after = when (edit) {
+            RowEdit.Unique, RowEdit.EditBack, RowEdit.Legacy, RowEdit.Quantity -> recordJson(invoice(
+                listOf(a, recordJson(b.properties + mapOf("quantity" to "5", "total" to "120.00"))),
+                listOf(first, recordJson(second.properties + ("quantity" to "5")))).properties +
+                mapOf("subtotal" to "216.00", "total" to "216.00"))
             RowEdit.RemoveLast -> single(a, skuA)
             RowEdit.MoveAfterReview -> single(b, skuB)
             RowEdit.Replace -> invoice(listOf(a, c), listOf(skuA, recordJson(second.properties + ("product" to "ST-303"))))
@@ -406,6 +420,9 @@ class AssistantComposeTest {
             override fun replace(expected: Json?, next: Json?) = error("Review cannot write an approval")
         }
         val dispatched = mutableListOf<Json>()
+        var collision: String? = null
+        var missingEcho = false
+        var later: Json? = null
         val time = if (saved) original.str("saved_at") else "2026-12-29T08:02:00Z"
         val transport = object : ReadClientTransport {
             override fun execute(request: TransportRequest): TransportResponse {
@@ -417,13 +434,26 @@ class AssistantComposeTest {
                     "drafts/prepare", "drafts/revise", "records/revise" -> {
                         val body = StrictJsonParser.parseObject(checkNotNull(request.body))
                         dispatched += body
-                        val revision = edit == RowEdit.MoveAfterReview && dispatched.size == 2
-                        val expected = if (edit == RowEdit.MoveAfterReview && !revision) prior else after
+                        val mask = if (later != null) null else when (edit) {
+                            RowEdit.Unique, RowEdit.EditBack -> listOf(1)
+                            RowEdit.Quantity -> null
+                            RowEdit.MoveAfterReview, RowEdit.RemoveLast -> listOf(0)
+                            else -> listOf(0, 1)
+                        }
+                        assertEquals(mask, body["reselect_lines"]?.asArray()?.elements?.map { it.asInt() })
+                        assertEquals(if (mask == null) null else "1", request.headers[SALE_RESELECT])
+                        val revision = later != null || (edit == RowEdit.MoveAfterReview && dispatched.size == 2)
+                        val expected = later ?: if (edit == RowEdit.MoveAfterReview && !revision) prior else after
                         val step = if (revision) "revise" else "prepare"
                         assertEquals(if (saved) "drafts/$step" else "records/revise", route)
                         val input = body.obj("form")
                         if (saved) assertEquals(ref.str("operation_ref"), input.str("source"))
                         assertEquals(expected.obj("form"), if (saved) input.obj("proposed") else input)
+                        if (collision != null) {
+                            assertEquals("ST-302", expected.obj("form").rows("lines")[1].str("product"))
+                            return TransportResponse(422, mapOf("Content-Type" to "application/json", "Cache-Control" to "no-store"),
+                                """{"protocol_version":1,"kind":"exception","code":"CANNOT_PREPARE"}""")
+                        }
                         if (saved) seal(drafts.rows(step).first().obj("response"),
                             recordJson(mapOf("source" to ref, "before" to before, "after" to expected)))
                         else seal(saleSample("revise"), after)
@@ -432,7 +462,9 @@ class AssistantComposeTest {
                 }
                 return TransportResponse(200, mapOf("Content-Type" to "application/json", "Cache-Control" to "no-store",
                     "X-Assistant-Started-At" to time, "X-Assistant-Time" to time, "X-Assistant-Shop-Date" to "2026-12-29",
-                    "X-Assistant-Record-Status" to "draft"), Canonical.serialize(result))
+                    "X-Assistant-Record-Status" to "draft") +
+                    (if (supported && !missingEcho && request.headers[SALE_RESELECT] == "1") mapOf(SALE_RESELECT to "1") else emptyMap()),
+                    Canonical.serialize(result))
             }
         }
         val api = AssistantClient(transport, "https://example.invalid", opened.str("company_id"), example.obj("actor").str("id"), { "synthetic" }, {})
@@ -457,12 +489,31 @@ class AssistantComposeTest {
             session.records.acceptHandoff(source, Reply(seal(example, before), instant(time), instant(time), shopDate = "2026-12-29"))
         }
         // An earlier review can already have an explicit A while the saved source pins both names.
-        if (edit == RowEdit.MoveAfterReview) session.records.prepare(action, prior.obj("form"))
+        if (edit == RowEdit.MoveAfterReview) session.records.prepare(action, prior.obj("form"), reselectLines = listOf(0))
+        if (edit == RowEdit.Unique) {
+            // The hidden catalogue is server-only. Exercise its rejection response for both selector types.
+            val scenarios = StrictJsonParser.parseObject(contractFile("sale_reselect/v1/cases.json")).rows("scenarios")
+            for (scenario in scenarios.filter { it.str("expected") == "reject" }) {
+                collision = scenario.str("competitor")
+                val parent = session.recordState.card
+                val failure = runCatching { session.records.prepare(action, after.obj("form"), parent, listOf(1)) }.exceptionOrNull()
+                assertEquals("CANNOT_PREPARE", (failure as AssistantFailure).code)
+                check(session.recordState.card === parent && !session.recordState.revisionLost)
+            }
+            assertEquals(2, dispatched.size)
+            collision = null
+            missingEcho = true
+        }
         val baseline = dispatched.size
         val state = androidx.compose.runtime.mutableStateOf(session.recordState)
         compose.setContent {
             SmallTraderTheme(darkTheme = false, isRtl = lang.isRtl) {
-                AssistantScreen(lang, "Shop", "Actor", Workspace(records = state.value), { task -> session.task() }, close = {})
+                AssistantScreen(lang, "Shop", "Actor", Workspace(records = state.value), { task ->
+                    if (missingEcho) {
+                        val failure = runCatching { session.task() }.exceptionOrNull()
+                        check(failure is IllegalArgumentException && session.recordState.revisionLost)
+                    } else session.task()
+                }, close = {})
             }
         }
         if (session.recordState.card != null) compose.onNodeWithText(tr("تعديل", "Edit")).performScrollTo().performClick()
@@ -470,6 +521,50 @@ class AssistantComposeTest {
         fun product(i: Int) = compose.onAllNodesWithText(tr("اسم الصنف أو رمزه", "Product name or code"))[i]
         fun quantity(i: Int) = compose.onAllNodesWithText(tr("الكمية", "Quantity"))[i]
         val warning = compose.onAllNodesWithText(tr("أدخل رمز الصنف الفريد", "Enter the unique SKU"), substring = true)
+        if (unique || edit == RowEdit.Quantity) {
+            if (edit == RowEdit.EditBack) {
+                product(1).performScrollTo().performTextReplacement("ST-999")
+                product(1).performScrollTo().performTextReplacement(label)
+            } else if (unique) {
+                compose.onNodeWithText(tr("إزالة البند 2", "Remove line 2")).performScrollTo().performClick()
+                compose.onNodeWithText(tr("إضافة بند", "Add line")).performScrollTo().performClick()
+                product(1).performScrollTo().performTextReplacement(label)
+                compose.onAllNodesWithText(tr("رمز الوحدة (اختياري)", "Unit code (optional)"))[1]
+                    .performScrollTo().performTextReplacement(first.str("unit_code"))
+                compose.onAllNodesWithText(tr("سعر الوحدة بالشيكل (اختياري)", "Unit price in ILS (optional)"))[1]
+                    .performScrollTo().performTextReplacement("24.00")
+            }
+            quantity(1).performScrollTo().performTextReplacement("5")
+            if (edit == RowEdit.Legacy) {
+                prepare.performScrollTo().assertIsNotEnabled()
+                assertEquals(0, dispatched.size)
+                return@with
+            }
+            prepare.performScrollTo().assertIsEnabled().performClick()
+            assertEquals(baseline + 1, dispatched.size)
+            if (missingEcho) {
+                val frozen = dispatched.last()
+                check(runCatching { session.records.prepare(action, after.obj("form"), session.recordState.card) }.isFailure)
+                missingEcho = false
+                session.records.recoverRevision()
+                assertEquals(baseline + 2, dispatched.size)
+                assertEquals(frozen, dispatched.last())
+            }
+            val accepted = checkNotNull(session.recordState.card)
+            val reviewed = accepted.obj("terms")
+            assertEquals(after, if (saved) reviewed.obj("after") else reviewed)
+            if (saved && edit == RowEdit.Unique) {
+                // A subsequent quantity change retains the reviewed identity and uses the ordinary body.
+                val next = recordJson(invoice(
+                    listOf(a, recordJson(b.properties + mapOf("quantity" to "6", "total" to "144.00"))),
+                    listOf(first, recordJson(second.properties + ("quantity" to "6")))).properties +
+                    mapOf("subtotal" to "240.00", "total" to "240.00"))
+                later = next
+                session.records.prepare(action, next.obj("form"), accepted)
+                assertEquals(next, checkNotNull(session.recordState.card).obj("terms").obj("after"))
+            }
+            return@with
+        }
         if (edit != RowEdit.Recreate) {
             when (edit) {
                 RowEdit.RemoveLast -> compose.onNodeWithText(tr("إزالة البند 2", "Remove line 2")).performScrollTo().performClick()

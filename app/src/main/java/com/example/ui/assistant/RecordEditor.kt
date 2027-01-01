@@ -93,7 +93,7 @@ private class Entry(source: Json?, productId: String? = null, val originalIndex:
 
 @Composable
 internal fun RecordEditor(lang: AppLanguage, action: RecordAction, parent: Json?, enabled: Boolean,
-                          manualPrice: Boolean, run: RunTask, origin: DraftOrigin? = null, advance: AdvanceHint? = null, back: () -> Unit) = with(lang) {
+                          manualPrice: Boolean, run: RunTask, origin: DraftOrigin? = null, advance: AdvanceHint? = null, saleReselect: Boolean = false, back: () -> Unit) = with(lang) {
     if (action.payrollReversal) {
         val prior = parent?.obj("terms")?.obj("form")
         val entry = remember(action, parent) { Entry(prior) }
@@ -272,6 +272,10 @@ internal fun RecordEditor(lang: AppLanguage, action: RecordAction, parent: Json?
     // The verifier pins every position in a group of distinct same-name products
     // while any selector still uses that name. Removing the last row matters too.
     val groups = remember(selections) { selections.groupBy { it.name } }
+    val reselect = if (sale && terms != null) lines.indices.filter {
+        lines[it].originalIndex != it || lines[it].productReference == null
+    } else emptyList()
+    val unsupported = reselect.isNotEmpty() && !saleReselect
     val needsSku = lines.mapIndexed { index, line ->
         val group = groups[line.value("product")].orEmpty()
         val ambiguous = group.distinctBy { it.id }.size > 1
@@ -279,8 +283,7 @@ internal fun RecordEditor(lang: AppLanguage, action: RecordAction, parent: Json?
             val current = lines.getOrNull(product.index)
             current == null || current.originalIndex != product.index || current.productReference != product.id
         }
-        lostPosition || ((line.originalIndex != index || line.productReference == null) &&
-            (ambiguous || group.any { it.index == index }))
+        lostPosition || (ambiguous && index in reselect)
     }
     val localeKey = if (action.draft) "document_locale" else "preferred_locale"
     var arabic by remember(action, parent) { mutableStateOf(form?.optional(localeKey)?.let { it == "ar" } ?: isRtl) }
@@ -392,10 +395,12 @@ internal fun RecordEditor(lang: AppLanguage, action: RecordAction, parent: Json?
     val requestKey = remember { uuid() }
     val unchanged = origin != null && input == origin.before.obj("form")
     if (unchanged) Text(tr("غيّر تفصيلاً واحداً على الأقل للمراجعة.", "Change at least one detail to review the edit."))
-    val valid = input != null && !unchanged && !needsSku.any { it } && (action != RecordAction.Product || fields["sku"] != null) && (action.draft || fields["name_ar"] != null || fields["name_en"] != null) &&
+    if (unsupported) Text(tr("يلزم تحديث الخادم للتحقق من الأصناف التي تغيّرت. ارجع لتعديل الكمية أو السعر فقط.",
+        "The server needs an update to check changed products. Go back to edit only quantities or prices."))
+    val valid = !unsupported && input != null && !unchanged && !needsSku.any { it } && (action != RecordAction.Product || fields["sku"] != null) && (action.draft || fields["name_ar"] != null || fields["name_en"] != null) &&
         (if (action.purchase) Purchase.Prepare.request else Record.Prepare.request)(recordJson(mapOf(action.documentType.version to 1, "protocol_version" to 1,
             "request_key" to requestKey, "action" to action.documentType.key, "form" to input)))
-    Button({ run { records.prepare(action, checkNotNull(input), parent) } }, enabled = enabled && valid,
+    Button({ run { records.prepare(action, checkNotNull(input), parent, reselect) } }, enabled = enabled && valid,
         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text(tr("تحضير للمراجعة", "Prepare for review")) }
     TextButton(back, enabled = enabled) { Text(tr("رجوع", "Back")) }
 }

@@ -1,5 +1,8 @@
 package com.example.data.mobile.readclient.http
 
+import com.example.data.mobile.assistant.SALE_RESELECT
+import com.example.data.mobile.assistant.reselectActions
+import com.example.data.mobile.assistant.reselectDiscovery
 import com.example.data.mobile.readclient.EndpointSecurity
 import com.example.data.mobile.readclient.HttpMethod
 import com.example.data.mobile.readclient.ReadClientTransport
@@ -166,6 +169,7 @@ class OkHttpTransport(
         var selection: String? = null
         var receiptLifecycle = false
         var saleHandoff = false
+        var saleReselect = false
         var productRecovery = false
         var shiftReview = false
         var validatedAuthHeader: String? = null
@@ -230,11 +234,13 @@ class OkHttpTransport(
                     }
                     validatedAuthHeader = value
                 }
-                name.equals("X-Assistant-Receipt-Lifecycle", true) ||
+                name.equals(SALE_RESELECT, true) || name.equals("X-Assistant-Receipt-Lifecycle", true) ||
                 name.equals("X-Assistant-Balance-Choices", true) ||
                     name.equals("X-Assistant-Balance-Choice", true) || name.equals("X-Assistant-Sale-Handoff", true) -> {
                     val route = request.path.substringAfterLast("/companies/").substringAfter('/')
                     val valid = when {
+                        name.equals(SALE_RESELECT, true) ->
+                            (!saleReselect && value == "1" && (route in reselectDiscovery || route in reselectActions)).also { saleReselect = it }
                         name.equals("X-Assistant-Receipt-Lifecycle", true) ->
                             (!receiptLifecycle && value == "1" &&
                                 com.example.data.mobile.assistant.receiptRoute.matches(route)).also { receiptLifecycle = it }
@@ -320,7 +326,7 @@ class OkHttpTransport(
             (balanceChoices && followUp && request.path.endsWith("/ask"))) {
             throw HttpTransportException(HttpTransportException.CATEGORY_SECURITY_VIOLATION, "Invalid assistant combination")
         }
-        if ((cataloguePrices || followUp || aliases || balanceChoices || saleHandoff || receiptLifecycle) && (validatedAuthHeader == null || validatedIdempotencyHeader != null)) {
+        if ((cataloguePrices || followUp || aliases || balanceChoices || saleHandoff || saleReselect || receiptLifecycle) && (validatedAuthHeader == null || validatedIdempotencyHeader != null)) {
             throw HttpTransportException(HttpTransportException.CATEGORY_SECURITY_VIOLATION, "Invalid Assistant profile request")
         }
         if (shiftReview && (validatedAuthHeader == null || validatedIdempotencyHeader != null)) {
@@ -477,6 +483,7 @@ class OkHttpTransport(
         }
 
         if (receiptLifecycle) requestBuilder.header("X-Assistant-Receipt-Lifecycle", "1")
+        if (saleReselect) requestBuilder.header(SALE_RESELECT, "1")
         if (saleHandoff) requestBuilder.header("X-Assistant-Sale-Handoff", "1")
         if (balanceChoices) requestBuilder.header("X-Assistant-Balance-Choices", "1")
         selection?.let { requestBuilder.header("X-Assistant-Balance-Choice", it) }
