@@ -1171,6 +1171,10 @@ private fun LazyListScope.editableInvoiceLinesItems(
                                         "يتجاوز المخزون المتاح ($availWithUnit) — أنقص الكمية أو احذف الصنف",
                                         "Exceeds available stock ($availWithUnit) — reduce qty or remove"
                                     )
+                                    isMaxStock && otherBaseDemand > BigDecimal.ZERO -> lang.tr(
+                                        "الحد الأقصى لهذا السطر ($maxLineWithUnit)",
+                                        "Maximum for this line ($maxLineWithUnit)"
+                                    )
                                     isMaxStock -> lang.tr(
                                         "الحد الأقصى بالمخزون ($availWithUnit)",
                                         "Max available stock ($availWithUnit)"
