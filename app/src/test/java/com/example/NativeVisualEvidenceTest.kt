@@ -1156,6 +1156,73 @@ class NativeVisualEvidenceTest {
             if (System.getenv("TRADER_VISUAL_OUTPUT_DIR") != null) {
                 captureViewToPng("statement-${lang.code}-${if (dark) "dark" else "light"}-320dp-${(scale * 100).toInt()}.png")
             }
+            assertRunningBalance(tx.id, lang.tr(
+                "الرصيد بعدها: عليه \u2066185.00 ₪\u2069",
+                "Balance after: Owes \u2066185.00 ₪\u2069"
+            ))
+        }
+    }
+
+    @Test @Config(sdk = [35], qualifiers = "w280dp-h640dp-port-mdpi")
+    fun narrowStatementKeepsLongBalancesAndCreditReadableAtDoubleText() {
+        val model = TraderViewModel(OfflineDemoTraderRepository())
+        model.selectCustomerForDetail(model.uiState.value.customers.first { !it.isWalkIn })
+        val state = model.uiState.value
+        val tx = state.customerTransactions.first { it.customerId == state.selectedCustomerForDetail?.id }
+        val settings = androidx.compose.runtime.mutableStateOf(Triple(AppLanguage.EN, false, tx))
+        composeTestRule.setContent {
+            val (lang, dark, entry) = settings.value
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 2f)) {
+                SmallTraderTheme(darkTheme = dark, isRtl = lang.isRtl) {
+                    com.example.ui.screens.CustomerDetailScreen(
+                        state.copy(language = lang, customerTransactions = listOf(entry)), onBack = null,
+                        onOpenPaymentDialog = {}, onStartSaleForCustomer = {}, onOpenInvoice = {}
+                    )
+                }
+            }
+        }
+        for (lang in AppLanguage.entries) for (dark in listOf(false, true)) {
+            fun check(amount: String?, currency: String, label: String, long: Boolean = false) {
+                val entry = tx.copy(runningBalanceExact = amount?.toBigDecimal(), currency = currency)
+                composeTestRule.runOnIdle { settings.value = Triple(lang, dark, entry) }
+                composeTestRule.onNode(hasScrollToIndexAction()).performScrollToKey(entry.id)
+                assertRunningBalance(entry.id, label, long)
+                if (long && System.getenv("TRADER_VISUAL_OUTPUT_DIR") != null) {
+                    val theme = if (dark) "dark" else "light"
+                    captureViewToPng("statement-long-${lang.code}-$theme-280dp-200.png")
+                }
+            }
+            check(null, "ILS", lang.tr("الرصيد بعدها: غير متاح", "Balance after: Unavailable"))
+            check("0", "ILS", lang.tr("الرصيد بعدها: خالص (\u20660.00 ₪\u2069)", "Balance after: Settled (\u20660.00 ₪\u2069)"))
+            check("-0.001", "JOD", lang.tr("الرصيد بعدها: له \u2066< 0.01 JOD\u2069", "Balance after: In credit \u2066< 0.01 JOD\u2069"))
+            check("-1234567890123.45", "USD", lang.tr(
+                "الرصيد بعدها: له \u20661,234,567,890,123.45 USD\u2069",
+                "Balance after: In credit \u20661,234,567,890,123.45 USD\u2069"
+            ), long = true)
+        }
+    }
+
+    private fun assertRunningBalance(id: String, expected: String, long: Boolean = false) {
+        val layout = composeTestRule.onNode(
+            hasAnyAncestor(hasTestTag("customer_tx_$id")) and hasText(expected), useUnmergedTree = true
+        ).performScrollTo().assertTextEquals(expected).readable()
+        val drawn = layout.layoutInput.text.text
+        assertEquals(expected, drawn.replace('\u00a0', ' '))
+        val first = expected.indexOf('\u2066') + 1
+        if (first == 0) return
+        val last = expected.indexOf('\u2069') - 1
+        val lastDigit = expected.indexOfLast { it.isDigit() }
+        // An oversized amount may wrap, but the currency must stay with its final digits.
+        assertEquals(expected, layout.getLineForOffset(if (long) lastDigit else first), layout.getLineForOffset(last))
+        for (index in first..last) {
+            if (expected[index] == ' ') continue
+            val box = layout.getBoundingBox(index)
+            assertTrue("$expected at $index", box.width > 0 && box.height > 0)
+            assertTrue("$expected at $index", box.left >= -1f && box.right <= layout.multiParagraph.width + 1f)
+            assertTrue("$expected at $index", box.top >= -1f && box.bottom <= layout.size.height + 1f)
+            if (index > first && layout.getLineForOffset(index) == layout.getLineForOffset(index - 1)) {
+                assertTrue("$expected at $index", layout.getBoundingBox(index - 1).left < box.left)
+            }
         }
     }
 

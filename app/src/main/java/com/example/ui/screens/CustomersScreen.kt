@@ -1323,10 +1323,12 @@ private fun CustomerStatementRow(
             }
 
             Column(Modifier.fillMaxWidth()) {
-                Text(
-                    text = runningBalLabel,
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                DocumentPreviewText(
+                    runningBalLabel,
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 )
 
                 if (onOpenInvoice != null && tx.invoiceNumber != null) {
