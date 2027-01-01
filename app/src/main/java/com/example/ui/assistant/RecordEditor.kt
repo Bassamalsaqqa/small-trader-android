@@ -57,7 +57,11 @@ internal fun RecordAction.recordTitle(lang: AppLanguage) = when (this) {
     RecordAction.Sale -> lang.tr("مسودة بيع", "Sale draft")
 }
 
-private class Entry(source: Json?) {
+private data class SealedProduct(val index: Int, val name: String, val id: String)
+
+private class Entry(source: Json?, productId: String? = null, val originalIndex: Int? = null) {
+    var productReference by mutableStateOf(productId)
+        private set
     private val values = mutableStateMapOf<String, String>()
     init {
         source?.properties?.keys?.forEach { name -> source.optional(name)?.let { values[name] = it } }
@@ -73,6 +77,7 @@ private class Entry(source: Json?) {
         TraderField(values[key].orEmpty(), {
             if (it.length <= 512 && it != values[key].orEmpty()) {
                 values[key] = it
+                if (key == "product") productReference = null
                 onChange()
             }
         },
@@ -241,11 +246,41 @@ internal fun RecordEditor(lang: AppLanguage, action: RecordAction, parent: Json?
     val terms = if (action.editingDraft) parent?.obj("terms")?.obj("after") ?: checkNotNull(origin).before
         else parent?.obj("terms")
     val form = if (action.draft) terms?.obj("form") else terms
-    val entry = remember(action, parent) { Entry(form) }
-    val lines = remember(action, parent) {
+    val sale = action.documentType == RecordAction.Sale
+    val entry = remember(action, parent, origin) { Entry(form) }
+    var customerReference by remember(entry) { mutableStateOf(if (sale) terms?.obj("customer")?.str("id") else null) }
+    val lines = remember(entry) {
         mutableStateListOf<Entry>().apply {
-            if (action.draft) addAll(form?.rows("lines")?.map { Entry(it) } ?: listOf(Entry(null)))
+            val resolved = if (sale) terms?.rows("lines") else null
+            if (action.draft) addAll(form?.rows("lines")?.mapIndexed { index, row ->
+                Entry(row, resolved?.get(index)?.obj("product")?.str("id"), index)
+            } ?: listOf(Entry(null)))
         }
+    }
+    // v1 can reuse a sealed product by position and name. A new or moved row
+    // must not inherit that selection, even if the number of lines is unchanged.
+    val selections = remember(entry) {
+        if (!sale) emptyList() else listOfNotNull(terms, origin?.before).flatMap { snapshot ->
+            val items = snapshot.rows("lines")
+            snapshot.obj("form").rows("lines").mapIndexedNotNull { index, row ->
+                val product = items[index].obj("product")
+                val name = row.str("product")
+                if (name == product.str("label")) SealedProduct(index, name, product.str("id")) else null
+            }
+        }.distinct()
+    }
+    // The verifier pins every position in a group of distinct same-name products
+    // while any selector still uses that name. Removing the last row matters too.
+    val groups = remember(selections) { selections.groupBy { it.name } }
+    val needsSku = lines.mapIndexed { index, line ->
+        val group = groups[line.value("product")].orEmpty()
+        val ambiguous = group.distinctBy { it.id }.size > 1
+        val lostPosition = ambiguous && group.any { product ->
+            val current = lines.getOrNull(product.index)
+            current == null || current.originalIndex != product.index || current.productReference != product.id
+        }
+        lostPosition || ((line.originalIndex != index || line.productReference == null) &&
+            (ambiguous || group.any { it.index == index }))
     }
     val localeKey = if (action.draft) "document_locale" else "preferred_locale"
     var arabic by remember(action, parent) { mutableStateOf(form?.optional(localeKey)?.let { it == "ar" } ?: isRtl) }
@@ -282,12 +317,14 @@ internal fun RecordEditor(lang: AppLanguage, action: RecordAction, parent: Json?
         } else {
             var pricesCleared by remember(entry) { mutableStateOf(false) }
             entry.field("customer", tr("اسم الزبون أو رمزه", "Customer name or code"), enabled) {
+                customerReference = null
                 lines.forEach { if (it.clearPrice()) pricesCleared = true }
             }
             if (pricesCleared) Text(tr("تغيّر الزبون. أزلنا الأسعار اليدوية. راجع سعر الدليل أو أدخل سعرًا جديدًا.",
                 "Customer changed. Manual prices were removed. Review catalogue prices or enter new prices."))
         }
-        if (action.purchase || action.documentType == RecordAction.Sale) {
+        customerReference?.let { SaleReference(it, customer = true) }
+        if (action.purchase || sale) {
             entry.field("warehouse", tr("المخزن (اختياري)", "Warehouse (optional)"), enabled)
             entry.field("due_date", tr("الاستحقاق (اختياري) YYYY-MM-DD", "Due date (optional) YYYY-MM-DD"), enabled)
         } else entry.field("expiry_date", tr("انتهاء العرض (اختياري) YYYY-MM-DD", "Expiry (optional) YYYY-MM-DD"), enabled)
@@ -301,6 +338,9 @@ internal fun RecordEditor(lang: AppLanguage, action: RecordAction, parent: Json?
             key(line) {
                 Text(tr("البند ", "Line ") + (index + 1), style = MaterialTheme.typography.titleMedium)
                 line.field("product", tr("اسم الصنف أو رمزه", "Product name or code"), enabled)
+                line.productReference?.let { SaleReference(it) }
+                if (needsSku[index]) Text(tr("أدخل رمز الصنف الفريد بدل الاسم لتحديد هذا البند.",
+                    "Enter the unique SKU instead of the name to identify this line."), color = MaterialTheme.colorScheme.error)
                 line.field("quantity", tr("الكمية", "Quantity"), enabled, true)
                 line.field("unit_code", tr("رمز الوحدة (اختياري)", "Unit code (optional)"), enabled)
                 if (action.purchase) line.field("unit_cost", tr("تكلفة الوحدة بالشيكل", "Unit cost in ILS"), enabled, true)
@@ -352,7 +392,7 @@ internal fun RecordEditor(lang: AppLanguage, action: RecordAction, parent: Json?
     val requestKey = remember { uuid() }
     val unchanged = origin != null && input == origin.before.obj("form")
     if (unchanged) Text(tr("غيّر تفصيلاً واحداً على الأقل للمراجعة.", "Change at least one detail to review the edit."))
-    val valid = input != null && !unchanged && (action != RecordAction.Product || fields["sku"] != null) && (action.draft || fields["name_ar"] != null || fields["name_en"] != null) &&
+    val valid = input != null && !unchanged && !needsSku.any { it } && (action != RecordAction.Product || fields["sku"] != null) && (action.draft || fields["name_ar"] != null || fields["name_en"] != null) &&
         (if (action.purchase) Purchase.Prepare.request else Record.Prepare.request)(recordJson(mapOf(action.documentType.version to 1, "protocol_version" to 1,
             "request_key" to requestKey, "action" to action.documentType.key, "form" to input)))
     Button({ run { records.prepare(action, checkNotNull(input), parent) } }, enabled = enabled && valid,

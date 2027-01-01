@@ -431,8 +431,9 @@ internal class RecordSession(
                 val proofFields = (expected - "action_ref") + review.pick("action", "expires_at") +
                     mapOf("company_id" to api.company, "dispatched" to anchor / 1000 * 1000,
                         "target_digest" to review.obj("terms").targetDigest(action))
-                val saved = recordJson(proofFields + editParent(action))
                 val old = checkNotNull(pending)
+                val parent = if (action.posting) mapOf("draft_proof" to old) else editParent(action)
+                val saved = recordJson(proofFields + parent)
                 store.replace(old.takeIf { action.posting || it[action.version] != null }, saved)
                 pending = saved
                 receipt = null
@@ -544,13 +545,26 @@ internal class RecordSession(
 
     private fun retireProof(proof: Json) = AssistantRecovery.serialized {
         val action = checkNotNull(state.action)
-        if (action.editingDraft) {
+        // Posting replaces an edit in its own slot. Use the nested saved edit
+        // only after a verified terminal posting, never on cancellation.
+        val edit = when {
+            action.editingDraft -> proof
+            action.posting && proof.optional("terminal") == "saved" && store !== records -> {
+                val source = if (action == RecordAction.CreditSale) RecordAction.EditSale else RecordAction.EditPurchase
+                (proof["draft_proof"] as? Json)?.takeIf {
+                    it.optional("action") == source.key && it.optional("terminal") == "saved" &&
+                        it.optional("company_id") == api.company
+                }
+            }
+            else -> null
+        }
+        if (edit != null) {
             check(store.read() == proof)
             // Keep any other receipt, including a legacy parent without an exact binding.
-            val expected = proof.optional("edit_parent_digest")
+            val expected = edit.optional("edit_parent_digest")
             val original = if (expected != null) records.read() else null
             if (original != null && original.optional("terminal") == "saved" &&
-                original.str("company_id") == api.company && original[action.documentType.version] != null &&
+                original.str("company_id") == api.company && original[RecordAction.from(edit.str("action")).documentType.version] != null &&
                 Canonical.computeDigest(original).value == expected) {
                 records.replace(original, null)
             }

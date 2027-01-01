@@ -265,6 +265,7 @@ private fun RecordTerms(lang: AppLanguage, action: RecordAction, terms: Json, sn
             Text(tr("المورد", "Supplier") + " · " + form.str("vendor") + " → " + terms.labelOf("vendor"))
             Text(tr("رقم فاتورة المورد", "Supplier invoice number") + " · " + isolate(form.str("vendor_invoice_number")))
         } else Text(tr("الزبون", "Customer") + " · " + (if (conversion) "" else form.str("customer") + " → ") + terms.labelOf("customer"))
+        if (action == RecordAction.Sale) SaleReference(terms.obj("customer").str("id"), customer = true)
         if (action.purchase) Text(tr("تاريخ الشراء", "Purchase date") + " · " + isolate(terms.str("purchase_date")))
         else Text(tr("تاريخ الإصدار", "Issue date") + " · " + isolate(terms.str("issue_date")))
         val document = if (conversion) terms else form
@@ -280,6 +281,7 @@ private fun RecordTerms(lang: AppLanguage, action: RecordAction, terms: Json, sn
             HorizontalDivider()
             Text("${index + 1} · " + (source?.let { it.str("product") + " → " } ?: "") + line.labelOf("product"),
                 style = MaterialTheme.typography.titleMedium)
+            if (action == RecordAction.Sale) SaleReference(line.obj("product").str("id"))
             Text((source?.let { (it.optional("unit_code") ?: if (action.purchase) tr("وحدة الشراء", "Purchase unit") else tr("وحدة البيع", "Sale unit")) + " → " } ?: "") + line.labelOf("unit"))
             val basis = if (action.purchase) tr("تكلفة الوحدة", "Unit cost") else if (conversion) tr("سعر العرض", "Quoted price") else if (line.str("basis") == "manual") tr("سعر يدوي", "Manual price") else tr("سعر الدليل", "Catalogue price")
             Text(basis + " · " + isolate(line.str("quantity") + " × " + line.str(if (action.purchase) "unit_cost" else "unit_price") + " ILS"))

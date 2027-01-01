@@ -6,6 +6,10 @@ import androidx.compose.ui.unit.Density
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createComposeRule
 import com.example.data.mobile.contract.StrictJsonParser
+import com.example.data.mobile.contract.CanonicalJsonSerializer as Canonical
+import com.example.data.mobile.readclient.ReadClientTransport
+import com.example.data.mobile.readclient.TransportRequest
+import com.example.data.mobile.readclient.TransportResponse
 import com.example.model.AppLanguage
 import com.example.ui.assistant.AssistantScreen
 import com.example.ui.assistant.Workspace
@@ -343,6 +347,187 @@ class AssistantComposeTest {
         compose.onNodeWithText("اعتماد الحفظ").performScrollTo().assertIsDisplayed()
     }
 
+    @Test fun sameNameMovedSaleEnglish() = movedSale(AppLanguage.EN, false)
+    @Test fun sameNameMovedSaleArabic() = movedSale(AppLanguage.AR, false)
+    @Test fun sameNameMovedSavedEnglish() = movedSale(AppLanguage.EN, true)
+    @Test fun sameNameMovedSavedArabic() = movedSale(AppLanguage.AR, true)
+
+    @Test fun sameNameRemoveLastFresh() = movedSale(AppLanguage.EN, false, RowEdit.RemoveLast)
+    @Test fun sameNameRemoveLastSaved() = movedSale(AppLanguage.AR, true, RowEdit.RemoveLast)
+
+    @Test fun sameNameOriginalSavedPosition() = movedSale(AppLanguage.AR, true, RowEdit.MoveAfterReview)
+    @Test fun sameNameReplaceInPlace() = movedSale(AppLanguage.EN, true, RowEdit.Replace)
+
+    private enum class RowEdit { Recreate, RemoveLast, MoveAfterReview, Replace }
+
+    private fun movedSale(lang: AppLanguage, saved: Boolean, edit: RowEdit = RowEdit.Recreate) = with(lang) {
+        val example = clarificationExamples().obj("draft")
+        val template = example.obj("terms")
+        val a = template.rows("lines").first()
+        val bId = template.rows("lines").last().obj("product").str("id")
+        val b = recordJson(a.properties + mapOf("product" to recordJson(a.obj("product").properties + ("id" to bId)),
+            "quantity" to "3", "total" to "72.00"))
+        val form = template.obj("form")
+        val first = form.rows("lines").first()
+        val second = recordJson(first.properties + ("quantity" to "3"))
+        fun invoice(items: List<Json>, inputs: List<Json>) = recordJson(template.properties + mapOf(
+            "lines" to items, "form" to recordJson(form.properties + ("lines" to inputs))))
+        val before = invoice(listOf(a, b), listOf(first, second))
+        val skuA = recordJson(first.properties + ("product" to "ST-301"))
+        val skuB = recordJson(second.properties + ("product" to "ST-302"))
+        val c = recordJson(b.properties + ("product" to template.rows("lines")[1].obj("product")))
+        val prior = invoice(listOf(a, b), listOf(skuA, second))
+        fun single(item: Json, input: Json) = recordJson(invoice(listOf(item), listOf(input)).properties +
+            mapOf("subtotal" to item.str("total"), "total" to item.str("total")))
+        val after = when (edit) {
+            RowEdit.RemoveLast -> single(a, skuA)
+            RowEdit.MoveAfterReview -> single(b, skuB)
+            RowEdit.Replace -> invoice(listOf(a, c), listOf(skuA, recordJson(second.properties + ("product" to "ST-303"))))
+            RowEdit.Recreate -> invoice(listOf(b, a), listOf(skuB, skuA))
+        }
+        fun seal(card: Json, terms: Json): Json {
+            val digest = Canonical.computeDigest(
+                mapOf("action" to card.require("action"), "terms" to terms))
+            return recordJson(card.properties + mapOf("terms" to terms, "review_digest" to digest.value))
+        }
+        val action = if (saved) RecordAction.EditSale else RecordAction.Sale
+        val drafts = StrictJsonParser.parseObject(contractFile("drafts/v1/examples.json"))
+        val opened = recordJson(drafts.rows("open").first().obj("response").properties + ("terms" to before))
+        val ref = opened.obj("source")
+        val records = recordExamples()
+        fun saleSample(name: String) = records.rows(name).first { it.obj("response").str("action") == "sale.draft" }.obj("response")
+        val original = recordJson(saleSample("confirm").properties + mapOf(
+            "operation_ref" to ref.str("operation_ref"), "record" to Json(ref.properties - "operation_ref")))
+        val proof = recordJson(original.event() + original.parent() + original.pick("action", "company_id", "review_digest") +
+            mapOf("record_version" to 1, "protocol_version" to 1, "terminal" to "saved",
+                "result_digest" to Canonical.computeDigest(original).value, "dispatched" to instant(original.str("saved_at")) - 60000))
+        class Slot(private val value: Json? = null) : Recovery {
+            override fun read() = value
+            override fun replace(expected: Json?, next: Json?) = error("Review cannot write an approval")
+        }
+        val dispatched = mutableListOf<Json>()
+        val time = if (saved) original.str("saved_at") else "2026-12-29T08:02:00Z"
+        val transport = object : ReadClientTransport {
+            override fun execute(request: TransportRequest): TransportResponse {
+                val result = when (val route = request.path.substringAfterLast("/companies/").substringAfter('/')) {
+                    "records/capabilities" -> records.rows("capabilities").first().obj("response")
+                    "records/status" -> original
+                    "drafts/capabilities" -> drafts.rows("capabilities").first().obj("response")
+                    "drafts/open" -> opened
+                    "drafts/prepare", "drafts/revise", "records/revise" -> {
+                        val body = StrictJsonParser.parseObject(checkNotNull(request.body))
+                        dispatched += body
+                        val revision = edit == RowEdit.MoveAfterReview && dispatched.size == 2
+                        val expected = if (edit == RowEdit.MoveAfterReview && !revision) prior else after
+                        val step = if (revision) "revise" else "prepare"
+                        assertEquals(if (saved) "drafts/$step" else "records/revise", route)
+                        val input = body.obj("form")
+                        if (saved) assertEquals(ref.str("operation_ref"), input.str("source"))
+                        assertEquals(expected.obj("form"), if (saved) input.obj("proposed") else input)
+                        if (saved) seal(drafts.rows(step).first().obj("response"),
+                            recordJson(mapOf("source" to ref, "before" to before, "after" to expected)))
+                        else seal(saleSample("revise"), after)
+                    }
+                    else -> error(route)
+                }
+                return TransportResponse(200, mapOf("Content-Type" to "application/json", "Cache-Control" to "no-store",
+                    "X-Assistant-Started-At" to time, "X-Assistant-Time" to time, "X-Assistant-Shop-Date" to "2026-12-29",
+                    "X-Assistant-Record-Status" to "draft"), Canonical.serialize(result))
+            }
+        }
+        val api = AssistantClient(transport, "https://example.invalid", opened.str("company_id"), example.obj("actor").str("id"), { "synthetic" }, {})
+        val session = AssistantSession(api, Slot(), "ILS", true, workflowsEnabled = true, recordsEnabled = true,
+            draftsEnabled = true, draftStore = Slot(), recordStore = Slot(if (saved) proof else null),
+            recordPricePermission = true, postingEnabled = true, postingScope = PostingScope("walk-in", "warehouse", "MAIN"),
+            recordPermissions = setOf("ai.assistant.use", "ai.sales.use", "customers.view", "sales.invoice.view",
+                "sales.invoice.create", "sales.invoice.edit_draft", "sales.invoice.post", "sales.invoice.change_price"), elapsed = { 0L })
+        if (saved) {
+            check(session.records.restore())
+            session.records.lookup()
+            session.records.openDraft(checkNotNull(session.recordState.card))
+        } else {
+            session.records.discover()
+            val cash = StrictJsonParser.parseObject(contractFile("v1/examples/sale.json")).obj("revised")
+            val cashTerms = cash.obj("terms")
+            val line = cashTerms.rows("lines").first()
+            val other = recordJson(line.properties + b.pick("product", "quantity") + mapOf(
+                "line_ref" to uuid(), "line_total" to b.str("total"), "basis" to recordJson(mapOf("kind" to "manual"))))
+            val terms = recordJson(cashTerms.properties + ("lines" to listOf(line, other)))
+            val source = recordJson(cash.properties + mapOf("terms" to terms, "review_digest" to Canonical.computeDigest(terms).value))
+            session.records.acceptHandoff(source, Reply(seal(example, before), instant(time), instant(time), shopDate = "2026-12-29"))
+        }
+        // An earlier review can already have an explicit A while the saved source pins both names.
+        if (edit == RowEdit.MoveAfterReview) session.records.prepare(action, prior.obj("form"))
+        val baseline = dispatched.size
+        val state = androidx.compose.runtime.mutableStateOf(session.recordState)
+        compose.setContent {
+            SmallTraderTheme(darkTheme = false, isRtl = lang.isRtl) {
+                AssistantScreen(lang, "Shop", "Actor", Workspace(records = state.value), { task -> session.task() }, close = {})
+            }
+        }
+        if (session.recordState.card != null) compose.onNodeWithText(tr("تعديل", "Edit")).performScrollTo().performClick()
+        val prepare = compose.onNodeWithText(tr("تحضير للمراجعة", "Prepare for review"))
+        fun product(i: Int) = compose.onAllNodesWithText(tr("اسم الصنف أو رمزه", "Product name or code"))[i]
+        fun quantity(i: Int) = compose.onAllNodesWithText(tr("الكمية", "Quantity"))[i]
+        val warning = compose.onAllNodesWithText(tr("أدخل رمز الصنف الفريد", "Enter the unique SKU"), substring = true)
+        if (edit != RowEdit.Recreate) {
+            when (edit) {
+                RowEdit.RemoveLast -> compose.onNodeWithText(tr("إزالة البند 2", "Remove line 2")).performScrollTo().performClick()
+                RowEdit.MoveAfterReview -> compose.onNodeWithText(tr("إزالة البند 1", "Remove line 1")).performScrollTo().performClick()
+                RowEdit.Replace -> product(1).performScrollTo().performTextReplacement("ST-303")
+                else -> error("Unexpected edit")
+            }
+            warning.assertCountEquals(1)
+            prepare.performScrollTo().assertIsNotEnabled().performTouchInput { click() }
+        } else {
+            quantity(0).performScrollTo().performTextReplacement("5")
+            prepare.assertIsEnabled()
+            compose.onNodeWithText(tr("إزالة البند 1", "Remove line 1")).performScrollTo().performClick()
+            compose.onNodeWithText(tr("إضافة بند", "Add line")).performScrollTo().performClick()
+            product(1).performScrollTo().performTextReplacement(first.str("product"))
+            quantity(1).performScrollTo().performTextReplacement("4")
+            compose.onAllNodesWithText(tr("رمز الوحدة (اختياري)", "Unit code (optional)"))[1]
+                .performScrollTo().performTextReplacement(first.str("unit_code"))
+            compose.onAllNodesWithText(tr("سعر الوحدة بالشيكل (اختياري)", "Unit price in ILS (optional)"))[1]
+                .performScrollTo().performTextReplacement("24.00")
+            warning.assertCountEquals(2)
+            prepare.performScrollTo().assertIsNotEnabled().performTouchInput { click() }
+            product(1).performScrollTo().performTextReplacement("ST-301")
+        }
+        warning.assertCountEquals(1)
+        prepare.assertIsNotEnabled()
+        compose.runOnIdle { assertEquals(baseline, dispatched.size) }
+        product(0).performScrollTo().performTextReplacement(after.obj("form").rows("lines").first().str("product"))
+        warning.assertCountEquals(0)
+        prepare.performScrollTo().assertIsEnabled().performClick()
+        compose.runOnIdle { assertEquals(baseline + 1, dispatched.size) }
+
+        // Bind the simulated posting review to the actual accepted response.
+        val accepted = checkNotNull(session.recordState.card)
+        val invoice = if (saved) accepted.obj("terms").obj("after") else accepted.obj("terms")
+        assertEquals(after, invoice)
+        val posting = StrictJsonParser.parseObject(contractFile("posting/v1/examples.json")).rows("prepare").first()
+        val approval = posting.obj("response")
+        val terms = recordJson(approval.obj("terms").properties + mapOf("invoice" to invoice,
+            "amount_due" to after.str("total"), "warnings" to listOf("no_due_date")))
+        assertEquals(accepted.draftFingerprint(action)["invoice_digest"], Canonical.computeDigest(invoice).value)
+        terms.verifyPosting(RecordAction.CreditSale, posting.obj("request").obj("form"))
+        compose.runOnIdle { state.value = RecordState(listOf(RecordAction.CreditSale), RecordAction.CreditSale, seal(approval, terms)) }
+        val ids = after.rows("lines").map { it.obj("product").str("id") }
+        for (id in listOf(a.obj("product").str("id"), bId, c.obj("product").str("id")) - ids.toSet()) {
+            compose.onNodeWithText(id, substring = true).assertDoesNotExist()
+        }
+        after.rows("lines").forEachIndexed { i, item ->
+            val sku = after.obj("form").rows("lines")[i].str("product")
+            for (text in listOf("${i + 1} · $sku", ids[i], item.str("quantity") + " × 24.00 ILS")) {
+                compose.onNodeWithText(text, substring = true).performScrollTo().assertIsDisplayed()
+            }
+            compose.onNodeWithText(tr("مجموع البند", "Line total") + " · " + "\u2066" +
+                item.str("total") + " ILS\u2069").performScrollTo().assertIsDisplayed()
+        }
+        assertEquals(baseline + 1, dispatched.size)
+    }
+
     @Test fun saleEditShowsBothSnapshotsAndLocksCustomerAndLanguage() {
         val review = StrictJsonParser.parseObject(contractFile("drafts/v1/examples.json")).rows("prepare").first().obj("response")
         val opened = StrictJsonParser.parseObject(contractFile("drafts/v1/examples.json")).rows("open").first().obj("response")
@@ -493,6 +678,118 @@ class AssistantComposeTest {
         compose.onNodeWithText("Unit price in ILS (optional)").assertDoesNotExist()
         compose.runOnIdle { state.value = RecordState(actions, manualPrice = true) }
         compose.onNodeWithText("Unit price in ILS (optional)").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test @Config(qualifiers = "w320dp-h640dp")
+    fun sameNameEnglish() = sameName(AppLanguage.EN)
+
+    @Test @Config(qualifiers = "w320dp-h640dp")
+    fun sameNameArabic() = sameName(AppLanguage.AR)
+
+    private fun sameName(lang: AppLanguage) = with(lang) {
+        fun sameLabels(card: Json): Json {
+            val lines = card.obj("terms").rows("lines")
+            return StrictJsonParser.parseObject(com.example.data.mobile.contract.CanonicalJsonSerializer.serialize(card)
+                .replace(lines.last().obj("product").str("label"), lines.first().obj("product").str("label")))
+        }
+        val cash = sameLabels(StrictJsonParser.parseObject(contractFile("v1/examples/sale.json")).obj("revised"))
+        val draft = sameLabels(clarificationExamples().obj("draft"))
+        val invoice = draft.obj("terms")
+        val customer = invoice.obj("customer").str("id")
+        val ids = invoice.rows("lines").map { it.obj("product").str("id") }
+        assertEquals(3, ids.distinct().size)
+        var choices = 0
+        val workspace = androidx.compose.runtime.mutableStateOf(Workspace(card = cash))
+        compose.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 2f)) {
+                SmallTraderTheme(darkTheme = false, isRtl = lang.isRtl) {
+                    AssistantScreen(lang, "Shop", "Actor", workspace.value, { choices++ }, close = {})
+                }
+            }
+        }
+        fun ref(id: String) = compose.onNodeWithText("\u2066$id\u2069", substring = true)
+        fun visible() {
+            for (id in ids + customer) ref(id).performScrollTo().assertIsDisplayed()
+        }
+        fun show(action: RecordAction, card: Json) {
+            compose.runOnIdle { workspace.value = Workspace(records = RecordState(listOf(action), action, card)) }
+        }
+        for (field in listOf("customer", "product")) {
+            val references = if (field == "product") listOf(ids.first(), ids.last()) else listOf(customer, "01JSZX6QRP3T8X14AA00000009")
+            val options = references.mapIndexed { i, id ->
+                val suffix = " · $id" + if (field == "product") " · ST-30${i + 1}" else ""
+                val caption = tr("س", "W").repeat(199 - suffix.length) + "…" + suffix
+                recordJson(mapOf("label" to caption,
+                    "choice_ref" to ('A' + i).toString().repeat(43)))
+            }
+            val choice = recordJson(cash.pick("protocol_version", "card_version", "operation_ref", "review_ref",
+                "revision", "expires_at") + cash.obj("terms").pick("company", "actor") + mapOf("state" to "needs_choice", "kind" to "choice",
+                "field" to field, "options" to options))
+            check(AssistantSchema.Choice(choice))
+            val first = compose.onNodeWithText(options.first().str("label"))
+            compose.runOnIdle { workspace.value = Workspace(card = choice, busy = true) }
+            first.assertIsNotEnabled().assert(SemanticsMatcher.expectValue(
+                androidx.compose.ui.semantics.SemanticsProperties.Role, androidx.compose.ui.semantics.Role.Button))
+            first.performScrollTo().performTouchInput { click() }
+            compose.runOnIdle {
+                assertEquals(0, choices)
+                workspace.value = Workspace(card = choice)
+            }
+            for (option in options) {
+                val node = compose.onNodeWithText(option.str("label"), useUnmergedTree = true)
+                node.performScrollTo().assertIsDisplayed()
+                val layouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+                node.performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult) { it(layouts) }
+                check(!layouts.single().hasVisualOverflow) { layouts.single().toString() }
+            }
+            first.assertIsEnabled().performScrollTo().performClick()
+            compose.runOnIdle {
+                assertEquals(1, choices)
+                choices = 0
+            }
+        }
+        compose.runOnIdle { workspace.value = Workspace(card = cash) }
+        visible()
+        show(RecordAction.Sale, draft)
+        visible()
+        compose.onNodeWithText(tr("تعديل", "Edit")).performScrollTo().performClick()
+        visible()
+        compose.onNodeWithText(tr("إزالة البند 1", "Remove line 1")).performScrollTo().performClick()
+        ref(ids.first()).assertDoesNotExist()
+        compose.onNodeWithText(tr("إضافة بند", "Add line")).performScrollTo().performClick()
+        compose.onAllNodesWithText(tr("مرجع الصنف", "Product reference"), substring = true).assertCountEquals(2)
+        ref(ids.last()).performScrollTo().assertIsDisplayed()
+        compose.onAllNodesWithText(tr("اسم الصنف أو رمزه", "Product name or code"))[1]
+            .performScrollTo().performTextReplacement("ST-399")
+        ref(ids.last()).assertDoesNotExist()
+        ref(ids[1]).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText(tr("اسم الزبون أو رمزه", "Customer name or code")).performScrollTo().performTextReplacement("C-002")
+        ref(customer).assertDoesNotExist()
+        compose.onAllNodesWithText(tr("اسم الصنف أو رمزه", "Product name or code"))[2]
+            .performScrollTo().performTextReplacement("ST-301")
+        ref(ids.first()).assertDoesNotExist()
+        ref(ids[1]).performScrollTo().assertIsDisplayed()
+        // Re-resolved selectors belong to the returned rows, never the removed row's position.
+        val order = listOf(1, 2, 0)
+        val form = invoice.obj("form")
+        val selectors = order.map { i -> recordJson(form.rows("lines")[i].properties + ("product" to "ST-30${i + 1}")) }
+        val after = recordJson(invoice.properties + mapOf("lines" to order.map { invoice.rows("lines")[it] },
+            "form" to recordJson(form.properties + ("lines" to selectors))))
+        show(RecordAction.Sale, recordJson(draft.properties + ("terms" to after)))
+        visible()
+        compose.onNodeWithText("ST-301", substring = true).performScrollTo().assertIsDisplayed()
+        val edit = StrictJsonParser.parseObject(contractFile("drafts/v1/examples.json")).rows("prepare").first().obj("response")
+        show(RecordAction.EditSale, recordJson(edit.properties + ("terms" to recordJson(edit.obj("terms").properties +
+            mapOf("before" to invoice, "after" to after)))))
+        for (id in ids + customer) compose.onAllNodesWithText("\u2066$id\u2069", substring = true).assertCountEquals(2)
+        val posting = StrictJsonParser.parseObject(contractFile("posting/v1/examples.json"))
+        val approval = posting.rows("prepare").first().obj("response")
+        show(RecordAction.CreditSale, recordJson(approval.properties +
+            ("terms" to recordJson(approval.obj("terms").properties + ("invoice" to after)))))
+        visible()
+        show(RecordAction.CreditSale, posting.rows("confirm").first().obj("response"))
+        for (id in ids + customer) ref(id).assertDoesNotExist()
+        assertEquals(0, choices)
     }
 
     @Test fun buyerChangeEnglishSale() = buyerChange(AppLanguage.EN, RecordAction.Sale, 4)

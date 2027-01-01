@@ -21,6 +21,12 @@ import com.example.ui.components.TraderField
 import com.example.ui.theme.TraderTheme
 
 internal typealias RunTask = (AssistantSession.() -> Unit) -> Unit
+@Composable
+internal fun AppLanguage.SaleReference(id: String, customer: Boolean = false) {
+    val label = if (customer) tr("مرجع الزبون", "Customer reference") else tr("مرجع الصنف", "Product reference")
+    Text(label + " · " + isolate(id), style = MaterialTheme.typography.bodyMedium)
+}
+
 internal fun isolate(value: String) = "\u2066$value\u2069"
 private fun Json.label(name: String) = obj(name).str("label")
 private fun Json.money(field: String) = isolate(str(field) + " " + str("currency"))
@@ -322,8 +328,17 @@ internal fun AssistantScreen(
                                     else -> tr("أي صنف؟", "Which product?")
                                 })
                                 for (option in card.rows("options")) {
-                                    FilledTonalButton(onClick = { run { revise(card, option.pick("choice_ref") + ("kind" to "choose")) } },
-                                        enabled = enabled) { Text(option.str("label")) }
+                                    Surface(onClick = { run { revise(card, option.pick("choice_ref") + ("kind" to "choose")) } },
+                                        enabled = enabled, shape = MaterialTheme.shapes.medium,
+                                        color = if (enabled) MaterialTheme.colorScheme.secondaryContainer
+                                            else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f),
+                                        contentColor = if (enabled) MaterialTheme.colorScheme.onSecondaryContainer
+                                            else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
+                                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                                            .semantics { role = androidx.compose.ui.semantics.Role.Button }) {
+                                        Text(option.str("label"), Modifier.padding(12.dp), style = MaterialTheme.typography.bodyMedium,
+                                            softWrap = true, maxLines = Int.MAX_VALUE)
+                                    }
                                 }
                             }
                             TextButton(onClick = {
@@ -384,11 +399,13 @@ private fun SaleReview(lang: AppLanguage, card: Json, enabled: Boolean, run: Run
     }
     if (changes.isNotEmpty()) Text(tr("تغيّر ", "Changed · ") + changes.joinToString(tr("، ", ", ")))
     Text(terms.label("customer") + " · " + isolate(terms.str("business_date")))
+    SaleReference(terms.obj("customer").str("id"), customer = true)
     Text(terms.label("warehouse") + " · " + terms.label("cash_account"))
     for (line in terms.rows("lines")) {
         Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surface) {
             Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(line.label("product") + " · " + line.label("unit"), style = MaterialTheme.typography.titleMedium)
+                SaleReference(line.obj("product").str("id"))
                 Text(isolate(line.str("quantity") + " × " + line.str("unit_price") + " " + currency))
                 if (line.dec("tax_rate").signum() != 0) {
                     Text((if (line.require("tax_inclusive").asBoolean()) tr("شامل الضريبة ", "Tax included ") else tr("الضريبة المضافة ", "Tax added ")) +
