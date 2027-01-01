@@ -18,6 +18,8 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToKey
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeLeft
+import androidx.compose.ui.test.swipeRight
 import androidx.compose.ui.test.click
 
 import androidx.compose.ui.test.assertIsFocused
@@ -1165,6 +1167,9 @@ class NativeVisualEvidenceTest {
 
     @Test @Config(sdk = [35], qualifiers = "w280dp-h640dp-port-mdpi")
     fun narrowStatementKeepsLongBalancesAndCreditReadableAtDoubleText() {
+        // Align the Robolectric frame clock with Compose lazy-list prefetch before the touch gestures.
+        val offset = System.nanoTime() - android.os.SystemClock.elapsedRealtimeNanos()
+        if (offset > 0) org.robolectric.shadows.ShadowSystemClock.advanceBy(java.time.Duration.ofNanos(offset))
         val model = TraderViewModel(OfflineDemoTraderRepository())
         model.selectCustomerForDetail(model.uiState.value.customers.first { !it.isWalkIn })
         val state = model.uiState.value
@@ -1186,15 +1191,24 @@ class NativeVisualEvidenceTest {
                 val entry = tx.copy(runningBalanceExact = amount?.toBigDecimal(), currency = currency)
                 composeTestRule.runOnIdle { settings.value = Triple(lang, dark, entry) }
                 composeTestRule.onNode(hasScrollToIndexAction()).performScrollToKey(entry.id)
-                assertRunningBalance(entry.id, label, long)
-                if (long && System.getenv("TRADER_VISUAL_OUTPUT_DIR") != null) {
+                if (long) {
                     val theme = if (dark) "dark" else "light"
-                    captureViewToPng("statement-long-${lang.code}-$theme-280dp-200.png")
+                    assertLongBalance(entry.id, label, "statement-long-${lang.code}-$theme-280dp-200-$currency")
+                } else {
+                    assertRunningBalance(entry.id, label)
                 }
             }
             check(null, "ILS", lang.tr("الرصيد بعدها: غير متاح", "Balance after: Unavailable"))
             check("0", "ILS", lang.tr("الرصيد بعدها: خالص (\u20660.00 ₪\u2069)", "Balance after: Settled (\u20660.00 ₪\u2069)"))
             check("-0.001", "JOD", lang.tr("الرصيد بعدها: له \u2066< 0.01 JOD\u2069", "Balance after: In credit \u2066< 0.01 JOD\u2069"))
+            check("-1234.50", "USD", lang.tr(
+                "الرصيد بعدها: له \u20661,234.50 USD\u2069",
+                "Balance after: In credit \u20661,234.50 USD\u2069"
+            ))
+            check("1234567890123.45", "ILS", lang.tr(
+                "الرصيد بعدها: عليه \u20661,234,567,890,123.45 ₪\u2069",
+                "Balance after: Owes \u20661,234,567,890,123.45 ₪\u2069"
+            ), long = true)
             check("-1234567890123.45", "USD", lang.tr(
                 "الرصيد بعدها: له \u20661,234,567,890,123.45 USD\u2069",
                 "Balance after: In credit \u20661,234,567,890,123.45 USD\u2069"
@@ -1202,7 +1216,7 @@ class NativeVisualEvidenceTest {
         }
     }
 
-    private fun assertRunningBalance(id: String, expected: String, long: Boolean = false) {
+    private fun assertRunningBalance(id: String, expected: String) {
         val layout = composeTestRule.onNode(
             hasAnyAncestor(hasTestTag("customer_tx_$id")) and hasText(expected), useUnmergedTree = true
         ).performScrollTo().assertTextEquals(expected).readable()
@@ -1211,9 +1225,7 @@ class NativeVisualEvidenceTest {
         val first = expected.indexOf('\u2066') + 1
         if (first == 0) return
         val last = expected.indexOf('\u2069') - 1
-        val lastDigit = expected.indexOfLast { it.isDigit() }
-        // An oversized amount may wrap, but the currency must stay with its final digits.
-        assertEquals(expected, layout.getLineForOffset(if (long) lastDigit else first), layout.getLineForOffset(last))
+        assertEquals(expected, layout.getLineForOffset(first), layout.getLineForOffset(last))
         for (index in first..last) {
             if (expected[index] == ' ') continue
             val box = layout.getBoundingBox(index)
@@ -1224,6 +1236,59 @@ class NativeVisualEvidenceTest {
                 assertTrue("$expected at $index", layout.getBoundingBox(index - 1).left < box.left)
             }
         }
+    }
+
+    private fun assertLongBalance(id: String, expected: String, name: String) {
+        val row = hasAnyAncestor(hasTestTag("customer_tx_$id"))
+        val text = composeTestRule.onNode(row and hasText(expected), useUnmergedTree = true)
+            .assertIsDisplayed().assertTextEquals(expected)
+        val layouts = mutableListOf<TextLayoutResult>()
+        text.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        val layout = layouts.single()
+        assertEquals(expected, 1, layout.lineCount)
+        assertFalse(layout.isLineEllipsized(0))
+        val amount = expected.substring(expected.indexOf('\u2066'))
+        assertEquals(amount, layout.layoutInput.text.text.replace('\u00a0', ' '))
+        val scroller = composeTestRule.onNode(
+            row and SemanticsMatcher.keyIsDefined(SemanticsProperties.HorizontalScrollAxisRange),
+            useUnmergedTree = true
+        ).assertHeightIsAtLeast(48.dp)
+        val axis = scroller.fetchSemanticsNode().config[SemanticsProperties.HorizontalScrollAxisRange]
+        assertTrue(axis.maxValue() > 0)
+        val positions = amount.indices.filter { amount[it] !in "\u2066\u2069 " }
+        for ((a, b) in positions.zipWithNext()) {
+            assertTrue(amount, layout.getBoundingBox(a).left < layout.getBoundingBox(b).left)
+        }
+        fun visible(): Set<Int> {
+            val node = text.fetchSemanticsNode()
+            val view = node.boundsInRoot
+            return positions.filterTo(mutableSetOf()) {
+                val glyph = layout.getBoundingBox(it).translate(node.positionInRoot)
+                glyph.width > 0 && glyph.height > 0 && glyph.left >= view.left - 1 && glyph.right <= view.right + 1 &&
+                    glyph.top >= view.top - 1 && glyph.bottom <= view.bottom + 1
+            }
+        }
+        fun capture(edge: String) {
+            if (System.getenv("TRADER_VISUAL_OUTPUT_DIR") != null) captureViewToPng("$name-$edge.png")
+        }
+        assertEquals(0f, axis.value(), 1f)
+        val first = visible()
+        assertTrue(expected, first.containsAll(positions.take(5)))
+        capture("start")
+        scroller.performTouchInput { swipeLeft() }
+        composeTestRule.mainClock.advanceTimeBy(500)
+        composeTestRule.waitForIdle()
+        assertEquals(axis.maxValue(), axis.value(), 1f)
+        val last = visible()
+        assertTrue(expected, last.containsAll(positions.filter { it >= amount.indexOf('.') }))
+        assertTrue(expected, (first + last).containsAll(positions))
+        text.assertTextEquals(expected)
+        capture("end")
+        scroller.performTouchInput { swipeRight() }
+        composeTestRule.mainClock.advanceTimeBy(500)
+        composeTestRule.waitForIdle()
+        assertEquals(0f, axis.value(), 1f)
+        assertEquals(first, visible())
     }
 
     @Test @Config(sdk = [35], qualifiers = "w360dp-h800dp-port-mdpi")

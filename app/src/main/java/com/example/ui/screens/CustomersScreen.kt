@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import com.example.ui.components.DocumentPreviewText
+import com.example.ui.components.filterScrollHints
 import com.example.ui.components.DetailLine
 import com.example.ui.components.TraderDialog
 import com.example.ui.components.StitchPrimaryButton
@@ -22,6 +23,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -40,6 +42,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.ui.draw.clip
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ReceiptLong
@@ -62,7 +65,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -72,14 +77,19 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.text
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.model.AppLanguage
 import com.example.model.Customer
@@ -1182,6 +1192,53 @@ internal fun statementLabel(label: String): String =
     statementReference.replace(label) { "\u2066${it.value}\u2069" }
 
 @Composable
+private fun StatementBalance(tx: CustomerTransaction, lang: AppLanguage) {
+    val balance = tx.runningBalanceExact
+    val caption = when {
+        balance == null -> lang.tr("الرصيد بعدها: غير متاح", "Balance after: Unavailable")
+        balance.signum() > 0 -> lang.tr("الرصيد بعدها: عليه", "Balance after: Owes")
+        balance.signum() < 0 -> lang.tr("الرصيد بعدها: له", "Balance after: In credit")
+        else -> lang.tr("الرصيد بعدها: خالص", "Balance after: Settled")
+    }
+    val style = MaterialTheme.typography.labelSmall.copy(
+        fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
+    if (balance == null) {
+        Text(caption, style = style)
+        return
+    }
+    val money = StitchBidiUtils.formatHumanMoney2dp(balance.abs(), tx.currency, lang)
+    val amount = if (balance.signum() == 0) "($money)" else money
+    val full = "$caption $amount"
+    val measurer = rememberTextMeasurer()
+    BoxWithConstraints {
+        val token = StitchBidiUtils.displayTokens(amount)
+        if (measurer.measure(token, style, softWrap = false).size.width <= constraints.maxWidth) {
+            DocumentPreviewText(full, style)
+        } else {
+            // Keep the direction of the debt visible as the reader pans over a very long number.
+            // The amount exposes the complete, unmodified phrase once to accessibility services.
+            Column {
+                Text(caption, Modifier.clearAndSetSemantics { }, style = style)
+                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                    key(amount) {
+                        val scroll = rememberScrollState()
+                        Box(
+                            Modifier.fillMaxWidth().filterScrollHints(scroll, gutter = 14.dp)
+                                .horizontalScroll(scroll).heightIn(min = 48.dp),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            Text(token, Modifier.semantics { text = AnnotatedString(full) },
+                                style = style, softWrap = false)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 @OptIn(ExperimentalLayoutApi::class)
 private fun CustomerStatementRow(
     tx: CustomerTransaction,
@@ -1192,23 +1249,6 @@ private fun CustomerStatementRow(
     val isCreditPurchase = tx.debitExact > BigDecimal.ZERO && tx.creditExact <= BigDecimal.ZERO
     val isPaidInvoice = tx.debitExact > BigDecimal.ZERO && tx.creditExact >= tx.debitExact
     val isPaymentCollection = tx.creditExact > BigDecimal.ZERO && tx.debitExact <= BigDecimal.ZERO
-
-    val runningBal = tx.runningBalanceExact
-    val runningBalLabel = when {
-        runningBal == null -> lang.tr("الرصيد بعدها: غير متاح", "Balance after: Unavailable")
-        runningBal > BigDecimal.ZERO -> lang.tr(
-            "الرصيد بعدها: عليه ${StitchBidiUtils.formatHumanMoney2dp(runningBal, tx.currency, lang)}",
-            "Balance after: Owes ${StitchBidiUtils.formatHumanMoney2dp(runningBal, tx.currency, lang)}"
-        )
-        runningBal < BigDecimal.ZERO -> lang.tr(
-            "الرصيد بعدها: له ${StitchBidiUtils.formatHumanMoney2dp(runningBal.abs(), tx.currency, lang)}",
-            "Balance after: In credit ${StitchBidiUtils.formatHumanMoney2dp(runningBal.abs(), tx.currency, lang)}"
-        )
-        else -> lang.tr(
-            "الرصيد بعدها: خالص (${StitchBidiUtils.formatHumanMoney2dp(BigDecimal.ZERO, tx.currency, lang)})",
-            "Balance after: Settled (${StitchBidiUtils.formatHumanMoney2dp(BigDecimal.ZERO, tx.currency, lang)})"
-        )
-    }
 
     Surface(
         shape = RoundedCornerShape(12.dp),
@@ -1323,13 +1363,7 @@ private fun CustomerStatementRow(
             }
 
             Column(Modifier.fillMaxWidth()) {
-                DocumentPreviewText(
-                    runningBalLabel,
-                    style = MaterialTheme.typography.labelSmall.copy(
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                )
+                StatementBalance(tx, lang)
 
                 if (onOpenInvoice != null && tx.invoiceNumber != null) {
                     TextButton(
