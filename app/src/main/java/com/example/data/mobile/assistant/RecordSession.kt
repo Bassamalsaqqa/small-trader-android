@@ -346,6 +346,15 @@ internal class RecordSession(
         state = RecordState(state.actions, action, card, stale = expired, manualPrice = manualPrice, origin = state.origin)
     }
 
+    // Persist only a local fingerprint of the receipt this edit replaces. A crash
+    // between writes may leave two slots, and a later writer can change either.
+    private fun editParent(action: RecordAction): Body {
+        val prior = pending ?: return emptyMap()
+        if (!action.editingDraft) return emptyMap()
+        if (prior[action.version] != null) return prior.properties.filterKeys { it == "edit_parent_digest" }
+        return mapOf("edit_parent_digest" to Canonical.computeDigest(prior).value)
+    }
+
     fun save(review: Json) {
         check(review === state.card && !state.stale && state.action in state.actions)
         checkStorage()
@@ -362,7 +371,7 @@ internal class RecordSession(
         }
         val command = recordCommand(review)
         val parentProof = if (action.posting) mapOf("draft_proof" to checkNotNull(pending)) else emptyMap()
-        val proof = recordJson((command - "action_ref") + parentProof + target + review.draftFingerprint(action) + review.pick("action", "expires_at") +
+        val proof = recordJson((command - "action_ref") + parentProof + editParent(action) + target + review.draftFingerprint(action) + review.pick("action", "expires_at") +
             mapOf("company_id" to api.company, "dispatched" to sent / 1000 * 1000))
         val prior = pending
         if (action.posting) {
@@ -422,7 +431,7 @@ internal class RecordSession(
                 val proofFields = (expected - "action_ref") + review.pick("action", "expires_at") +
                     mapOf("company_id" to api.company, "dispatched" to anchor / 1000 * 1000,
                         "target_digest" to review.obj("terms").targetDigest(action))
-                val saved = recordJson(proofFields)
+                val saved = recordJson(proofFields + editParent(action))
                 val old = checkNotNull(pending)
                 store.replace(old.takeIf { action.posting || it[action.version] != null }, saved)
                 pending = saved
@@ -435,7 +444,7 @@ internal class RecordSession(
             return returnToReceipt()
         } else if (proof != null) {
             if (action.posting) return resumeDraft(proof)
-            store.replace(proof, null)
+            retireProof(proof)
             pending = null
         }
         show(reply)
@@ -533,16 +542,25 @@ internal class RecordSession(
                 DraftOrigin.actionFor(reply.card, lifecycle) != null)
     }
 
-    fun finish() {
-        check(state.canFinish)
-        if (state.action?.editingDraft == true) {
-            records.read()?.let { original ->
-                check(original.optional("terminal") == "saved" && original[if (state.action?.purchase == true) "purchase_version" else "record_version"] != null &&
-                    original.str("company_id") == api.company)
+    private fun retireProof(proof: Json) = AssistantRecovery.serialized {
+        val action = checkNotNull(state.action)
+        if (action.editingDraft) {
+            check(store.read() == proof)
+            // Keep any other receipt, including a legacy parent without an exact binding.
+            val expected = proof.optional("edit_parent_digest")
+            val original = if (expected != null) records.read() else null
+            if (original != null && original.optional("terminal") == "saved" &&
+                original.str("company_id") == api.company && original[action.documentType.version] != null &&
+                Canonical.computeDigest(original).value == expected) {
                 records.replace(original, null)
             }
         }
-        pending?.let { store.replace(it, null) }
+        store.replace(proof, null)
+    }
+
+    fun finish() {
+        check(state.canFinish)
+        pending?.let { retireProof(it) }
         clear()
     }
 }

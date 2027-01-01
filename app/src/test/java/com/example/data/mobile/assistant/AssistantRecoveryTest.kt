@@ -17,6 +17,28 @@ import java.io.File
 class AssistantRecoveryTest {
     @get:TestRule val temporary = TemporaryFolder()
 
+    @Test fun recordAndEditSlotsAreIsolatedAcrossActorsAndCompanies() {
+        val key = JvmAesGcmCryptoEngine()
+        for (name in listOf("records", "drafts", "amendments")) {
+            fun slot(actor: String, company: String) = AssistantRecovery(temporary.root,
+                "https://example.invalid", "one", actor, company, key, records = name == "records",
+                drafts = name == "drafts", amendments = name == "amendments")
+            val proof = StrictJsonParser.parseObject(contractFile("$name/v1/examples.json")).rows("status").first().obj("request")
+            val actor = slot("operator", "A")
+            val colleague = slot("other", "A")
+            val company = slot("operator", "B")
+            actor.replace(null, proof)
+            assertNull(colleague.read())
+            assertNull(company.read())
+            colleague.replace(null, proof)
+            company.replace(null, proof)
+            actor.replace(proof, null)
+            assertNull(actor.read())
+            assertEquals(proof, colleague.read())
+            assertEquals(proof, company.read())
+        }
+    }
+
     @Test fun sharingProofIsBoundToOriginDeviceActorAndShop() {
         val key = JvmAesGcmCryptoEngine()
         fun slot(origin: String = "https://example.invalid", device: String = "one", actor: String = "Alice", shop: String = "A") =

@@ -55,5 +55,8 @@ internal class AssistantRecovery(
         check(read() == next)
     }
 
-    private companion object { val lock = Any() }
+    companion object {
+        private val lock = Any()
+        fun <T> serialized(block: () -> T): T = synchronized(lock, block)
+    }
 }
