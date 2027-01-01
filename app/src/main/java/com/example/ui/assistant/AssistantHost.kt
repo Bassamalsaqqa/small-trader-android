@@ -275,7 +275,15 @@ internal fun AssistantHost(model: StaffWorkspaceViewModel, merchant: Boolean, re
                             }
                             suspend { read() }
                         } else null
-                        AssistantScreen(lang, ready.bootstrap.companyName, ready.bootstrap.staff.name, state, ::run, party, review, ::dismiss)
+                        val codes = rememberSaleCodes(state, repository, company.value, ready.bootstrap.defaultWarehouse.id.value,
+                            access?.denied == false && "customers.view" in ready.bootstrap.staff.permissions) {
+                            merchant && active() && repository != null && repository.actorId == session.actorUlid &&
+                                repository.deviceId == session.deviceUuid && ready.bootstrap.staff.id == session.actorUlid &&
+                                System.currentTimeMillis() < session.expiresAtEpochMs
+                        }
+                        CompositionLocalProvider(LocalSaleCodes provides codes) {
+                            AssistantScreen(lang, ready.bootstrap.companyName, ready.bootstrap.staff.name, state, ::run, party, review, ::dismiss)
+                        }
                     }
                 }
             }

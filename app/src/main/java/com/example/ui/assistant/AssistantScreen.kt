@@ -23,8 +23,10 @@ import com.example.ui.theme.TraderTheme
 internal typealias RunTask = (AssistantSession.() -> Unit) -> Unit
 @Composable
 internal fun AppLanguage.SaleReference(id: String, customer: Boolean = false) {
-    val label = if (customer) tr("مرجع الزبون", "Customer reference") else tr("مرجع الصنف", "Product reference")
-    Text(label + " · " + isolate(id), style = MaterialTheme.typography.bodyMedium)
+    val codes = LocalSaleCodes.current
+    val code = (if (customer) codes.customers else codes.products)[id] ?: return
+    val label = if (customer) tr("رمز الزبون", "Customer code") else tr("رمز الصنف", "SKU")
+    Text(label + " · " + isolate(code), style = MaterialTheme.typography.bodyMedium)
 }
 
 internal fun isolate(value: String) = "\u2066$value\u2069"
@@ -327,16 +329,24 @@ internal fun AssistantScreen(
                                     "cash_account" -> tr("أي صندوق؟", "Which cash account?")
                                     else -> tr("أي صنف؟", "Which product?")
                                 })
-                                for (option in card.rows("options")) {
+                                val options = card.rows("options")
+                                val captions = saleCaptions(options.map { it.str("label") }, card.str("field"), LocalSaleCodes.current)
+                                if (captions.any { !it.selectable }) {
+                                    Text(tr("تعذر تمييز الخيارات. ألغِ الطلب وأدخل رمزًا فريدًا.",
+                                        "Some choices look alike. Cancel and enter a unique code."))
+                                }
+                                for ((index, option) in options.withIndex()) {
+                                    val caption = captions[index]
+                                    val selectable = enabled && caption.selectable
                                     Surface(onClick = { run { revise(card, option.pick("choice_ref") + ("kind" to "choose")) } },
-                                        enabled = enabled, shape = MaterialTheme.shapes.medium,
-                                        color = if (enabled) MaterialTheme.colorScheme.secondaryContainer
+                                        enabled = selectable, shape = MaterialTheme.shapes.medium,
+                                        color = if (selectable) MaterialTheme.colorScheme.secondaryContainer
                                             else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.12f),
-                                        contentColor = if (enabled) MaterialTheme.colorScheme.onSecondaryContainer
+                                        contentColor = if (selectable) MaterialTheme.colorScheme.onSecondaryContainer
                                             else MaterialTheme.colorScheme.onSurface.copy(alpha = 0.38f),
                                         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)
                                             .semantics { role = androidx.compose.ui.semantics.Role.Button }) {
-                                        Text(option.str("label"), Modifier.padding(12.dp), style = MaterialTheme.typography.bodyMedium,
+                                        Text(caption.text, Modifier.padding(12.dp), style = MaterialTheme.typography.bodyMedium,
                                             softWrap = true, maxLines = Int.MAX_VALUE)
                                     }
                                 }

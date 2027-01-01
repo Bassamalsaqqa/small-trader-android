@@ -13,6 +13,9 @@ import com.example.data.mobile.readclient.TransportResponse
 import com.example.model.AppLanguage
 import com.example.ui.assistant.AssistantScreen
 import com.example.ui.assistant.Workspace
+import com.example.ui.assistant.LocalSaleCodes
+import com.example.ui.assistant.SaleCodes
+import com.example.ui.assistant.saleProductIds
 import com.example.ui.theme.SmallTraderTheme
 import java.io.File
 import org.junit.Assert.assertEquals
@@ -347,6 +350,28 @@ class AssistantComposeTest {
         compose.onNodeWithText("اعتماد الحفظ").performScrollTo().assertIsDisplayed()
     }
 
+    @Test fun sameNameCompanyChangeClearsProductHints() {
+        val company = androidx.compose.runtime.mutableStateOf("first")
+        val granted = androidx.compose.runtime.mutableStateOf(true)
+        val pending = kotlinx.coroutines.CompletableDeferred<Unit>()
+        compose.setContent {
+            val scope = company.value
+            val products = com.example.ui.assistant.rememberProductCodes(scope, "default", listOf("same-id"), { granted.value }) {
+                if (scope == "second") pending.await()
+                listOf("same-id" to scope, "unrequested" to "other")
+            }
+            androidx.compose.material3.Text(products.values.singleOrNull() ?: "Original name")
+        }
+        compose.onNodeWithText("first").assertIsDisplayed()
+        compose.runOnIdle { company.value = "second" }
+        compose.onNodeWithText("first").assertDoesNotExist()
+        compose.onNodeWithText("Original name").assertIsDisplayed()
+        compose.runOnIdle { pending.complete(Unit) }
+        compose.onNodeWithText("second").assertIsDisplayed()
+        compose.runOnIdle { granted.value = false }
+        compose.onNodeWithText("Original name").assertIsDisplayed()
+    }
+
     @Test fun sameNameMovedSaleEnglish() = movedSale(AppLanguage.EN, false)
     @Test fun sameNameMovedSaleArabic() = movedSale(AppLanguage.AR, false)
     @Test fun sameNameMovedSavedEnglish() = movedSale(AppLanguage.EN, true)
@@ -506,14 +531,18 @@ class AssistantComposeTest {
         }
         val baseline = dispatched.size
         val state = androidx.compose.runtime.mutableStateOf(session.recordState)
+        val codes = mapOf(a.obj("product").str("id") to "ST-301", bId to (if (unique) "ST-502" else "ST-302"),
+            c.obj("product").str("id") to "ST-303")
         compose.setContent {
-            SmallTraderTheme(darkTheme = false, isRtl = lang.isRtl) {
-                AssistantScreen(lang, "Shop", "Actor", Workspace(records = state.value), { task ->
-                    if (missingEcho) {
-                        val failure = runCatching { session.task() }.exceptionOrNull()
-                        check(failure is IllegalArgumentException && session.recordState.revisionLost)
-                    } else session.task()
-                }, close = {})
+            CompositionLocalProvider(LocalSaleCodes provides SaleCodes(codes)) {
+                SmallTraderTheme(darkTheme = false, isRtl = lang.isRtl) {
+                    AssistantScreen(lang, "Shop", "Actor", Workspace(records = state.value), { task ->
+                        if (missingEcho) {
+                            val failure = runCatching { session.task() }.exceptionOrNull()
+                            check(failure is IllegalArgumentException && session.recordState.revisionLost)
+                        } else session.task()
+                    }, close = {})
+                }
             }
         }
         if (session.recordState.card != null) compose.onNodeWithText(tr("تعديل", "Edit")).performScrollTo().performClick()
@@ -614,7 +643,9 @@ class AssistantComposeTest {
         }
         after.rows("lines").forEachIndexed { i, item ->
             val sku = after.obj("form").rows("lines")[i].str("product")
-            for (text in listOf("${i + 1} · $sku", ids[i], item.str("quantity") + " × 24.00 ILS")) {
+            compose.onNodeWithText(ids[i], substring = true).assertDoesNotExist()
+            val hint = tr("رمز الصنف", "SKU") + " · " + "\u2066" + codes.getValue(ids[i]) + "\u2069"
+            for (text in listOf("${i + 1} · $sku", hint, item.str("quantity") + " × 24.00 ILS")) {
                 compose.onNodeWithText(text, substring = true).performScrollTo().assertIsDisplayed()
             }
             compose.onNodeWithText(tr("مجموع البند", "Line total") + " · " + "\u2066" +
@@ -793,21 +824,33 @@ class AssistantComposeTest {
         val customer = invoice.obj("customer").str("id")
         val ids = invoice.rows("lines").map { it.obj("product").str("id") }
         assertEquals(3, ids.distinct().size)
+        val products = ids.mapIndexed { i, id -> id to "ST-30${i + 1}" }.toMap()
+        val customers = mapOf(customer to "C-001", "01JSZX6QRP3T8X14AA00000009" to "C-002")
+        val codes = products + customers
+        val available = androidx.compose.runtime.mutableStateOf(false)
         var choices = 0
         val workspace = androidx.compose.runtime.mutableStateOf(Workspace(card = cash))
         compose.setContent {
-            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 2f)) {
+            CompositionLocalProvider(LocalSaleCodes provides (if (available.value) SaleCodes(products, customers) else SaleCodes()), LocalDensity provides Density(LocalDensity.current.density, 2f)) {
                 SmallTraderTheme(darkTheme = false, isRtl = lang.isRtl) {
                     AssistantScreen(lang, "Shop", "Actor", workspace.value, { choices++ }, close = {})
                 }
             }
         }
-        fun ref(id: String) = compose.onNodeWithText("\u2066$id\u2069", substring = true)
+        fun ref(id: String) = compose.onNodeWithText("\u2066${codes.getValue(id)}\u2069", substring = true)
         fun visible() {
-            for (id in ids + customer) ref(id).performScrollTo().assertIsDisplayed()
+            assertEquals(ids.toSet(), workspace.value.saleProductIds().toSet())
+            for (id in ids + customer) {
+                compose.onNodeWithText(id, substring = true).assertDoesNotExist()
+                ref(id).performScrollTo().assertIsDisplayed()
+            }
         }
         fun show(action: RecordAction, card: Json) {
             compose.runOnIdle { workspace.value = Workspace(records = RecordState(listOf(action), action, card)) }
+        }
+        for (id in ids + customer) {
+            compose.onNodeWithText(id, substring = true).assertDoesNotExist()
+            ref(id).assertDoesNotExist()
         }
         for (field in listOf("customer", "product")) {
             val references = if (field == "product") listOf(ids.first(), ids.last()) else listOf(customer, "01JSZX6QRP3T8X14AA00000009")
@@ -821,7 +864,17 @@ class AssistantComposeTest {
                 "revision", "expires_at") + cash.obj("terms").pick("company", "actor") + mapOf("state" to "needs_choice", "kind" to "choice",
                 "field" to field, "options" to options))
             check(AssistantSchema.Choice(choice))
-            val first = compose.onNodeWithText(options.first().str("label"))
+            val labels = options.mapIndexed { i, option ->
+                option.str("label").substringBefore(" · ") + " · " + "\u2066" +
+                    (if (field == "product") "ST-30${i + 1}" else customers.getValue(references[i])) + "\u2069"
+            }
+            if (field == "customer") {
+                compose.runOnIdle { workspace.value = Workspace(card = choice) }
+                compose.onAllNodesWithText(labels.first().substringBefore(" · ")).assertCountEquals(2)
+                    .onFirst().assertIsNotEnabled()
+            }
+            compose.runOnIdle { available.value = true }
+            val first = compose.onNodeWithText(labels.first())
             compose.runOnIdle { workspace.value = Workspace(card = choice, busy = true) }
             first.assertIsNotEnabled().assert(SemanticsMatcher.expectValue(
                 androidx.compose.ui.semantics.SemanticsProperties.Role, androidx.compose.ui.semantics.Role.Button))
@@ -830,8 +883,9 @@ class AssistantComposeTest {
                 assertEquals(0, choices)
                 workspace.value = Workspace(card = choice)
             }
-            for (option in options) {
-                val node = compose.onNodeWithText(option.str("label"), useUnmergedTree = true)
+            for ((i, caption) in labels.withIndex()) {
+                compose.onNodeWithText(references[i], substring = true).assertDoesNotExist()
+                val node = compose.onNodeWithText(caption, useUnmergedTree = true)
                 node.performScrollTo().assertIsDisplayed()
                 val layouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
                 node.performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.GetTextLayoutResult) { it(layouts) }
@@ -852,7 +906,7 @@ class AssistantComposeTest {
         compose.onNodeWithText(tr("إزالة البند 1", "Remove line 1")).performScrollTo().performClick()
         ref(ids.first()).assertDoesNotExist()
         compose.onNodeWithText(tr("إضافة بند", "Add line")).performScrollTo().performClick()
-        compose.onAllNodesWithText(tr("مرجع الصنف", "Product reference"), substring = true).assertCountEquals(2)
+        compose.onAllNodesWithText(tr("رمز الصنف", "SKU") + " · ", substring = true).assertCountEquals(2)
         ref(ids.last()).performScrollTo().assertIsDisplayed()
         compose.onAllNodesWithText(tr("اسم الصنف أو رمزه", "Product name or code"))[1]
             .performScrollTo().performTextReplacement("ST-399")
@@ -872,11 +926,11 @@ class AssistantComposeTest {
             "form" to recordJson(form.properties + ("lines" to selectors))))
         show(RecordAction.Sale, recordJson(draft.properties + ("terms" to after)))
         visible()
-        compose.onNodeWithText("ST-301", substring = true).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("3 · ST-301", substring = true).performScrollTo().assertIsDisplayed()
         val edit = StrictJsonParser.parseObject(contractFile("drafts/v1/examples.json")).rows("prepare").first().obj("response")
         show(RecordAction.EditSale, recordJson(edit.properties + ("terms" to recordJson(edit.obj("terms").properties +
             mapOf("before" to invoice, "after" to after)))))
-        for (id in ids + customer) compose.onAllNodesWithText("\u2066$id\u2069", substring = true).assertCountEquals(2)
+        for (id in ids + customer) compose.onAllNodesWithText("\u2066${codes.getValue(id)}\u2069", substring = true).assertCountEquals(2)
         val posting = StrictJsonParser.parseObject(contractFile("posting/v1/examples.json"))
         val approval = posting.rows("prepare").first().obj("response")
         show(RecordAction.CreditSale, recordJson(approval.properties +
