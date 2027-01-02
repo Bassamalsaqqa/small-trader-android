@@ -16,7 +16,8 @@ $snapshot = static function (): string {
     $rows = postingEvidenceSnapshot();
     foreach (['customers', 'vendors', 'sales_invoices', 'sales_invoice_lines', 'customer_payments',
         'customer_payment_allocations', 'inventory_balances', 'inventory_cost_states', 'money_accounts',
-        'document_sequences', 'assistant_message_outbox'] as $table) {
+        'document_sequences', 'assistant_message_outbox', 'purchases', 'purchase_lines', 'purchase_line_lots',
+        'inventory_lot_balances', 'vendor_payments', 'vendor_payment_allocations', 'goods_receipt_notes', 'landed_cost_allocations'] as $table) {
         $rows[$table] = DB::table($table)->orderBy('id')->get()->all();
     }
     return hash('sha256', serialize($rows));
@@ -47,7 +48,8 @@ if (($result['retired_confirmation_status'] ?? null) !== 409) {
 }
 $ops = DB::table('assistant_operations')->where($scope);
 $refs = (clone $ops)->pluck('operation_ref');
-if ($refs->count() !== 53 || DB::table('assistant_delivery_intents')->whereIn('operation_ref', $refs)->count() !== 51) {
+$extra = (int) ($argv[1] === 'purchase-recovered');
+if ($refs->count() !== 53 + $extra || DB::table('assistant_delivery_intents')->whereIn('operation_ref', $refs)->count() !== 51 + $extra) {
     throw new RuntimeException('Unexpected operation or delivery after switching to credit.');
 }
 foreach (['sale.cash.partial' => 'cancelled', 'sale.draft' => 'awaiting_confirmation'] as $action => $state) {
@@ -57,6 +59,28 @@ foreach (['sale.cash.partial' => 'cancelled', 'sale.draft' => 'awaiting_confirma
         throw new RuntimeException('Invalid retirement or unsaved review.');
     }
 }
+if ($extra) {
+    if (!isset($data['purchase_lifecycle']) || $data['purchase_lifecycle'] !== getenv('PAIRED_ASSISTANT_PURCHASE_LIFECYCLE')) {
+        throw new RuntimeException('Missing lifecycle checkpoint.');
+    }
+    $history = file($dir.'/purchase-effects', FILE_IGNORE_NEW_LINES);
+    // Six creation calls plus one status read before amendment (verify-posting.php).
+    if (count($history) !== 7 + 4) {
+        throw new RuntimeException('Unexpected purchase request count.');
+    }
+    foreach (['capabilities', 'prepare', 'confirm', 'status'] as $i => $verb) {
+        $effect = json_decode($history[7 + $i], true, flags: JSON_THROW_ON_ERROR);
+        $added = array_fill(0, 11, 0);
+        if ($verb === 'confirm') {
+            $added[9] = 1;
+            $added[10] = 2;
+        }
+        if ($effect['request'] !== 'POST '.$verb.' 200' || $effect['unchanged'] !== true
+            || $effect['added'] !== $added || $effect['enabled'] !== ($verb !== 'status')) {
+            throw new RuntimeException('Unexpected purchase recovery effects.');
+        }
+    }
+}
 checkAssistantReconciliations($company);
 echo json_encode($before + ['balance_selections' => 4, 'direct_balances' => 4, 'cash_retired' => true,
-    'retired_confirmation_status' => $result['retired_confirmation_status'], 'unsaved_draft' => true], JSON_THROW_ON_ERROR);
+    'retired_confirmation_status' => $result['retired_confirmation_status'], 'unsaved_draft' => true] + ($extra ? ['additional_deleted_purchase_recovered' => true] : []), JSON_THROW_ON_ERROR);

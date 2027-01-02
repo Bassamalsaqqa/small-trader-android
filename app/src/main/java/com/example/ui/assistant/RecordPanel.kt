@@ -484,6 +484,9 @@ internal fun RecordPanel(lang: AppLanguage, state: RecordState, enabled: Boolean
         }
     }
     if (state.canFinish) {
-        Button({ run { finishRecord() } }, enabled = enabled) { Text(tr("طلب جديد", "New request")) }
+        Button({ run { finishRecord() } }, enabled = enabled) {
+            Text(if (action == RecordAction.PurchaseDraft && state.lifecycle == "removed") tr("تم", "Done")
+                else tr("طلب جديد", "New request"))
+        }
     }
 }

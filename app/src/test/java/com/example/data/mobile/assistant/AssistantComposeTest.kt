@@ -772,6 +772,31 @@ class AssistantComposeTest {
         compose.onNodeWithText("Save draft only").assertDoesNotExist()
     }
 
+    @Test fun removedPurchaseEnglish() = removedPurchase(AppLanguage.EN)
+    @Test fun removedPurchaseArabic() = removedPurchase(AppLanguage.AR)
+
+    private fun removedPurchase(language: AppLanguage) {
+        val receipt = StrictJsonParser.parseObject(contractFile("purchases/v1/examples.json")).rows("confirm").first().obj("response")
+        val state = RecordState(action = RecordAction.PurchaseDraft, card = receipt, lifecycle = "removed")
+        val arabic = language == AppLanguage.AR
+        compose.setContent {
+            SmallTraderTheme(darkTheme = false, isRtl = arabic) {
+                AssistantScreen(language, "Shop", "Nada", Workspace(records = state),
+                    { error("No action authorized") }, close = {})
+            }
+        }
+        compose.onNodeWithText(if (arabic) "تم الحفظ" else "Saved").performScrollTo().assertIsDisplayed()
+        for (label in listOf(receipt.str("saved_at"), receipt.obj("record").str("id"), if (arabic) "حُذفت المسودة لاحقًا" else "Draft later deleted")) {
+            compose.onNodeWithText(label, substring = true).performScrollTo().assertIsDisplayed()
+        }
+        compose.onNodeWithText(if (arabic) "تم" else "Done").performScrollTo().assertIsDisplayed()
+        for (label in listOf("New request", "طلب جديد", "Open draft for editing", "فتح المسودة للتعديل",
+            "Check posting options", "تحقّق من خيارات الترحيل", "Check original save", "تحقّق من الحفظ",
+            "Check posting", "تحقّق من الترحيل", "I received all goods", "استلمت البضاعة كاملة")) {
+            compose.onNodeWithText(label, substring = true).assertDoesNotExist()
+        }
+    }
+
     @Test fun purchaseReviewKeepsSupplierNumberAndZeroCostItem() {
         showExtension("purchases", AppLanguage.EN)
         compose.onNodeWithText("Supplier invoice number · " + com.example.ui.assistant.isolate("000")).performScrollTo().assertIsDisplayed()

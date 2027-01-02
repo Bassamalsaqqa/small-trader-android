@@ -184,6 +184,20 @@ try {
         }
         $optional['clarifications'] = $clarifications;
     }
+    $lifecycle = getenv('PAIRED_ASSISTANT_PURCHASE_LIFECYCLE');
+    if ($lifecycle !== false) {
+        if ($clarifications === false || $lifecycle !== 'f412674d8f965ac00da84e816607bd15e04f47d75706abafca77723aa6a624de') {
+            throw new RuntimeException('Purchase deletion requires the full pinned Assistant scenario.');
+        }
+        $folder = '/contracts/assistant/receipt_lifecycle/v2/';
+        foreach (['README.md', 'manifest.sha256', 'lifecycle.json'] as $name) {
+            if (!is_file($root.$folder.$name) || file_get_contents($root.$folder.$name) !== file_get_contents($android.$folder.$name)) {
+                throw new RuntimeException('Purchase lifecycle contracts differ.');
+            }
+        }
+        (new Process(['python3', '-OB', 'tools/validate-assistant-receipt-lifecycle.py'], $android))->mustRun();
+        $env['PAIRED_ASSISTANT_PURCHASE_LIFECYCLE'] = $lifecycle;
+    }
     $profilePin = getenv('PAIRED_ASSISTANT_PROFILES');
     if ($profilePin !== false && (!$assistant || $profilePin !== '9c8ec2712748f4ad8c53d2cc4622fa32fca835b8d9c4c7cc170f0d2ee6920b0f')) {
         throw new RuntimeException('Unsupported Assistant pairing profile.');
@@ -334,6 +348,8 @@ try {
         $staffReady = false;
         $returnsReady = false;
         $choicesReady = false;
+        $baseline = null;
+        $deleted = $recovered = false;
         while ($test->isRunning()) {
             $test->checkTimeout();
             if ($updatePin !== false && !$accepted && is_file($dir.'/updates.request')) {
@@ -387,6 +403,25 @@ try {
                 $choicesReady = true;
                 $writeArtifact('clarifications.ready', 'verified');
             }
+            if ($lifecycle !== false && $choicesReady) {
+                // Freeze the original counts before adding the independent 00024 operation.
+                if ($baseline === null && is_file($dir.'/purchase-baseline.request')) {
+                    $check = new Process([PHP_BINARY, __DIR__.'/assistant.php', 'clarifications'], $root, $env);
+                    $check->setTimeout(120)->mustRun();
+                    $baseline = json_decode($check->getOutput(), true, flags: JSON_THROW_ON_ERROR);
+                    $writeArtifact('purchase-baseline.ready', 'verified');
+                }
+                if ($baseline !== null && !$deleted && is_file($dir.'/purchase-delete.request')) {
+                    (new Process([PHP_BINARY, __DIR__.'/delete-purchase.php', 'delete'], $root, $env))->setTimeout(120)->mustRun();
+                    $deleted = true;
+                    $writeArtifact('purchase-delete.ready', 'deleted');
+                }
+                if ($deleted && !$recovered && is_file($dir.'/purchase-verify.request')) {
+                    (new Process([PHP_BINARY, __DIR__.'/delete-purchase.php', 'verify'], $root, $env))->setTimeout(120)->mustRun();
+                    $recovered = true;
+                    $writeArtifact('purchase-verify.ready', 'verified');
+                }
+            }
             usleep(100000);
         }
         $test->wait();
@@ -427,9 +462,20 @@ try {
                 $mode = $choicesReady ? 'clarifications' : 'returns';
             }
         }
+        if ($lifecycle !== false) {
+            if (!$recovered || $mode !== 'clarifications' || !is_array($baseline)) {
+                throw new RuntimeException('Missing deleted purchase recovery checkpoint.');
+            }
+            $mode = 'purchase-recovered';
+            $pins['purchase_lifecycle'] = $lifecycle;
+            $pins['purchase_helper'] = hash_file('sha256', __DIR__.'/delete-purchase.php');
+        }
         $verify = new Process([PHP_BINARY, __DIR__.'/assistant.php', $mode], $root, $env);
         $verify->setTimeout(120)->mustRun();
         $result = json_decode($verify->getOutput(), true, flags: JSON_THROW_ON_ERROR);
+        if ($lifecycle !== false && $result !== $baseline + ['additional_deleted_purchase_recovered' => true]) {
+            throw new RuntimeException('Purchase recovery changed prior evidence.');
+        }
         if (($result['original_receipt'] ?? null) !== true || ($result['healthy_reconciliations'] ?? null) !== 6) {
             throw new RuntimeException('Incomplete Assistant evidence.');
         }

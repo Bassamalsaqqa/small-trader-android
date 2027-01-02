@@ -552,7 +552,7 @@ class PairedAssistantTest {
                         else listOf(RecordAction.MarkSent, decision)
                         for (transition in transitions) assertEquals(document, submit(transition, input))
                     }
-                    fun purchase(quantity: String) = recordJson(mapOf("vendor" to "الورق", "vendor_invoice_number" to "00023",
+                    fun purchase(quantity: String, number: String = "00023") = recordJson(mapOf("vendor" to "الورق", "vendor_invoice_number" to number,
                         "warehouse" to null, "document_locale" to "ar", "due_date" to null, "lines" to listOf(
                             mapOf("product" to "ST-301", "quantity" to quantity, "unit_cost" to "1.02", "unit_code" to null, "tax_code" to null),
                             mapOf("product" to "ST-302", "quantity" to "1", "unit_cost" to "0.00", "unit_code" to null, "tax_code" to null))))
@@ -692,6 +692,11 @@ class PairedAssistantTest {
                                     val lateClient = AssistantClient(retiredOnly, origin, company, actor, { bearer }, { error("Authentication failed") })
                                     verifyClarifications(dir, handoff, api(company), grants, checkNotNull(postingScope), terms, lateClient)
                                     assertEquals(51, approvals)
+                                    handoff["purchase_lifecycle"]?.let { pin ->
+                                        require(pin.asString() == "f412674d8f965ac00da84e816607bd15e04f47d75706abafca77723aa6a624de")
+                                        verifyDeletedPurchase(dir, upstream, origin, company, actor, bearer, ::storage,
+                                            purchase("3", "00024"), amendments, grants, checkNotNull(postingScope))
+                                    }
                                 }
                             }
                         }
@@ -699,6 +704,63 @@ class PairedAssistantTest {
                 }
             }
         }
+    }
+
+    private fun verifyDeletedPurchase(dir: File, upstream: ReadClientTransport, origin: String, company: String,
+        actor: String, bearer: String, storage: () -> Recovery, form: Json,
+        amendments: Recovery, grants: Set<String>, scope: PostingScope) {
+        fun checkpoint(step: String) {
+            check(File(dir, "purchase-$step.request").createNewFile())
+            val deadline = System.nanoTime() + 150_000_000_000L
+            while (!File(dir, "purchase-$step.ready").exists()) {
+                check(System.nanoTime() < deadline)
+                Thread.sleep(100)
+            }
+        }
+        checkpoint("baseline")
+        assertNull(storage().read())
+        var original: Json? = null
+        val wire = object : ReadClientTransport {
+            override fun execute(request: TransportRequest): TransportResponse {
+                val route = request.path.removePrefix("/api/mobile/assistant/v1/companies/$company/purchases/")
+                check(route in if (original == null) setOf("capabilities", "prepare", "confirm") else setOf("status"))
+                val header = "X-Assistant-Receipt-Lifecycle"
+                if (route == "confirm" || route == "status") assertEquals("2", request.headers[header])
+                val response = upstream.execute(request)
+                if (route == "confirm") {
+                    assertEquals(200, response.statusCode)
+                    assertFalse(response.headers.keys.any { it.equals(header, true) })
+                    assertEquals("draft", response.headers.entries.single { it.key.equals("X-Assistant-Record-Status", true) }.value)
+                    original = StrictJsonParser.parseObject(response.body)
+                    throw IOException("Simulated lost purchase acknowledgement")
+                }
+                return response
+            }
+        }
+        val api = AssistantClient(wire, origin, company, actor, { bearer }, { error("Authentication failed") }, receiptLifecycle = true)
+        fun session() = RecordSession(api, storage(), amendments = amendments, amendmentsEnabled = true,
+            receivingEnabled = true, recordPermissions = grants, postingScope = scope) { android.os.SystemClock.elapsedRealtime() }
+        assertTrue(RecordAction.ReceivePurchase.canPostDraft(grants))
+        val action = RecordAction.PurchaseDraft
+        val flow = session()
+        flow.discover(action.profile)
+        flow.prepare(action, form)
+        assertThrows(IOException::class.java) { flow.save(checkNotNull(flow.state.card)) }
+        val saved = checkNotNull(original)
+        require(PurchaseSchema.Result(saved) && saved.str("company_id") == company)
+        assertEquals(saved.event(), checkNotNull(storage().read()).event())
+        File(dir, "purchase-delete.json").writeText(CanonicalJsonSerializer.serialize(saved.obj("record").pick("id")))
+        checkpoint("delete")
+        val next = session()
+        assertTrue(next.restore())
+        next.lookup()
+        assertEquals(saved, next.state.card)
+        assertEquals("removed", next.state.lifecycle)
+        assertFalse(next.state.canOpenDraft)
+        assertNull(next.state.postCandidate)
+        checkpoint("verify")
+        next.finish()
+        assertNull(storage().read())
     }
 
     private fun verifyClarifications(dir: File, handoff: Json, api: AssistantClient, grants: Set<String>, scope: PostingScope, pinned: Json, lateClient: AssistantClient) {

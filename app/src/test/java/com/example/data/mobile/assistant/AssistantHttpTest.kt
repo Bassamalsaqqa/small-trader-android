@@ -7,6 +7,8 @@ import com.example.data.mobile.contract.StrictJsonArray
 import com.example.data.mobile.contract.StrictJsonNull
 import com.example.data.mobile.readclient.EndpointSecurity
 import com.example.data.mobile.readclient.HttpMethod
+import com.example.data.mobile.readclient.TransportRequest
+import com.example.data.mobile.readclient.http.HttpTransportException
 import com.example.data.mobile.readclient.http.OkHttpTransport
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -283,12 +285,33 @@ class AssistantHttpTest {
         assertEquals(4, server.requestCount)
     }
 
+    @Test fun lifecycleRejectsWrongProfileVerbVersionAndDuplicateBeforeDispatch() {
+        val key = "X-Assistant-Receipt-Lifecycle"
+        val transport = OkHttpTransport(origin, true)
+        fun reject(path: String, version: String, duplicate: Boolean = false) {
+            val headers = mutableMapOf("Accept" to "application/json", "Content-Type" to "application/json",
+                "Authorization" to "Bearer $bearer", key to version)
+            if (duplicate) headers[key.lowercase()] = version
+            val request = TransportRequest(HttpMethod.POST, prefix + path, origin, headers = headers, body = "{}")
+            val failure = assertThrows(HttpTransportException::class.java) { transport.execute(request) }
+            assertEquals(HttpTransportException.CATEGORY_SECURITY_VIOLATION, failure.category)
+        }
+        reject("purchases/status", "1")
+        for (path in listOf("records/status", "amendments/status", "purchases/prepare", "purchases/revise", "purchases/capabilities")) {
+            reject(path, "2")
+        }
+        reject("purchases/status", "2", duplicate = true)
+        assertEquals(0, server.requestCount)
+    }
+
     @Test fun laterDeletionOrVoidRequiresOptInMatchingActionAndSingleEcho() {
         val key = "X-Assistant-Receipt-Lifecycle"
         val extended = AssistantClient(OkHttpTransport(origin, true), origin, company, actor,
             { bearer }, { denied = true }, receiptLifecycle = true)
         for ((folder, action) in mapOf("records" to RecordAction.Sale, "drafts" to RecordAction.EditSale,
-            "posting" to RecordAction.CreditSale, "receiving" to RecordAction.ReceivePurchase)) {
+            "posting" to RecordAction.CreditSale, "receiving" to RecordAction.ReceivePurchase,
+            "purchases" to RecordAction.PurchaseDraft)) {
+            val version = if (folder == "purchases") "2" else "1"
             val examples = StrictJsonParser.parseObject(contractFile("$folder/v1/examples.json"))
             val status = if (action.posting) "void" else "removed"
             for (route in listOf(Record.Status, Record.Cancel, Record.Confirm)) {
@@ -300,8 +323,8 @@ class AssistantHttpTest {
                     Record.Status -> result.event() + ("lookup_id" to uuid())
                     else -> row.obj("request").properties
                 }
-                fun read(api: AssistantClient, value: String, echo: String?, duplicate: Boolean = false): Reply {
-                    val reply = response(row.obj("response")).setHeader("X-Assistant-Record-Status", value)
+                fun read(api: AssistantClient, value: String, echo: String?, duplicate: Boolean = false, card: Json = result): Reply {
+                    val reply = response(card).setHeader("X-Assistant-Record-Status", value)
                     if (echo != null) reply.setHeader(key, echo)
                     if (duplicate) reply.addHeader("X-Assistant-Record-Status", "draft")
                     server.enqueue(reply)
@@ -310,18 +333,28 @@ class AssistantHttpTest {
                     } finally {
                         val request = checkNotNull(server.takeRequest(2, TimeUnit.SECONDS))
                         assertEquals(prefix + folder + "/" + route.path, request.path)
-                        assertEquals(if (api === extended) listOf("1") else emptyList<String>(), request.headers.values(key))
+                        assertEquals(if (api === extended) listOf(version) else emptyList<String>(), request.headers.values(key))
                     }
                 }
-                assertEquals(status, read(extended, status, "1").lifecycle)
-                assertThrows(IllegalArgumentException::class.java) { read(client, status, "1") }
+                assertEquals(status, read(extended, status, version).lifecycle)
+                assertThrows(IllegalArgumentException::class.java) { read(extended, status, if (version == "2") "1" else "2") }
+                if (version == "2") {
+                    val numbered = Json(result.obj("record").properties + ("number" to StrictJsonString("123")))
+                    assertThrows(IllegalArgumentException::class.java) {
+                        read(extended, status, version, card = Json(result.properties + ("record" to numbered)))
+                    }
+                    assertEquals("draft", read(extended, "draft", null).lifecycle)
+                    assertEquals("draft", read(client, "draft", null).lifecycle)
+                    assertThrows(IllegalArgumentException::class.java) { read(extended, "draft", version) }
+                }
+                assertThrows(IllegalArgumentException::class.java) { read(client, status, version) }
                 assertThrows(IllegalArgumentException::class.java) { read(extended, status, null) }
                 if (!action.posting) assertThrows(IllegalArgumentException::class.java) {
                     read(extended, status, null, duplicate = true)
                 }
-                assertThrows(IllegalArgumentException::class.java) { read(extended, status, "1, 1") }
+                assertThrows(IllegalArgumentException::class.java) { read(extended, status, "$version, $version") }
                 assertThrows(IllegalArgumentException::class.java) {
-                    read(extended, if (action.posting) "removed" else "void", "1")
+                    read(extended, if (action.posting) "removed" else "void", version)
                 }
             }
         }

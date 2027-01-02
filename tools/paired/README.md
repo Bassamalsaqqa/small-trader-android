@@ -193,3 +193,30 @@ twelve reads and compares business records across
 the whole phase. A new three-line cash review must end cancelled, with the sealed
 review discarded. Its replacement must be an unsaved sale draft awaiting approval.
 No additional delivery, invoice, payment, posting or stock movement is expected.
+
+### Planned coordinated check for purchase receipt lifecycle 2
+
+This scenario requires separate clearance, verified source pins and the existing disposable
+Assistant harness. Set `PAIRED_ASSISTANT_PURCHASE_LIFECYCLE` to the SHA-256 of the
+v2 manifest (`f412674d8f965ac00da84e816607bd15e04f47d75706abafca77723aa6a624de`)
+only with all prerequisite profiles through clarifications. The helper alone does not run the scenario. Keep the existing 00023
+purchase and its receiving checks intact. Run the additional checkpoint after the existing
+checks, before teardown, with no concurrent mutations.
+
+1. Verify the lifecycle v2 manifest and include the deletion helper in the pinned harness
+   digest. Use the dedicated owner and company in `assistant.json`. Approve a distinct
+   synthetic 00024 draft once with lifecycle 2. Capture the saved result privately,
+   including the public ID, null number and original time. Expect draft status without
+   a lifecycle echo. Simulate loss of the confirmation before the client receives it.
+2. Write only `{"id":"<public ULID>"}` to private `purchase-delete.json`. From the guarded
+   supervisor run `[PHP_BINARY, __DIR__.'/delete-purchase.php', 'delete']` with the existing
+   backend root and guarded environment. Require exit zero before notifying Android.
+   This checks owner permissions, uses PurchaseDetail and verifies the deletion audit.
+3. Reopen encrypted pending proof. Use only purchases/status with lifecycle 2. Require
+   the original result unchanged, removed status and a single matching echo. Missing
+   or inconsistent evidence must leave the proof unresolved. Verify the historical
+   save and later deletion in both languages without edit, receiving or retry controls.
+4. Immediately run the same helper with `verify`. Require exit zero, unchanged audit
+   counts and economic snapshots, absent purchase and no recreation. Retain only
+   sanitized outcomes. Remove private inputs and `purchase-deleted-state.json` during
+   owned cleanup and confirm database inventory and shutdown before unlocking.

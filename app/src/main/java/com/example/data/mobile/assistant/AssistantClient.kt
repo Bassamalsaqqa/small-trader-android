@@ -2,6 +2,7 @@ package com.example.data.mobile.assistant
 
 import com.example.data.mobile.contract.CanonicalJsonSerializer as Canonical
 import com.example.data.mobile.contract.StrictJsonParser
+import com.example.data.mobile.contract.StrictJsonNull
 import com.example.data.mobile.readclient.*
 import com.example.data.mobile.readclient.http.HttpTransportException
 import com.example.data.mobile.session.*
@@ -36,7 +37,14 @@ internal fun confirmation(review: Json, key: String = uuid(), event: String = uu
     return body + ("payload_digest" to Canonical.computeDigest(body).value)
 }
 
-internal val receiptRoute = Regex("(records|drafts|posting|receiving)/(confirm|cancel|status)")
+internal fun receiptVersion(path: String): String? {
+    if (path.substringAfter('/') !in setOf("confirm", "cancel", "status")) return null
+    return when (path.substringBefore('/')) {
+        "records", "drafts", "posting", "receiving" -> "1"
+        "purchases" -> "2"
+        else -> null
+    }
+}
 
 internal class AssistantClient(
     private val transport: ReadClientTransport,
@@ -188,7 +196,7 @@ internal class AssistantClient(
 
     private fun send(path: String, requestRule: Rule, responseRule: Rule, payload: Body, cataloguePrices: Boolean = false, followUp: Boolean = false, aliases: Boolean = false,
         balanceChoices: Boolean = false, selection: String? = null, saleHandoff: Boolean = false, history: Boolean = false): Reply {
-        val extendedReceipt = receiptLifecycle && receiptRoute.matches(path)
+        val extendedReceipt = if (receiptLifecycle) receiptVersion(path) else null
         val body = Canonical.serialize(payload + ("protocol_version" to 1))
         require(body.toByteArray().size <= 1048576)
         val reselect = "reselect_lines" in payload
@@ -197,7 +205,7 @@ internal class AssistantClient(
             origin, headers = mapOf("Accept" to "application/json", "Content-Type" to "application/json",
                 "Authorization" to "Bearer " + token()) +
                 (if (reselect || path in reselectDiscovery) mapOf(SALE_RESELECT to "1") else emptyMap()) +
-                (if (extendedReceipt) mapOf("X-Assistant-Receipt-Lifecycle" to "1") else emptyMap()) +
+                (if (extendedReceipt != null) mapOf("X-Assistant-Receipt-Lifecycle" to extendedReceipt) else emptyMap()) +
                 (if (saleHandoff) mapOf("X-Assistant-Sale-Handoff" to "1") else emptyMap()) +
                 (if (history) mapOf(HISTORY to "1") else emptyMap()) +
                 (if (balanceChoices) mapOf("X-Assistant-Balance-Choices" to "1") else emptyMap()) +
@@ -236,7 +244,7 @@ internal class AssistantClient(
         return result.card.pick("media_ref", "operation_ref") + ("kind" to "media")
     }
 
-    private fun decode(response: TransportResponse, schema: Rule, optionalWork: Boolean = false, extendedReceipt: Boolean = false,
+    private fun decode(response: TransportResponse, schema: Rule, optionalWork: Boolean = false, extendedReceipt: String? = null,
         path: String? = null, history: Boolean = false): Reply {
         token() // discard a completion from a different workspace
         fun header(name: String) = response.headers.entries.single { it.key.equals(name, true) }.value
@@ -314,10 +322,12 @@ internal class AssistantClient(
             val echo = optionalHeader("X-Assistant-Receipt-Lifecycle")
             // Return receipts already support void independently of this extension.
             if (echo != null || status == "removed" || (status == "void" && card[RecordProfile.Returns.version] == null)) {
-                require(extendedReceipt && echo == "1" && card.str("kind") == "record_result" && card.str("state") == "saved")
+                require(extendedReceipt != null && echo == extendedReceipt && card.str("kind") == "record_result" && card.str("state") == "saved")
                 val action = RecordAction.from(card.str("action"))
                 require(card[action.version] != null)
-                require(when (status) {
+                require(if (extendedReceipt == "2") {
+                    status == "removed" && action == RecordAction.PurchaseDraft && card.obj("record")["number"] === StrictJsonNull
+                } else when (status) {
                     "removed" -> action == RecordAction.Sale || action == RecordAction.EditSale
                     "void" -> action.posting
                     else -> false

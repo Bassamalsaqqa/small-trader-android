@@ -65,7 +65,8 @@ class AssistantPostingTest {
 
     @Test fun changedWarehouseBlocksAcknowledgementBeforePrepare() = recover(true, changedWarehouse = true)
 
-    @Test fun unavailablePurchaseStaysUnresolvedEvenWithRemovalHeader() = recover(true, removed = true)
+    @Test fun deletedPurchaseNeedsMatchingEchoAndUnchangedSavedReceipt() = recover(true, removed = true)
+    @Test fun deletedPurchaseAfterLostReplyRestoresPendingProof() = recover(true, removed = true, lost = true)
     @Test fun deletedDraftCannotBeReopenedOrPosted() = recover(false, removed = true)
     @Test fun laterVoidsRecoverTheOriginalSaleAndPurchase() {
         recover(false, voided = true)
@@ -95,7 +96,7 @@ class AssistantPostingTest {
     }
 
     private fun recover(receiving: Boolean, cancel: Boolean = false, changedWarehouse: Boolean = false,
-        removed: Boolean = false, voided: Boolean = false, lateSave: Boolean = false, parent: Parent? = null, example: Int = 0) {
+        removed: Boolean = false, lost: Boolean = false, voided: Boolean = false, lateSave: Boolean = false, parent: Parent? = null, example: Int = 0) {
         val folder = if (receiving) "receiving" else "posting"
         val creation = if (receiving) RecordAction.PurchaseDraft else RecordAction.Sale
         val draft = if (parent == null) creation else if (receiving) RecordAction.EditPurchase else RecordAction.EditSale
@@ -132,7 +133,8 @@ class AssistantPostingTest {
                 "result_digest" to CanonicalJsonSerializer.computeDigest(receipt).value,
                 "invoice_digest" to CanonicalJsonSerializer.computeDigest(terms.obj("invoice")).value,
                 "dispatched" to instant(receipt.str("saved_at")) - 1000))
-        val store = Slot(initial)
+        val persisted = if (lost) Json(initial.properties - "terminal" - "result_digest") else initial
+        val store = Slot(StrictJsonParser.parseObject(CanonicalJsonSerializer.serialize(persisted)))
         val records = if (parent == null) store else Slot(existing)
         val edits = store.takeIf { parent != null && !receiving }
         val amendments = store.takeIf { parent != null && receiving }
@@ -145,8 +147,14 @@ class AssistantPostingTest {
                 val input = StrictJsonParser.parseObject(checkNotNull(request.body))
                 val result = when (path) {
                     "$create/status" -> {
-                        if (receiving && removed && calls.size == 1) throw IOException("unavailable")
-                        receipt
+                        if (receiving && removed) {
+                            assertEquals("2", request.headers["X-Assistant-Receipt-Lifecycle"])
+                            assertEquals(receipt.event(), input.event())
+                            if (calls.size == 1) throw IOException("unavailable")
+                            if (calls.size == 3) Json(receipt.properties + (if (lost)
+                                "review_ref" to StrictJsonString(uuid()) else "saved_at" to StrictJsonString("2026-12-30T09:00:01Z")))
+                            else receipt
+                        } else receipt
                     }
                     "$folder/capabilities" -> sample("capabilities")
                     "amendments/open" -> {
@@ -193,7 +201,7 @@ class AssistantPostingTest {
                     else -> "unknown"
                 }
                 val echo = if (status == "removed" || (status == "void" && calls.count { it == path } == 2))
-                    mapOf("X-Assistant-Receipt-Lifecycle" to "1") else emptyMap()
+                    mapOf("X-Assistant-Receipt-Lifecycle" to if (receiving && removed && calls.size >= 3) "2" else "1") else emptyMap()
                 val now = if (path == "$folder/status" || (lateSave && path == "$folder/cancel")) "2026-12-30T09:03:00Z" else "2026-12-30T09:01:00Z"
                 return TransportResponse(200, mapOf("Content-Type" to "application/json", "Cache-Control" to "no-store",
                     "X-Assistant-Started-At" to now, "X-Assistant-Time" to now, "X-Assistant-Shop-Date" to "2026-12-30",
@@ -210,27 +218,27 @@ class AssistantPostingTest {
             postingScope = PostingScope(company, terms.obj("invoice").obj("warehouse").str("id"), "MAIN")) { 0L }
         assertTrue(session.restore())
         if (removed && receiving) {
-            for (failure in listOf(IOException::class.java, IllegalArgumentException::class.java)) {
+            for (failure in listOf(IOException::class.java, IllegalArgumentException::class.java, IllegalArgumentException::class.java)) {
                 assertThrows(failure) { session.lookup() }
                 assertNull(session.state.card)
                 assertNull(session.state.lifecycle)
                 assertFalse(session.state.canOpenDraft)
                 assertFalse(session.state.canFinish)
                 assertNull(session.state.postCandidate)
-                assertEquals(initial, store.read())
+                assertEquals(persisted, store.read())
             }
-            assertEquals(listOf("purchases/status", "purchases/status"), calls)
-            return
         }
         session.lookup()
         val current = checkNotNull(session.state.card)
         if (removed) {
             assertEquals(receipt, current)
             assertEquals("removed", session.state.lifecycle)
+            assertTrue(session.state.canFinish)
             assertFalse(session.state.canOpenDraft)
             assertNull(session.state.postCandidate)
             assertThrows(IllegalStateException::class.java) { session.checkPosting(current) }
-            assertEquals(listOf("records/status"), calls)
+            assertEquals(if (receiving) List(4) { "purchases/status" } else listOf("records/status"), calls)
+            assertEquals(initial, store.read())
             session.finish()
             assertNull(store.read())
             return

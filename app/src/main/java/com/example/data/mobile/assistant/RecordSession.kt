@@ -529,7 +529,7 @@ internal class RecordSession(
         else if (state.action?.opening == true || state.action?.payroll == true) setOf("posted", "reversed")
         else if (state.action?.posting == true) setOf("posted", "void")
         else if (state.action?.movement == true) setOf("posted")
-        else if (reply.lifecycle == "removed" && (state.action == RecordAction.Sale || state.action == RecordAction.EditSale)) setOf("removed")
+        else if (reply.lifecycle == "removed" && state.action in setOf(RecordAction.Sale, RecordAction.EditSale, RecordAction.PurchaseDraft)) setOf("removed")
         else if (state.action == RecordAction.Convert) setOf("draft", "changed", "posted", "cancelled")
         else if (state.action?.quoteStatus == true) setOf("draft", "sent", "accepted", "rejected", "expired", "converted", "changed")
         else if (state.action?.purchase == true) setOf("draft", "posted", "changed", "cancelled")

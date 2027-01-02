@@ -167,7 +167,7 @@ class OkHttpTransport(
         var followUp = false
         var balanceChoices = false
         var selection: String? = null
-        var receiptLifecycle = false
+        var receiptLifecycle: String? = null
         var saleHandoff = false
         var saleReselect = false
         var productRecovery = false
@@ -242,8 +242,8 @@ class OkHttpTransport(
                         name.equals(SALE_RESELECT, true) ->
                             (!saleReselect && value == "1" && (route in reselectDiscovery || route in reselectActions)).also { saleReselect = it }
                         name.equals("X-Assistant-Receipt-Lifecycle", true) ->
-                            (!receiptLifecycle && value == "1" &&
-                                com.example.data.mobile.assistant.receiptRoute.matches(route)).also { receiptLifecycle = it }
+                            (receiptLifecycle == null && value ==
+                                com.example.data.mobile.assistant.receiptVersion(route)).also { if (it) receiptLifecycle = value }
                         name.equals("X-Assistant-Sale-Handoff", true) ->
                             (!saleHandoff && value == "1" && route in setOf("capabilities", "sale-handoff")).also { saleHandoff = it }
                         name.equals("X-Assistant-Balance-Choices", true) ->
@@ -326,7 +326,7 @@ class OkHttpTransport(
             (balanceChoices && followUp && request.path.endsWith("/ask"))) {
             throw HttpTransportException(HttpTransportException.CATEGORY_SECURITY_VIOLATION, "Invalid assistant combination")
         }
-        if ((cataloguePrices || followUp || aliases || balanceChoices || saleHandoff || saleReselect || receiptLifecycle) && (validatedAuthHeader == null || validatedIdempotencyHeader != null)) {
+        if ((cataloguePrices || followUp || aliases || balanceChoices || saleHandoff || saleReselect || receiptLifecycle != null) && (validatedAuthHeader == null || validatedIdempotencyHeader != null)) {
             throw HttpTransportException(HttpTransportException.CATEGORY_SECURITY_VIOLATION, "Invalid Assistant profile request")
         }
         if (shiftReview && (validatedAuthHeader == null || validatedIdempotencyHeader != null)) {
@@ -482,7 +482,7 @@ class OkHttpTransport(
             requestBuilder.header("Idempotency-Key", validatedIdempotencyHeader)
         }
 
-        if (receiptLifecycle) requestBuilder.header("X-Assistant-Receipt-Lifecycle", "1")
+        receiptLifecycle?.let { requestBuilder.header("X-Assistant-Receipt-Lifecycle", it) }
         if (saleReselect) requestBuilder.header(SALE_RESELECT, "1")
         if (saleHandoff) requestBuilder.header("X-Assistant-Sale-Handoff", "1")
         if (balanceChoices) requestBuilder.header("X-Assistant-Balance-Choices", "1")
