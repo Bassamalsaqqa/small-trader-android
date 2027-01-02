@@ -1,32 +1,65 @@
 package com.example.ui.assistant
 
 import android.Manifest
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.graphics.Matrix
-import android.media.ExifInterface
 import android.media.MediaRecorder
 import android.os.SystemClock
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts.*
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
-import com.example.model.AppLanguage
 import com.example.data.mobile.assistant.Json
 import com.example.data.mobile.assistant.permitsMedia
+import com.example.model.AppLanguage
 import java.io.File
 import java.io.InputStream
-import java.io.ByteArrayOutputStream
 import kotlinx.coroutines.*
 
-private const val LIMIT = 2097152
+// The host closes its dialog on recreation. Only this retry hint survives it.
+internal val LocalPhotoInterrupted = staticCompositionLocalOf<MutableState<Boolean>?> { null }
+
+internal class InvoiceSelection {
+    var ready by mutableStateOf<PreparedInvoice?>(null)
+        private set
+    var loading by mutableStateOf(false)
+        private set
+    var failed by mutableStateOf(false)
+        private set
+    private var generation = 0L
+
+    fun clear() {
+        generation++
+        ready = null
+        loading = false
+        failed = false
+    }
+
+    suspend fun load(read: suspend () -> PreparedInvoice) {
+        clear()
+        val token = generation
+        loading = true
+        try {
+            val result = read()
+            currentCoroutineContext().ensureActive()
+            if (token == generation) ready = result
+        } catch (e: CancellationException) { throw e }
+        catch (_: Exception) { if (token == generation) failed = true }
+        finally { if (token == generation) loading = false }
+    }
+}
 
 // Only these app-owned, random capture names can survive an interrupted process.
 internal fun pruneAssistantMedia(cache: File, now: Long) {
@@ -37,42 +70,6 @@ internal fun pruneAssistantMedia(cache: File, now: Long) {
     }
 }
 
-private fun photo(input: InputStream): ByteArray {
-    val output = ByteArrayOutputStream()
-    val buffer = ByteArray(8192)
-    while (true) {
-        val count = input.read(buffer)
-        if (count < 0) break
-        require(count > 0 && output.size() + count <= LIMIT)
-        output.write(buffer, 0, count)
-    }
-    val bytes = output.toByteArray()
-    val info = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, info)
-    require(info.outMimeType in setOf("image/jpeg", "image/png") && info.outWidth in 1..4096 &&
-        info.outHeight in 1..4096 && info.outWidth * info.outHeight <= 8000000)
-    val orientation = if (info.outMimeType == "image/jpeg") ExifInterface(bytes.inputStream()).getAttributeInt(ExifInterface.TAG_ORIENTATION, 1) else 1
-    val matrix = Matrix().apply {
-        when (orientation) {
-            2 -> setScale(-1f, 1f)
-            3 -> setRotate(180f)
-            4 -> setScale(1f, -1f)
-            5 -> { setRotate(90f); postScale(-1f, 1f) }
-            6 -> setRotate(90f)
-            7 -> { setRotate(-90f); postScale(-1f, 1f) }
-            8 -> setRotate(-90f)
-        }
-    }
-    val bitmap = checkNotNull(BitmapFactory.decodeByteArray(bytes, 0, bytes.size))
-    val upright = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
-    output.reset()
-    check(upright.compress(Bitmap.CompressFormat.JPEG, 90, output))
-    upright.recycle()
-    if (bitmap !== upright) bitmap.recycle()
-    require(output.size() in 1..LIMIT)
-    return output.toByteArray()
-}
-
 @Suppress("DEPRECATION")
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -81,6 +78,12 @@ internal fun MediaControls(lang: AppLanguage, enabled: Boolean, run: RunTask, pr
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var attachment by remember { mutableStateOf<Pair<String, ByteArray>?>(null) }
+    val selection = remember { InvoiceSelection() }
+    var reading by remember { mutableStateOf<Job?>(null) }
+    var awaiting by remember { mutableStateOf<String?>(null) }
+    // Never restore media bytes or share an old activity result with a new session.
+    var interrupted by (LocalPhotoInterrupted.current ?: rememberSaveable { mutableStateOf(false) })
+    val vision = documentsEnabled && profiles.permitsMedia("vision")
     var recorder by remember { mutableStateOf<MediaRecorder?>(null) }
     var audio by remember { mutableStateOf<File?>(null) }
     var capture by remember { mutableStateOf<File?>(null) }
@@ -102,7 +105,7 @@ internal fun MediaControls(lang: AppLanguage, enabled: Boolean, run: RunTask, pr
     }
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { finish(false) }
     DisposableEffect(Unit) {
-        onDispose { finish(false); capture?.delete(); attachment = null }
+        onDispose { selection.clear(); reading?.cancel(); finish(false); capture?.delete(); attachment = null }
     }
     LaunchedEffect(recorder) {
         if (recorder != null) {
@@ -115,34 +118,74 @@ internal fun MediaControls(lang: AppLanguage, enabled: Boolean, run: RunTask, pr
         }
     }
     fun load(file: File? = null, source: () -> InputStream?) {
-        scope.launch {
+        failed = false
+        interrupted = true
+        reading = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
-                attachment = "image/jpeg" to withContext(Dispatchers.IO) { checkNotNull(source()).use(::photo) }
-                failed = false
-            } catch (e: CancellationException) { throw e }
-            catch (_: Exception) { failed = true }
-            finally { file?.delete() }
+                selection.load {
+                    withContext(Dispatchers.IO) {
+                        checkNotNull(source()).use { prepareInvoice(context.cacheDir, it) }
+                    }
+                }
+            } finally { file?.delete() }
         }
     }
     val picker = rememberLauncherForActivityResult(OpenDocument()) { uri ->
-        if (uri != null) load { context.contentResolver.openInputStream(uri) }
+        if (awaiting == "picker") {
+            awaiting = null
+            interrupted = false
+            if (uri != null && vision) load { context.contentResolver.openInputStream(uri) }
+        }
     }
     val camera = rememberLauncherForActivityResult(TakePicture()) { ok ->
         val file = capture
         capture = null
-        if (ok && file != null) load(file) { file.inputStream() } else file?.delete()
+        if (awaiting == "camera") {
+            awaiting = null
+            interrupted = false
+            if (ok && file != null && vision) load(file) { file.inputStream() } else file?.delete()
+        } else file?.delete()
     }
     val permission = rememberLauncherForActivityResult(RequestPermission()) { allowed ->
-        if (!allowed) failed = true
+        if (awaiting != "permission") return@rememberLauncherForActivityResult
+        awaiting = null
+        if (!allowed || !vision) { interrupted = false; failed = true }
         else try {
             val dir = File(context.cacheDir, "assistant-camera").apply { mkdirs() }
             val file = File.createTempFile("photo", ".jpg", dir)
             capture = file
+            awaiting = "camera"
+            interrupted = true
             camera.launch(FileProvider.getUriForFile(context, context.packageName + ".assistant.camera", file))
-        } catch (_: Exception) { capture?.delete(); failed = true }
+        } catch (_: Exception) {
+            capture?.delete(); capture = null; awaiting = null; interrupted = false; failed = true
+        }
+    }
+    fun resetPhoto() {
+        selection.clear()
+        reading?.cancel()
+        interrupted = false
+        failed = false
+    }
+    LaunchedEffect(vision) { if (!vision) resetPhoto() }
+    fun takePhoto() {
+        resetPhoto()
+        interrupted = true
+        awaiting = "permission"
+        try { permission.launch(Manifest.permission.CAMERA) }
+        catch (_: Exception) { awaiting = null; interrupted = false; failed = true }
+    }
+    fun pickPhoto() {
+        resetPhoto()
+        interrupted = true
+        awaiting = "picker"
+        try { picker.launch(arrayOf("image/jpeg", "image/png")) }
+        catch (_: Exception) { awaiting = null; interrupted = false; failed = true }
     }
     val mic = rememberLauncherForActivityResult(RequestPermission()) { allowed ->
-        if (!allowed) failed = true
+        if (awaiting != "mic") return@rememberLauncherForActivityResult
+        awaiting = null
+        if (!allowed || !profiles.permitsMedia("audio")) failed = true
         else try {
             failed = false
             seconds = 0
@@ -163,22 +206,61 @@ internal fun MediaControls(lang: AppLanguage, enabled: Boolean, run: RunTask, pr
     }
     if (failed) Text(tr("تعذّر استخدام المرفق. تأكد من الإذن والحجم أو اكتب طلبك.",
         "Can’t use attachment. Check permission and size, or type your request."), color = MaterialTheme.colorScheme.error)
+    if (selection.failed || (interrupted && awaiting == null && !selection.loading && selection.ready == null)) Text(
+        tr("لم تجهز الصورة. أعد التصوير بوضوح أو اختر صورة أخرى.", "Photo unavailable. Retake it clearly or choose another image."),
+        color = MaterialTheme.colorScheme.error)
     val item = attachment
-    if (recorder != null) {
+    val invoice = selection.ready
+    if (awaiting == "mic") {
+        Text(tr("بانتظار إذن الميكروفون…", "Waiting for microphone permission…"))
+    } else if (awaiting != null || selection.loading) {
+        Text(tr("جارٍ تجهيز الصورة…", "Preparing photo…"))
+        if (selection.loading) TextButton(onClick = ::resetPhoto) { Text(tr("إلغاء", "Cancel")) }
+    } else if (invoice != null && vision) {
+        var zoom by remember(invoice) { mutableStateOf(false) }
+        val bitmap = invoice.preview
+        Text(tr("تأكد من وضوح الأرقام والفواصل العشرية قبل الإرسال.", "Check the numbers and decimal points before sending."))
+        Box(Modifier.fillMaxWidth().heightIn(max = 280.dp).then(
+            if (zoom) Modifier.horizontalScroll(rememberScrollState()).verticalScroll(rememberScrollState()) else Modifier
+        )) {
+            Image(bitmap.asImageBitmap(), tr("الصورة التي ستُرسل", "Photo to be sent"),
+                if (zoom) with(LocalDensity.current) { Modifier.size(bitmap.width.toDp(), bitmap.height.toDp()) }
+                else Modifier.fillMaxWidth())
+        }
+        FlowRow {
+            TextButton(onClick = { zoom = !zoom }) {
+                Text(if (zoom) tr("الصورة كاملة", "Fit photo") else tr("تكبير", "Zoom in"))
+            }
+            TextButton(onClick = ::takePhoto, enabled = enabled) { Text(tr("إعادة التصوير", "Retake")) }
+            TextButton(onClick = ::pickPhoto, enabled = enabled) { Text(tr("اختيار صورة أخرى", "Choose another")) }
+            TextButton(onClick = ::resetPhoto, enabled = enabled) { Text(tr("إزالة", "Remove")) }
+        }
+        Button(onClick = {
+            if (selection.ready === invoice) {
+                interrupted = false
+                run { media("image/jpeg", invoice.bytes) }
+            }
+        }, enabled = enabled) {
+            Text(tr("إرسال الصورة للمراجعة", "Send photo for review"))
+        }
+    } else if (recorder != null) {
         Text(tr("تسجيل صوتي · ", "Recording · ") + seconds + tr(" ثانية", " s"))
         Button(onClick = { finish(true) }) { Text(tr("إنهاء التسجيل", "Stop recording")) }
         TextButton(onClick = { finish(false) }) { Text(tr("إلغاء التسجيل", "Cancel recording")) }
     } else if (item != null) {
         Button(onClick = { run { media(item.first, item.second) } }, enabled = enabled) {
-            Text(if (item.first == "audio/mp4") tr("إرسال التسجيل للمراجعة", "Send recording for review")
-                else tr("إرسال الصورة للمراجعة", "Send photo for review"))
+            Text(tr("إرسال التسجيل للمراجعة", "Send recording for review"))
         }
         TextButton(onClick = { attachment = null }, enabled = enabled) { Text(tr("إزالة", "Remove")) }
     } else {
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (documentsEnabled && profiles.permitsMedia("vision")) TextButton(onClick = { permission.launch(Manifest.permission.CAMERA) }, enabled = enabled) { Text(tr("تصوير", "Camera")) }
-            if (documentsEnabled && profiles.permitsMedia("vision")) TextButton(onClick = { picker.launch(arrayOf("image/jpeg", "image/png")) }, enabled = enabled) { Text(tr("صورة", "Photo")) }
-            if (profiles.permitsMedia("audio")) TextButton(onClick = { mic.launch(Manifest.permission.RECORD_AUDIO) }, enabled = enabled) { Text(tr("تسجيل", "Voice")) }
+            if (vision) TextButton(onClick = ::takePhoto, enabled = enabled) { Text(tr("تصوير", "Camera")) }
+            if (vision) TextButton(onClick = ::pickPhoto, enabled = enabled) { Text(tr("صورة", "Photo")) }
+            if (profiles.permitsMedia("audio")) TextButton(onClick = {
+                awaiting = "mic"
+                try { mic.launch(Manifest.permission.RECORD_AUDIO) }
+                catch (_: Exception) { awaiting = null; interrupted = false; failed = true }
+            }, enabled = enabled) { Text(tr("تسجيل", "Voice")) }
         }
     }
 }

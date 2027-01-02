@@ -5,6 +5,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Chat
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
@@ -50,6 +51,7 @@ internal fun AssistantHost(model: StaffWorkspaceViewModel, merchant: Boolean, re
     val session = ready.session
     val directory = LocalContext.current.noBackupFilesDir
     val cache = LocalContext.current.cacheDir
+    val photoInterrupted = rememberSaveable(company.value, session.actorUlid.value) { mutableStateOf(false) }
     key(coordinator, generation, ready) {
         val scope = rememberCoroutineScope()
         fun active() = scope.isActive && model.getCoordinator() === coordinator &&
@@ -219,6 +221,7 @@ internal fun AssistantHost(model: StaffWorkspaceViewModel, merchant: Boolean, re
         } else null
         CompositionLocalProvider(LocalAssistant provides launcher, content = content)
         fun dismiss() {
+            photoInterrupted.value = false
             dialogGeneration++
             endTurn()
             language = null
@@ -281,7 +284,7 @@ internal fun AssistantHost(model: StaffWorkspaceViewModel, merchant: Boolean, re
                                 repository.deviceId == session.deviceUuid && ready.bootstrap.staff.id == session.actorUlid &&
                                 System.currentTimeMillis() < session.expiresAtEpochMs
                         }
-                        CompositionLocalProvider(LocalSaleCodes provides codes) {
+                        CompositionLocalProvider(LocalSaleCodes provides codes, LocalPhotoInterrupted provides photoInterrupted) {
                             AssistantScreen(lang, ready.bootstrap.companyName, ready.bootstrap.staff.name, state, ::run, party, review, ::dismiss)
                         }
                     }

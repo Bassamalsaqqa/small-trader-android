@@ -12,6 +12,8 @@ import androidx.activity.result.ActivityResultRegistry
 import androidx.activity.result.ActivityResultRegistryOwner
 import androidx.activity.result.contract.ActivityResultContract
 import androidx.activity.result.contract.ActivityResultContracts.OpenDocument
+import androidx.activity.result.contract.ActivityResultContracts.RequestPermission
+import androidx.activity.result.contract.ActivityResultContracts.TakePicture
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -19,6 +21,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.StateRestorationTester
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.core.app.ActivityOptionsCompat
 import com.example.data.mobile.contract.CanonicalJsonSerializer
@@ -27,9 +30,11 @@ import com.example.data.mobile.readclient.http.OkHttpTransport
 import com.example.model.AppLanguage
 import com.example.ui.assistant.InvoicePhotoReview
 import com.example.ui.assistant.MediaControls
+import com.example.ui.assistant.prepareInvoice
 import com.example.ui.theme.SmallTraderTheme
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.*
@@ -37,10 +42,10 @@ import org.junit.Rule as TestRule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import org.robolectric.Shadows.shadowOf
-import org.robolectric.RuntimeEnvironment
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35], qualifiers = "w320dp-h640dp")
@@ -60,13 +65,34 @@ class AssistantInvoicePhotoTest {
         val image = ByteArrayOutputStream()
         assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, image))
         bitmap.recycle()
-        shadowOf(RuntimeEnvironment.getApplication().contentResolver).registerInputStream(uri, image.toByteArray().inputStream())
+        val app = RuntimeEnvironment.getApplication()
+        // Robolectric changes the cache root between cases in the same JVM. Attach the
+        // declared provider for each application, as Android does when starting a process.
+        val authority = app.packageName + ".assistant.camera"
+        val provider = checkNotNull(app.packageManager.resolveContentProvider(
+            authority, android.content.pm.PackageManager.GET_META_DATA
+        ))
+        androidx.core.content.FileProvider().attachInfo(app, provider)
+        val expected = runBlocking { prepareInvoice(app.cacheDir, image.toByteArray().inputStream()).bytes }
+        var cameraCode: Int? = null
+        var badInput = true
         val picker = object : ActivityResultRegistryOwner {
             override val activityResultRegistry = object : ActivityResultRegistry() {
                 override fun <I, O> onLaunch(requestCode: Int, contract: ActivityResultContract<I, O>,
                     input: I, options: ActivityOptionsCompat?) {
-                    assertTrue(contract is OpenDocument)
-                    dispatchResult(requestCode, Activity.RESULT_OK, Intent().setData(uri))
+                    when (contract) {
+                        is RequestPermission -> dispatchResult(requestCode, true)
+                        is TakePicture -> {
+                            assertEquals(authority, (input as Uri).authority)
+                            cameraCode = requestCode
+                        }
+                        is OpenDocument -> {
+                            val bytes = if (badInput) byteArrayOf(1, 2) else image.toByteArray()
+                            shadowOf(app.contentResolver).registerInputStream(uri, bytes.inputStream())
+                            dispatchResult(requestCode, Activity.RESULT_OK, Intent().setData(uri))
+                        }
+                        else -> error("Unexpected activity")
+                    }
                 }
             }
         }
@@ -95,7 +121,8 @@ class AssistantInvoicePhotoTest {
             machine.open()
             val shown = mutableStateOf<Json?>(null)
             var submit: (AssistantSession.() -> Unit)? = null
-            compose.setContent {
+            val restoration = StateRestorationTester(compose)
+            restoration.setContent {
                 CompositionLocalProvider(LocalActivityResultRegistryOwner provides picker) {
                     SmallTraderTheme(darkTheme = false, isRtl = isRtl) {
                         Column(Modifier.verticalScroll(rememberScrollState())) {
@@ -106,9 +133,45 @@ class AssistantInvoicePhotoTest {
                     }
                 }
             }
-            compose.onNodeWithText(tr("صورة", "Photo")).performScrollTo().performClick()
+            fun click(label: String) = compose.onNodeWithText(label).performScrollTo().performClick()
+            fun waitFor(label: String) = compose.waitUntil(10000) {
+                compose.onAllNodesWithText(label).fetchSemanticsNodes().isNotEmpty()
+            }
+            val photo = tr("صورة", "Photo")
             val send = tr("إرسال الصورة للمراجعة", "Send photo for review")
-            compose.waitUntil(10000) { compose.onAllNodesWithText(send).fetchSemanticsNodes().isNotEmpty() }
+            val unavailable = tr("لم تجهز الصورة. أعد التصوير بوضوح أو اختر صورة أخرى.",
+                "Photo unavailable. Retake it clearly or choose another image.")
+            click(photo)
+            waitFor(unavailable)
+            compose.onNodeWithText(send).assertDoesNotExist()
+            badInput = false
+            click(photo)
+            waitFor(send)
+            compose.onNodeWithContentDescription(tr("الصورة التي ستُرسل", "Photo to be sent")).performScrollTo().assertIsDisplayed()
+            click(tr("تكبير", "Zoom in"))
+            click(tr("الصورة كاملة", "Fit photo"))
+            click(tr("إزالة", "Remove"))
+            compose.onNodeWithText(send).assertDoesNotExist()
+            click(photo)
+            waitFor(send)
+            click(tr("إعادة التصوير", "Retake"))
+            compose.waitForIdle()
+            val code = checkNotNull(cameraCode)
+            val capture = app.cacheDir.resolve("assistant-camera").listFiles()!!.single { it.name.startsWith("photo") }
+            restoration.emulateSavedInstanceStateRestore()
+            compose.runOnIdle { picker.activityResultRegistry.dispatchResult(code, true) }
+            assertFalse(capture.exists())
+            waitFor(unavailable)
+            compose.onNodeWithText(send).assertDoesNotExist()
+            assertNull(submit)
+            cameraCode = null
+            click(tr("تصوير", "Camera"))
+            compose.waitForIdle()
+            val retryFile = app.cacheDir.resolve("assistant-camera").listFiles()!!.single { it.name.startsWith("photo") }
+            retryFile.writeBytes(image.toByteArray())
+            compose.runOnIdle { picker.activityResultRegistry.dispatchResult(checkNotNull(cameraCode), true) }
+            waitFor(send)
+            assertFalse(retryFile.exists())
             assertEquals(2, server.requestCount)
             compose.onNodeWithText(send).performScrollTo().performClick()
             compose.waitForIdle()
@@ -134,7 +197,7 @@ class AssistantInvoicePhotoTest {
             repeat(3) { server.takeRequest(2, TimeUnit.SECONDS)!! }
             val upload = server.takeRequest(2, TimeUnit.SECONDS)!!
             assertEquals("image/jpeg", upload.getHeader("Content-Type"))
-            assertEquals("ffd8", upload.body.readByteString(2).hex())
+            assertArrayEquals(expected, upload.body.readByteArray())
             assertTrue(server.takeRequest(2, TimeUnit.SECONDS)!!.path!!.endsWith("/profiles/media/review"))
         }
     }
