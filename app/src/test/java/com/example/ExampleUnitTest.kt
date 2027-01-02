@@ -1320,10 +1320,11 @@ class ExampleUnitTest {
         assertEquals(invoicesAfterLargerTender, viewModel.uiState.value.invoices.size)
 
         // ---------------------------------------------------------------------
-        // 3. Credit Without Customer -> Credit Over Limit -> Recovery & Truthful Full Credit Retry
+        // 3. Missing customer -> confirmed credit above alert -> separate customer switch
         // ---------------------------------------------------------------------
         viewModel.startFreshSale()
-        viewModel.addCustomQuickItem("طلبية تموين جملة", "750.00")
+        viewModel.addProductToBasket(oliveOil, 1)
+        viewModel.addCustomQuickItem("طلبية تموين جملة", "712.00")
         viewModel.navigateTo(TraderScreen.CASH_PAYMENT)
 
         // 3a. Attempting credit sale without an assigned customer fails recoverably
@@ -1337,14 +1338,36 @@ class ExampleUnitTest {
         viewModel.assignCustomerToSale(umSamer)
         assertEquals(null, viewModel.uiState.value.checkoutErrorMessage)
         assertTrue(viewModel.uiState.value.wouldCreditExceedCustomerLimit)
-        assertEquals(40.00, viewModel.uiState.value.creditCeilingExcessIls, 0.001)
+        val before = viewModel.uiState.value
+        assertEquals(0, BigDecimal("40.00").compareTo(before.creditCeilingExcessExact))
+        val stock = before.products.single { it.id == oliveOil.id }.stockCountExact
+        repeat(2) { viewModel.completeCashSale(asCreditDebt = true) }
+        val after = viewModel.uiState.value
+        assertEquals(TraderScreen.RECEIPT, after.currentScreen)
+        assertEquals(before.invoices.size + 1, after.invoices.size)
+        val receipt = after.invoices.single { it.clientEventId == before.currentSaleClientEventId }
+        assertEquals(umSamer.id, receipt.customerId)
+        assertEquals(0, receipt.cashReceivedExact.signum())
+        assertEquals(0, receipt.changeReturnedExact.signum())
+        assertEquals(0, BigDecimal("750.00").compareTo(receipt.remainingDebitExact))
+        assertEquals(before.drawerTotalCashIls, after.drawerTotalCashIls, 0.0)
+        assertEquals(0, (stock - BigDecimal.ONE).compareTo(after.products.single { it.id == oliveOil.id }.stockCountExact))
+        val charged = after.customers.single { it.id == umSamer.id }
+        assertEquals(0, BigDecimal("840.00").compareTo(charged.balanceExact!!))
+        assertEquals(umSamer.creditLimitExact, charged.creditLimitExact)
+        // Exercise repository replay too, independently of the empty-basket UI guard.
+        val replay = kotlinx.coroutines.runBlocking { repo.recordSale(receipt).getOrThrow() }
+        assertEquals(receipt.id, replay.id)
+        assertEquals(after.invoices.size, repo.getInvoices().size)
+        assertEquals(charged.balanceExact, repo.getCustomers().single { it.id == charged.id }.balanceExact)
+        assertEquals(0, (stock - BigDecimal.ONE).compareTo(repo.findProductById(oliveOil.id)!!.stockCountExact))
 
-        // Attempting credit sale over limit is rejected and surfaces specific ceiling error
-        viewModel.completeCashSale(asCreditDebt = true)
-        assertNotNull(viewModel.uiState.value.checkoutErrorMessage)
-        assertEquals(TraderScreen.CASH_PAYMENT, viewModel.uiState.value.currentScreen)
-
-        // 3c. Recover by assigning Abu Tareq (balance 245.00, limit 1500.00) -> 245 + 750 = 995 <= 1500
+        // 3c. Switch customers before confirming a separate credit sale.
+        viewModel.startFreshSale()
+        viewModel.addCustomQuickItem("طلبية تموين جملة", "750.00")
+        viewModel.navigateTo(TraderScreen.CASH_PAYMENT)
+        viewModel.assignCustomerToSale(charged)
+        assertTrue(viewModel.uiState.value.wouldCreditExceedCustomerLimit)
         // Even if cashInputText had "50" typed earlier, posting on credit is 100% credit (0.00 drawer cash)
         viewModel.updateCashInputText("50")
         val abuTareq = viewModel.uiState.value.customers.first { it.id == "cust_01" }
@@ -1365,6 +1388,8 @@ class ExampleUnitTest {
         assertFalse(creditReceipt.isPaidInFull)
         assertEquals("Physical cash drawer must not change on credit sale", drawerBeforeCredit, viewModel.uiState.value.drawerTotalCashIls, 0.001)
 
+        assertEquals(abuTareq.id, creditReceipt.customerId)
+        assertEquals(charged.balanceExact, viewModel.uiState.value.customers.single { it.id == charged.id }.balanceExact)
         val updatedAbuTareq = viewModel.uiState.value.customers.first { it.id == "cust_01" }
         assertEquals(balanceBeforeCredit + 750.00, updatedAbuTareq.balanceIls, 0.001)
     }

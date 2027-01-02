@@ -52,7 +52,7 @@ import org.robolectric.annotation.Config
 /**
  * Targeted UI & Financial Safety Test Suite for Stage 3 Checkout:
  * 1. Exact Cash Tender Prefill: Fills tender amount, but NEVER posts sale or alters cash drawer.
- * 2. Credit Mode Customer Bounds: Credit button is disabled without a named customer and blocked over limit.
+ * 2. Credit Mode Customer Bounds: Credit button is disabled without a named customer and enabled above a saved alert.
  * 3. Optional Sale Options Callback: Verifies onOpenSaleOptions is exposed and reachable from NewSaleScreen.
  * 4. Quotation Preview: Verifies non-posting commercial quotation dialog is accessible with copy affordance.
  * 5. Double-Submit Guards: Buttons are disabled while submission is in progress.
