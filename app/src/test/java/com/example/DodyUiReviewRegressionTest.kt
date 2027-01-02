@@ -116,8 +116,8 @@ class DodyUiReviewRegressionTest {
         }
 
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText("Credit Limit: \u20660.00 JOD\u2069").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Available: \u20660.00 JOD\u2069").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Debt alert: \u20660.00 JOD\u2069").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Until alert: \u20660.00 JOD\u2069").assertIsDisplayed()
         composeTestRule.onNode(hasScrollToNodeAction())
             .performScrollToNode(hasTestTag("customer_detail_credit_usage_track"))
         composeTestRule.waitForIdle()
@@ -213,18 +213,18 @@ class DodyUiReviewRegressionTest {
         composeTestRule.onNodeWithText("\u206612.50 JOD\u2069 + \u206610.00 JOD\u2069")
             .performScrollTo()
             .assertIsDisplayed()
-        composeTestRule.onNodeWithText("Within safe credit ceiling (\u206627.50 JOD\u2069 available)")
+        composeTestRule.onNodeWithText("Until alert: \u206627.50 JOD\u2069")
             .performScrollTo()
             .assertIsDisplayed()
         composeTestRule.onNodeWithText(
             "Full amount (\u206610.00 JOD\u2069) will be debited to customer account. Cash received: \u20660.00 JOD\u2069."
         ).performScrollTo().assertIsDisplayed()
 
-        // Also check advisory unset-limit message uses isolated projected balance
+        // An unset alert still shows the isolated projected balance
         selectedCustomer = custNoLimit
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithText(
-            "No credit limit set for customer (advisory) — Projected balance after sale: \u206622.50 JOD\u2069"
+            "\u206622.50 JOD\u2069"
         ).performScrollTo().assertIsDisplayed()
     }
 

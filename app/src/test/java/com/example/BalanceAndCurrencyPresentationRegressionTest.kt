@@ -639,7 +639,7 @@ class BalanceAndCurrencyPresentationRegressionTest {
             )
         )
 
-        // Part A: Null balance + Credit Limit = 100.00 JOD -> Available: Unavailable, NO NaN, NO ₪
+        // Part A: Null balance + Credit Limit = 100.00 JOD -> Until alert: Unavailable, NO NaN, NO ₪
         val stateNullBal = TraderUiState(
             currentSession = ownerSession.copy(isDemoSession = true),
             language = AppLanguage.EN,
@@ -658,7 +658,7 @@ class BalanceAndCurrencyPresentationRegressionTest {
             }
         }
         composeTestRule.onNodeWithTag("customer_detail_balance_value").assertTextContains("Unavailable", substring = true)
-        composeTestRule.onNodeWithText("Available: Unavailable", substring = true).assertIsDisplayed()
+        composeTestRule.onNodeWithText("Until alert: Unavailable", substring = true).assertIsDisplayed()
         composeTestRule.onNodeWithText("100.00 JOD", substring = true).assertIsDisplayed()
         assertEquals(0, composeTestRule.onAllNodesWithText("NaN", substring = true).fetchSemanticsNodes().size)
         assertEquals(0, composeTestRule.onAllNodesWithText("₪", substring = true).fetchSemanticsNodes().size)
@@ -1459,7 +1459,7 @@ class BalanceAndCurrencyPresentationRegressionTest {
         )
         assertTrue("Statement balance must use < 0.01 JOD: $statement", statement.contains("< 0.01 JOD"))
         assertTrue("Statement unset limit must say Not set/غير محدد: $statement", statement.contains("Not set") || statement.contains("غير محدد"))
-        assertFalse("Statement must NOT say 0.00 for unset limit: $statement", statement.contains("Credit Limit: 0.00"))
+        assertFalse("Statement must NOT say 0.00 for unset limit: $statement", statement.contains("Debt alert: 0.00"))
     }
 
     @Test

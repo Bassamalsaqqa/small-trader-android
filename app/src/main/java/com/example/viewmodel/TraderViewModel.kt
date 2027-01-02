@@ -2958,25 +2958,6 @@ class TraderViewModel(
             return
         }
 
-        // Safeguard 3: Credit sale blocked if customer has a configured credit limit but balance is unknown
-        if (asCreditDebt && state.selectedCustomer?.creditLimitExact != null && !state.isCustomerBalanceKnown) {
-            failCheckoutValidation(
-                ar = "البيع الآجل غير متاح لأن رصيد الزبون الحالي غير معروف للتحقق من سقف الائتمان",
-                en = "Credit sale blocked because customer balance is unknown to verify credit limit"
-            )
-            return
-        }
-
-        // Safeguard 4: Credit sale blocked if credit would exceed limit
-        if (asCreditDebt && state.wouldCreditExceedCustomerLimit) {
-            val excess = StitchBidiUtils.formatHumanMoney2dp(state.creditCeilingExcessExact, currency, state.language)
-            failCheckoutValidation(
-                ar = "متوقف لتجاوز سقف الدين بمقدار $excess",
-                en = "Credit blocked: Over limit by $excess"
-            )
-            return
-        }
-
         val tenderedExact: BigDecimal
         val changeExact: BigDecimal
         val remainingDebtExact: BigDecimal
@@ -6151,7 +6132,7 @@ class TraderViewModel(
         name: String,
         phone: String,
         address: String,
-        creditLimitIls: Double = 1000.0,
+        creditLimitIls: Double? = null,
         onComplete: (Boolean) -> Unit = {}
     ): Boolean {
         return updateCustomer(
@@ -6161,8 +6142,8 @@ class TraderViewModel(
             address = address,
             updatePhone = true,
             updateAddress = true,
-            updateCreditLimit = true,
-            creditLimit = BigDecimal.valueOf(creditLimitIls),
+            updateCreditLimit = creditLimitIls != null,
+            creditLimit = creditLimitIls?.let { BigDecimal.valueOf(it) },
             onComplete = onComplete
         )
     }
@@ -6405,7 +6386,7 @@ class TraderViewModel(
         if (liveStatement == null) {
             val limitDisplay = customer.creditLimitExact?.let { StitchBidiUtils.formatHumanMoney2dp(it, currency, lang) }
                 ?: lang.tr("غير محدد", "Not set")
-            sb.appendLine("${lang.tr("سقف الائتمان", "Credit Limit")}: $limitDisplay")
+            sb.appendLine("${lang.tr("تنبيه الدين", "Debt alert")}: $limitDisplay")
         }
 
         if (liveStatement != null) {
@@ -6423,7 +6404,7 @@ class TraderViewModel(
                     val closingBal = summary.closingBalance
                     val closingDisplay = when {
                         closingBal > BigDecimal.ZERO -> lang.tr(
-                            "ذمة مستحقة للمتجر: ${StitchBidiUtils.formatHumanMoney2dp(closingBal, currCode, lang)}",
+                            "على الزبون: ${StitchBidiUtils.formatHumanMoney2dp(closingBal, currCode, lang)}",
                             "Balance Due to Store: ${StitchBidiUtils.formatHumanMoney2dp(closingBal, currCode, lang)}"
                         )
                         closingBal < BigDecimal.ZERO -> lang.tr(
@@ -6470,7 +6451,7 @@ class TraderViewModel(
         val balStr = when {
             balExact == null -> lang.tr("غير متاح (يتطلب تحديث كشف الحساب)", "Unavailable (statement refresh required)")
             balExact > BigDecimal.ZERO -> lang.tr(
-                "ذمة مستحقة للمتجر: ${StitchBidiUtils.formatHumanMoney2dp(balExact, currency, lang)}",
+                "على الزبون: ${StitchBidiUtils.formatHumanMoney2dp(balExact, currency, lang)}",
                 "Balance Due to Store: ${StitchBidiUtils.formatHumanMoney2dp(balExact, currency, lang)}"
             )
             balExact < BigDecimal.ZERO -> lang.tr(

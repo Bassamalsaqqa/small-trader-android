@@ -774,9 +774,6 @@ data class TraderUiState(
     val isCustomerBalanceKnown: Boolean
         get() = selectedCustomer?.let { it.balanceExact != null && !it.balanceIls.isNaN() } ?: false
 
-    val isCreditSaleBlockedByUnknownBalance: Boolean
-        get() = selectedCustomer?.let { it.creditLimitExact != null && !isCustomerBalanceKnown } ?: false
-
     val projectedCustomerBalanceIfCreditExact: BigDecimal?
         get() = if (!isCustomerBalanceKnown) null else selectedCustomer?.let { customer ->
             val bal = customer.balanceExact ?: return null

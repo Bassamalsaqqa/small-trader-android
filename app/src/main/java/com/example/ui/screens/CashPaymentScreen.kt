@@ -62,7 +62,6 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -113,7 +112,6 @@ import com.example.viewmodel.partialExceedsLimit
 import com.example.viewmodel.partialSaleReview
 import com.example.viewmodel.TraderUiState
 import java.math.BigDecimal
-import java.math.RoundingMode
 
 enum class PaymentMode {
     CASH,
@@ -134,9 +132,9 @@ enum class PaymentMode {
  *    - Quick switch to credit sale for verified customers.
  * 4. Credit Mode (ST-11):
  *    - Named customer requirement with verified customer badge and quick change affordance.
- *    - 2-column ledger breakdown: previous debt, credit limit, and capacity utilization bar.
+ *    - 2-column ledger breakdown: previous balance and optional debt alert.
  *    - Projected post-transaction balance box (previous + current = total).
- *    - Clear over-limit warning and submission guard when exceeding credit ceiling.
+ *    - Advisory warning when projected debt exceeds the saved amount.
  *    - Invariant accounting notice card (0.00 ₪ cash received, full debt debited).
  * 5. Single Authoritative Bottom Confirmation Dock:
  *    - Exactly ONE primary button (min 52dp height, disabled when invalid or submitting).
@@ -1064,11 +1062,7 @@ fun CashPaymentScreen(
                                     horizontalAlignment = Alignment.End
                                 ) {
                                     Text(
-                                        text = if (selectedCustomer.creditLimitExact != null) {
-                                            lang.tr("سقف الائتمان المعتمد", "Approved Credit Limit")
-                                        } else {
-                                            lang.tr("سقف الائتمان", "Credit Limit")
-                                        },
+                                        text = lang.tr("تنبيه الدين", "Debt alert"),
                                         style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -1088,91 +1082,15 @@ fun CashPaymentScreen(
                                 }
                             }
 
-                            // Credit Limit Meter & Projection
+                            // Optional debt alert and projected balance
                             val custBalanceExact = selectedCustomer.balanceExact
                             val isCustBalKnown = state.isCustomerBalanceKnown && custBalanceExact != null
                             val creditLimitExact = selectedCustomer.creditLimitExact
-                            val projectedBalanceExact = state.projectedCustomerBalanceIfCreditExact ?: if (isCustBalKnown) custBalanceExact?.add(state.basketNetTotalExact) else null
+                            val projectedBalanceExact = state.projectedCustomerBalanceIfCreditExact
                             val overLimit = state.wouldCreditExceedCustomerLimit
-
-                            if (isCustBalKnown && projectedBalanceExact != null) {
-                                if (creditLimitExact == null) {
-                                    val projectedFormatted = StitchBidiUtils.formatHumanMoney2dp(projectedBalanceExact, currency, lang)
-                                    Text(
-                                        text = lang.tr(
-                                            "سقف الائتمان غير محدد لهذا الزبون (إرشادي) — الرصيد المتوقع بعد العملية: $projectedFormatted",
-                                            "No credit limit set for customer (advisory) — Projected balance after sale: $projectedFormatted"
-                                        ),
-                                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                } else {
-                                    val consumptionRatio = if (creditLimitExact > BigDecimal.ZERO) {
-                                        projectedBalanceExact.divide(creditLimitExact, 4, RoundingMode.HALF_UP)
-                                            .toFloat()
-                                            .coerceIn(0f, 1f)
-                                    } else if (projectedBalanceExact > BigDecimal.ZERO) {
-                                        1f
-                                    } else 0f
-
-                                    Column(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Text(
-                                                text = lang.tr("نسبة استهلاك السقف بعد الفاتورة", "Limit Usage After Sale"),
-                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                            Text(
-                                                text = "${(consumptionRatio * 100).toInt()}%",
-                                                style = MaterialTheme.typography.labelSmall.copy(
-                                                    fontSize = 12.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    fontFamily = MonoFontFamily
-                                                ),
-                                                color = if (overLimit) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
-                                            )
-                                        }
-
-                                        LinearProgressIndicator(
-                                            progress = { consumptionRatio },
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .height(8.dp)
-                                                .clip(RoundedCornerShape(4.dp)),
-                                            color = if (overLimit) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
-                                            trackColor = MaterialTheme.colorScheme.surfaceVariant
-                                        )
-
-                                        if (!overLimit) {
-                                            val safeRemainingExact = creditLimitExact.subtract(projectedBalanceExact).coerceAtLeast(BigDecimal.ZERO)
-                                            val safeRemainingFormatted = StitchBidiUtils.formatHumanMoney2dp(safeRemainingExact, currency, lang)
-                                            Text(
-                                                text = lang.tr(
-                                                    "ضمن الحد الائتماني الآمن (متبقي $safeRemainingFormatted متاح)",
-                                                    "Within safe credit ceiling ($safeRemainingFormatted available)"
-                                                ),
-                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
-                                                color = financial.income
-                                            )
-                                        }
-                                    }
-                                }
-                            } else {
-                                Text(
-                                    text = lang.tr(
-                                        "الرصيد الحالي غير متاح — لا يمكن احتساب نسبة استهلاك السقف التقديرية",
-                                        "Current balance unavailable — cannot calculate projected limit usage"
-                                    ),
-                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                            if (!overLimit && creditLimitExact != null && projectedBalanceExact != null) {
+                                val gap = StitchBidiUtils.formatHumanMoney2dp(creditLimitExact - projectedBalanceExact, currency, lang)
+                                Text(lang.tr("المتبقي حتى التنبيه: $gap", "Until alert: $gap"), style = MaterialTheme.typography.bodySmall)
                             }
 
                             // Projected Post-Transaction Balance Summary Box (ST-11)
@@ -1190,7 +1108,7 @@ fun CashPaymentScreen(
                                 ) {
                                     Column {
                                         Text(
-                                            text = lang.tr("الرصيد الإجمالي بعد هذه الفاتورة", "Projected Total Debt"),
+                                            text = lang.tr("الرصيد بعد البيع", "Projected balance"),
                                             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                                             color = MaterialTheme.colorScheme.onSurface
                                         )
@@ -1240,8 +1158,8 @@ fun CashPaymentScreen(
                                         )
                                         Text(
                                             text = lang.tr(
-                                                "يتجاوز سقف الدين المسموح بمقدار ${StitchBidiUtils.formatHumanMoney2dp(state.creditCeilingExcessExact, currency, lang)}. استلم الفاتورة نقداً، أو غيّر الزبون.",
-                                                "Exceeds credit ceiling by ${StitchBidiUtils.formatHumanMoney2dp(state.creditCeilingExcessExact, currency, lang)}. Collect cash or change customer."
+                                                "سيتجاوز الدين مبلغ التنبيه بمقدار ${StitchBidiUtils.formatHumanMoney2dp(state.creditCeilingExcessExact, currency, lang)}. يمكنك المتابعة.",
+                                                "Debt will exceed the alert by ${StitchBidiUtils.formatHumanMoney2dp(state.creditCeilingExcessExact, currency, lang)}. You can continue."
                                             ),
                                             style = MaterialTheme.typography.bodySmall.copy(
                                                 fontSize = 12.sp,
@@ -1471,12 +1389,9 @@ fun CashPaymentScreen(
 
                 } else {
                     // Consequence line for credit sale
-                    val overLimit = state.wouldCreditExceedCustomerLimit
                     val walkIn = selectedCustomer?.isWalkIn == true
                     val isDetailLoading = selectedCustomer != null && !selectedCustomer.isDetailLoaded
-                    val isConfiguredLimitUnknownBalance = selectedCustomer != null && selectedCustomer.creditLimitExact != null && !state.isCustomerBalanceKnown
-                    val eligible = selectedCustomer != null && !walkIn && !isDetailLoading &&
-                        !overLimit && !isConfiguredLimitUnknownBalance
+                    val eligible = selectedCustomer != null && !walkIn && !isDetailLoading
                     Text(
                         text = when {
                             state.hasRecoveryScopeMismatch -> lang.tr(
@@ -1492,24 +1407,10 @@ fun CashPaymentScreen(
                                 "Choose the customer's own account for credit"
                             )
                             isDetailLoading -> lang.tr(
-                                "جاري تحميل بيانات وسقف ائتمان الزبون...",
-                                "Loading customer credit details..."
+                                "جارٍ تحميل بيانات الزبون...", "Loading customer details..."
                             )
-                            isConfiguredLimitUnknownBalance -> lang.tr(
-                                "الرصيد غير معروف لسقف الائتمان المحدد",
-                                "Customer balance unknown for configured credit limit"
-                            )
-                            overLimit -> lang.tr(
-                                "يتجاوز سقف الدين بمقدار ${StitchBidiUtils.formatHumanMoney2dp(state.creditCeilingExcessExact, currency, lang)}",
-                                "Exceeds credit limit by ${StitchBidiUtils.formatHumanMoney2dp(state.creditCeilingExcessExact, currency, lang)}"
-                            )
-                            confirmationTotal != displayTotal -> if (selectedCustomer.creditLimitExact == null) {
-                                lang.tr("لم يُحدّد سقف ائتماني. لن يُسجّل قبض نقدي.", "No credit limit set. No cash will be recorded.")
-                            } else lang.tr("لن يُسجّل قبض نقدي لهذا البيع.", "No cash will be recorded for this sale.")
-                            selectedCustomer.creditLimitExact == null -> lang.tr(
-                                "سقف الائتمان غير محدد (إرشادي) • قيد على الحساب: $confirmationTotal",
-                                "Credit limit unset (advisory) • Debit: $confirmationTotal"
-                            )
+                            !state.isCustomerBalanceKnown -> lang.tr("الرصيد غير متاح. يمكنك المتابعة.", "Balance unavailable. You can continue.")
+                            confirmationTotal != displayTotal -> lang.tr("لن يُسجّل قبض نقدي لهذا البيع.", "No cash will be recorded for this sale.")
                             else -> lang.tr(
                                 "قيد على الحساب: $confirmationTotal • الصندوق: ${StitchBidiUtils.formatHumanMoney2dp(BigDecimal.ZERO, currency, lang)}",
                                 "Account Debit: $confirmationTotal • Cash: ${StitchBidiUtils.formatHumanMoney2dp(BigDecimal.ZERO, currency, lang)}"
@@ -1554,14 +1455,6 @@ fun CashPaymentScreen(
                                 isDetailLoading -> lang.tr(
                                     "جاري تحميل بيانات الزبون...",
                                     "Loading Customer Details..."
-                                )
-                                isConfiguredLimitUnknownBalance -> lang.tr(
-                                    "الرصيد غير معروف لسقف الائتمان",
-                                    "Credit Blocked: Balance Unknown"
-                                )
-                                overLimit -> lang.tr(
-                                    "متوقف لتجاوز سقف الدين",
-                                    "Credit Blocked: Over Limit"
                                 )
                                 else -> lang.tr(
                                     "تأكيد البيع على الحساب · $confirmationTotal",
@@ -1692,13 +1585,15 @@ private fun PartialPaymentAction(
     val blocked = saleProblem ?: when {
         customer == null -> if (state.canChooseCredit) null else lang.tr("الحساب غير متاح", "Customer account unavailable")
         !customer.isDetailLoaded -> lang.tr("تحقق من بيانات الزبون", "Check customer details")
-        state.isCreditSaleBlockedByUnknownBalance -> lang.tr("رصيد الزبون غير معروف", "Customer balance unknown")
-        state.partialExceedsLimit -> lang.tr("المتبقي يتجاوز سقف الدين", "Remainder exceeds credit limit")
         review == null -> lang.tr("راجع حساب الزبون", "Check customer account")
         else -> null
     }
     Text(
-        blocked ?: lang.tr("المتبقي على الحساب: $dueAmount", "Remaining on account: $dueAmount"),
+        blocked ?: when {
+            state.partialExceedsLimit -> lang.tr("المتبقي $dueAmount • سيتجاوز الدين مبلغ التنبيه", "Remaining $dueAmount • Above debt alert")
+            !state.isCustomerBalanceKnown && customer != null -> lang.tr("المتبقي $dueAmount • الرصيد غير متاح", "Remaining $dueAmount • Balance unavailable")
+            else -> lang.tr("المتبقي على الحساب: $dueAmount", "Remaining on account: $dueAmount")
+        },
         style = MaterialTheme.typography.bodySmall, color = TraderTheme.palette.focusInverse,
         modifier = Modifier.testTag("partial_payment_status").semantics {
             liveRegion = androidx.compose.ui.semantics.LiveRegionMode.Polite

@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import com.example.ui.components.DocumentPreviewText
+import com.example.ui.components.filterScrollHints
 import com.example.ui.components.DetailLine
 import com.example.ui.components.TraderDialog
 import com.example.ui.components.StitchPrimaryButton
@@ -22,6 +23,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -40,6 +42,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.ui.draw.clip
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ReceiptLong
@@ -62,7 +65,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -72,14 +77,19 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.text
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.model.AppLanguage
 import com.example.model.Customer
@@ -150,8 +160,6 @@ fun CustomerDetailScreen(
     onStartSaleForCustomer: (Customer) -> Unit,
     onOpenInvoice: ((InvoiceRecord) -> Unit)? = null,
     onDismissFeedback: (() -> Unit)? = null,
-    onUpdateCustomer: ((customerId: String, name: String, phone: String, address: String, creditLimitIls: Double) -> Unit)? = null,
-    onUpdateCustomerWithResult: ((customerId: String, name: String, phone: String, address: String, creditLimitIls: Double, onComplete: (Boolean) -> Unit) -> Unit)? = null,
     onUpdateCustomerWithDetails: ((customerId: String, name: String, phone: String, address: String, updatePhone: Boolean, updateAddress: Boolean, updateCreditLimit: Boolean, creditLimit: BigDecimal?, onComplete: (Boolean) -> Unit) -> Unit)? = null,
     onFormatStatementText: ((String) -> String)? = null,
     onRetryStatement: ((String) -> Unit)? = null,
@@ -169,7 +177,7 @@ fun CustomerDetailScreen(
 
     val isDemo = state.currentSession.isDemoSession
     val canEdit = MerchantAction.CUSTOMER.allowed(state.currentSession) &&
-        (onUpdateCustomerWithDetails != null || onUpdateCustomerWithResult != null || onUpdateCustomer != null)
+        onUpdateCustomerWithDetails != null
     val statementAllowed = state.currentSession.canReadCustomerStatement()
     val liveStatement = if (statementAllowed && !isDemo && !state.isLoadingCustomerStatement &&
         state.customerStatementError == null && state.selectedCustomerStatement?.customerId == customer.id) {
@@ -387,8 +395,8 @@ fun CustomerDetailScreen(
                                     DetailLine {
                                         Text(
                                             text = when {
-                                                isDebtorLive -> lang.tr("رصيد مستحق ($currCode)", "Outstanding Debt ($currCode)")
-                                                isAdvanceLive -> lang.tr("رصيد دائن / أمانة ($currCode)", "Credit Balance ($currCode)")
+                                                isDebtorLive -> lang.tr("على الزبون ($currCode)", "Outstanding Debt ($currCode)")
+                                                isAdvanceLive -> lang.tr("للزبون ($currCode)", "Credit Balance ($currCode)")
                                                 else -> lang.tr("رصيد الحساب ($currCode)", "Account Balance ($currCode)")
                                             },
                                             style = MaterialTheme.typography.bodySmall,
@@ -396,8 +404,8 @@ fun CustomerDetailScreen(
                                         )
                                         StitchBadge(
                                             text = when {
-                                                isDebtorLive -> lang.tr("ذمة قائمة", "Debt")
-                                                isAdvanceLive -> lang.tr("رصيد دائن", "Credit")
+                                                isDebtorLive -> lang.tr("عليه", "Debt")
+                                                isAdvanceLive -> lang.tr("له", "Credit")
                                                 else -> lang.tr("خالص", "Settled")
                                             },
                                             tone = when {
@@ -467,7 +475,7 @@ fun CustomerDetailScreen(
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Text(
-                                    text = lang.tr("له رصيد مقدم (دائن لصالح الزبون)", "Advance Credit Balance (Customer Credit)"),
+                                    text = lang.tr("للزبون رصيد مقدم", "Advance Credit Balance (Customer Credit)"),
                                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                                     color = MaterialTheme.colorScheme.primary
                                 )
@@ -513,7 +521,7 @@ fun CustomerDetailScreen(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                                 StitchBadge(
-                                    text = if (balExact == null) lang.tr("غير متاح", "Unavailable") else if (isDebtor) lang.tr("ذمة قائمة", "Outstanding Debt") else lang.tr("حساب خالص", "Settled"),
+                                    text = if (balExact == null) lang.tr("غير متاح", "Unavailable") else if (isDebtor) lang.tr("عليه", "Outstanding Debt") else lang.tr("حساب خالص", "Settled"),
                                     tone = if (balExact == null) StitchBadgeTone.NEUTRAL else if (isDebtor) StitchBadgeTone.UNPAID else StitchBadgeTone.SUCCESS,
                                     shape = RoundedCornerShape(8.dp)
                                 )
@@ -538,11 +546,11 @@ fun CustomerDetailScreen(
                             ) {
                                 DetailLine {
                                     DocumentPreviewText(
-                                        document = "${lang.tr("سقف الائتمان:", "Credit Limit:")} ${if (limitExact != null) StitchBidiUtils.formatHumanMoney2dp(limitExact, currency, lang) else lang.tr("غير محدد", "Not set")}",
+                                        document = "${lang.tr("تنبيه الدين:", "Debt alert:")} ${if (limitExact != null) StitchBidiUtils.formatHumanMoney2dp(limitExact, currency, lang) else lang.tr("غير محدد", "Not set")}",
                                         style = MaterialTheme.typography.bodySmall.copy(color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     )
                                     DocumentPreviewText(
-                                        document = "${lang.tr("المتبقي المسموح:", "Available:")} ${
+                                        document = "${lang.tr("حتى التنبيه:", "Until alert:")} ${
                                             when {
                                                 limitExact == null -> lang.tr("غير محدد", "Not set")
                                                 availableCreditExact == null -> lang.tr("غير متاح", "Unavailable")
@@ -641,7 +649,7 @@ fun CustomerDetailScreen(
                             Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(4.dp))
                             Text(
-                                text = lang.tr("تعديل البيانات والسقف", "Edit Info & Limit"),
+                                text = lang.tr("تعديل بيانات الزبون", "Edit customer"),
                                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold)
                             )
                         }
@@ -865,18 +873,9 @@ fun CustomerDetailScreen(
             currency = currency,
             lang = lang,
             onDismiss = { isEditCustomerOpen = false },
-            onConfirmUpdate = { name, phone, address, upPhone, upAddr, upLimit, limitExact, limitIls ->
-                if (onUpdateCustomerWithDetails != null) {
-                    onUpdateCustomerWithDetails(customer.id, name, phone, address, upPhone, upAddr, upLimit, limitExact) { success ->
-                        if (success) isEditCustomerOpen = false
-                    }
-                } else if (onUpdateCustomerWithResult != null) {
-                    onUpdateCustomerWithResult(customer.id, name, phone, address, limitIls) { success ->
-                        if (success) isEditCustomerOpen = false
-                    }
-                } else {
-                    onUpdateCustomer?.invoke(customer.id, name, phone, address, limitIls)
-                    isEditCustomerOpen = false
+            onConfirmUpdate = { name, phone, address, upPhone, upAddr, upLimit, limitExact ->
+                onUpdateCustomerWithDetails?.invoke(customer.id, name, phone, address, upPhone, upAddr, upLimit, limitExact) { success ->
+                    if (success) isEditCustomerOpen = false
                 }
             }
         )
@@ -919,8 +918,7 @@ private fun EditCustomerDialog(
         updatePhone: Boolean,
         updateAddress: Boolean,
         updateCreditLimit: Boolean,
-        creditLimit: BigDecimal?,
-        creditLimitIls: Double
+        creditLimit: BigDecimal?
     ) -> Unit
 ) {
     var nameText by rememberSaveable(customer.id) { mutableStateOf(customer.nameAr) }
@@ -943,19 +941,18 @@ private fun EditCustomerDialog(
     }
 
     val parsedLimitExact = WesternFormatters.enteredDecimal(limitText)
-    val isLimitValid = limitText.isBlank() || (parsedLimitExact != null && parsedLimitExact.scale() <= 6)
+    val isLimitValid = !limitModified || limitText.isEmpty() || (parsedLimitExact != null && parsedLimitExact.scale() <= 6)
     val limitErrorMsg = if (!isLimitValid) {
         lang.tr("يرجى إدخال مبلغ صحيح (بحد أقصى 6 خانات عشرية)", "Enter a valid amount (up to 6 decimal places)")
     } else null
 
-    val parsedLimitDouble = parsedLimitExact?.toDouble() ?: if (limitText.isBlank()) 0.0 else customer.creditLimitIls
     val canSave = nameText.trim().length >= 2 && isLimitValid
 
     TraderDialog(
         onDismissRequest = onDismiss,
         title = {
             Text(
-                text = lang.tr("تعديل بيانات الزبون وسقف الائتمان", "Edit Customer & Credit Limit"),
+                text = lang.tr("تعديل بيانات الزبون", "Edit customer"),
                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
             )
         },
@@ -1015,12 +1012,11 @@ private fun EditCustomerDialog(
                     value = limitText,
                     onValueChange = {
                         limitText = WesternFormatters.decimalEdit(it)
-                            .filter { ch -> ch.isDigit() || ch == '.' }
                         limitModified = true
                     },
                     label = {
                         val currencyTag = WesternFormatters.formatReceiptCurrencyTag(currency, lang)
-                        Text(lang.tr("سقف الدين المسموح ($currencyTag)", "Credit Limit ($currencyTag)"))
+                        Text(lang.tr("تنبيه اختياري عند تجاوز الدين ($currencyTag)", "Optional debt alert ($currencyTag)"))
                     },
                     placeholder = {
                         if (customer.creditLimitExact == null) {
@@ -1048,8 +1044,7 @@ private fun EditCustomerDialog(
                             phoneModified,
                             addressModified,
                             limitModified,
-                            parsedLimitExact,
-                            parsedLimitDouble
+                            parsedLimitExact
                         )
                     }
                 },
@@ -1182,6 +1177,53 @@ internal fun statementLabel(label: String): String =
     statementReference.replace(label) { "\u2066${it.value}\u2069" }
 
 @Composable
+private fun StatementBalance(tx: CustomerTransaction, lang: AppLanguage) {
+    val balance = tx.runningBalanceExact
+    val caption = when {
+        balance == null -> lang.tr("الرصيد بعدها: غير متاح", "Balance after: Unavailable")
+        balance.signum() > 0 -> lang.tr("الرصيد بعدها: عليه", "Balance after: Owes")
+        balance.signum() < 0 -> lang.tr("الرصيد بعدها: له", "Balance after: In credit")
+        else -> lang.tr("الرصيد بعدها: خالص", "Balance after: Settled")
+    }
+    val style = MaterialTheme.typography.labelSmall.copy(
+        fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurfaceVariant
+    )
+    if (balance == null) {
+        Text(caption, style = style)
+        return
+    }
+    val money = StitchBidiUtils.formatHumanMoney2dp(balance.abs(), tx.currency, lang)
+    val amount = if (balance.signum() == 0) "($money)" else money
+    val full = "$caption $amount"
+    val measurer = rememberTextMeasurer()
+    BoxWithConstraints {
+        val token = StitchBidiUtils.displayTokens(amount)
+        if (measurer.measure(token, style, softWrap = false).size.width <= constraints.maxWidth) {
+            DocumentPreviewText(full, style)
+        } else {
+            // Keep the direction of the debt visible as the reader pans over a very long number.
+            // The amount exposes the complete, unmodified phrase once to accessibility services.
+            Column {
+                Text(caption, Modifier.clearAndSetSemantics { }, style = style)
+                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                    key(amount) {
+                        val scroll = rememberScrollState()
+                        Box(
+                            Modifier.fillMaxWidth().filterScrollHints(scroll, gutter = 14.dp)
+                                .horizontalScroll(scroll).heightIn(min = 48.dp),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            Text(token, Modifier.semantics { text = AnnotatedString(full) },
+                                style = style, softWrap = false)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 @OptIn(ExperimentalLayoutApi::class)
 private fun CustomerStatementRow(
     tx: CustomerTransaction,
@@ -1192,23 +1234,6 @@ private fun CustomerStatementRow(
     val isCreditPurchase = tx.debitExact > BigDecimal.ZERO && tx.creditExact <= BigDecimal.ZERO
     val isPaidInvoice = tx.debitExact > BigDecimal.ZERO && tx.creditExact >= tx.debitExact
     val isPaymentCollection = tx.creditExact > BigDecimal.ZERO && tx.debitExact <= BigDecimal.ZERO
-
-    val runningBal = tx.runningBalanceExact
-    val runningBalLabel = when {
-        runningBal == null -> lang.tr("الرصيد بعدها: غير متاح", "Balance after: Unavailable")
-        runningBal > BigDecimal.ZERO -> lang.tr(
-            "الرصيد بعدها: عليه ${StitchBidiUtils.formatHumanMoney2dp(runningBal, tx.currency, lang)}",
-            "Balance after: Owes ${StitchBidiUtils.formatHumanMoney2dp(runningBal, tx.currency, lang)}"
-        )
-        runningBal < BigDecimal.ZERO -> lang.tr(
-            "الرصيد بعدها: له ${StitchBidiUtils.formatHumanMoney2dp(runningBal.abs(), tx.currency, lang)}",
-            "Balance after: In credit ${StitchBidiUtils.formatHumanMoney2dp(runningBal.abs(), tx.currency, lang)}"
-        )
-        else -> lang.tr(
-            "الرصيد بعدها: خالص (${StitchBidiUtils.formatHumanMoney2dp(BigDecimal.ZERO, tx.currency, lang)})",
-            "Balance after: Settled (${StitchBidiUtils.formatHumanMoney2dp(BigDecimal.ZERO, tx.currency, lang)})"
-        )
-    }
 
     Surface(
         shape = RoundedCornerShape(12.dp),
@@ -1323,11 +1348,7 @@ private fun CustomerStatementRow(
             }
 
             Column(Modifier.fillMaxWidth()) {
-                Text(
-                    text = runningBalLabel,
-                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                StatementBalance(tx, lang)
 
                 if (onOpenInvoice != null && tx.invoiceNumber != null) {
                     TextButton(

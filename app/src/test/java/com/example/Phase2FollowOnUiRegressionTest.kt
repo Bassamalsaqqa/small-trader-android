@@ -84,10 +84,8 @@ class Phase2FollowOnUiRegressionTest {
         vm.removeProductFromBasket(jOdThreeDpItem.product.id)
         vm.addCustomQuickItem("Representable 10", "10.00")
         vm.assignCustomerToSale(customer.copy(balanceExact = BigDecimal("0.001"), creditLimitExact = BigDecimal("10.00")))
-        vm.completeCashSale(asCreditDebt = true)
-        val excessError = vm.uiState.value.checkoutErrorMessage.orEmpty()
-        assertTrue("Credit excess by 0.001 must render \u2066< 0.01 JOD\u2069 not 0.00 JOD: $excessError", excessError.contains("\u2066< 0.01 JOD\u2069"))
-        assertFalse("Credit excess error must NOT show 0.00 JOD: $excessError", excessError.contains("0.00 JOD"))
+        assertTrue(vm.uiState.value.wouldCreditExceedCustomerLimit)
+        assertEquals(0, BigDecimal("0.001").compareTo(vm.uiState.value.creditCeilingExcessExact))
 
         // 3. CashPaymentScreen renders unrepresentable banner without raw 10.001 and credit ceiling excess < 0.01 JOD with LTR isolation
         val screenState = TraderUiState(
@@ -475,11 +473,16 @@ class Phase2FollowOnUiRegressionTest {
         }
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithText("Zero Limit Customer").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Exceeds limit").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Full credit alert").assertIsDisplayed()
     }
 
     @Test
-    fun editCustomerDialog_usesActiveBusinessCurrency_insteadOfHardcodedShekel() {
+    fun editCustomerDialog_usesActiveBusinessCurrency_insteadOfHardcodedShekel() = editAlert(AppLanguage.EN)
+
+    @Test
+    fun arabicAlertRejectsInvalidPasteAndAllowsExplicitClear() = editAlert(AppLanguage.AR)
+
+    private fun editAlert(lang: AppLanguage) {
         val cust = Customer(
             id = "cust_jod_edit",
             nameAr = "زبون التعديل",
@@ -490,27 +493,42 @@ class Phase2FollowOnUiRegressionTest {
             isDetailLoaded = true
         )
         val uiState = TraderUiState(
-            language = AppLanguage.EN,
+            language = lang,
             businessInfo = BusinessInfo(defaultCurrency = "JOD", defaultCurrencyMinorUnits = 3),
             customers = listOf(cust),
             selectedCustomerForDetail = cust
         )
 
+        val saved = mutableListOf<Pair<Boolean, BigDecimal?>>()
         composeTestRule.setContent {
-            SmallTraderTheme {
+            SmallTraderTheme(isRtl = lang.isRtl) {
                 CustomerDetailScreen(
                     state = uiState,
                     onBack = {},
                     onOpenPaymentDialog = {},
                     onStartSaleForCustomer = {},
-                    onUpdateCustomerWithDetails = { _, _, _, _, _, _, _, _, onComplete -> onComplete(true) }
+                    onUpdateCustomerWithDetails = { _, _, _, _, _, _, changed, value, onComplete ->
+                        saved.add(changed to value)
+                        onComplete(true)
+                    }
                 )
             }
         }
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("edit_customer_button").performClick()
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText("Credit Limit (JOD)", substring = true).performScrollTo().assertIsDisplayed()
-        assertEquals(0, composeTestRule.onAllNodesWithText("Credit Limit (₪)", substring = true).fetchSemanticsNodes().size)
+        val label = lang.tr("تنبيه اختياري عند تجاوز الدين", "Optional debt alert")
+        composeTestRule.onNodeWithText("$label (JOD)", substring = true).performScrollTo().assertIsDisplayed()
+        assertEquals(0, composeTestRule.onAllNodesWithText("$label (₪)", substring = true).fetchSemanticsNodes().size)
+        val field = composeTestRule.onNodeWithTag("edit_customer_limit_input")
+        val save = composeTestRule.onNodeWithTag("confirm_edit_customer_button")
+        for (invalid in listOf("abc", "-25", " ", "٢٥س")) {
+            field.performTextReplacement(invalid)
+            save.assertIsNotEnabled()
+        }
+        assertTrue(saved.isEmpty())
+        field.performTextReplacement("")
+        save.assertIsEnabled().performClick()
+        composeTestRule.runOnIdle { assertEquals(true to null, saved.single()) }
     }
 }

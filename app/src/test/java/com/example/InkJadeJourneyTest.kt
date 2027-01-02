@@ -1023,7 +1023,7 @@ class InkJadeJourneyTest {
             SmallTraderTheme(isRtl = lang.isRtl) {
                 if (selling) {
                     CustomerDetailScreen(initial.copy(language = lang, selectedCustomerForDetail = customer), null,
-                        {}, {}, onUpdateCustomer = { _, _, _, _, _ -> error("Unexpected customer edit") })
+                        {}, {}, onUpdateCustomerWithDetails = { _, _, _, _, _, _, _, _, _ -> error("Unexpected customer edit") })
                 } else {
                     SupplierDetailScreen(initial.copy(language = lang, selectedSupplierForDetail = supplier), null,
                         onOpenReceivePurchaseDialog = {}, onSaveSupplier = { _, _, _, _ -> error("Unexpected supplier edit") })
@@ -1043,7 +1043,7 @@ class InkJadeJourneyTest {
             val actions = if (isCustomer) listOf(
                 "collect_payment_button" to lang.tr("قبض دفعة", "Collect Payment"),
                 "customer_new_sale_button" to lang.tr("بيع آجل جديد", "New Credit Sale"),
-                "edit_customer_button" to lang.tr("تعديل البيانات والسقف", "Edit Info & Limit"),
+                "edit_customer_button" to lang.tr("تعديل بيانات الزبون", "Edit customer"),
                 "share_customer_statement_button" to lang.tr("معاينة الكشف", "Preview statement")
             ) else listOf(
                 "open_pay_supplier_dialog_button" to lang.tr("دفع للمورّد", "Pay supplier"),

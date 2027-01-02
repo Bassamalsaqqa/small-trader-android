@@ -14,7 +14,18 @@ import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isAltPressed
+import androidx.compose.ui.input.key.isCtrlPressed
+import androidx.compose.ui.input.key.isMetaPressed
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.contentDescription
@@ -161,14 +172,35 @@ private fun PaymentDialog(
             }
         }
 
+        fun cancelPayment() {
+            if (isSubmitting || waiting) return
+            // Cancel discards only editable input. Back and outside dismissal still resume it.
+            if (!isRecovering) {
+                edit = PaymentEntry("")
+                suggestBalance = true
+                submittedAs = null
+            }
+            onDismiss()
+        }
+
+        fun dismissPayment() {
+            if (!isSubmitting && !waiting) onDismiss()
+        }
+
         Dialog(
-            onDismissRequest = { if (!busy) onDismiss() },
+            onDismissRequest = ::dismissPayment,
             properties = DialogProperties(usePlatformDefaultWidth = false)
         ) {
+            val focus = LocalFocusManager.current
             Surface(
                 shape = MaterialTheme.shapes.large,
                 modifier = Modifier.imePadding().padding(horizontal = 12.dp, vertical = 8.dp)
                     .widthIn(max = 540.dp).fillMaxWidth().wrapContentHeight()
+                    .onPreviewKeyEvent { event ->
+                        if (event.key != Key.Escape) return@onPreviewKeyEvent false
+                        if (event.type == KeyEventType.KeyUp) dismissPayment()
+                        true
+                    }
             ) {
                 Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
                     val largeText = LocalDensity.current.fontScale > 1.3f
@@ -279,12 +311,23 @@ private fun PaymentDialog(
                             TraderField(
                                 value = entry.note, onValueChange = { update(entry.copy(note = it)) }, enabled = editable,
                                 label = { Text(lang.tr("ملاحظة (اختياري)", "Note (optional)")) },
-                                modifier = Modifier.fillMaxWidth().testTag(if (collecting) "payment_note_input" else "supplier_pay_note_input")
+                                modifier = Modifier.fillMaxWidth()
+                                    .testTag(if (collecting) "payment_note_input" else "supplier_pay_note_input")
+                                    .onPreviewKeyEvent { event ->
+                                        // Keep Enter for newlines, but use Tab to reach the actions.
+                                        if (event.key != Key.Tab || event.isCtrlPressed || event.isAltPressed || event.isMetaPressed) {
+                                            return@onPreviewKeyEvent false
+                                        }
+                                        if (event.type == KeyEventType.KeyDown) {
+                                            focus.moveFocus(if (event.isShiftPressed) FocusDirection.Previous else FocusDirection.Next)
+                                        }
+                                        true
+                                    }
                             )
                         }
-                        if (largeText) PaymentActions(submitLabel, lang, tag, valid, busy, ::submit, onDismiss)
+                        if (largeText) PaymentActions(submitLabel, lang, tag, valid, busy, ::submit, ::cancelPayment)
                     }
-                    if (!largeText) PaymentActions(submitLabel, lang, tag, valid, busy, ::submit, onDismiss)
+                    if (!largeText) PaymentActions(submitLabel, lang, tag, valid, busy, ::submit, ::cancelPayment)
                 }
             }
         }

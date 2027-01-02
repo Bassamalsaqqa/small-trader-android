@@ -527,12 +527,6 @@ private fun TraderContent(traderViewModel: TraderViewModel, onSignOut: (() -> Un
                                 },
                                 onOpenInvoice = { inv -> traderViewModel.openInvoiceReceipt(inv) },
                                 onDismissFeedback = traderViewModel::dismissCustomerFeedback,
-                                onUpdateCustomer = { cid, name, phone, addr, limit ->
-                                    traderViewModel.updateCustomer(cid, name, phone, addr, limit)
-                                },
-                                onUpdateCustomerWithResult = { cid, name, phone, addr, limit, onComplete ->
-                                    traderViewModel.updateCustomer(cid, name, phone, addr, limit, onComplete)
-                                },
                                 onUpdateCustomerWithDetails = { cid, name, phone, addr, upPhone, upAddr, upLimit, limitExact, onComplete ->
                                     traderViewModel.updateCustomer(cid, name, phone, addr, upPhone, upAddr, upLimit, limitExact, onComplete)
                                 },

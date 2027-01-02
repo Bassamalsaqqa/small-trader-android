@@ -183,18 +183,21 @@ internal fun compactDirectory(): Boolean {
     return screen.screenHeightDp < 600 || screen.screenWidthDp < 360 || LocalDensity.current.fontScale >= 1.5f
 }
 
-/** Show the available swipe directions without obscuring any of the chips. */
+/** Show the available swipe directions in the gutters, clear of the scrollable content. */
 @Composable
-internal fun Modifier.filterScrollHints(state: ScrollableState): Modifier {
-    val tint = MaterialTheme.colorScheme.onSurfaceVariant
-    return padding(horizontal = 18.dp).drawWithContent {
+internal fun Modifier.filterScrollHints(
+    state: ScrollableState,
+    tint: Color = MaterialTheme.colorScheme.onSurfaceVariant,
+    gutter: Dp = 18.dp
+): Modifier {
+    return padding(horizontal = gutter).drawWithContent {
         drawContent()
         fun hint(right: Boolean) {
             val edge = if (right) size.width else 0f
             val unit = if (right) 1.dp.toPx() else -1.dp.toPx()
-            val tip = Offset(edge + 15 * unit, center.y)
+            val tip = Offset(edge + (gutter.value - 3) * unit, center.y)
             for (dy in listOf(-5, 5)) {
-                drawLine(tint, Offset(edge + 9 * unit, center.y + dy.dp.toPx()), tip, 2.dp.toPx())
+                drawLine(tint, Offset(edge + (gutter.value - 9) * unit, center.y + dy.dp.toPx()), tip, 2.dp.toPx())
             }
         }
         val rtl = layoutDirection == LayoutDirection.Rtl
