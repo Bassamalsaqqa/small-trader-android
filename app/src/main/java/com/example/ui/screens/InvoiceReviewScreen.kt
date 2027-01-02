@@ -812,8 +812,8 @@ private fun CustomerAndAccountImpactCard(
                                 if (wouldCreditExceedLimit) {
                                     StitchBadge(
                                         text = lang.tr(
-                                            "تحذير: سيتجاوز سقف الائتمان (${StitchBidiUtils.formatHumanMoney2dp(selectedCustomer.creditLimitExact, currency, lang)})",
-                                            "Warning: Exceeds credit limit (${StitchBidiUtils.formatHumanMoney2dp(selectedCustomer.creditLimitExact, currency, lang)})"
+                                            "عند البيع على الحساب سيتجاوز الدين مبلغ التنبيه (${StitchBidiUtils.formatHumanMoney2dp(selectedCustomer.creditLimitExact, currency, lang)})",
+                                            "Full credit would exceed the debt alert (${StitchBidiUtils.formatHumanMoney2dp(selectedCustomer.creditLimitExact, currency, lang)})"
                                         ),
                                         tone = StitchBadgeTone.DANGER
                                     )
@@ -2904,7 +2904,7 @@ internal fun CustomerPickerModalSheet(
                                 )
                                 if (wouldExceed) {
                                     Text(
-                                        text = lang.tr("سيتجاوز الحد", "Exceeds limit"),
+                                        text = lang.tr("تنبيه عند البيع الآجل", "Full credit alert"),
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.error,
                                         fontWeight = FontWeight.Bold

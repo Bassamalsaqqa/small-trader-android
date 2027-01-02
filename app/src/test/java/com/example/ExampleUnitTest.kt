@@ -329,7 +329,7 @@ class ExampleUnitTest {
     // =========================================================================
 
     @Test
-    fun customerCreditLimit_isEnforcedAuthoritatively(): Unit = kotlinx.coroutines.runBlocking {
+    fun customerDebtAlert_preservesBalanceAndPosts(): Unit = kotlinx.coroutines.runBlocking {
         val repo = OfflineDemoTraderRepository()
         val viewModel = TraderViewModel(repo)
         val customer = repo.getCustomers().first { it.id == "cust_02" } // Um Samer: balance 90, limit 800
@@ -359,12 +359,10 @@ class ExampleUnitTest {
         // Attempting to post credit sale exceeding limit
         viewModel.completeCashSale(asCreditDebt = true)
 
-        // Must be rejected by domain engine
-        assertEquals("Invoice must not be posted when credit limit is exceeded", initialInvoicesCount, viewModel.uiState.value.invoices.size)
-        val updatedCustomer = viewModel.uiState.value.customers.first { it.id == customer.id }
-        assertEquals(customer.balanceIls, updatedCustomer.balanceIls, 0.001)
-        assertNotNull(viewModel.uiState.value.lastScannedBannerAr)
-        assertTrue(viewModel.uiState.value.lastScannedBannerAr!!.contains("سقف الدين"))
+        assertEquals(initialInvoicesCount + 1, viewModel.uiState.value.invoices.size)
+        val updated = viewModel.uiState.value.customers.first { it.id == customer.id }
+        assertEquals(customer.creditLimitExact, updated.creditLimitExact)
+        assertEquals(0, updated.balanceExact!!.compareTo(java.math.BigDecimal("840.00")))
     }
 
     // =========================================================================
@@ -1781,6 +1779,23 @@ class ExampleUnitTest {
     // =========================================================================
     // 35. Interactive Demo: Customer/Supplier Editing & Physical GRN vs Financial Bill
     // =========================================================================
+
+    @Test
+    fun profileEditPreservesOptionalDebtAlert() {
+        val repo = OfflineDemoTraderRepository()
+        val vm = TraderViewModel(repo)
+        val customer = vm.uiState.value.customers.first()
+        vm.selectCustomerForDetail(customer)
+        for (value in listOf(null, java.math.BigDecimal.ZERO, java.math.BigDecimal("1234.567891"), null)) {
+            assertTrue(vm.updateCustomer(customer.id, "Name", "", "", false, false, true, value))
+            assertEquals(value, repo.getCustomers().first { it.id == customer.id }.creditLimitExact)
+            assertTrue(vm.updateCustomer(customer.id, "Changed", "0599000000", ""))
+            val changed = repo.getCustomers().first { it.id == customer.id }
+            assertEquals("Changed", changed.nameAr)
+            assertEquals("0599000000", changed.phone)
+            assertEquals(value, changed.creditLimitExact)
+        }
+    }
 
     @Test
     fun customerAndSupplierEditing_andPhysicalGoodsReceiptGrn_preserveFinancialAndStockSeparation() {

@@ -1592,7 +1592,7 @@ class InvoiceDraftPresentationTest {
                 assertFalse(text.contains(customer.nameAr))
                 assertFalse(text.contains(customer.phone!!))
                 assertFalse(text.contains("741.21"))
-                assertFalse(text.contains("Credit Limit") || text.contains("سقف الائتمان"))
+                assertFalse(text.contains("Debt alert") || text.contains("تنبيه الدين") || text.contains("Credit Limit") || text.contains("سقف الائتمان"))
             }
             assertStatementIdentity(reviewedText)
             compose.onNodeWithTag(share).performClick()

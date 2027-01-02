@@ -160,8 +160,6 @@ fun CustomerDetailScreen(
     onStartSaleForCustomer: (Customer) -> Unit,
     onOpenInvoice: ((InvoiceRecord) -> Unit)? = null,
     onDismissFeedback: (() -> Unit)? = null,
-    onUpdateCustomer: ((customerId: String, name: String, phone: String, address: String, creditLimitIls: Double) -> Unit)? = null,
-    onUpdateCustomerWithResult: ((customerId: String, name: String, phone: String, address: String, creditLimitIls: Double, onComplete: (Boolean) -> Unit) -> Unit)? = null,
     onUpdateCustomerWithDetails: ((customerId: String, name: String, phone: String, address: String, updatePhone: Boolean, updateAddress: Boolean, updateCreditLimit: Boolean, creditLimit: BigDecimal?, onComplete: (Boolean) -> Unit) -> Unit)? = null,
     onFormatStatementText: ((String) -> String)? = null,
     onRetryStatement: ((String) -> Unit)? = null,
@@ -179,7 +177,7 @@ fun CustomerDetailScreen(
 
     val isDemo = state.currentSession.isDemoSession
     val canEdit = MerchantAction.CUSTOMER.allowed(state.currentSession) &&
-        (onUpdateCustomerWithDetails != null || onUpdateCustomerWithResult != null || onUpdateCustomer != null)
+        onUpdateCustomerWithDetails != null
     val statementAllowed = state.currentSession.canReadCustomerStatement()
     val liveStatement = if (statementAllowed && !isDemo && !state.isLoadingCustomerStatement &&
         state.customerStatementError == null && state.selectedCustomerStatement?.customerId == customer.id) {
@@ -397,8 +395,8 @@ fun CustomerDetailScreen(
                                     DetailLine {
                                         Text(
                                             text = when {
-                                                isDebtorLive -> lang.tr("رصيد مستحق ($currCode)", "Outstanding Debt ($currCode)")
-                                                isAdvanceLive -> lang.tr("رصيد دائن / أمانة ($currCode)", "Credit Balance ($currCode)")
+                                                isDebtorLive -> lang.tr("على الزبون ($currCode)", "Outstanding Debt ($currCode)")
+                                                isAdvanceLive -> lang.tr("للزبون ($currCode)", "Credit Balance ($currCode)")
                                                 else -> lang.tr("رصيد الحساب ($currCode)", "Account Balance ($currCode)")
                                             },
                                             style = MaterialTheme.typography.bodySmall,
@@ -406,8 +404,8 @@ fun CustomerDetailScreen(
                                         )
                                         StitchBadge(
                                             text = when {
-                                                isDebtorLive -> lang.tr("ذمة قائمة", "Debt")
-                                                isAdvanceLive -> lang.tr("رصيد دائن", "Credit")
+                                                isDebtorLive -> lang.tr("عليه", "Debt")
+                                                isAdvanceLive -> lang.tr("له", "Credit")
                                                 else -> lang.tr("خالص", "Settled")
                                             },
                                             tone = when {
@@ -477,7 +475,7 @@ fun CustomerDetailScreen(
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Text(
-                                    text = lang.tr("له رصيد مقدم (دائن لصالح الزبون)", "Advance Credit Balance (Customer Credit)"),
+                                    text = lang.tr("للزبون رصيد مقدم", "Advance Credit Balance (Customer Credit)"),
                                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                                     color = MaterialTheme.colorScheme.primary
                                 )
@@ -523,7 +521,7 @@ fun CustomerDetailScreen(
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                                 StitchBadge(
-                                    text = if (balExact == null) lang.tr("غير متاح", "Unavailable") else if (isDebtor) lang.tr("ذمة قائمة", "Outstanding Debt") else lang.tr("حساب خالص", "Settled"),
+                                    text = if (balExact == null) lang.tr("غير متاح", "Unavailable") else if (isDebtor) lang.tr("عليه", "Outstanding Debt") else lang.tr("حساب خالص", "Settled"),
                                     tone = if (balExact == null) StitchBadgeTone.NEUTRAL else if (isDebtor) StitchBadgeTone.UNPAID else StitchBadgeTone.SUCCESS,
                                     shape = RoundedCornerShape(8.dp)
                                 )
@@ -548,11 +546,11 @@ fun CustomerDetailScreen(
                             ) {
                                 DetailLine {
                                     DocumentPreviewText(
-                                        document = "${lang.tr("سقف الائتمان:", "Credit Limit:")} ${if (limitExact != null) StitchBidiUtils.formatHumanMoney2dp(limitExact, currency, lang) else lang.tr("غير محدد", "Not set")}",
+                                        document = "${lang.tr("تنبيه الدين:", "Debt alert:")} ${if (limitExact != null) StitchBidiUtils.formatHumanMoney2dp(limitExact, currency, lang) else lang.tr("غير محدد", "Not set")}",
                                         style = MaterialTheme.typography.bodySmall.copy(color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     )
                                     DocumentPreviewText(
-                                        document = "${lang.tr("المتبقي المسموح:", "Available:")} ${
+                                        document = "${lang.tr("حتى التنبيه:", "Until alert:")} ${
                                             when {
                                                 limitExact == null -> lang.tr("غير محدد", "Not set")
                                                 availableCreditExact == null -> lang.tr("غير متاح", "Unavailable")
@@ -651,7 +649,7 @@ fun CustomerDetailScreen(
                             Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(4.dp))
                             Text(
-                                text = lang.tr("تعديل البيانات والسقف", "Edit Info & Limit"),
+                                text = lang.tr("تعديل بيانات الزبون", "Edit customer"),
                                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold)
                             )
                         }
@@ -875,18 +873,9 @@ fun CustomerDetailScreen(
             currency = currency,
             lang = lang,
             onDismiss = { isEditCustomerOpen = false },
-            onConfirmUpdate = { name, phone, address, upPhone, upAddr, upLimit, limitExact, limitIls ->
-                if (onUpdateCustomerWithDetails != null) {
-                    onUpdateCustomerWithDetails(customer.id, name, phone, address, upPhone, upAddr, upLimit, limitExact) { success ->
-                        if (success) isEditCustomerOpen = false
-                    }
-                } else if (onUpdateCustomerWithResult != null) {
-                    onUpdateCustomerWithResult(customer.id, name, phone, address, limitIls) { success ->
-                        if (success) isEditCustomerOpen = false
-                    }
-                } else {
-                    onUpdateCustomer?.invoke(customer.id, name, phone, address, limitIls)
-                    isEditCustomerOpen = false
+            onConfirmUpdate = { name, phone, address, upPhone, upAddr, upLimit, limitExact ->
+                onUpdateCustomerWithDetails?.invoke(customer.id, name, phone, address, upPhone, upAddr, upLimit, limitExact) { success ->
+                    if (success) isEditCustomerOpen = false
                 }
             }
         )
@@ -929,8 +918,7 @@ private fun EditCustomerDialog(
         updatePhone: Boolean,
         updateAddress: Boolean,
         updateCreditLimit: Boolean,
-        creditLimit: BigDecimal?,
-        creditLimitIls: Double
+        creditLimit: BigDecimal?
     ) -> Unit
 ) {
     var nameText by rememberSaveable(customer.id) { mutableStateOf(customer.nameAr) }
@@ -953,19 +941,18 @@ private fun EditCustomerDialog(
     }
 
     val parsedLimitExact = WesternFormatters.enteredDecimal(limitText)
-    val isLimitValid = limitText.isBlank() || (parsedLimitExact != null && parsedLimitExact.scale() <= 6)
+    val isLimitValid = !limitModified || limitText.isEmpty() || (parsedLimitExact != null && parsedLimitExact.scale() <= 6)
     val limitErrorMsg = if (!isLimitValid) {
         lang.tr("يرجى إدخال مبلغ صحيح (بحد أقصى 6 خانات عشرية)", "Enter a valid amount (up to 6 decimal places)")
     } else null
 
-    val parsedLimitDouble = parsedLimitExact?.toDouble() ?: if (limitText.isBlank()) 0.0 else customer.creditLimitIls
     val canSave = nameText.trim().length >= 2 && isLimitValid
 
     TraderDialog(
         onDismissRequest = onDismiss,
         title = {
             Text(
-                text = lang.tr("تعديل بيانات الزبون وسقف الائتمان", "Edit Customer & Credit Limit"),
+                text = lang.tr("تعديل بيانات الزبون", "Edit customer"),
                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
             )
         },
@@ -1025,12 +1012,11 @@ private fun EditCustomerDialog(
                     value = limitText,
                     onValueChange = {
                         limitText = WesternFormatters.decimalEdit(it)
-                            .filter { ch -> ch.isDigit() || ch == '.' }
                         limitModified = true
                     },
                     label = {
                         val currencyTag = WesternFormatters.formatReceiptCurrencyTag(currency, lang)
-                        Text(lang.tr("سقف الدين المسموح ($currencyTag)", "Credit Limit ($currencyTag)"))
+                        Text(lang.tr("تنبيه اختياري عند تجاوز الدين ($currencyTag)", "Optional debt alert ($currencyTag)"))
                     },
                     placeholder = {
                         if (customer.creditLimitExact == null) {
@@ -1058,8 +1044,7 @@ private fun EditCustomerDialog(
                             phoneModified,
                             addressModified,
                             limitModified,
-                            parsedLimitExact,
-                            parsedLimitDouble
+                            parsedLimitExact
                         )
                     }
                 },

@@ -548,7 +548,7 @@ class ReviewFindingsResolutionTest {
     }
 
     // =========================================================================
-    // Finding 4: Exact Credit Limit Aliases & Blocked Unknown Balance
+    // Finding 4: Exact Credit Limit Aliases & Unknown Balance
     // =========================================================================
 
     @Test
@@ -594,7 +594,7 @@ class ReviewFindingsResolutionTest {
     }
 
     @Test
-    fun testFinding4_configuredCreditLimitWithUnknownBalanceBlocksSale() {
+    fun testFinding4_configuredAlertWithUnknownBalanceDoesNotInventProjection() {
         val vm = TraderViewModel(
             com.example.data.OfflineDemoTraderRepository()
         )
@@ -615,19 +615,8 @@ class ReviewFindingsResolutionTest {
         // Precondition checks on UI state
         val stateBefore = vm.uiState.value
         assertFalse("Balance must be reported as unknown", stateBefore.isCustomerBalanceKnown)
-        assertTrue("Credit sale must be blocked by unknown balance when credit limit is configured", stateBefore.isCreditSaleBlockedByUnknownBalance)
-
-        // Attempt completeCashSale with credit debt = true
-        vm.completeCashSale(asCreditDebt = true)
-
-        // Verify credit sale is rejected
-        val updatedState = vm.uiState.value
-        assertFalse("Sale submission must be aborted", updatedState.isSubmittingSale)
-        assertNotNull("Checkout error must be set", updatedState.checkoutErrorAr)
-        assertTrue(
-            "Error must mention customer balance is unknown to verify credit limit",
-            updatedState.checkoutErrorAr!!.contains("رصيد الزبون الحالي غير معروف للتحقق من سقف الائتمان")
-        )
+        assertNull(stateBefore.projectedCustomerBalanceIfCreditExact)
+        assertFalse(stateBefore.wouldCreditExceedCustomerLimit)
     }
 
     @Test

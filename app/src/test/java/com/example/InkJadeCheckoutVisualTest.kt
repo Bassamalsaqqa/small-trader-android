@@ -218,8 +218,9 @@ class InkJadeCheckoutVisualTest {
                         rule.onNodeWithTag("customer_option_${normal.customers.single().id}").performScrollTo().performClick()
                         checkReview()
                     } else if (stale.partialExceedsLimit) {
-                        rule.onNodeWithText(lang.tr("المتبقي يتجاوز سقف الدين", "Remainder exceeds credit limit")).assertIsDisplayed()
-                        button.assertDoesNotExist()
+                        rule.onNodeWithText(lang.tr("سيتجاوز الدين مبلغ التنبيه", "Above debt alert"), substring = true).assertIsDisplayed()
+                        capture("$name-alert")
+                        button.assertIsDisplayed().assertIsEnabled()
                     }
                     rule.runOnIdle { changed.value = null }
                     checkReview()

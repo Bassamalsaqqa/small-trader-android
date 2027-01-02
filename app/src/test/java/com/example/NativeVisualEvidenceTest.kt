@@ -1905,7 +1905,7 @@ class NativeVisualEvidenceTest {
                     else -> Unit
                 }
                 if (screen == TraderScreen.CUSTOMER_DETAIL) {
-                    val badge = lang.tr("ذمة قائمة", "Outstanding Debt")
+                    val badge = lang.tr("عليه", "Outstanding Debt")
                     val result = mutableListOf<TextLayoutResult>()
                     composeTestRule.onNode(hasText(badge), useUnmergedTree = true)
                         .assertIsDisplayed().performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(result) }

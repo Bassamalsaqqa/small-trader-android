@@ -137,7 +137,7 @@ class MerchantCheckoutTest {
     }
 
     @Test
-    fun creditSale_requiresAssignedCustomer_andBlockedOverLimit() {
+    fun creditSale_requiresAssignedCustomer_andAllowsOverAlert() {
         val repo = OfflineDemoTraderRepository()
         val viewModel = TraderViewModel(repo)
         viewModel.addCustomQuickItem("طلبية بضاعة", "750.00")
@@ -178,7 +178,7 @@ class MerchantCheckoutTest {
 
         assertTrue(viewModel.uiState.value.wouldCreditExceedCustomerLimit)
         composeTestRule.onNodeWithTag("payment_credit_limit_warning").performScrollTo().assertIsDisplayed()
-        composeTestRule.onNodeWithTag("complete_credit_sale_button").assertIsNotEnabled()
+        composeTestRule.onNodeWithTag("complete_credit_sale_button").assertIsEnabled()
 
         // 3. Assign Abu Tareq (debt limit 1500.00, balance 245.00 -> 245 + 750 = 995 <= 1500)
         val abuTareq = viewModel.uiState.value.customers.first { it.id == "cust_01" }

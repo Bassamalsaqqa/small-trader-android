@@ -618,7 +618,7 @@ data class Customer(
         addressAr: String,
         addressEn: String,
         balanceIls: Double,
-        creditLimitIls: Double = 1000.0,
+        creditLimitIls: Double? = null,
         totalPurchasesIls: Double = 0.0
     ) : this(
         id = id,
@@ -628,7 +628,7 @@ data class Customer(
         addressAr = addressAr.ifBlank { null },
         addressEn = addressEn.ifBlank { null },
         balanceExact = BigDecimal(balanceIls.toString()).setScale(2, RoundingMode.HALF_UP),
-        creditLimitExact = BigDecimal(creditLimitIls.toString()).setScale(2, RoundingMode.HALF_UP),
+        creditLimitExact = creditLimitIls?.let { BigDecimal.valueOf(it) },
         totalPurchasesExact = BigDecimal(totalPurchasesIls.toString()).setScale(2, RoundingMode.HALF_UP),
         isDetailLoaded = true
     )

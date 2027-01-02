@@ -431,7 +431,7 @@ class MerchantCheckoutPrecisionAndSafetyRegressionTest {
     }
 
     @Test
-    fun creditLimit_zeroEpsilonEnforcement() {
+    fun debtAlert_exactCentDoesNotBlock() {
         val repo = OfflineDemoTraderRepository()
         val viewModel = TraderViewModel(repo)
 
@@ -448,14 +448,8 @@ class MerchantCheckoutPrecisionAndSafetyRegressionTest {
         )
         assertEquals(BigDecimal("0.01"), state.creditCeilingExcessExact)
 
-        // Attempting credit sale must fail closed
-        val initialInvoices = state.invoices.size
         viewModel.completeCashSale(asCreditDebt = true)
-        assertEquals("Sale over credit limit must not post", initialInvoices, viewModel.uiState.value.invoices.size)
-        assertTrue(
-            viewModel.uiState.value.checkoutErrorMessage?.contains("سقف الدين") == true ||
-                viewModel.uiState.value.checkoutErrorMessage?.contains("credit limit") == true
-        )
+        assertEquals(state.invoices.size + 1, viewModel.uiState.value.invoices.size)
     }
 
     @Test
