@@ -20,7 +20,8 @@ internal enum class Endpoint(val path: String, val request: Rule, val response: 
 internal class AssistantFailure(val code: String, val scopedDenial: Boolean = false) : Exception()
 internal enum class DocumentStatus { Posted, Reversed }
 
-internal class Reply(val card: Json, val started: Long, val observed: Long, val documentStatus: DocumentStatus? = null, val shopDate: String? = null, val lifecycle: String? = null, val followUps: Boolean = false, val aliases: String? = null, val balanceChoices: Boolean = false, val saleHandoff: Boolean = false, val balanceRole: String? = null, val saleReselect: Boolean = false)
+internal class Reply(val card: Json, val started: Long, val observed: Long, val documentStatus: DocumentStatus? = null, val shopDate: String? = null, val lifecycle: String? = null, val followUps: Boolean = false, val aliases: String? = null, val balanceChoices: Boolean = false, val saleHandoff: Boolean = false, val balanceRole: String? = null, val saleReselect: Boolean = false,
+    val history: Boolean = false, val lastPayment: String? = null, val customerCode: String? = null)
 internal fun uuid() = UUID.randomUUID().toString()
 internal fun Json.parent() = pick("operation_ref", "review_ref", "revision")
 internal fun Json.event() = pick("operation_ref", "request_key", "client_event_id", "payload_digest")
@@ -167,7 +168,9 @@ internal class AssistantClient(
         send("statements/" + endpoint.path, endpoint.request, endpoint.response, payload + ("statement_version" to 1))
 
     fun profile(endpoint: Profile, payload: Body = emptyMap(), cataloguePrices: Boolean = false, followUp: Boolean = false, aliases: Boolean = false,
-        balanceChoices: Boolean = false, selection: String? = null): Reply {
+        balanceChoices: Boolean = false, selection: String? = null, history: Boolean = false): Reply {
+        require(!history || endpoint == Profile.Capabilities ||
+            (endpoint == Profile.Ask && !followUp && payload.keys == setOf("text") && historyQuestion(payload["text"] as String)))
         require(!balanceChoices || endpoint == Profile.Capabilities ||
             (endpoint == Profile.Ask && !followUp && payload.keys == setOf("text")))
         require(selection == null || (balanceChoices && endpoint == Profile.Ask))
@@ -180,11 +183,11 @@ internal class AssistantClient(
         require(!aliases || endpoint == Profile.Capabilities)
         val request = payload + ("profile_version" to 1)
         return send("profiles/" + endpoint.path, endpoint.request, response,
-            if (endpoint.mutation) request + ("request_key" to uuid()) else request, cataloguePrices, followUp, aliases, balanceChoices, selection)
+            if (endpoint.mutation) request + ("request_key" to uuid()) else request, cataloguePrices, followUp, aliases, balanceChoices, selection, history = history)
     }
 
     private fun send(path: String, requestRule: Rule, responseRule: Rule, payload: Body, cataloguePrices: Boolean = false, followUp: Boolean = false, aliases: Boolean = false,
-        balanceChoices: Boolean = false, selection: String? = null, saleHandoff: Boolean = false): Reply {
+        balanceChoices: Boolean = false, selection: String? = null, saleHandoff: Boolean = false, history: Boolean = false): Reply {
         val extendedReceipt = receiptLifecycle && receiptRoute.matches(path)
         val body = Canonical.serialize(payload + ("protocol_version" to 1))
         require(body.toByteArray().size <= 1048576)
@@ -196,6 +199,7 @@ internal class AssistantClient(
                 (if (reselect || path in reselectDiscovery) mapOf(SALE_RESELECT to "1") else emptyMap()) +
                 (if (extendedReceipt) mapOf("X-Assistant-Receipt-Lifecycle" to "1") else emptyMap()) +
                 (if (saleHandoff) mapOf("X-Assistant-Sale-Handoff" to "1") else emptyMap()) +
+                (if (history) mapOf(HISTORY to "1") else emptyMap()) +
                 (if (balanceChoices) mapOf("X-Assistant-Balance-Choices" to "1") else emptyMap()) +
                 (if (selection != null) mapOf("X-Assistant-Balance-Choice" to selection) else emptyMap()) +
                 (if (aliases) mapOf("X-Assistant-Aliases" to "1") else emptyMap()) +
@@ -211,7 +215,7 @@ internal class AssistantClient(
             token()
             throw AssistantFailure("NO_PROFILES")
         }
-        return decode(response, responseRule, extendedReceipt = extendedReceipt, optionalWork = path.endsWith("/capabilities") && !path.startsWith("profiles/")).also {
+        return decode(response, responseRule, path = path, history = history, extendedReceipt = extendedReceipt, optionalWork = path.endsWith("/capabilities") && !path.startsWith("profiles/")).also {
             require(!reselect || it.saleReselect)
         }
     }
@@ -232,7 +236,8 @@ internal class AssistantClient(
         return result.card.pick("media_ref", "operation_ref") + ("kind" to "media")
     }
 
-    private fun decode(response: TransportResponse, schema: Rule, optionalWork: Boolean = false, extendedReceipt: Boolean = false): Reply {
+    private fun decode(response: TransportResponse, schema: Rule, optionalWork: Boolean = false, extendedReceipt: Boolean = false,
+        path: String? = null, history: Boolean = false): Reply {
         token() // discard a completion from a different workspace
         fun header(name: String) = response.headers.entries.single { it.key.equals(name, true) }.value
         fun verifiedBody(): Json {
@@ -322,7 +327,19 @@ internal class AssistantClient(
                 saleReselect = response.headers.entries.singleOrNull { it.key.equals(SALE_RESELECT, true) }?.value == "1")
         }
         if (card["staff_report_version"] != null) return Reply(card, start, end, shopDate = requireNotNull(optionalHeader("X-Assistant-Shop-Date")).also { businessDay(it) })
-        return Reply(card, start, end, status, today, followUps = optionalHeader("X-Assistant-Follow-Up") == "1",
+        val echo = history && optionalHeader(HISTORY) == "1"
+        val payment = if (history && path == "profiles/ask" && card.optional("kind") != "balance_choices") {
+            require(echo && card.optional("kind") == "answer" && card.optional("metric") == "record.balance" &&
+                optionalHeader("X-Assistant-Balance-Role") == "customer")
+            val cutoff = businessDay(requireNotNull(optionalHeader("X-Assistant-Shop-Date")))
+            requireNotNull(optionalHeader("X-Assistant-Last-Payment")).also {
+                if (it != "none") require(businessDay(it) <= cutoff)
+            }
+        } else null
+        val shopDay = if (path == "statements/capabilities") optionalHeader("X-Assistant-Shop-Date") else today
+        return Reply(card, start, end, status, shopDay, history = echo, lastPayment = payment,
+            customerCode = if (payment != null) customerCode(optionalHeader("X-Assistant-Customer-Code")) else null,
+            followUps = optionalHeader("X-Assistant-Follow-Up") == "1",
             aliases = optionalHeader("X-Assistant-Aliases"), balanceChoices = optionalHeader("X-Assistant-Balance-Choices") == "1",
             saleHandoff = optionalHeader("X-Assistant-Sale-Handoff") == "1",
             balanceRole = optionalHeader("X-Assistant-Balance-Role")?.also {

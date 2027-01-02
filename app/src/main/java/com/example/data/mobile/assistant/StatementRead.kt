@@ -87,13 +87,14 @@ internal data class StatementState(
     val partyId: String? = null,
     val employeeLabel: String? = null,
     val staffScope: Json? = null,
-    val search: Json? = null
+    val search: Json? = null,
+    val history: CustomerHistory? = null
 ) {
     fun begin(next: StatementQuery, page: Int): StatementState {
         val prior = result?.takeIf { query == next }
         if (page != 1) check(prior != null && kotlin.math.abs(prior.require("page").asInt() - page) == 1)
         val keep = query == next || (next.metric == PAYROLL_STATEMENT && query?.metric == next.metric && query.code == next.code)
-        return copy(query = next, result = null, partyId = partyId.takeIf { keep },
+        return copy(query = next, result = null, history = history.takeIf { keep }, partyId = partyId.takeIf { keep },
             employeeLabel = employeeLabel.takeIf { keep }, search = null)
     }
 

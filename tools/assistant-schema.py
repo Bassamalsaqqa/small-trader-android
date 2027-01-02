@@ -141,7 +141,7 @@ package com.example.data.mobile.assistant
         transcript = definitions["MediaAcceptInput"]["properties"]["text"]
         source += f"internal val transcriptText: Rule = {rule(transcript)}\n\n"
     source += f"private object {model} {{\n"
-    if name in ("Purchase", "Record"):
+    if name in ("Purchase", "Record", "Statement"):
         source = source.replace("private object", "internal object")
     for key, schema in definitions.items():
         source += f'    val {key}: Rule by lazy {{ {rule(schema)} }}\n'

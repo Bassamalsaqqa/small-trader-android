@@ -27,7 +27,7 @@ internal data class BalanceAccess(val customer: Long?, val vendor: Long?) {
 internal class BalanceOption(val label: String, val code: String?)
 internal class BalanceList(val role: String, val options: List<BalanceOption>, val deadline: Long)
 
-internal class BalanceSelection(val question: String, reply: Reply, elapsed: Long, grants: Set<String>) {
+internal class BalanceSelection(val question: String, reply: Reply, elapsed: Long, grants: Set<String>, val history: Boolean = false) {
     private val rows = reply.card.rows("choices")
     val visible: BalanceList
     init {
@@ -46,7 +46,7 @@ internal class BalanceSelection(val question: String, reply: Reply, elapsed: Lon
     fun select(api: AssistantClient, option: BalanceOption, now: Long): Reply {
         check(now < visible.deadline)
         val row = rows[visible.options.indexOf(option).also { require(it >= 0) }]
-        val reply = api.profile(Profile.Ask, mapOf("text" to question), balanceChoices = true, selection = row.str("token"))
+        val reply = api.profile(Profile.Ask, mapOf("text" to question), balanceChoices = true, selection = row.str("token"), history = history)
         require(reply.card.obj("record") == recordJson(row.pick("id", "label")))
         return reply
     }

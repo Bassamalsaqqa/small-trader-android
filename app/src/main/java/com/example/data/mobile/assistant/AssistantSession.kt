@@ -59,11 +59,21 @@ internal class AssistantSession(
     private val sharing = sharingStore?.let { StatementSharing(api, it, recordPermissions, elapsed, sharingAccess) }
     val sharingState get() = sharing?.state ?: SharingState()
 
+    private fun checkHistoryAccess() {
+        val turn = statements.history ?: return
+        if (!turn.current(elapsed(), balanceAccess("customer"))) {
+            closeStatement()
+            throw AssistantFailure("RESELECT_BALANCE")
+        }
+    }
+
     fun reviewSharing(selection: StatementState) {
+        checkHistoryAccess()
         check(enabled && !paused && statements === selection && pending == null && card == null && recordState.action == null)
         val flow = checkNotNull(sharing)
         try {
             flow.review(selection)
+            checkHistoryAccess()
         } catch (failure: AssistantFailure) {
             if (!failure.scopedDenial) throw failure
             // A closed refusal can mean missing consent or revoked access. Reauthorize both reads.
@@ -85,11 +95,36 @@ internal class AssistantSession(
     }
 
     fun approveSharing(review: Json) {
+        checkHistoryAccess()
         check(enabled && !paused && statements.result != null)
         checkNotNull(sharing).approve(review)
     }
 
-    fun cancelSharing() = checkNotNull(sharing).cancel()
+    fun cancelSharing() {
+        val flow = checkNotNull(sharing)
+        val review = flow.state.review ?: return
+        if (negotiatedHistory) stopCustomerReview(review, changeCustomer = false) else flow.cancel()
+    }
+
+    fun stopCustomerReview(review: Json, changeCustomer: Boolean) {
+        val flow = checkNotNull(sharing)
+        check(negotiatedHistory && flow.state.review === review)
+        val previous = statements
+        try {
+            flow.stop(review)
+        } finally {
+            if (flow.state.review == null) statements = statements.reset()
+        }
+        check(flow.state.receipt?.str("state") == "not_simulated")
+        flow.finish()
+        if (changeCustomer) {
+            statements = statements.copy(query = previous.query?.copy(code = ""))
+        } else if (previous.result != null && balanceAccess("customer") != null) {
+            statements = previous.copy(result = null)
+            showStatement(checkNotNull(previous.query))
+        }
+        flow.discover()
+    }
     fun reconcileSharing() = checkNotNull(sharing).reconcile()
 
     fun finishSharing() {
@@ -165,6 +200,43 @@ internal class AssistantSession(
 
     private val grants = recordPermissions
     private val offerChoices = balanceChoicesEnabled && "ai.assistant.use" in grants
+    private val offerHistory = offerChoices && grants.containsAll(historyPermissions)
+    var negotiatedHistory = false
+        private set
+    var history: CustomerHistory? = null
+        private set
+
+    private fun historyFor(reply: Reply, revision: Long?, selectedCode: String? = null): CustomerHistory? {
+        val payment = reply.lastPayment ?: return null
+        check(negotiatedHistory && revision != null && balanceAccess("customer") == revision)
+        require(reply.balanceRole == "customer" && reply.card.str("currency") == currency)
+        require(selectedCode == null || reply.customerCode == null || selectedCode == reply.customerCode)
+        return CustomerHistory(payment, reply.customerCode, reply.card.obj("record"), currency, revision,
+            elapsed() + HISTORY_DURATION)
+    }
+
+    fun previousCustomerMonth(turn: CustomerHistory, changeCustomer: Boolean = false) {
+        check(history === turn && card?.obj("record") == turn.customer && !paused && pending == null)
+        abandonSalesRead()
+        check("customers.statement" in statements.metrics)
+        fun valid() = turn.current(elapsed(), balanceAccess("customer"))
+        if (!valid()) throw AssistantFailure("RESELECT_BALANCE")
+        val fresh = api.statement(Statement.Capabilities)
+        check(valid() && "customers.statement" in fresh.card.strings("metrics"))
+        val code = if (changeCustomer) null else turn.code
+        val query = previousStatement(checkNotNull(fresh.shopDate), code.orEmpty(), turn.currency)
+        statements = statements.reset().copy(query = query, partyId = if (code == null) null else turn.customer.str("id"))
+        if (code == null) return
+        statements = statements.copy(history = turn)
+        try {
+            showStatement(query)
+            check(valid() && statements.result?.obj("party") == turn.customer)
+        } catch (e: Exception) {
+            statements = statements.reset()
+            throw e
+        }
+    }
+
     private var negotiatedChoices = false
     private var selection: BalanceSelection? = null
     private var choiceRevision: Long? = null
@@ -197,8 +269,10 @@ internal class AssistantSession(
             val reply = current.select(api, option, elapsed())
             check(balanceAccess(list.role) == revision)
             check(elapsed() < list.deadline)
+            val turn = historyFor(reply, revision, option.code)
             accept(reply, null, list.role)
-            balanceCode = option.code
+            history = turn
+            balanceCode = turn?.code ?: option.code
             prompt = current.question
         } catch (e: Exception) {
             negotiatedChoices = false
@@ -217,6 +291,7 @@ internal class AssistantSession(
     // Called after serialized work completes if its dialog lost visibility while reading.
     fun abandonSalesRead() {
         discardSalesTurn()
+        history = null
         balanceRole = null
         balanceCode = null
         if (card?.optional("metric") == "record.balance" ||
@@ -281,6 +356,7 @@ internal class AssistantSession(
 
     private fun capabilities() {
         discardBalanceList()
+        history = null
         balanceRole = null
         balanceCode = null
         discardSalesTurn()
@@ -522,6 +598,7 @@ internal class AssistantSession(
     }
 
     fun showStatement(query: StatementQuery, page: Int = 1) {
+        checkHistoryAccess()
         val current = statements
         check(query.metric in current.metrics && !paused && pending == null && card == null && recordState.action == null)
         check(current.search == null)
@@ -537,6 +614,8 @@ internal class AssistantSession(
         }
         val reply = api.statement(Statement.Read, request)
         reply.card.verifyStatement(recordJson(request + ("protocol_version" to 1)), reply.started, reply.observed)
+        checkHistoryAccess()
+        statements.history?.let { require(reply.card.obj("party") == it.customer) }
         statements = statements.copy(result = reply.card, partyId = reply.card.obj("party").str("id"))
     }
 
@@ -548,10 +627,13 @@ internal class AssistantSession(
 
     private fun readProfiles(): Json? {
         negotiatedChoices = false
+        negotiatedHistory = false
         aliasMode = null
         negotiatedFollowUps = false
         val result = try {
-            api.profile(Profile.Capabilities, cataloguePrices = cataloguePrices, followUp = offerFollowUps, aliases = aliasesEnabled, balanceChoices = offerChoices).also {
+            api.profile(Profile.Capabilities, cataloguePrices = cataloguePrices, followUp = offerFollowUps, aliases = aliasesEnabled, balanceChoices = offerChoices,
+                history = offerHistory).also {
+                negotiatedHistory = offerHistory && it.history
                 negotiatedChoices = offerChoices && it.balanceChoices
                 if (aliasesEnabled) aliasMode = it.aliases
                 negotiatedFollowUps = offerFollowUps && it.followUps
@@ -682,12 +764,20 @@ internal class AssistantSession(
         val prices = cataloguePrices && "catalogue.sale-price" in grants.strings("metrics")
         check(selection == null)
         val choices = negotiatedChoices && !paused && "record.balance" in actions
-        val access = if (choices) listOf("customer", "vendor").associateWith(balanceAccess) else emptyMap()
-        val reply = api.profile(Profile.Ask, mapOf("text" to text), cataloguePrices = prices, balanceChoices = choices)
+        val compound = negotiatedHistory && historyQuestion(text)
+        val access = when {
+            compound -> mapOf("customer" to balanceAccess("customer"))
+            choices -> listOf("customer", "vendor").associateWith(balanceAccess)
+            else -> emptyMap()
+        }
+        if (compound) check(!paused && "record.balance" in actions && access["customer"] != null)
+        val reply = api.profile(Profile.Ask, mapOf("text" to text), cataloguePrices = prices, balanceChoices = choices,
+            history = compound)
         if (reply.card.str("kind") == "balance_choices") {
             check(choices)
-            val list = BalanceSelection(text, reply, elapsed(), this.grants)
+            val list = BalanceSelection(text, reply, elapsed(), this.grants, compound)
             val role = list.visible.role
+            require(!compound || role == "customer")
             val revision = access[role]
             if (revision == null || balanceAccess(role) != revision) throw AssistantFailure("RESELECT_BALANCE")
             choiceRevision = revision
@@ -696,7 +786,10 @@ internal class AssistantSession(
         }
         if (reply.card.str("kind") != "insight") {
             require(actions.isNotEmpty())
+            val turn = historyFor(reply, access["customer"])
             accept(reply, null)
+            history = turn
+            balanceCode = turn?.code
             prompt = text
             return
         }
@@ -965,6 +1058,7 @@ internal class AssistantSession(
     fun clear() {
         switching = null
         discardBalanceList()
+        history = null
         balanceRole = null
         balanceCode = null
         discardSalesTurn()

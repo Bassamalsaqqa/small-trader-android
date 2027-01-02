@@ -144,11 +144,22 @@ internal fun AssistantHost(model: StaffWorkspaceViewModel, merchant: Boolean, re
         fun endTurn() {
             visibility++
             if (!state.busy) {
+                if (machine.history != null) machine.abandonSalesRead()
+                if (machine.statements.history != null) machine.closeStatement()
                 machine.discardSalesTurn()
                 machine.discardBalanceList()
             }
             if (!state.busy && state.aliases.choice != null) machine.closeStatement()
+            if (state.history != null) state = state.copy(card = null, prompt = null, balanceCode = null, balanceRole = null, history = null)
+            if (state.statements.history != null) state = state.copy(statements = state.statements.reset(), sharing = if (state.busy) SharingState() else machine.sharingState)
             state = state.copy(salesTurn = null, balances = null, aliases = state.aliases.reset())
+        }
+        val continuity = state.history ?: state.statements.history
+        LaunchedEffect(continuity, state.busy) {
+            if (continuity != null && !state.busy) {
+                delay((continuity.deadline - android.os.SystemClock.elapsedRealtime()).coerceAtLeast(0L))
+                if (!state.busy && (state.history === continuity || state.statements.history === continuity)) endTurn()
+            }
         }
         LifecycleEventEffect(Lifecycle.Event.ON_PAUSE) { endTurn() }
         LifecycleEventEffect(Lifecycle.Event.ON_RESUME) {
@@ -185,7 +196,7 @@ internal fun AssistantHost(model: StaffWorkspaceViewModel, merchant: Boolean, re
                     if (visible != visibility || language == null) {
                         machine.abandonSalesRead()
                         machine.discardBalanceList()
-                        if (state.aliases.enabled) machine.closeStatement()
+                        if (state.aliases.enabled || machine.statements.history != null) machine.closeStatement()
                     }
                     if (machine.balanceList != null || machine.card?.optional("metric") == "record.balance") {
                         displayedAccess = startedAccess
@@ -196,7 +207,7 @@ internal fun AssistantHost(model: StaffWorkspaceViewModel, merchant: Boolean, re
                         machine.retryReview, BuildConfig.ASSISTANT_V2, machine.profiles, machine.prompt, machine.paused,
                         machine.workflows, machine.form, machine.pending?.takeIf { it.workflow }?.moneyAction(), machine.canDiscoverWork,
                         ready.bootstrap.approvedCashAccount.takeIf { it.currency == "ILS" }?.name.orEmpty(), machine.revisionLost, machine.documentStatus,
-                        machine.canWithdrawWhilePending, machine.withdrawals, machine.takeWithdrawalNotice(), machine.recordState, machine.statements, machine.sharingState, machine.salesTurn, machine.aliases, machine.balanceList, machine.canSwitch, machine.uncertainSwitch, machine.balanceCode, machine.balanceRole)
+                        machine.canWithdrawWhilePending, machine.withdrawals, machine.takeWithdrawalNotice(), machine.recordState, machine.statements, machine.sharingState, machine.salesTurn, machine.aliases, machine.balanceList, machine.canSwitch, machine.uncertainSwitch, machine.balanceCode, machine.balanceRole, machine.history, machine.negotiatedHistory)
                 } else {
                     language = null
                     state = Workspace()
@@ -239,14 +250,14 @@ internal fun AssistantHost(model: StaffWorkspaceViewModel, merchant: Boolean, re
                         val balanceVisible = state.balances != null || state.card?.optional("metric") == "record.balance"
                         val observed = if (repository == null) directoryRevisions() else BalanceAccess(
                             access?.takeUnless { it.denied }?.revision, supplier?.takeUnless { it.denied }?.revision)
-                        val revokedBalance = balanceVisible &&
+                        val revokedBalance = page.history?.let { it.revision != observed.customer } == true || balanceVisible &&
                             displayedAccess?.permits(state.balances?.role ?: state.balanceRole, observed) != true
                         val revoke = state.aliases.memory != null && !canReadCustomer()
                         LaunchedEffect(access, state.sharing.active, revoke, revokedBalance) {
                             if (revokedBalance) {
                                 if (!state.busy) machine.abandonSalesRead()
                                 dismiss()
-                                state = state.copy(card = null, prompt = null, balanceCode = null, balanceRole = null)
+                                state = state.copy(card = null, prompt = null, balanceCode = null, balanceRole = null, history = null)
                             }
                             if (revoke) {
                                 if (!state.busy) machine.restrictShortcuts()
@@ -266,6 +277,7 @@ internal fun AssistantHost(model: StaffWorkspaceViewModel, merchant: Boolean, re
                             suspend fun read(): ReviewedStatement {
                                 fun authorized() = active() && !expired && language != null && opened == dialogGeneration &&
                                     state.statements === page && !state.busy && !state.paused &&
+                                    page.history?.current(android.os.SystemClock.elapsedRealtime(), balanceAccess("customer")) != false &&
                                     repository.customerDirectoryAccess.value == access &&
                                     repository.getCurrentSession().canReadCustomerStatement() &&
                                     System.currentTimeMillis() < session.expiresAtEpochMs
@@ -310,7 +322,8 @@ internal data class Workspace(
     val salesTurn: SalesTurn? = null,
     val aliases: AliasState = AliasState(),
     val balances: BalanceList? = null,
-    val canSwitch: Boolean = false, val uncertainSwitch: Boolean = false, val balanceCode: String? = null, val balanceRole: String? = null
+    val canSwitch: Boolean = false, val uncertainSwitch: Boolean = false, val balanceCode: String? = null, val balanceRole: String? = null,
+    val history: CustomerHistory? = null, val historyEnabled: Boolean = false
 ) {
     val canReload get() = error != null && error != "DENIED" && error != "STOPPED"
 }

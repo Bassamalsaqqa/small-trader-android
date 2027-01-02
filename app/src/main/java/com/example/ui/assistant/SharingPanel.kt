@@ -22,7 +22,7 @@ internal fun SharingStart(lang: AppLanguage, page: StatementState, enabled: Bool
 }
 
 @Composable
-internal fun SharingPanel(lang: AppLanguage, state: SharingState, enabled: Boolean, run: RunTask) = with(lang) {
+internal fun SharingPanel(lang: AppLanguage, state: SharingState, enabled: Boolean, run: RunTask, historyEnabled: Boolean = false) = with(lang) {
     val review = state.review
     val receipt = state.receipt
     val wide = Modifier.fillMaxWidth().heightIn(min = 48.dp)
@@ -80,9 +80,12 @@ internal fun SharingPanel(lang: AppLanguage, state: SharingState, enabled: Boole
         Text(tr("المستلم عبر واتساب", "WhatsApp recipient") + " · " + isolate(review.str("recipient")))
         Text(if (expired) tr("انتهت المراجعة. ارجع وراجع النسخة مجددًا.", "Review expired. Go back and review again.")
             else tr("تنتهي المراجعة في", "Review expires") + " · " + isolate(review.str("review_expires_at")))
-        Button({ run { approveSharing(review) } }, wide, enabled = enabled && !expired) {
+        var editing by remember(review) { mutableStateOf(false) }
+        Button({ run { approveSharing(review) } }, wide, enabled = enabled && !expired && !editing) {
             Text(tr("اعتماد محاكاة كل العملات فقط", "Approve simulation for all currencies"))
         }
-        OutlinedButton({ run { cancelSharing() } }, wide, enabled = enabled) { Text(tr("إلغاء", "Cancel")) }
+        if (historyEnabled) CustomerHistoryPanel(lang, enabled, true, onEditing = { editing = it }) { action ->
+            run { stopCustomerReview(review, action == HistoryAction.CORRECT) }
+        } else OutlinedButton({ run { cancelSharing() } }, wide, enabled = enabled) { Text(tr("إلغاء", "Cancel")) }
     }
 }

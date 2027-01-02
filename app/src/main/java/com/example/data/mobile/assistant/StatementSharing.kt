@@ -63,6 +63,7 @@ internal class StatementSharing(
     var state = SharingState()
         private set
     private var proof: Json? = null
+    private var unsavedStop = false
 
     private fun authorized() = active() && "sales.document.share" in grants && "sales.statement.view" in grants &&
         "customers.statement" in statementMetrics(grants)
@@ -110,9 +111,13 @@ internal class StatementSharing(
         if (state.review != null) state = SharingState(available = true)
     }
 
-    fun approve(review: Json) {
+    fun approve(review: Json) = resolve(review, approve = true)
+
+    fun stop(review: Json) = resolve(review, approve = false)
+
+    private fun resolve(review: Json, approve: Boolean) {
         check(state.review === review && authorized())
-        if (elapsed() >= state.deadline) {
+        if (approve && elapsed() >= state.deadline) {
             cancel()
             throw AssistantFailure("STALE_REVIEW")
         }
@@ -121,10 +126,15 @@ internal class StatementSharing(
             mapOf("request_key" to key, "review_ref" to review.str("request_key"))
         val lookup = recordJson(versions + identity)
         require(Sharing.Status.request(lookup) && key != review.str("request_key"))
-        store.replace(null, lookup)
+        if (approve) store.replace(null, lookup)
+        else unsavedStop = true
         proof = lookup
         val deadline = state.deadline
         state = SharingState(pending = true)
+        if (!approve) {
+            reconcile()
+            return
+        }
         check(authorized() && elapsed() < deadline)
         val reply = api.sharing(Sharing.Approve, identity + ("approved" to true))
         accept(reply, lookup)
@@ -133,7 +143,15 @@ internal class StatementSharing(
     fun reconcile() {
         check(state.pending && authorized())
         val lookup = checkNotNull(proof)
-        require(Sharing.Status.request(lookup) && store.read() == lookup)
+        require(Sharing.Status.request(lookup))
+        // A failed local write must never restore the old approval button. Retry only
+        // the same closure proof, including after an ambiguous write acknowledgement.
+        if (unsavedStop) {
+            if (store.read() == null) store.replace(null, lookup)
+            check(store.read() == lookup)
+            unsavedStop = false
+        }
+        check(store.read() == lookup)
         accept(api.sharing(Sharing.Status, lookup.pick("request_key", "review_ref", "share_id", "review_digest", "channel", "scope")), lookup)
     }
 
@@ -150,11 +168,13 @@ internal class StatementSharing(
         check(state.receipt != null)
         store.replace(checkNotNull(proof), null)
         proof = null
+        unsavedStop = false
         state = SharingState()
     }
 
     fun clear() {
         state = SharingState()
         proof = null
+        unsavedStop = false
     }
 }

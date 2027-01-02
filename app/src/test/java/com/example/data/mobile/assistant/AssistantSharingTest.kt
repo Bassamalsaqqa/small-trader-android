@@ -17,9 +17,11 @@ class AssistantSharingTest {
         "summary" to snapshot.rows("currencies").first()))
     private val selection = StatementState(metrics = listOf(query.metric), query = query, result = page, partyId = snapshot.str("party_id"))
     private var saved: Json? = null
+    private var failWrite = false
     private val recovery = object : Recovery {
         override fun read() = saved
         override fun replace(expected: Json?, next: Json?) {
+            if (failWrite) throw IOException("Storage unavailable")
             check(saved == expected)
             saved = next
         }
@@ -98,6 +100,36 @@ class AssistantSharingTest {
         status = 404
         assertThrows(AssistantFailure::class.java) { flow.discover() }
         assertFalse(flow.state.available)
+    }
+
+    @Test fun failedStopPersistenceCannotReenableApprovalOrSend() {
+        val flow = machine()
+        flow.discover()
+        flow.review(selection)
+        val review = checkNotNull(flow.state.review)
+        failWrite = true
+        assertThrows(IOException::class.java) { flow.stop(review) }
+        assertTrue(flow.state.pending)
+        assertNull(flow.state.review)
+        assertThrows(IllegalStateException::class.java) { flow.approve(review) }
+        assertEquals(listOf("capabilities", "review"), requests)
+        failWrite = false
+        flow.reconcile()
+        assertEquals(listOf("capabilities", "review", "status"), requests)
+    }
+
+    @Test fun cancellationUsesStatusOnlyAndNeverRestoresApprovalAfterFailure() {
+        val flow = machine()
+        flow.discover()
+        flow.review(selection)
+        val review = checkNotNull(flow.state.review)
+        status = 404
+        assertThrows(AssistantFailure::class.java) { flow.stop(review) }
+        assertTrue(flow.state.pending)
+        assertNull(flow.state.review)
+        assertThrows(IllegalStateException::class.java) { flow.approve(review) }
+        assertEquals(listOf("capabilities", "review", "status"), requests)
+        assertNotNull(saved)
     }
 
     @Test fun scopeExpiryAndRevokedAccessBlockApproval() {

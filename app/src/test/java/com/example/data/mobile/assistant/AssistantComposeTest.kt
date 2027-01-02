@@ -29,6 +29,51 @@ import org.robolectric.annotation.Config
 @Config(sdk = [35], qualifiers = "w360dp-h800dp")
 class AssistantComposeTest {
     @get:TestRule val compose = createComposeRule()
+    @Config(qualifiers = "w320dp-h640dp")
+    @Test fun historyArabic() = checkHistory(AppLanguage.AR)
+    @Config(qualifiers = "w320dp-h640dp")
+    @Test fun historyEnglish() = checkHistory(AppLanguage.EN)
+
+    private fun checkHistory(lang: AppLanguage) = with(lang) {
+        val balance = StrictJsonParser.parseObject(contractFile("v1/examples/other.json")).obj("balance")
+        val turn = CustomerHistory("2026-12-15", "C1", balance.obj("record"), "ILS", 1L, Long.MAX_VALUE)
+        val state = androidx.compose.runtime.mutableStateOf(Workspace(card = balance, history = turn,
+            historyEnabled = true, statements = StatementState("ILS", listOf("customers.statement"))))
+        var taps = 0
+        compose.setContent {
+            val density = LocalDensity.current
+            CompositionLocalProvider(LocalDensity provides Density(density.density, 2f)) {
+                SmallTraderTheme(darkTheme = false, isRtl = lang.isRtl) {
+                    AssistantScreen(lang, "Shop", "Actor", state.value, { taps++ }, close = {})
+                }
+            }
+        }
+        compose.onNodeWithText("2026-12-15", substring = true).performScrollTo().assertIsDisplayed()
+        compose.onNode(hasSetTextAction()).performScrollTo().performTextReplacement(
+            tr("طيب ابعتله كشف الشهر الماضي", "Last month's statement"))
+        assertEquals(0, taps)
+        compose.onNodeWithText(tr("عرض كشف الشهر الماضي فقط", "View last month’s statement only"))
+            .performScrollTo().performClick()
+        assertEquals(1, taps)
+        val review = sharingExamples().rows("review").first().obj("response")
+        compose.runOnIdle {
+            state.value = Workspace(historyEnabled = true, sharing = SharingState(review = review, deadline = Long.MAX_VALUE))
+        }
+        val approve = compose.onNodeWithText(tr("اعتماد محاكاة كل العملات فقط", "Approve simulation for all currencies"))
+        approve.assertIsEnabled()
+        compose.onNode(hasSetTextAction()).performScrollTo().performTextReplacement(
+            tr("لا استنى، قصدي أحمد تبع المكتبة.", "I meant the bookshop"))
+        approve.assertIsNotEnabled()
+        compose.onNodeWithText(tr("إلغاء المشاركة وتغيير الزبون", "Cancel sharing and change customer"))
+            .performScrollTo().performClick()
+        assertEquals(2, taps)
+        compose.onNode(hasSetTextAction()).performScrollTo().performTextReplacement(
+            tr("خلص بس ورجيني الكشف بدون ما تبعته.", "Just show the statement"))
+        approve.assertIsNotEnabled()
+        compose.onNodeWithText(tr("إلغاء المشاركة وعرض الكشف فقط", "Cancel sharing and just view the statement"))
+            .performScrollTo().performClick()
+        assertEquals(3, taps)
+    }
 
     @Config(qualifiers = "w320dp-h640dp")
     @Test fun aliasEnglish() = checkAlias(AppLanguage.EN)

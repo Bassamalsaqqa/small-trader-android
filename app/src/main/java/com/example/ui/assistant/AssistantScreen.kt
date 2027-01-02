@@ -123,7 +123,7 @@ internal fun AssistantScreen(
                     when {
                         state.balances != null -> BalancePicker(lang, state.balances, enabled, run) { returnToQuestion = true }
                         state.aliases.choice != null -> AliasPanel(lang, state, run)
-                        state.sharing.active -> SharingPanel(lang, state.sharing, enabled, run)
+                        state.sharing.active -> SharingPanel(lang, state.sharing, enabled, run, state.historyEnabled)
                         state.statements.query != null || state.statements.search != null -> {
                             StatementPanel(lang, state.statements, enabled, run, review)
                             ShortcutStart(lang, state, run, save = true)
@@ -286,6 +286,16 @@ internal fun AssistantScreen(
                                 else -> tr("مسدّد", "Settled")
                             })
                             Text(tr("حسب القيود المرحّلة حتى ", "Posted ledger as of ") + isolate(card.str("as_of")))
+                            state.history?.let { turn ->
+                                Text(if (turn.payment == "none") tr("لا توجد دفعات مرحّلة بهذه العملة.", "No posted payment in this currency.")
+                                    else tr("آخر دفعة مرحّلة", "Last posted payment") + " · " + isolate(turn.payment))
+                                if ("customers.statement" in state.statements.metrics) {
+                                    if (turn.code == null) Text(tr("أدخل رمز الزبون لعرض الكشف.", "Enter the customer code to view a statement."))
+                                    CustomerHistoryPanel(lang, enabled, false) { action ->
+                                        run { previousCustomerMonth(turn, action == HistoryAction.CORRECT) }
+                                    }
+                                }
+                            }
                         }
                         kind == "receipt" && card != null -> {
                             Text(tr("إيصال البيع الأصلي", "Original sale receipt"), style = MaterialTheme.typography.titleLarge)
