@@ -515,17 +515,8 @@ class PairedAssistantTest {
                             assertEquals("2.000000", terms.str("warehouse_after"))
                             assertEquals("2.000000", terms.str("lot_after"))
                         }
-                        if (action.purchase) {
-                            val terms = checkNotNull(flow.state.card).obj("terms")
-                            assertEquals("3.06", terms.str("total"))
-                            val selections = terms.rows("lines").mapIndexed { index, line ->
-                                val productId = line.obj("product").str("id")
-                                assertEquals(handoff.obj("products").str("ST-30" + (index + 1)), productId)
-                                mapOf("product" to productId, "unit" to line.obj("unit").str("id"))
-                            }
-                            File(dir, "purchase-selection.json").writeText(CanonicalJsonSerializer.serialize(
-                                mapOf("warehouse" to terms.obj("warehouse").str("id"), "lines" to selections)))
-                        }
+                        if (action.purchase) writePurchaseSelection(File(dir, "purchase-selection.json"),
+                            checkNotNull(flow.state.card), handoff.obj("products"))
                         if (action.quoteStatus) assertEquals("status_only_no_contact", flow.state.card!!.obj("terms").str("effect"))
                         val verified = recover(flow, action)
                         val result = checkNotNull(verified.state.card)
@@ -695,7 +686,7 @@ class PairedAssistantTest {
                                     handoff["purchase_lifecycle"]?.let { pin ->
                                         require(pin.asString() == "f412674d8f965ac00da84e816607bd15e04f47d75706abafca77723aa6a624de")
                                         verifyDeletedPurchase(dir, upstream, origin, company, actor, bearer, ::storage,
-                                            purchase("3", "00024"), amendments, grants, checkNotNull(postingScope))
+                                            purchase("3", "00024"), handoff.obj("products"), amendments, grants, checkNotNull(postingScope))
                                     }
                                 }
                             }
@@ -706,8 +697,22 @@ class PairedAssistantTest {
         }
     }
 
+    private fun writePurchaseSelection(file: File, review: Json, products: Json) {
+        val terms = review.obj("terms")
+        assertEquals("3.06", terms.str("total"))
+        val lines = terms.rows("lines")
+        assertEquals(2, lines.size)
+        val selections = lines.mapIndexed { index, line ->
+            val productId = line.obj("product").str("id")
+            assertEquals(products.str("ST-30" + (index + 1)), productId)
+            mapOf("product" to productId, "unit" to line.obj("unit").str("id"))
+        }
+        file.writeText(CanonicalJsonSerializer.serialize(
+            mapOf("warehouse" to terms.obj("warehouse").str("id"), "lines" to selections)))
+    }
+
     private fun verifyDeletedPurchase(dir: File, upstream: ReadClientTransport, origin: String, company: String,
-        actor: String, bearer: String, storage: () -> Recovery, form: Json,
+        actor: String, bearer: String, storage: () -> Recovery, form: Json, products: Json,
         amendments: Recovery, grants: Set<String>, scope: PostingScope) {
         fun checkpoint(step: String) {
             check(File(dir, "purchase-$step.request").createNewFile())
@@ -745,6 +750,7 @@ class PairedAssistantTest {
         val flow = session()
         flow.discover(action.profile)
         flow.prepare(action, form)
+        writePurchaseSelection(File(dir, "purchase-delete-selection.json"), checkNotNull(flow.state.card), products)
         assertThrows(IOException::class.java) { flow.save(checkNotNull(flow.state.card)) }
         val saved = checkNotNull(original)
         require(PurchaseSchema.Result(saved) && saved.str("company_id") == company)

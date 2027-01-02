@@ -82,11 +82,12 @@ if ($argv[1] === 'delete') {
     }
     $subject = $draft->id;
     $created = $events('created')->where('subject_id', $subject)->sole();
-    $lines = $draft->lines()->pluck('id');
-    if ($created->actor_user_id !== $owner->id || $lines->isEmpty() || $events('deleted')->where('subject_id', $subject)->exists()) {
+    require_once __DIR__.'/purchase-draft.php';
+    $lines = verifyPurchaseDraft($scope, '00024', $id, $read('purchase-delete-selection.json'));
+    if ($created->actor_user_id !== $owner->id || $events('deleted')->where('subject_id', $subject)->exists()) {
         throw new RuntimeException('Unexpected creation history.');
     }
-    $before = $snapshot($subject, $lines->all());
+    $before = $snapshot($subject, $lines);
     $count = DB::table('purchases')->count();
     $page = new PurchaseDetail;
     $page->mount($id, $context);

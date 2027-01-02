@@ -206,12 +206,17 @@ checks, before teardown, with no concurrent mutations.
 1. Verify the lifecycle v2 manifest and include the deletion helper in the pinned harness
    digest. Use the dedicated owner and company in `assistant.json`. Approve a distinct
    synthetic 00024 draft once with lifecycle 2. Capture the saved result privately,
-   including the public ID, null number and original time. Expect draft status without
+   including the public ID, null number and original time. Before confirmation, save the
+   reviewed warehouse and ordered product/unit IDs separately in private
+   `purchase-delete-selection.json` for 00024, preserving `purchase-selection.json` for 00023. Expect draft status without
    a lifecycle echo. Simulate loss of the confirmation before the client receives it.
 2. Write only `{"id":"<public ULID>"}` to private `purchase-delete.json`. From the guarded
    supervisor run `[PHP_BINARY, __DIR__.'/delete-purchase.php', 'delete']` with the existing
    backend root and guarded environment. Require exit zero before notifying Android.
-   This checks owner permissions, uses PurchaseDetail and verifies the deletion audit.
+   Before invoking PurchaseDetail, require owner permissions and run the same verifier as
+   00023 against the 00024 selection. Require Paper, the active non-transit warehouse,
+   ILS 3.06, ST-301 (3 × 1.02, ratio 10, base 30), ST-302 (1 × 0, ratio 1, base 1),
+   default purchase units and no stock links. Verify the deletion audit afterward.
 3. Reopen encrypted pending proof. Use only purchases/status with lifecycle 2. Require
    the original result unchanged, removed status and a single matching echo. Missing
    or inconsistent evidence must leave the proof unresolved. Verify the historical
@@ -220,3 +225,8 @@ checks, before teardown, with no concurrent mutations.
    counts and economic snapshots, absent purchase and no recreation. Retain only
    sanitized outcomes. Remove private inputs and `purchase-deleted-state.json` during
    owned cleanup and confirm database inventory and shutdown before unlocking.
+
+
+For an offline check, run `php tools/paired/test-purchase-draft.php /path/to/trusted/account`.
+It loads Composer dependencies and substitutes in-memory rows for the database facade.
+It does not exercise the deletion component or the recovery exchange.

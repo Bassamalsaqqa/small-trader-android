@@ -468,6 +468,7 @@ try {
             }
             $mode = 'purchase-recovered';
             $pins['purchase_lifecycle'] = $lifecycle;
+            $pins['purchase_draft_verifier'] = hash_file('sha256', __DIR__.'/purchase-draft.php');
             $pins['purchase_helper'] = hash_file('sha256', __DIR__.'/delete-purchase.php');
         }
         $verify = new Process([PHP_BINARY, __DIR__.'/assistant.php', $mode], $root, $env);
