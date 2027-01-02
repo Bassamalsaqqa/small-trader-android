@@ -34,6 +34,8 @@ jobs:
         run: |
           "${ANDROID_HOME:?}/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36.1' 'build-tools;36.0.0'
           python -m pip install --no-cache-dir -r tools/requirements-validator.txt
+      - name: Prepare verified Robolectric SDKs with bounded Maven Central retries
+        run: bash tools/prepare-robolectric.sh
       - name: Check contract, test, lint and shrink without release signing
         # Gradle 9.3.1 retries transient repository responses (including 429).
         # Keep the same repositories and run the test, lint and shrink gates once.

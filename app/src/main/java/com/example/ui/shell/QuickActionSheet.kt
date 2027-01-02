@@ -73,6 +73,12 @@ fun QuickActionSheet(
                     Icon(Icons.Default.Close, contentDescription = lang.tr("إغلاق", "Close"))
                 }
             }
+            val assistant = com.example.ui.assistant.LocalAssistant.current
+            if (assistant != null && !state.isScopeInvalidated) {
+                TextButton(onClick = { onDismiss(); assistant(lang, state.isDarkTheme, null) }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                    Text(lang.tr("مساعد التاجر", "Merchant assistant"))
+                }
+            }
             if (actions.isEmpty()) {
                 Text(lang.tr("لا توجد إجراءات متاحة لحسابك.", "No actions available for this account."))
             }

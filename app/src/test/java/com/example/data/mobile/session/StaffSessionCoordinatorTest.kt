@@ -1013,6 +1013,13 @@ class StaffSessionCoordinatorTest {
         val diskRead = sessionStore.readSession(SessionReadScope(expectedDeviceUuid = coordinator.installationId), nowEpochMs = testClock.nowEpochMs())
         assertTrue(diskRead is SessionReadResult.Success)
         assertEquals(testSecondCompanyUlid, (diskRead as SessionReadResult.Success).session.selectedCompanyId)
+
+        // Returning to the same company must never revive an earlier assistant approval.
+        val secondGeneration = coordinator.currentGeneration
+        assertTrue(coordinator.switchCompany(testCompanyUlid) is CoordinatorResult.Success)
+        assertFalse(coordinator.isScopeActive(genBefore, testCompanyUlid))
+        assertFalse(coordinator.isScopeActive(secondGeneration, testSecondCompanyUlid))
+        assertTrue(coordinator.isScopeActive(coordinator.currentGeneration, testCompanyUlid))
     }
 
     @Test

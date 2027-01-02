@@ -102,30 +102,32 @@ fun StaffWorkspaceApp(
                     )
                 }
                 StaffWorkspacePhase.READ_READY -> {
-                    StaffWorkspaceScreen(
-                        uiState = uiState,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .windowInsetsPadding(WindowInsets.safeDrawing),
-                        onSelectTab = { viewModel.selectTab(it) },
-                        onLoadMoreProducts = { viewModel.loadProducts(loadMore = true) },
-                        onRefreshProducts = { viewModel.loadProducts(refresh = true) },
-                        onSearchProducts = { viewModel.updateProductSearchQuery(it) },
-                        onLoadMoreCustomers = { viewModel.loadCustomers(loadMore = true) },
-                        onRefreshCustomers = { viewModel.loadCustomers(refresh = true) },
-                        onSearchCustomers = { viewModel.updateCustomerSearchQuery(it) },
-                        onSwitchCompany = { viewModel.openCompanySelection() },
-                        onLogout = { viewModel.logout() },
-                        onToggleLanguage = { viewModel.toggleLanguage() },
-                        onToggleTheme = { viewModel.toggleTheme() },
-                        onRetryOutboxHealth = { viewModel.retryOutboxHealth() },
-                        productSelectorState = viewModel.productSelectorState,
-                        customerSelectorState = viewModel.customerSelectorState,
-                        onSelectProduct = { viewModel.selectProduct(it) },
-                        onClearSelectedProduct = { viewModel.clearSelectedProduct() },
-                        onSelectCustomer = { viewModel.selectCustomer(it) },
-                        onClearSelectedCustomer = { viewModel.clearSelectedCustomer() }
-                    )
+                    com.example.ui.assistant.AssistantHost(viewModel, false) {
+                        StaffWorkspaceScreen(
+                            uiState = uiState,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .windowInsetsPadding(WindowInsets.safeDrawing),
+                            onSelectTab = { viewModel.selectTab(it) },
+                            onLoadMoreProducts = { viewModel.loadProducts(loadMore = true) },
+                            onRefreshProducts = { viewModel.loadProducts(refresh = true) },
+                            onSearchProducts = { viewModel.updateProductSearchQuery(it) },
+                            onLoadMoreCustomers = { viewModel.loadCustomers(loadMore = true) },
+                            onRefreshCustomers = { viewModel.loadCustomers(refresh = true) },
+                            onSearchCustomers = { viewModel.updateCustomerSearchQuery(it) },
+                            onSwitchCompany = { viewModel.openCompanySelection() },
+                            onLogout = { viewModel.logout() },
+                            onToggleLanguage = { viewModel.toggleLanguage() },
+                            onToggleTheme = { viewModel.toggleTheme() },
+                            onRetryOutboxHealth = { viewModel.retryOutboxHealth() },
+                            productSelectorState = viewModel.productSelectorState,
+                            customerSelectorState = viewModel.customerSelectorState,
+                            onSelectProduct = { viewModel.selectProduct(it) },
+                            onClearSelectedProduct = { viewModel.clearSelectedProduct() },
+                            onSelectCustomer = { viewModel.selectCustomer(it) },
+                            onClearSelectedCustomer = { viewModel.clearSelectedCustomer() }
+                        )
+                    }
                 }
                 StaffWorkspacePhase.LOCKED -> {
                     StaffLockedScreen(

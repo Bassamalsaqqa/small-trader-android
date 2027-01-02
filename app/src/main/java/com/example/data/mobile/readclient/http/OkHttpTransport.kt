@@ -1,5 +1,9 @@
 package com.example.data.mobile.readclient.http
 
+import com.example.data.mobile.assistant.HISTORY
+import com.example.data.mobile.assistant.SALE_RESELECT
+import com.example.data.mobile.assistant.reselectActions
+import com.example.data.mobile.assistant.reselectDiscovery
 import com.example.data.mobile.readclient.EndpointSecurity
 import com.example.data.mobile.readclient.HttpMethod
 import com.example.data.mobile.readclient.ReadClientTransport
@@ -159,6 +163,15 @@ class OkHttpTransport(
         var contentTypeCount = 0
         var authCount = 0
         var idempotencyCount = 0
+        var cataloguePrices = false
+        var aliases = false
+        var followUp = false
+        var customerHistory = false
+        var balanceChoices = false
+        var selection: String? = null
+        var receiptLifecycle: String? = null
+        var saleHandoff = false
+        var saleReselect = false
         var productRecovery = false
         var shiftReview = false
         var validatedAuthHeader: String? = null
@@ -223,6 +236,55 @@ class OkHttpTransport(
                     }
                     validatedAuthHeader = value
                 }
+                name.equals(SALE_RESELECT, true) || name.equals("X-Assistant-Receipt-Lifecycle", true) ||
+                name.equals("X-Assistant-Balance-Choices", true) ||
+                    name.equals("X-Assistant-Balance-Choice", true) || name.equals("X-Assistant-Sale-Handoff", true) -> {
+                    val route = request.path.substringAfterLast("/companies/").substringAfter('/')
+                    val valid = when {
+                        name.equals(SALE_RESELECT, true) ->
+                            (!saleReselect && value == "1" && (route in reselectDiscovery || route in reselectActions)).also { saleReselect = it }
+                        name.equals("X-Assistant-Receipt-Lifecycle", true) ->
+                            (receiptLifecycle == null && value ==
+                                com.example.data.mobile.assistant.receiptVersion(route)).also { if (it) receiptLifecycle = value }
+                        name.equals("X-Assistant-Sale-Handoff", true) ->
+                            (!saleHandoff && value == "1" && route in setOf("capabilities", "sale-handoff")).also { saleHandoff = it }
+                        name.equals("X-Assistant-Balance-Choices", true) ->
+                            (!balanceChoices && value == "1" && route in setOf("profiles/capabilities", "profiles/ask")).also { balanceChoices = it }
+                        else -> (selection == null && route == "profiles/ask" && value.matches(Regex("[0-9]{10}[a-f0-9]{64}"))).also {
+                            if (it) selection = value
+                        }
+                    }
+                    if (!valid || request.method != HttpMethod.POST || request.queryParams.isNotEmpty() ||
+                        !request.path.startsWith("/api/mobile/assistant/v1/companies/") || request.body.isNullOrBlank()
+                    ) throw HttpTransportException(HttpTransportException.CATEGORY_SECURITY_VIOLATION, "Invalid assistant extension")
+                }
+                name.equals("X-Assistant-Aliases", ignoreCase = true) -> {
+                    if (aliases || value != "1" || request.method != HttpMethod.POST ||
+                        !request.path.matches(Regex("/api/mobile/assistant/v1/companies/[0-9A-HJKMNP-TV-Z]{26}/profiles/capabilities")) ||
+                        request.queryParams.isNotEmpty() || request.body.isNullOrBlank()
+                    ) throw HttpTransportException(HttpTransportException.CATEGORY_SECURITY_VIOLATION,
+                        "Invalid shortcut header")
+                    aliases = true
+                }
+                name.equals("X-Assistant-Follow-Up", ignoreCase = true) || name.equals(HISTORY, true) -> {
+                    val history = name.equals(HISTORY, true)
+                    val duplicate = if (history) customerHistory else followUp
+                    if (duplicate || value != "1" || request.method != HttpMethod.POST ||
+                        !request.path.matches(Regex("/api/mobile/assistant/v1/companies/[0-9A-HJKMNP-TV-Z]{26}/profiles/(capabilities|ask)")) ||
+                        request.queryParams.isNotEmpty() || request.body.isNullOrBlank()
+                    ) throw HttpTransportException(HttpTransportException.CATEGORY_SECURITY_VIOLATION,
+                        "Invalid assistant profile header")
+                    if (history) customerHistory = true else followUp = true
+                }
+                name.equals("X-Assistant-Catalogue-Price", ignoreCase = true) -> {
+                    if (cataloguePrices || value != "1" || request.method != HttpMethod.POST ||
+                        !request.path.startsWith("/api/mobile/assistant/v1/companies/") ||
+                        !(request.path.endsWith("/profiles/capabilities") || request.path.endsWith("/profiles/ask")) ||
+                        request.queryParams.isNotEmpty() || request.body.isNullOrBlank()
+                    ) throw HttpTransportException(HttpTransportException.CATEGORY_SECURITY_VIOLATION,
+                        "Invalid catalogue price header")
+                    cataloguePrices = true
+                }
                 name.equals("X-Shift-Review", ignoreCase = true) -> {
                     if (shiftReview || value != "v1" || request.method != HttpMethod.GET ||
                         !request.path.endsWith("/reports/shift-summary") || '?' in request.path ||
@@ -264,6 +326,13 @@ class OkHttpTransport(
             }
         }
 
+        if ((selection != null && !balanceChoices) || (request.path.endsWith("/sale-handoff") && !saleHandoff) ||
+            ((balanceChoices || customerHistory) && followUp && request.path.endsWith("/ask"))) {
+            throw HttpTransportException(HttpTransportException.CATEGORY_SECURITY_VIOLATION, "Invalid assistant combination")
+        }
+        if ((cataloguePrices || followUp || customerHistory || aliases || balanceChoices || saleHandoff || saleReselect || receiptLifecycle != null) && (validatedAuthHeader == null || validatedIdempotencyHeader != null)) {
+            throw HttpTransportException(HttpTransportException.CATEGORY_SECURITY_VIOLATION, "Invalid Assistant profile request")
+        }
         if (shiftReview && (validatedAuthHeader == null || validatedIdempotencyHeader != null)) {
             throw HttpTransportException(HttpTransportException.CATEGORY_SECURITY_VIOLATION, "Invalid shift review request")
         }
@@ -417,6 +486,15 @@ class OkHttpTransport(
             requestBuilder.header("Idempotency-Key", validatedIdempotencyHeader)
         }
 
+        receiptLifecycle?.let { requestBuilder.header("X-Assistant-Receipt-Lifecycle", it) }
+        if (saleReselect) requestBuilder.header(SALE_RESELECT, "1")
+        if (saleHandoff) requestBuilder.header("X-Assistant-Sale-Handoff", "1")
+        if (balanceChoices) requestBuilder.header("X-Assistant-Balance-Choices", "1")
+        selection?.let { requestBuilder.header("X-Assistant-Balance-Choice", it) }
+        if (aliases) requestBuilder.header("X-Assistant-Aliases", "1")
+        if (customerHistory) requestBuilder.header(HISTORY, "1")
+        if (followUp) requestBuilder.header("X-Assistant-Follow-Up", "1")
+        if (cataloguePrices) requestBuilder.header("X-Assistant-Catalogue-Price", "1")
         if (shiftReview) requestBuilder.header("X-Shift-Review", "v1")
         if (productRecovery) requestBuilder.header("X-Product-Create-Recovery", "v1")
 
@@ -435,7 +513,29 @@ class OkHttpTransport(
         }
 
         requestBuilder.method(request.method.name, requestBody)
-        val okHttpRequest = requestBuilder.build()
+        return dispatch(requestBuilder.build())
+    }
+
+    internal fun transferAssistantMedia(
+        company: String, bearer: String, operation: String, upload: String, type: String, bytes: ByteArray
+    ): TransportResponse {
+        require(com.example.data.mobile.contract.ServerUlid.isValid(company))
+        ValidationUtils.validateToken(bearer, "token")
+        require(Regex("[a-z0-9-]{36}").matches(operation) && Regex("[A-Za-z0-9_-]{43}").matches(upload))
+        require(type in setOf("image/jpeg", "image/png", "audio/mp4", "audio/ogg") && bytes.size in 1..2097152)
+        val request = Request.Builder()
+            .url("$validatedOrigin/api/mobile/assistant/v1/companies/$company/media/transfer")
+            .tag(CallExecutionState::class.java, CallExecutionState())
+            .header("Accept", "application/json")
+            .header("Authorization", "Bearer $bearer")
+            .header("X-Assistant-Operation", operation)
+            .header("X-Assistant-Upload", upload)
+            .post(createOneShotRequestBody(bytes, type.toMediaType()))
+            .build()
+        return dispatch(request)
+    }
+
+    private fun dispatch(okHttpRequest: Request): TransportResponse {
 
         // 7. Execute Call with deterministic resource lifecycle
         var call: Call? = null

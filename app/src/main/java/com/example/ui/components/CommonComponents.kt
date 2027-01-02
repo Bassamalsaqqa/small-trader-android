@@ -46,6 +46,7 @@ import androidx.compose.material.icons.automirrored.outlined.ReceiptLong
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AccountCircle
+import androidx.compose.material.icons.filled.Chat
 import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.BluetoothConnected
@@ -266,6 +267,18 @@ fun SmallTraderTopBar(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
+                if (!state.isScopeInvalidated && com.example.ui.assistant.LocalAssistant.current != null) {
+                    val party = when (state.currentScreen) {
+                        TraderScreen.CUSTOMER_DETAIL -> state.selectedCustomerForDetail?.let {
+                            com.example.ui.assistant.PartyHint(it.id, it.name(lang), false)
+                        }
+                        TraderScreen.SUPPLIER_DETAIL -> state.selectedSupplierForDetail?.let {
+                            com.example.ui.assistant.PartyHint(it.id, it.name(lang), true)
+                        }
+                        else -> null
+                    }
+                    com.example.ui.assistant.AssistantButton(lang, state.isDarkTheme, party)
+                }
                 // ALWAYS easily reachable >=48dp AR/EN language button invoking existing onToggleLanguage
                 Surface(
                     onClick = onToggleLanguage,
@@ -387,6 +400,12 @@ fun AccountBottomSheet(
                 AccountNavigationRow(
                     Icons.Default.AccountCircle, lang.tr("حسابي", "My account"), "account_sheet_profile_row"
                 ) { onNavigateTo(TraderScreen.USER_PROFILE) }
+                val assistant = com.example.ui.assistant.LocalAssistant.current
+                if (assistant != null && !session.isDemoSession) {
+                    AccountNavigationRow(
+                        Icons.Default.Chat, lang.tr("مساعد التاجر", "Merchant assistant"), "account_sheet_assistant_row"
+                    ) { onDismissRequest(); assistant(lang, state.isDarkTheme, null) }
+                }
                 AccountNavigationRow(
                     Icons.Default.Settings, lang.tr("إعدادات المتجر", "Store settings"), "account_sheet_settings_row"
                 ) { onNavigateTo(TraderScreen.BUSINESS_SETTINGS) }

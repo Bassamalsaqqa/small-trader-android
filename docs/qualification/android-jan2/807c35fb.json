@@ -1,0 +1,256 @@
+{
+  "source_tree": "807c35fb7596392035cb758d94f015f5f1c9b15c",
+  "ksp": [
+    "> Task :app:kspDebugKotlin",
+    "> Task :app:kspDebugUnitTestKotlin"
+  ],
+  "background_exceptions": 0,
+  "outputs": {
+    "OutboxDatabase_Impl.kt": "68992817633e9590c37efd8ccbcb9e311ee523bee0d3a25061611721d7b6cec5",
+    "OutboxDao_Impl.kt": "f7300b3bbb57d7e20b4b7189f50fd8c1ebccc29bca6cedd2d6f63bf6ab84ecda",
+    "OutboxDatabase_Impl.class": "ad7569c51924bba9f8446bf7428e585e08051b9e3adfe2b64248a2ff7128fee3",
+    "OutboxDao_Impl.class": "eab40058027abd216a6a80d565574bd58c35d210679c3a5f624c417be2d4edc1",
+    "PairedProductionSaleTest.class": "e5f807b58dbbb27ec7f5e33575440bde06bfced63464d65d5ab13d24e64cbb20",
+    "PairedAssistantTest.class": "5206400d5ed1cd7c919e7d65ea37ef0b6b0a8970f4227f620272f6749d6a75f4",
+    "PairedReselectTest.class": "f84ffcd6cd9e378d2b17cfa232cb8e54c2686c62508827595fda9085c243a45e"
+  },
+  "suites": {
+    "com.example.ExampleUnitTest": {
+      "tests": 2,
+      "skipped": 0,
+      "errors": 0,
+      "failures": 0,
+      "seconds": "0.315"
+    },
+    "com.example.MerchantCheckoutPrecisionAndSafetyRegressionTest": {
+      "tests": 1,
+      "skipped": 0,
+      "errors": 0,
+      "failures": 0,
+      "seconds": "67.183"
+    },
+    "com.example.MerchantCheckoutTest": {
+      "tests": 1,
+      "skipped": 0,
+      "errors": 0,
+      "failures": 0,
+      "seconds": "18.452"
+    },
+    "com.example.NativeVisualEvidenceTest": {
+      "tests": 1,
+      "skipped": 0,
+      "errors": 0,
+      "failures": 0,
+      "seconds": "12.402"
+    },
+    "com.example.PartialSaleTest": {
+      "tests": 20,
+      "skipped": 0,
+      "errors": 0,
+      "failures": 0,
+      "seconds": "36.479"
+    },
+    "com.example.data.PaymentOperationDurabilityAndRecoveryTest": {
+      "tests": 61,
+      "skipped": 0,
+      "errors": 0,
+      "failures": 0,
+      "seconds": "40.182"
+    },
+    "com.example.data.ProductionOfflineSaleTest": {
+      "tests": 38,
+      "skipped": 0,
+      "errors": 0,
+      "failures": 0,
+      "seconds": "13.416"
+    },
+    "com.example.data.ProductionSaleRecoveryTest": {
+      "tests": 33,
+      "skipped": 0,
+      "errors": 0,
+      "failures": 0,
+      "seconds": "12.128"
+    },
+    "com.example.data.ReviewFindingsResolutionTest": {
+      "tests": 1,
+      "skipped": 0,
+      "errors": 0,
+      "failures": 0,
+      "seconds": "4.727"
+    },
+    "com.example.data.mobile.assistant.AssistantAliasTest": {
+      "tests": 8,
+      "skipped": 0,
+      "errors": 0,
+      "failures": 0,
+      "seconds": "2.815"
+    },
+    "com.example.data.mobile.assistant.AssistantClarificationTest": {
+      "tests": 14,
+      "skipped": 0,
+      "errors": 0,
+      "failures": 0,
+      "seconds": "4.851"
+    },
+    "com.example.data.mobile.assistant.AssistantComposeTest": {
+      "tests": 21,
+      "skipped": 0,
+      "errors": 0,
+      "failures": 0,
+      "seconds": "21.08"
+    },
+    "com.example.data.mobile.assistant.AssistantHttpTest": {
+      "tests": 18,
+      "skipped": 0,
+      "errors": 0,
+      "failures": 0,
+      "seconds": "8.388"
+    },
+    "com.example.data.mobile.assistant.AssistantInvoicePhotoTest": {
+      "tests": 2,
+      "skipped": 0,
+      "errors": 0,
+      "failures": 0,
+      "seconds": "20.521"
+    },
+    "com.example.data.mobile.assistant.AssistantPostingTest": {
+      "tests": 13,
+      "skipped": 0,
+      "errors": 0,
+      "failures": 0,
+      "seconds": "0.462"
+    },
+    "com.example.data.mobile.assistant.AssistantProfileTest": {
+      "tests": 16,
+      "skipped": 0,
+      "errors": 0,
+      "failures": 0,
+      "seconds": "0.102"
+    },
+    "com.example.data.mobile.assistant.AssistantRecoveryTest": {
+      "tests": 5,
+      "skipped": 0,
+      "errors": 0,
+      "failures": 0,
+      "seconds": "0.227"
+    },
+    "com.example.data.mobile.assistant.AssistantSharingTest": {
+      "tests": 7,
+      "skipped": 0,
+      "errors": 0,
+      "failures": 0,
+      "seconds": "0.355"
+    },
+    "com.example.data.mobile.assistant.AssistantStatementTest": {
+      "tests": 3,
+      "skipped": 0,
+      "errors": 0,
+      "failures": 0,
+      "seconds": "0.071"
+    },
+    "com.example.data.mobile.assistant.CustomerHistoryTest": {
+      "tests": 6,
+      "skipped": 0,
+      "errors": 0,
+      "failures": 0,
+      "seconds": "0.227"
+    },
+    "com.example.data.mobile.assistant.InvoicePreparationTest": {
+      "tests": 4,
+      "skipped": 0,
+      "errors": 0,
+      "failures": 0,
+      "seconds": "9.965"
+    },
+    "com.example.data.mobile.assistant.SaleCodesTest": {
+      "tests": 3,
+      "skipped": 0,
+      "errors": 0,
+      "failures": 0,
+      "seconds": "0.02"
+    },
+    "com.example.data.mobile.outbox.EncryptedOutboxTest": {
+      "tests": 30,
+      "skipped": 0,
+      "errors": 0,
+      "failures": 0,
+      "seconds": "9.357"
+    },
+    "com.example.data.mobile.outbox.OutboxAuthDenialPreservationTest": {
+      "tests": 2,
+      "skipped": 0,
+      "errors": 0,
+      "failures": 0,
+      "seconds": "0.192"
+    },
+    "com.example.data.mobile.outbox.OutboxClaimCasAndStaleRecoveryTest": {
+      "tests": 5,
+      "skipped": 0,
+      "errors": 0,
+      "failures": 0,
+      "seconds": "0.292"
+    },
+    "com.example.data.mobile.outbox.OutboxDurabilityReopenTest": {
+      "tests": 2,
+      "skipped": 0,
+      "errors": 0,
+      "failures": 0,
+      "seconds": "0.165"
+    },
+    "com.example.data.mobile.outbox.OutboxHealthGateTest": {
+      "tests": 31,
+      "skipped": 0,
+      "errors": 0,
+      "failures": 0,
+      "seconds": "2.899"
+    },
+    "com.example.data.mobile.outbox.OutboxIdempotencyAndConflictTest": {
+      "tests": 5,
+      "skipped": 0,
+      "errors": 0,
+      "failures": 0,
+      "seconds": "0.208"
+    },
+    "com.example.data.mobile.outbox.OutboxMigrationTest": {
+      "tests": 5,
+      "skipped": 0,
+      "errors": 0,
+      "failures": 0,
+      "seconds": "3.359",
+      "cases": {
+        "sameSchemaUpgradePreservesUncertainSaleAndAuxiliaryState": "0.063",
+        "failedUpgradeAndFailedOpenRetainOriginalDataOnRepeatedAttempts": "3.126",
+        "emptyIncompatibleTableIsRebuiltWithoutTouchingPriorBackup": "0.045",
+        "upgradesPopulatedVersionOneWithoutLosingPayloadOrDeliveryState": "0.046",
+        "upgradesPopulatedVersionTwoWithoutLosingPayloadOrDeliveryState": "0.07"
+      }
+    },
+    "com.example.data.mobile.outbox.OutboxTenantIsolationTest": {
+      "tests": 5,
+      "skipped": 0,
+      "errors": 0,
+      "failures": 0,
+      "seconds": "0.198"
+    },
+    "com.example.data.mobile.outbox.OutboxTransactionRollbackTest": {
+      "tests": 2,
+      "skipped": 0,
+      "errors": 0,
+      "failures": 0,
+      "seconds": "0.066"
+    },
+    "com.example.data.mobile.outbox.OutboxV2DurableStorageTest": {
+      "tests": 23,
+      "skipped": 0,
+      "errors": 0,
+      "failures": 0,
+      "seconds": "8.694"
+    }
+  },
+  "totals": {
+    "tests": 388,
+    "skipped": 0,
+    "errors": 0,
+    "failures": 0
+  }
+}

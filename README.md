@@ -4,7 +4,9 @@ An Arabic-first Kotlin and Compose client for [Account](https://github.com/Bassa
 
 ## Current Release & Verification Reality
 
-Deploy and verify Account **b1.6** before distributing **1.4.15 (21)**. Product creation requires public unit IDs and replay protection.
+**1.4.16 (22)** is the integration candidate. The previous private signed build is **1.4.15 (21)**. Distribution remains on hold pending [physical upgrade and rollback rehearsal](docs/integration/android-22-rehearsal.md) and release approval.
+
+Verify the exact Account pairing before distribution. Retain the b1.6 product creation requirements for public unit IDs and replay protection. Assistant features and offline capture default off.
 
 The previous verified pair, **1.4.14 (20)** (`14f5e2ff`) and b1.5 (`9fcea743`), supported online sales and recovery. Offline sales and subscription enforcement were off. Recheck server flags.
 

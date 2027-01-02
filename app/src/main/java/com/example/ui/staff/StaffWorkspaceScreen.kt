@@ -150,6 +150,7 @@ fun StaffWorkspaceScreen(
             onToggleTheme = onToggleTheme
         )
 
+        com.example.ui.assistant.AssistantButton(lang, uiState.isDarkTheme)
         // Outbox recovery warning banner (integrated within workspace preserving catalog)
         if (uiState.outboxHealthResult != null && !uiState.outboxHealthResult.isOperational) {
             StaffOutboxRecoveryBanner(

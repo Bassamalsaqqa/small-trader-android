@@ -42,11 +42,45 @@ android {
     applicationId = "com.aistudio.smalltrader.psdukx"
     minSdk = 24
     targetSdk = 36
-    versionCode = 21
-    versionName = "1.4.15"
+    versionCode = 22
+    versionName = "1.4.16"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
+    buildConfigField("boolean", "ASSISTANT_V2", (project.findProperty("smalltrader.assistantV2")?.toString()?.toBooleanStrictOrNull() ?: false).toString())
+    buildConfigField("boolean", "ASSISTANT_PROFILES", (project.findProperty("smalltrader.assistantProfiles")?.toString()?.toBooleanStrictOrNull() ?: false).toString())
+    buildConfigField("boolean", "ASSISTANT_FOLLOW_UPS", (project.findProperty("smalltrader.assistantFollowUps")?.toString()?.toBooleanStrictOrNull() ?: false).toString())
+    buildConfigField("boolean", "ASSISTANT_ALIASES", (project.findProperty("smalltrader.assistantAliases")?.toString()?.toBooleanStrictOrNull() ?: false).toString())
+    buildConfigField("boolean", "ASSISTANT_BALANCE_CHOICES", (project.findProperty("smalltrader.assistantBalanceChoices")?.toString()?.toBooleanStrictOrNull() ?: false).toString())
+    buildConfigField("boolean", "ASSISTANT_RECEIPT_LIFECYCLE", (project.findProperty("smalltrader.assistantReceiptLifecycle")?.toString()?.toBooleanStrictOrNull() ?: false).toString())
+    buildConfigField("boolean", "ASSISTANT_SALE_HANDOFF", (project.findProperty("smalltrader.assistantSaleHandoff")?.toString()?.toBooleanStrictOrNull() ?: false).toString())
+    buildConfigField("boolean", "ASSISTANT_CATALOGUE_PRICES", (project.findProperty("smalltrader.assistantCataloguePrices")?.toString()?.toBooleanStrictOrNull() ?: false).toString())
+    buildConfigField("boolean", "ASSISTANT_WORKFLOWS", (project.findProperty("smalltrader.assistantWorkflows")?.toString()?.toBooleanStrictOrNull() ?: false).toString())
+    buildConfigField("boolean", "ASSISTANT_RECORDS", (project.findProperty("smalltrader.assistantRecords")?.toString()?.toBooleanStrictOrNull() ?: false).toString())
+    buildConfigField("boolean", "ASSISTANT_UPDATES", (project.findProperty("smalltrader.assistantUpdates")?.toString()?.toBooleanStrictOrNull() ?: false).toString())
+    buildConfigField("boolean", "ASSISTANT_DRAFTS", (project.findProperty("smalltrader.assistantDrafts")?.toString()?.toBooleanStrictOrNull() ?: false).toString())
+    buildConfigField("boolean", "ASSISTANT_CATALOG", (project.findProperty("smalltrader.assistantCatalog")?.toString()?.toBooleanStrictOrNull() ?: false).toString())
+    buildConfigField("boolean", "ASSISTANT_DIRECTORIES", (project.findProperty("smalltrader.assistantDirectories")?.toString()?.toBooleanStrictOrNull() ?: false).toString())
+    buildConfigField("boolean", "ASSISTANT_QUOTES", (project.findProperty("smalltrader.assistantQuotes")?.toString()?.toBooleanStrictOrNull() ?: false).toString())
+    buildConfigField("boolean", "ASSISTANT_PURCHASES", (project.findProperty("smalltrader.assistantPurchases")?.toString()?.toBooleanStrictOrNull() ?: false).toString())
+    buildConfigField("boolean", "ASSISTANT_INVENTORY", (project.findProperty("smalltrader.assistantInventory")?.toString()?.toBooleanStrictOrNull() ?: false).toString())
+    buildConfigField("boolean", "ASSISTANT_CORRECTIONS", (project.findProperty("smalltrader.assistantCorrections")?.toString()?.toBooleanStrictOrNull() ?: false).toString())
+    buildConfigField("boolean", "ASSISTANT_STOCK_OPENINGS", (project.findProperty("smalltrader.assistantStockOpenings")?.toString()?.toBooleanStrictOrNull() ?: false).toString())
+    buildConfigField("boolean", "ASSISTANT_STATEMENTS", (project.findProperty("smalltrader.assistantStatements")?.toString()?.toBooleanStrictOrNull() ?: false).toString())
+    buildConfigField("boolean", "ASSISTANT_SHARING", (project.findProperty("smalltrader.assistantSharing")?.toString()?.toBooleanStrictOrNull() ?: false).toString())
+    buildConfigField("boolean", "ASSISTANT_STAFF_REPORTS", (project.findProperty("smalltrader.assistantStaffReports")?.toString()?.toBooleanStrictOrNull() ?: false).toString())
+    buildConfigField("boolean", "ASSISTANT_STAFF", (project.findProperty("smalltrader.assistantStaff")?.toString()?.toBooleanStrictOrNull() ?: false).toString())
+    buildConfigField("boolean", "ASSISTANT_PAYROLL_REVERSALS", (project.findProperty("smalltrader.assistantPayrollReversals")?.toString()?.toBooleanStrictOrNull() ?: false).toString())
+    buildConfigField("boolean", "ASSISTANT_PAYROLL", (project.findProperty("smalltrader.assistantPayroll")?.toString()?.toBooleanStrictOrNull() ?: false).toString())
+    buildConfigField("boolean", "ASSISTANT_RETURNS", (project.findProperty("smalltrader.assistantReturns")?.toString()?.toBooleanStrictOrNull() ?: false).toString())
+    buildConfigField("boolean", "ASSISTANT_PURCHASE_RETURNS", (project.findProperty("smalltrader.assistantPurchaseReturns")?.toString()?.toBooleanStrictOrNull() ?: false).toString())
+    buildConfigField("boolean", "ASSISTANT_OPENINGS", (project.findProperty("smalltrader.assistantOpenings")?.toString()?.toBooleanStrictOrNull() ?: false).toString())
+    buildConfigField("boolean", "ASSISTANT_POSTING", (project.findProperty("smalltrader.assistantPosting")?.toString()?.toBooleanStrictOrNull() ?: false).toString())
+    buildConfigField("boolean", "ASSISTANT_RECEIVING", (project.findProperty("smalltrader.assistantReceiving")?.toString()?.toBooleanStrictOrNull() ?: false).toString())
+    buildConfigField("boolean", "ASSISTANT_AMENDMENTS", (project.findProperty("smalltrader.assistantAmendments")?.toString()?.toBooleanStrictOrNull() ?: false).toString())
+    buildConfigField("boolean", "ASSISTANT_MEDIA", (project.findProperty("smalltrader.assistantMedia")?.toString()?.toBooleanStrictOrNull() ?: false).toString())
+    // Only synthetic tests opt in directly through AssistantSession. Keep camera and gallery off.
+    buildConfigField("boolean", "ASSISTANT_DOCUMENTS", "false")
     val staffReadWorkspace = project.findProperty("smalltrader.staffReadWorkspace")?.toString()?.toBoolean() ?: false
     val configuredPropertyOrigin = project.findProperty("smalltrader.staffWorkspaceOrigin")?.toString()?.trim()
     val staffWorkspaceOrigin = if (configuredPropertyOrigin != null) {

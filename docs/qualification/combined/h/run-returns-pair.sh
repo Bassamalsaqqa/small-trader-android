@@ -1,0 +1,5 @@
+set -eu
+umask 077
+export PAIRED_ASSISTANT_RETURNS=e3a2d829ae97bd427099e5fb0186c6a15cb624e06ad86bff42c8302953ba6595
+export PAIRED_ASSISTANT_STOCK_OPENINGS=2b486650a84ff4c6b0db0beb7dc823154f4039c31c6331c1514956fa80bb87d3
+exec bash "$(dirname "$0")/run-sharing-pair.sh" "$@"

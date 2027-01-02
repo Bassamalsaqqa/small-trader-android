@@ -105,26 +105,20 @@ abstract class OutboxDatabase : RoomDatabase() {
         """
 
         internal fun ensureMerchantCommandsTable(db: SupportSQLiteDatabase) {
-            val cursor = db.query("PRAGMA table_info(`merchant_commands`)")
-            var hasPayloadBytes = false
-            var colCount = 0
-            cursor.use { c ->
-                colCount = c.count
-                while (c.moveToNext()) {
-                    val nameIdx = c.getColumnIndex("name")
-                    if (nameIdx >= 0 && c.getString(nameIdx) == "payload_bytes") {
-                        hasPayloadBytes = true
-                        break
-                    }
+            val columns = db.query("PRAGMA table_info(`merchant_commands`)").use { cursor ->
+                val name = cursor.getColumnIndexOrThrow("name")
+                buildList { while (cursor.moveToNext()) add(cursor.getString(name)) }
+            }
+            if (columns.isNotEmpty() && "payload_bytes" !in columns) {
+                // Unknown payloads cannot be safely reconstructed or replayed. Leave the
+                // entire database recoverable, including any pre-existing backup table.
+                check(db.inTransaction())
+                check(db.query("SELECT 1 FROM merchant_commands LIMIT 1").use { !it.moveToFirst() }) {
+                    "Legacy merchant commands require recovery before opening the outbox"
                 }
+                db.execSQL("DROP TABLE `merchant_commands`")
             }
-            if (!hasPayloadBytes && colCount > 0) {
-                db.execSQL("ALTER TABLE `merchant_commands` RENAME TO `merchant_commands_old`")
-                db.execSQL(CREATE_MERCHANT_COMMANDS_SQL)
-                db.execSQL("DROP TABLE IF EXISTS `merchant_commands_old`")
-            } else if (!hasPayloadBytes) {
-                db.execSQL(CREATE_MERCHANT_COMMANDS_SQL)
-            }
+            db.execSQL(CREATE_MERCHANT_COMMANDS_SQL)
             db.execSQL(CREATE_INDEX_SCOPE_KEY_SQL)
             db.execSQL(CREATE_INDEX_SCOPE_STATUS_SQL)
             db.execSQL(CREATE_MERCHANT_FORM_INTENTS_SQL)
@@ -185,6 +179,8 @@ abstract class OutboxDatabase : RoomDatabase() {
 
         val MIGRATION_2_3 = object : Migration(2, 3) {
             override fun migrate(db: SupportSQLiteDatabase) {
+                // Check auxiliary data before committing the new database version.
+                ensureMerchantCommandsTable(db)
                 db.execSQL("ALTER TABLE `outbox_events` ADD COLUMN `currency_minor_units` INTEGER")
             }
         }
