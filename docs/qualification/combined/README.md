@@ -11,12 +11,13 @@ Run these commands from this directory with both historical Android input commit
 ```sh
 sha256sum -c SHA256SUMS
 python3 verify.py
+python3 test-supervisor.py
 bash prepare.sh /absolute/new/private/directory
 ```
 
 Each key in `proof.json.checksums` names its file under [evidence](evidence). The three JSON files are byte-identical. The three original JUnit hashes refer to private originals. Public XML replaces only the hostname with “redacted”. SHA256SUMS records the public hashes. The original [harness manifest](historical.sha256) matches the proof's harness digest. The [portable manifest](h/harness.sha256) differs for backend.php, add.gradle, locked.sh and run-guarded-pair.sh because checkout paths, disposable commit inputs and private credential file location are parameterized. The portable supervisor also rechecks remote heads at START and retains the lock through ordinary termination signals and child exit. The test code and other driver files match exactly.
 
-The original proof SHA-256 is `e2fbc63500f0bc29e91c81fc96f420d5f65a5cf3922b40212de9c58c3ca53403`. The original harness manifest hashes to `16356066c960885fb027a71e3c16a75daf4ec8829c86e6b555691b64799607c4` and the portable one to `7ed20261e0cb014c6e37e3c185863db38e891f638bd339237fd763ef5eb63417`. Only the original was used in the paired run. The portable changes were checked offline, including a simulated stale head and supervisor termination.
+The original proof SHA-256 is `e2fbc63500f0bc29e91c81fc96f420d5f65a5cf3922b40212de9c58c3ca53403`. The original harness manifest hashes to `16356066c960885fb027a71e3c16a75daf4ec8829c86e6b555691b64799607c4` and the portable one to `05ecca8128e22e9513e6021ad6b6f36221179c367a4c9fc2f52287f448adc2f2`. Only the original was used in the paired run. The portable changes were checked offline, including a simulated stale head and supervisor termination.
 
 ## Reproduction boundary
 

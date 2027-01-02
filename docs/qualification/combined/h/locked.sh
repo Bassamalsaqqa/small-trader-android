@@ -55,6 +55,6 @@ if read -r step && [ "$step" = START ]; then
  done
 fi
 echo "STOP $code"
-until read -r step && [ "$step" = RELEASE ]; do sleep 1; done
+until read -r step && [ "$step" = RELEASE ]; do sleep 1 || :; done
 verify_sources
 exit "$code"
