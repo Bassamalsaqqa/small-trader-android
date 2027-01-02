@@ -82,7 +82,7 @@ internal fun MediaControls(lang: AppLanguage, enabled: Boolean, run: RunTask, pr
     var reading by remember { mutableStateOf<Job?>(null) }
     var awaiting by remember { mutableStateOf<String?>(null) }
     // Never restore media bytes or share an old activity result with a new session.
-    var interrupted by (LocalPhotoInterrupted.current ?: rememberSaveable { mutableStateOf(false) })
+    val interrupted: MutableState<Boolean> = LocalPhotoInterrupted.current ?: rememberSaveable { mutableStateOf(false) }
     val vision = documentsEnabled && profiles.permitsMedia("vision")
     var recorder by remember { mutableStateOf<MediaRecorder?>(null) }
     var audio by remember { mutableStateOf<File?>(null) }
@@ -119,7 +119,7 @@ internal fun MediaControls(lang: AppLanguage, enabled: Boolean, run: RunTask, pr
     }
     fun load(file: File? = null, source: () -> InputStream?) {
         failed = false
-        interrupted = true
+        interrupted.value = true
         reading = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
                 selection.load {
@@ -133,7 +133,7 @@ internal fun MediaControls(lang: AppLanguage, enabled: Boolean, run: RunTask, pr
     val picker = rememberLauncherForActivityResult(OpenDocument()) { uri ->
         if (awaiting == "picker") {
             awaiting = null
-            interrupted = false
+            interrupted.value = false
             if (uri != null && vision) load { context.contentResolver.openInputStream(uri) }
         }
     }
@@ -142,45 +142,45 @@ internal fun MediaControls(lang: AppLanguage, enabled: Boolean, run: RunTask, pr
         capture = null
         if (awaiting == "camera") {
             awaiting = null
-            interrupted = false
+            interrupted.value = false
             if (ok && file != null && vision) load(file) { file.inputStream() } else file?.delete()
         } else file?.delete()
     }
     val permission = rememberLauncherForActivityResult(RequestPermission()) { allowed ->
         if (awaiting != "permission") return@rememberLauncherForActivityResult
         awaiting = null
-        if (!allowed || !vision) { interrupted = false; failed = true }
+        if (!allowed || !vision) { interrupted.value = false; failed = true }
         else try {
             val dir = File(context.cacheDir, "assistant-camera").apply { mkdirs() }
             val file = File.createTempFile("photo", ".jpg", dir)
             capture = file
             awaiting = "camera"
-            interrupted = true
+            interrupted.value = true
             camera.launch(FileProvider.getUriForFile(context, context.packageName + ".assistant.camera", file))
         } catch (_: Exception) {
-            capture?.delete(); capture = null; awaiting = null; interrupted = false; failed = true
+            capture?.delete(); capture = null; awaiting = null; interrupted.value = false; failed = true
         }
     }
     fun resetPhoto() {
         selection.clear()
         reading?.cancel()
-        interrupted = false
+        interrupted.value = false
         failed = false
     }
     LaunchedEffect(vision) { if (!vision) resetPhoto() }
     fun takePhoto() {
         resetPhoto()
-        interrupted = true
+        interrupted.value = true
         awaiting = "permission"
         try { permission.launch(Manifest.permission.CAMERA) }
-        catch (_: Exception) { awaiting = null; interrupted = false; failed = true }
+        catch (_: Exception) { awaiting = null; interrupted.value = false; failed = true }
     }
     fun pickPhoto() {
         resetPhoto()
-        interrupted = true
+        interrupted.value = true
         awaiting = "picker"
         try { picker.launch(arrayOf("image/jpeg", "image/png")) }
-        catch (_: Exception) { awaiting = null; interrupted = false; failed = true }
+        catch (_: Exception) { awaiting = null; interrupted.value = false; failed = true }
     }
     val mic = rememberLauncherForActivityResult(RequestPermission()) { allowed ->
         if (awaiting != "mic") return@rememberLauncherForActivityResult
@@ -206,7 +206,7 @@ internal fun MediaControls(lang: AppLanguage, enabled: Boolean, run: RunTask, pr
     }
     if (failed) Text(tr("تعذّر استخدام المرفق. تأكد من الإذن والحجم أو اكتب طلبك.",
         "Can’t use attachment. Check permission and size, or type your request."), color = MaterialTheme.colorScheme.error)
-    if (selection.failed || (interrupted && awaiting == null && !selection.loading && selection.ready == null)) Text(
+    if (selection.failed || (interrupted.value && awaiting == null && !selection.loading && selection.ready == null)) Text(
         tr("لم تجهز الصورة. أعد التصوير بوضوح أو اختر صورة أخرى.", "Photo unavailable. Retake it clearly or choose another image."),
         color = MaterialTheme.colorScheme.error)
     val item = attachment
@@ -237,7 +237,7 @@ internal fun MediaControls(lang: AppLanguage, enabled: Boolean, run: RunTask, pr
         }
         Button(onClick = {
             if (selection.ready === invoice) {
-                interrupted = false
+                interrupted.value = false
                 run { media("image/jpeg", invoice.bytes) }
             }
         }, enabled = enabled) {
@@ -259,7 +259,7 @@ internal fun MediaControls(lang: AppLanguage, enabled: Boolean, run: RunTask, pr
             if (profiles.permitsMedia("audio")) TextButton(onClick = {
                 awaiting = "mic"
                 try { mic.launch(Manifest.permission.RECORD_AUDIO) }
-                catch (_: Exception) { awaiting = null; interrupted = false; failed = true }
+                catch (_: Exception) { awaiting = null; interrupted.value = false; failed = true }
             }, enabled = enabled) { Text(tr("تسجيل", "Voice")) }
         }
     }
