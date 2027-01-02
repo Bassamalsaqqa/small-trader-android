@@ -1,5 +1,6 @@
 package com.example.data.mobile.readclient.http
 
+import com.example.data.mobile.assistant.HISTORY
 import com.example.data.mobile.assistant.SALE_RESELECT
 import com.example.data.mobile.assistant.reselectActions
 import com.example.data.mobile.assistant.reselectDiscovery
@@ -165,6 +166,7 @@ class OkHttpTransport(
         var cataloguePrices = false
         var aliases = false
         var followUp = false
+        var customerHistory = false
         var balanceChoices = false
         var selection: String? = null
         var receiptLifecycle: String? = null
@@ -264,13 +266,15 @@ class OkHttpTransport(
                         "Invalid shortcut header")
                     aliases = true
                 }
-                name.equals("X-Assistant-Follow-Up", ignoreCase = true) -> {
-                    if (followUp || value != "1" || request.method != HttpMethod.POST ||
+                name.equals("X-Assistant-Follow-Up", ignoreCase = true) || name.equals(HISTORY, true) -> {
+                    val history = name.equals(HISTORY, true)
+                    val duplicate = if (history) customerHistory else followUp
+                    if (duplicate || value != "1" || request.method != HttpMethod.POST ||
                         !request.path.matches(Regex("/api/mobile/assistant/v1/companies/[0-9A-HJKMNP-TV-Z]{26}/profiles/(capabilities|ask)")) ||
                         request.queryParams.isNotEmpty() || request.body.isNullOrBlank()
                     ) throw HttpTransportException(HttpTransportException.CATEGORY_SECURITY_VIOLATION,
-                        "Invalid sales follow-up header")
-                    followUp = true
+                        "Invalid assistant profile header")
+                    if (history) customerHistory = true else followUp = true
                 }
                 name.equals("X-Assistant-Catalogue-Price", ignoreCase = true) -> {
                     if (cataloguePrices || value != "1" || request.method != HttpMethod.POST ||
@@ -323,10 +327,10 @@ class OkHttpTransport(
         }
 
         if ((selection != null && !balanceChoices) || (request.path.endsWith("/sale-handoff") && !saleHandoff) ||
-            (balanceChoices && followUp && request.path.endsWith("/ask"))) {
+            ((balanceChoices || customerHistory) && followUp && request.path.endsWith("/ask"))) {
             throw HttpTransportException(HttpTransportException.CATEGORY_SECURITY_VIOLATION, "Invalid assistant combination")
         }
-        if ((cataloguePrices || followUp || aliases || balanceChoices || saleHandoff || saleReselect || receiptLifecycle != null) && (validatedAuthHeader == null || validatedIdempotencyHeader != null)) {
+        if ((cataloguePrices || followUp || customerHistory || aliases || balanceChoices || saleHandoff || saleReselect || receiptLifecycle != null) && (validatedAuthHeader == null || validatedIdempotencyHeader != null)) {
             throw HttpTransportException(HttpTransportException.CATEGORY_SECURITY_VIOLATION, "Invalid Assistant profile request")
         }
         if (shiftReview && (validatedAuthHeader == null || validatedIdempotencyHeader != null)) {
@@ -488,6 +492,7 @@ class OkHttpTransport(
         if (balanceChoices) requestBuilder.header("X-Assistant-Balance-Choices", "1")
         selection?.let { requestBuilder.header("X-Assistant-Balance-Choice", it) }
         if (aliases) requestBuilder.header("X-Assistant-Aliases", "1")
+        if (customerHistory) requestBuilder.header(HISTORY, "1")
         if (followUp) requestBuilder.header("X-Assistant-Follow-Up", "1")
         if (cataloguePrices) requestBuilder.header("X-Assistant-Catalogue-Price", "1")
         if (shiftReview) requestBuilder.header("X-Shift-Review", "v1")

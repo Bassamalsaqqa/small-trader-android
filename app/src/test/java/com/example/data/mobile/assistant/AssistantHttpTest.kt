@@ -285,6 +285,63 @@ class AssistantHttpTest {
         assertEquals(4, server.requestCount)
     }
 
+    @Test fun customerHistoryNegotiatesAlongsideBalanceChoicesAndSalesDiscovery() {
+        val choices = "X-Assistant-Balance-Choices"
+        server.enqueue(response(profileExample("capabilities")).setHeader(HISTORY, "1").setHeader(choices, "1"))
+        val reply = client.profile(Profile.Capabilities, followUp = true, balanceChoices = true, history = true)
+        assertTrue(reply.history && reply.balanceChoices)
+        val discovery = server.takeRequest()
+        assertEquals(prefix + "profiles/capabilities", discovery.path)
+        for (key in listOf(HISTORY, choices, "X-Assistant-Follow-Up")) assertEquals("1", discovery.getHeader(key))
+
+        val text = "قديش إلي عند أحمد؟ وآخر مرة متى دفعلي؟"
+        server.enqueue(response(clarificationExamples().obj("choices")))
+        client.profile(Profile.Ask, mapOf("text" to text), balanceChoices = true, history = true)
+        val ask = server.takeRequest()
+        assertEquals(prefix + "profiles/ask", ask.path)
+        assertEquals("1", ask.getHeader(HISTORY))
+        assertEquals("1", ask.getHeader(choices))
+        assertNull(ask.getHeader("X-Assistant-Follow-Up"))
+        val chosen = clarificationExamples().obj("choices").rows("choices").last()
+        val answer = recordJson(StrictJsonParser.parseObject(contractFile("v1/examples/other.json"))
+            .obj("balance").properties + mapOf("record" to chosen.pick("id", "label"), "as_of" to "2026-12-29T08:00:00Z"))
+        server.enqueue(response(answer).setHeader(HISTORY, "1").setHeader("X-Assistant-Balance-Role", "customer")
+            .setHeader("X-Assistant-Shop-Date", "2026-12-29").setHeader("X-Assistant-Last-Payment", "2026-11-15"))
+        val selected = client.profile(Profile.Ask, mapOf("text" to text), balanceChoices = true,
+            selection = chosen.str("token"), history = true)
+        assertEquals("2026-11-15", selected.lastPayment)
+        val retry = server.takeRequest()
+        assertEquals("1", retry.getHeader(HISTORY))
+        assertEquals("1", retry.getHeader(choices))
+        assertEquals(chosen.str("token"), retry.getHeader("X-Assistant-Balance-Choice"))
+        assertNull(retry.getHeader("X-Assistant-Follow-Up"))
+        val firstBody = StrictJsonParser.parseObject(ask.body.readUtf8())
+        val secondBody = StrictJsonParser.parseObject(retry.body.readUtf8())
+        assertEquals(text, secondBody.str("text"))
+        assertNotEquals(firstBody.str("request_key"), secondBody.str("request_key"))
+        server.enqueue(response(profileExample("capabilities")))
+        assertFalse(client.profile(Profile.Capabilities).history)
+        assertNull(server.takeRequest().getHeader(HISTORY))
+    }
+
+    @Test fun customerHistoryRejectsInvalidScopeAndCombinationsBeforeDispatch() {
+        val transport = OkHttpTransport(origin, true)
+        val base = mapOf("Accept" to "application/json", "Content-Type" to "application/json",
+            "Authorization" to "Bearer $bearer", HISTORY to "1")
+        fun reject(path: String, headers: Map<String, String> = base) {
+            val request = TransportRequest(HttpMethod.POST, prefix + path, origin, headers = headers, body = "{}")
+            val failure = assertThrows(HttpTransportException::class.java) { transport.execute(request) }
+            assertEquals(HttpTransportException.CATEGORY_SECURITY_VIOLATION, failure.category)
+        }
+        reject("profiles/workspace")
+        reject("purchases/status")
+        reject("profiles/ask", base - "Authorization")
+        reject("profiles/ask", base + (HISTORY to "2"))
+        reject("profiles/ask", base + (HISTORY.lowercase() to "1"))
+        reject("profiles/ask", base + ("X-Assistant-Follow-Up" to "1"))
+        assertEquals(0, server.requestCount)
+    }
+
     @Test fun lifecycleRejectsWrongProfileVerbVersionAndDuplicateBeforeDispatch() {
         val key = "X-Assistant-Receipt-Lifecycle"
         val transport = OkHttpTransport(origin, true)
